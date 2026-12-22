@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a defect or unexpected behavior for human triage
+labels:
+  - needs-triage
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: >
+        New bug reports start with the `needs-triage` label per ADR 0002. Issue Agents
+        will not claim this issue until a human triages it, removes `needs-triage`,
+        and adds it to the central Backlog Issue.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Clear description of the bug, error output, or unexpected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, inputs, or environment details needed to reproduce the issue.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      description: Verifiable conditions confirming the fix.
+    validations:
+      required: false
