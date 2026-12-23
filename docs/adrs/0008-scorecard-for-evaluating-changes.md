@@ -2,7 +2,7 @@
 title: Scorecard for evaluating network and storage changes
 description: How Collective defines, computes, stores, and compares eight user-visible dimensions across simulated and real-machine evaluations.
 author: Collective contributors
-ms.date: 2026-12-22
+ms.date: 2026-12-23
 ms.topic: reference
 keywords:
   - adr
@@ -11,7 +11,7 @@ keywords:
   - metrics
   - benchmarks
   - evaluation
-estimated_reading_time: 24
+estimated_reading_time: 26
 subsystems:
   - Storage
   - Filesystem
@@ -120,10 +120,17 @@ Every candidate change passes four ordered gates against the locked baseline:
    malformed bytes pass **content identifier (CID)** checks
    ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
    [ADR 0006](./0006-transport-independent-service-interfaces.md)), no honest
-   host exceeds its configured storage budget
-   ([ADR 0001](./0001-decentralized-local-first-storage.md)), and duplicate
+   host exceeds its configured storage budget or evicts user-pinned local data
+   under storage pressure
+   ([ADR 0001](./0001-decentralized-local-first-storage.md)), duplicate
    same-seed runs produce bit-identical trace fingerprints
-   ([ADR 0005](./0005-deterministic-simulated-network.md)).
+   ([ADR 0005](./0005-deterministic-simulated-network.md)), and — once
+   encryption and read access control activate
+   ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
+   [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)) —
+   zero unauthorized or revoked readers decrypt post-revocation edits and zero
+   readers accept confidentiality downgrades (`ObjectRef::Keyed` referencing
+   `encryption = none`).
 2. **Every active floor holds across required profiles and tiers.** No active
    metric under either `direct` or `tor` may breach its floor. A floor breach
    **rejects** the change — either refine the design so it stays above the
@@ -164,10 +171,15 @@ identical numbers from any simulation run:
   and replication copies. When a scenario retains multiple editions (such as
   cited edition `R1` and corrected edition `R2`), `U_corpus` counts the initial
   edition's logical file bytes plus only net-new logical bytes added or altered
-  by later editions — never multiplying by the edition count. That keeps the
-  storage cost of retaining old citations
-  ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)) visible in
-  hosting cost rather than diluted by an inflated denominator.
+  by later editions — never multiplying by the edition count. When a scenario
+  explicitly retires an earlier edition (for example, dropping `R1` after eager
+  revocation per
+  [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
+  logical bytes unique to the retired edition leave `U_corpus` after the
+  scenario's reclamation grace period so uncollected orphaned bytes remain
+  visible in hosting cost. That keeps both retained-citation overhead
+  ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)) and garbage
+  collection lag visible rather than diluted by an inflated denominator.
 - **Warmup versus steady-state windows.** Scenarios with ongoing traffic
   separate an explicit warmup `[0, t_warm)` (initial publish and bootstrap)
   from the steady-state measurement window `[t_warm, t_end]`.
@@ -179,12 +191,12 @@ identical numbers from any simulation run:
 
 | Dimension | User question | Primary metrics | Units | Better | Stage | Source |
 | --- | --- | --- | --- | --- | --- | --- |
-| **1. Opening speed** | Does it open quickly? | `ttfp_p50_ms`, `ttfp_p95_ms`, `read_success_rate` | `ms`, `ms`, `%` | Lower, lower, higher | Stage 1 | Simulator (+ live calibration) |
-| **2. Durability** | Will it still be there? | `data_loss_fraction`, `recovery_time_s` | `%`, `s` | Lower, lower | Stage 2 | Simulator |
+| **1. Opening speed** | Does it open quickly? | `ttfp_p50_ms`, `ttfp_p95_ms`, `read_success_rate`, `read_bandwidth_amplification` | `ms`, `ms`, `%`, `ratio` | Lower, lower, higher, lower | Stage 1 | Simulator (+ live calibration) |
+| **2. Durability** | Will it still be there? | `data_loss_fraction`, `recovery_time_s`, `time_below_k2_s` | `%`, `s`, `s` | Lower, lower, lower | Stage 2 | Simulator |
 | **3. Hosting cost** | What does hosting cost me? | `storage_gb_per_useful_gb`, `traffic_gb_per_useful_gb` (`.../day`) | `GB/GB`, `GB/GB(/day)` | Lower, lower | Stage 2 | Simulator (+ real CPU/disk) |
-| **4. Edit cost** | What does an edit cost? | `shards_changed_per_edit`, `bytes_sent_per_edit` | `count`, `bytes` | Lower, lower | Stage 2 | Simulator |
-| **5. Fairness** | Is it fair? | `serve_consume_p10`, `serve_consume_p90`, `busiest_uplink_utilization`, `busiest_capacity_adjusted_share` | `ratio`, `ratio`, `%`, `multiplier` | Closer to `1.0`, lower, lower | Stage 3 | Simulator |
-| **6. Attack survival** | Does it survive attack? | Paired degradation vector across Dimensions 1–5 + `corrupt_accepted_count` | `multiplier` / `pp`, `count` | Closer to `1.0x` / `0 pp`, `0` | Stage 3 | Simulator |
+| **4. Edit cost** | What does an edit cost? | `shards_changed_per_edit`, `bytes_sent_per_edit`, `edit_propagation_time_s` | `count`, `bytes`, `s` | Lower, lower, lower | Stage 2 | Simulator |
+| **5. Fairness** | Is it fair? | `capacity_share_p10`, `capacity_share_p90`, `busiest_uplink_utilization`, `peak_window_uplink_utilization`, `busiest_capacity_adjusted_share` | `multiplier`, `multiplier`, `%`, `%`, `multiplier` | Closer to `1.0x`, lower, lower, lower | Stage 3 | Simulator |
+| **6. Attack survival** | Does it survive attack? | Paired degradation vector across Dimensions 1–5 + `worst_cohort_read_success_delta`, `honest_peer_isolation_rate`, `corrupt_accepted_count` | `multiplier` / `pp`, `pp`, `%`, `count` | Closer to `1.0x` / `0 pp`, closer to `0 pp`, lower, `0` | Stage 3 | Simulator |
 | **7. Privacy** | Is it private? | `remote_read_traceability_rate` (+ `median_anonymity_set`) | `%` (`count`) | Lower (higher) | Stage 3 | Simulator + security review |
 | **8. Ease of use** | Is it easy? | `install_to_first_page_steps`, `human_ttfp_p50_s`, `human_completion_rate` | `count`, `s`, `%` | Lower, lower, higher | Stage 4 | Scripted check + human trials |
 
@@ -205,8 +217,19 @@ page from a cited edition.
   - `read_success_rate = verified_complete_reads / eligible_read_attempts`
     (reported as `%`).
   - `ttfp_p50_ms` and `ttfp_p95_ms`: nearest-rank 50th and 95th percentiles of
-    elapsed virtual time (`ms`) across `verified_complete_reads`.
-- **Edge cases:**
+    elapsed virtual time (`ms`) across `verified_complete_reads` (with
+    `ttfp_p99_ms` logged diagnostically on Full ADR and Holdout suites to catch
+    multi-file browsing tails).
+  - `read_bandwidth_amplification = total_honest_read_wire_bytes /
+    verified_useful_read_bytes` (ratio `>= 1.0`, lower is better): total
+    `PeerTransport` bytes (`tx + rx`) spent by honest readers across all
+    eligible remote read attempts — including retries, speculative parallel
+    hedges, Merkle-path fetches, and aborted/failed attempts — divided by
+    plaintext bytes delivered by completed remote reads (`null` /
+    `UNMEASURABLE` when zero remote reads complete). This prevents racing many
+    peers in parallel to win `ttfp_p95_ms` while barely moving community-wide
+    `traffic_gb_per_useful_gb` on a large corpus.
+- **Edge cases and staged expansions:**
   - *End-of-run truncation:* Count only read attempts initiated at least
     `T_read_max` (the scenario's read timeout deadline) before `t_end`.
   - *Partial reads:* Obtaining only `R` and book metadata `B1`, or only part of
@@ -225,6 +248,13 @@ page from a cited edition.
     ([ADR 0001](./0001-decentralized-local-first-storage.md),
     [ADR 0006](./0006-transport-independent-service-interfaces.md)); those are
     correctness checks, not network read failures.
+  - *Staged bulk & filesystem workloads:* Once bulk streaming
+    ([ADR 0006](./0006-transport-independent-service-interfaces.md)) and
+    filesystem directory mounting land, extend Opening Speed scenarios with a
+    sustained bulk-read / offline-pinning workload (`bulk_throughput_mbps_p50`,
+    `bulk_completion_rate`) and multi-entry directory-traversal latency checks,
+    plus a cold-start newcomer join scenario measuring time from bootstrap to
+    first verified remote read.
 
 ### 2. Durability
 
@@ -260,15 +290,30 @@ how quickly surviving branches rebuild target redundancy.
     100% of surviving recoverable objects hold at least `k_target` flushed
     copies on distinct honest hosts without later dropping below `k_target`
     from non-departure actions such as premature deletion.
-- **Edge cases:**
+  - `time_below_k2_s = t_safe_k2 - t_depart` (virtual seconds), where
+    `t_safe_k2` is the first instant at or before `t_depart + W_repair` when
+    100% of surviving recoverable objects hold at least `2` flushed copies on
+    distinct honest hosts without later dropping below `2` from non-departure
+    actions (`0` if no surviving recoverable object ever fell to a single
+    copy; `null` if unrecovered by `t_depart + W_repair`, failing any
+    `time_below_k2_s` floor). Tracking single-copy exposure separately rewards
+    rarest-first repair that clears double-failure risk quickly rather than
+    leaving single-copy objects vulnerable until `k_target` finishes.
+- **Edge cases and scenario pairing:**
   - *Unrecovered redundancy:* If `k_target` is not reached by
     `t_depart + W_repair`, record `recovery_time_s = null`,
     `recovery_completed = false`, and diagnostic `unrestored_object_fraction`,
     automatically failing any `recovery_time_s` floor.
   - *Recovery after permanent loss:* When `data_loss_fraction > 0`, measure
-    `recovery_time_s` over the surviving recoverable subset tagged
-    `recovery_scope = "partial_after_loss"` while the `data_loss_fraction`
-    floor independently catches the loss.
+    `recovery_time_s` and `time_below_k2_s` over the surviving recoverable
+    subset tagged `recovery_scope = "partial_after_loss"` while the
+    `data_loss_fraction` floor independently catches the loss.
+  - *Temporary outages (sleeping laptops):* Pair permanent-departure scenarios
+    with diurnal / sleeping-laptop temporary-outage scenarios
+    ([ADR 0005](./0005-deterministic-simulated-network.md)) so repair
+    heuristics cannot game `recovery_time_s` by triggering unnecessary
+    re-replication storms whenever ordinary hosts go offline temporarily
+    (caught immediately by `traffic_gb_per_useful_gb` in the sleep scenario).
   - *Volatile writes:* Unflushed in-memory copies never count toward survival
     or `k_target` ([ADR 0005](./0005-deterministic-simulated-network.md)).
 
@@ -292,11 +337,25 @@ Measures community storage and network bandwidth spent per useful gigabyte.
   - `traffic_gb_per_useful_gb_per_day = traffic_gb_per_useful_gb / window_days`
     for steady-state scenarios (`window_days >= 0.25`); short smoke runs
     compare `traffic_gb_per_useful_gb` across fixed identical window durations.
-- **Edge cases:**
+- **Edge cases and diagnostics:**
   - *Zero useful bytes:* Harness rejects Hosting Cost scenarios with
     `U_corpus == 0`.
   - *Time-weighted integral:* Averaging storage continuously over
     `[t_warm, t_end]` prevents gaming via last-second deletion.
+  - *Edition retirement and garbage collection:* Stage 2+ Full ADR scenarios
+    include retiring obsolete editions (such as dropping `R1` after eager
+    revocation per
+    [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md));
+    unreclaimed orphaned objects remain counted in durable bytes after retired
+    editions leave `U_corpus`, exposing garbage collection lag directly in
+    `storage_gb_per_useful_gb`.
+  - *Control-plane share and state scaling:* Log `control_traffic_fraction`
+    (non-object-payload protocol bytes such as gossip, discovery, health
+    probes, and repair coordination divided by total wire bytes) and per-host
+    protocol state (`state_bytes_per_host` and `index_entries_per_host` across
+    small versus large Full/Holdout host counts) diagnostically to catch `O(N)`
+    routing or object-index blowups before they overwhelm ordinary machines at
+    50 TB scale.
   - *Asymmetric capacities:* Hosting Cost aggregates community-wide totals;
     per-branch imbalance is measured separately under Fairness.
 
@@ -321,7 +380,12 @@ single-page correction in a living collection.
     distinct honest hosts (`t_propagated`), measured during dedicated
     quiet-background edit windows (normal control chatter active, no unrelated
     concurrent reader traffic).
-- **Edge cases:**
+  - `edit_propagation_time_s = t_propagated - t_edit` (virtual seconds,
+    summarized as `p50` and `p95` across scheduled edits): captures how long a
+    volunteer must stay online after saving a correction before other branches
+    hold `k_target` durable copies (`null` if unconverged within `W_edit_max`,
+    failing the floor).
+- **Edge cases and staged expansions:**
   - *Pre-sharding Stage 2:* Before sharding ADRs land, count changed Merkle
     objects (`|Objects(R2) \ Objects(R1)|`) labeled
     `unit: "objects_pre_sharding"`; introducing sharding triggers a mandatory
@@ -330,6 +394,15 @@ single-page correction in a living collection.
     `edit_converged = false` and fails the edit-cost floor.
   - *No-op edit:* Every benchmark edit must alter at least one byte so
     `R2 != R1`.
+  - *Staged freshness and revocation workloads:* Once mutable collection heads
+    land, add **update visibility latency** (`head_discovery_time_s`: elapsed
+    time from `t_edit` until online subscribed branches discover `R2` or `E2`)
+    so protocols cannot starve gossip to win `traffic_gb_per_useful_gb/day`.
+    Once [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)
+    access envelopes land (Stage 3+), add a standardized member-revocation
+    workload (`E1 -> E2`, such as revoking 1 reader from a 1,000-reader private
+    collection) tracking envelope bytes written/sent and added read-open round
+    trips.
 
 ### 5. Fairness
 
@@ -337,43 +410,62 @@ Measures whether libraries share serving load proportionally rather than
 free-riding or saturating one branch — explicitly handling **asymmetric branch
 sizes** (for example, 50 GB rural branches on 15 Mbps uplinks alongside 5 TB
 university libraries on 1 Gbps fiber). Raw byte equality is *not* fair across
-100:1 capacity ratios, so Fairness tracks two capacity-aware views:
+100:1 capacity ratios (and targeting `served / consumed == 1.0` across
+asymmetric branches actively conflicts with having fiber universities carry
+more egress than small branches), so Fairness tracks two capacity-consistent
+views:
 
-- **Per-library serve-versus-consume balance:** For each active contributing
-  honest host `h` (`budget_h > 0`, `online_seconds_h > 0`, and
-  `consumed_h > 0`), compute `r_h = wire_bytes_served_h / wire_bytes_consumed_h`
-  and report:
-  - `serve_consume_p10` (bottom decile; higher up to `1.0` catches
-    free-riders),
-  - `serve_consume_p50` (median), and
-  - `serve_consume_p90` (top decile; lower down to `1.0` catches overburdened
-    branches).
-- **Load on the busiest host (capacity-normalized):**
+- **Capacity-normalized serving distribution:** For each active inbound-capable
+  contributing honest host `h` (`budget_h > 0`, `online_seconds_h > 0`, and
+  `uplink_bytes_per_sec_h > 0`), define its capacity weight
+  `cap_weight_h = uplink_bytes_per_sec_h * online_seconds_h` and its
+  capacity-adjusted serving share
+  `s_h = (egress_h / sum(egress)) / (cap_weight_h / sum(cap_weight))` (where
+  sums run over that contributor set; proportional sharing scores `1.0x` for
+  every host regardless of branch size asymmetry). Report:
+  - `capacity_share_p10` (bottom decile of `s_h`; higher toward `1.0x` catches
+    free-riders or under-contributing hosts),
+  - `capacity_share_p50` (median, diagnostic),
+  - `capacity_share_p90` (top decile of `s_h`; lower toward `1.0x` catches
+    systematically overburdened hosts), and
+  - `busiest_capacity_adjusted_share` (`max_h(s_h)`; lower toward `1.0x`
+    catches single-host hotspots — e.g., a host carrying `8.0x` its fair
+    capacity share).
+- **Sustained and burst uplink utilization on the busiest host:**
   - `busiest_uplink_utilization`: maximum fraction of online uplink capacity
-    used by any honest host over `[t_warm, t_end]`:
+    used by any honest host over the full measurement window `[t_warm, t_end]`:
     `max_h(egress_h / (uplink_bytes_per_sec_h * online_seconds_h))` (in `%`).
-  - `busiest_capacity_adjusted_share`: maximum ratio of an honest host's share
-    of total honest egress to its share of total online uplink capacity:
-    `max_h((egress_h / sum(egress)) / (cap_weight_h / sum(cap_weight)))` where
-    `cap_weight_h = uplink_bytes_per_sec_h * online_seconds_h`. Proportional
-    sharing scores `1.0x`; a hotspot carrying 8x its fair capacity share scores
-    `8.0x` regardless of branch size asymmetry.
-  - **Hard storage-budget invariant:** `busiest_storage_utilization =
-    max_h(durable_bytes_h / budget_h) <= 100%` on every honest host on every
-    seed ([ADR 0001](./0001-decentralized-local-first-storage.md)).
-- **Edge cases:**
-  - *Zero-consumption publishers (`consumed_h == 0`):* Excluded from `r_h` (no
-    division by zero); their load is still captured by
-    `busiest_uplink_utilization` and `busiest_capacity_adjusted_share`.
+  - `peak_window_uplink_utilization`: maximum uplink fraction used by any
+    honest host over any fixed `60 s` window within `[t_warm, t_end]` during
+    which that host is online for at least `30 s`:
+    `max_{h,w}(egress_{h,w} / (uplink_bytes_per_sec_h * online_seconds_{h,w}))`
+    (in `%`). This catches short-term flash-crowd or repair bursts that
+    saturate a home uplink while disappearing into a multi-day average.
+- **Hard storage invariants (100% of seeds):**
+  - `busiest_storage_utilization = max_h(durable_bytes_h / budget_h) <= 100%`
+    on every honest host
+    ([ADR 0001](./0001-decentralized-local-first-storage.md)).
+  - `pinned_eviction_count == 0`: no honest host ever evicts user-pinned local
+    retained data under storage pressure or community churn
+    ([ADR 0001](./0001-decentralized-local-first-storage.md)).
+- **Edge cases and diagnostics:**
+  - *Per-class serve/consume and storage balance diagnostics:* Log raw
+    `serve_consume_p10` / `p90` (`wire_bytes_served_h / wire_bytes_consumed_h`)
+    strictly within homogeneous capacity classes (excluding
+    `consumed_h == 0` publishers), and log `storage_utilization_p10` / `p90` to
+    expose uneven disk packing that leaves busy branches without local edit
+    headroom.
   - *Read-only patrons (`budget_h == 0`):* Reported in a separate diagnostic
-    bucket rather than distorting contributor `serve_consume_p10`.
+    bucket rather than distorting contributor `capacity_share_p10`.
   - *Sleeping hosts (`online_seconds_h == 0`) or zero community traffic
     (`sum(egress) == 0`):* Offline hosts are excluded from utilization; if no
     peer meets the filter or `sum(egress) == 0`, mark affected metrics `null`
     (`UNMEASURABLE`).
-  - *NAT-restricted direct-only hosts:* Direct scenarios separate
-    inbound-capable contributors from outbound-only hosts in diagnostics, while
-    Tor scenarios verify onion services restore serving behind NAT.
+  - *NAT-restricted direct-only hosts:* Direct scenarios scope
+    `capacity_share_p10` / `p90` to inbound-capable contributors and report
+    outbound-only NAT hosts in a separate diagnostic bucket, while Tor
+    scenarios include all active contributors to verify onion services restore
+    serving behind NAT.
 
 ### 6. Attack survival
 
@@ -389,19 +481,40 @@ separate ADR).
 - **Formulas (degradation vector over honest hosts only):**
   - Report both absolute scores under attack and paired degradation versus the
     matched clean run on the same seed:
-    - Positive latency and cost metrics (`ttfp_p95_ms`, `recovery_time_s`,
+    - Positive latency and cost metrics (`ttfp_p95_ms`,
+      `read_bandwidth_amplification`, `recovery_time_s`, `time_below_k2_s`,
       `storage_gb_per_useful_gb`, `traffic_gb_per_useful_gb`,
-      `bytes_sent_per_edit`): **multiplier** `M_attack(s) / M_clean(s)` (e.g.,
-      `1.25x`; `1.00x` means zero degradation).
+      `bytes_sent_per_edit`, `edit_propagation_time_s`): **multiplier**
+      `M_attack(s) / M_clean(s)` (e.g., `1.25x`; `1.00x` means zero
+      degradation).
     - Bounded rate and utilization metrics (`read_success_rate`,
-      `data_loss_fraction`, `busiest_uplink_utilization`): **percentage-point
-      shift** `M_attack(s) - M_clean(s)` (e.g., `-1.5 pp` read success,
-      `+0.0 pp` data loss), avoiding division by zero when clean loss is `0%`.
+      `data_loss_fraction`, `busiest_uplink_utilization`,
+      `peak_window_uplink_utilization`): **percentage-point shift**
+      `M_attack(s) - M_clean(s)` (e.g., `-1.5 pp` read success, `+0.0 pp` data
+      loss), avoiding division by zero when clean loss is `0%`.
+  - **Collateral-damage protection for lossy/minority cohorts:** Partition
+    honest hosts by scenario-declared network cohort (for example, `fiber`,
+    `broadband`, `mobile_lossy`, `nat_outbound`, `tor_only`) and report:
+    - `worst_cohort_read_success_delta`: minimum across cohorts of
+      `read_success_rate_attack(c) - read_success_rate_clean(c)` (in `pp`),
+      preventing abuse defenses from silently sacrificing the 5–10% honest
+      peers on lossy mobile links while aggregate metrics still pass; and
+    - `honest_peer_isolation_rate`: fraction of online honest hosts banned,
+      blocklisted, or left with zero connected honest peers for longer than the
+      scenario's isolation threshold `W_iso` during `[t_warm, t_end]` (`%`,
+      lower is better).
   - Evaluating the entire vector prevents a black-hole attack that lowers
     traffic (`0.6x`) by killing reads from looking like an efficiency gain —
     `read_success_rate` immediately fails its floor.
-  - **Hard integrity invariant:** `corrupt_accepted_count == 0` across 100% of
-    seeds (zero tampered or malformed objects ever stored or returned).
+  - **Hard integrity and confidentiality invariants (100% of seeds):**
+    - `corrupt_accepted_count == 0` (zero tampered or malformed objects ever
+      stored or returned).
+    - Once [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
+      [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)
+      activate: `unauthorized_decrypt_count == 0` (revoked or unprivileged
+      readers never decrypt post-revocation edits or unshared subtrees) and
+      `downgrade_accepted_count == 0` (readers reject any `ObjectRef::Keyed`
+      pointing to `encryption = none`).
 - **Edge cases:**
   - *Zero clean baseline or unrecovered attack:* If `M_clean(s) == 0` for a
     ratio metric, report `M_attack(s) - M_clean(s)`. If attack drives
@@ -442,6 +555,16 @@ fraction of hosts (for example, `f_obs = 10%`) can trace back to a reader.
   - *Direct versus Tor baselines:* Direct fetches to a colluding host expose
     the caller's endpoint or persistent `PeerId`, giving a high direct baseline
     that quantifies how much Tor circuits and privacy defenses actually gain.
+  - *Scope boundary and staged privacy checks:* Stage 3's primary simulated
+    metric evaluates **reader network traceability** only. Publisher/editor
+    traceability (identifying who authored `R2` or `E2`), holder/pinning
+    linkability (mapping which branch retains a sensitive collection via public
+    announcements), and host-visible metadata leakage (such as access-envelope
+    slot counts or object/shard size patterns under
+    [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md))
+    are governed by the separate threat-model ADR and independent security
+    reviews, and may graduate into additional observer-estimator metrics once
+    those threat assumptions are ratified.
   - *Empirical check, not formal proof:* Observer scores test modeled leakage
     only; formal threat models and anonymity claims require the separate
     threat-model ADR and independent security review.
@@ -474,6 +597,12 @@ opening and verifying their first page of a shared library collection.
     machine, recording `human_ttfp_p50_s` (nearest-rank median with failed
     trials right-censored above the trial cap `T_cap`, e.g., 15 minutes —
     never dropped), `human_completion_rate`, and qualitative friction notes.
+  - *Day-2 core workflows (Stage 4 expansion):* Alongside Day-1 onboarding,
+    add companion walkthrough checks and milestone human-trial tasks once CLI
+    and mount commands exist covering (a) publishing a single-page correction,
+    (b) pinning a local sub-collection within a storage budget, and
+    (c) delegating or revoking read access
+    ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
 
 ## Staged rollout, baselines, targets, and floors
 
@@ -483,10 +612,10 @@ immediately while inactive dimensions stay explicitly tagged
 
 | Stage | Network & workload milestone | Dimensions activated | Reporting cadence |
 | --- | --- | --- | --- |
-| **Stage 1: First score** | Small in-memory cluster (full peer list, single-object fetches, placeholder storage, no abuse defense); publish and read a page | **1. Opening speed** (`direct` + `tor`) | Every PR from Stage 1 onward |
-| **Stage 2: Edits & departures** | Add single-page corrections and permanent departures (e.g., 30% including original publisher) | **2. Durability**, **3. Hosting cost**, **4. Edit cost** | PR Smoke + Full ADR + Holdout |
-| **Stage 3: Fairness, attacks & privacy** | Add asymmetric branch sizes/demand, hostile peers (e.g., 20%), and passive observers (e.g., 10%) aligned with threat-model ADR | **5. Fairness**, **6. Attack survival**, **7. Privacy** | PR Smoke + Full ADR + Holdout (+ security review) |
-| **Stage 4: Walkthrough & calibration** | Add user walkthrough, human usability trials, and standalone real-machine TCP/disk/Tor calibration runs | **8. Ease of use** + real-machine companions | CI walkthrough + milestone trials & calibration |
+| **Stage 1: First score** | Small in-memory cluster (full peer list, single-object fetches, placeholder storage, no abuse defense); publish and read a page | **1. Opening speed** (`direct` + `tor`, including `read_bandwidth_amplification`) | Every PR from Stage 1 onward |
+| **Stage 2: Edits & departures** | Add single-page corrections, permanent departures (e.g., 30% including original publisher), temporary sleeping-laptop outages, and edition retirement | **2. Durability**, **3. Hosting cost**, **4. Edit cost** | PR Smoke + Full ADR + Holdout |
+| **Stage 3: Fairness, attacks & privacy** | Add asymmetric branch sizes/demand, mobile/NAT cohorts, hostile peers (e.g., 20%), passive observers (e.g., 10%), and access/revocation workloads aligned with [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) and threat-model ADR | **5. Fairness**, **6. Attack survival**, **7. Privacy** | PR Smoke + Full ADR + Holdout (+ security review) |
+| **Stage 4: Walkthrough & calibration** | Add Day-1/Day-2 user walkthroughs, human usability trials, bulk/filesystem workloads, and standalone real-machine TCP/disk/Tor calibration runs | **8. Ease of use** + real-machine companions | CI walkthrough + milestone trials & calibration |
 
 ### Baseline-first threshold governance
 
@@ -503,7 +632,9 @@ immediately while inactive dimensions stay explicitly tagged
      refactors) and **ratchet upward** whenever an accepted ADR delivers a
      lasting gain so improvements cannot erode silently.
    - Hard invariants (`corrupt_accepted_count == 0`,
-     `busiest_storage_utilization <= 100%`, identical trace fingerprints) apply
+     `busiest_storage_utilization <= 100%`, `pinned_eviction_count == 0`,
+     identical trace fingerprints, plus `unauthorized_decrypt_count == 0` and
+     `downgrade_accepted_count == 0` once encryption activates) apply
      immediately with zero tolerance.
 3. **When a scenario or simulator change requires a new baseline.** Every
    baseline binds to a provenance tuple: `(simulator_version,
@@ -575,8 +706,9 @@ averaged across `direct` and `tor`.
    relative shift or `>= 5 ms` on latency).
 4. **Across-seed floor enforcement.** Every metric reports its across-seed
    **median**, **interquartile range (`p25`–`p75`)**, and **worst seed**:
-   - Hard invariants (`corrupt_accepted_count == 0`, storage budget limits)
-     must pass on **100% of seeds**.
+   - Hard invariants (`corrupt_accepted_count == 0`, storage budget limits,
+     `pinned_eviction_count == 0`, and active confidentiality/downgrade
+     invariants) must pass on **100% of seeds**.
    - Reliability floors (`data_loss_fraction`, `read_success_rate`) enforce
      both the across-seed median and a **worst-seed bound** so losing 15% of
      data on 1 of 20 seeds cannot hide behind a `0%` median.
@@ -713,10 +845,10 @@ simulated scores in `scorecard/records/`:
 
 | Gap in simulated time | Companion evaluation | Cadence & trigger | How it links back to the scorecard |
 | --- | --- | --- | --- |
-| **CPU & memory cost** (CID hashing, codecs, encryption, scheduling) | Real-machine micro/macro benchmarks on pinned reference hardware (CPU ms/MB, peak RSS) | PRs touching codecs/crypto/core loops + milestone gates | Tracked with hardware-scoped regression budgets next to Hosting Cost & Opening Speed |
-| **Disk I/O & live TCP/Tor dynamics** (`fsync`, TCP congestion, HTTP/1.1 framing, Arti bootstrap, live Tor relays) | Standalone multi-process parity & two-node direct/live-Tor calibration runs ([ADR 0005](./0005-deterministic-simulated-network.md), [ADR 0006](./0006-transport-independent-service-interfaces.md)) | Stage 4 onward + transport/storage engine changes | Divergence `> 25%` on median latency or throughput triggers profile recalibration and a standalone re-baseline |
-| **Human usability** (jargon, unclear errors, onboarding friction) | Timed trials with first-time human participants on clean machines | Stage 4 milestone + major CLI/onboarding/mount changes | Supplies `human_ttfp_p50_s` and `human_completion_rate` for Dimension 8; never replaced by scripted CI time |
-| **Formal privacy & security** (unmodeled side channels, active correlation, crypto flaws) | Independent security & threat-model review | Before claiming Privacy targets or shipping crypto/identity/Tor changes | Mandatory co-sign beside simulated `remote_read_traceability_rate`; simulation alone cannot certify anonymity |
+| **CPU, memory & state scale** (CID hashing, codecs, encryption, scheduling, 50 TB object indexes) | Real-machine micro/macro benchmarks on pinned reference hardware (CPU ms/MB, peak RSS, RAM per million objects, idle background wakeups) | PRs touching codecs/crypto/core loops/indexes + milestone gates | Tracked with hardware-scoped regression budgets next to Hosting Cost & Opening Speed |
+| **Disk I/O & live TCP/Tor dynamics** (`fsync`, compaction/SSD write rate, TCP congestion, HTTP/1.1 framing, Arti bootstrap, live Tor relays) | Standalone multi-process parity & two-node direct/live-Tor calibration runs ([ADR 0005](./0005-deterministic-simulated-network.md), [ADR 0006](./0006-transport-independent-service-interfaces.md)) | Stage 4 onward + transport/storage engine changes | Divergence `> 25%` on median latency or throughput triggers profile recalibration and a standalone re-baseline |
+| **Human usability** (jargon, unclear errors, onboarding & Day-2 workflow friction) | Timed trials with first-time human participants on clean machines (onboarding plus publish, pin, and access-control tasks) | Stage 4 milestone + major CLI/onboarding/mount changes | Supplies `human_ttfp_p50_s` and `human_completion_rate` for Dimension 8; never replaced by scripted CI time |
+| **Formal privacy & security** (unmodeled side channels, active correlation, metadata leakage, crypto flaws) | Independent security & threat-model review | Before claiming Privacy targets or shipping crypto/identity/Tor changes | Mandatory co-sign beside simulated `remote_read_traceability_rate`; simulation alone cannot certify anonymity |
 
 ## Walkthrough: evaluating chunked shard transfers
 
@@ -748,7 +880,8 @@ under a naive composite score.
 The comparator **rejects Candidate A automatically** for three breaches:
 
 - **Fairness floor breach:** Uncapped shard streams pin popular home branches
-  at `busiest_uplink_utilization = 96%` (floor `<= 85%`).
+  at `busiest_uplink_utilization = 96%` (floor `<= 85%`) and
+  `peak_window_uplink_utilization = 100%` (floor `<= 90%`).
 - **Attack survival floor breach:** Under 20% hostile peers (tarpits and
   mid-stream corruption), full-shard buffering forces full restarts and pushes
   `ttfp_p95_ms` attack degradation to `3.40x` (floor `<= 2.00x`).
@@ -769,30 +902,38 @@ and incremental per-object CID verification with resume. Paired runs against
 | **Opening:** `ttfp_p95_ms` | `tor` | `6,840 ms` | `2,180 ms` | `-4,660 ms [-5,040, -4,290]` | `2,540 ms` | `<= 7,200 ms` | `<= 2,500 ms` | `TARGET_MET` |
 | **Opening:** `ttfp_p95_ms` | `direct` | `410 ms` | `295 ms` | `-115 ms [-135, -95]` | `340 ms` | `<= 450 ms` | `<= 300 ms` | `TARGET_MET` |
 | **Opening:** `read_success_rate` | `tor` | `98.8%` | `99.4%` | `+0.6 pp [+0.3, +0.9]` | `98.7%` | `>= 98.0%` (worst `>= 97.0%`) | `>= 99.5%` | `PASS` |
+| **Opening:** `read_bandwidth_amplification` | `tor` | `1.34` | `1.22` | `-0.12 [-0.15, -0.09]` | `1.29` | `<= 1.60` | `<= 1.25` | `TARGET_MET` |
 | **Durability:** `data_loss_fraction` | `tor` | `0.00%` | `0.00%` | `0.00 pp [0.00, 0.00]` | `0.00%` | `<= 0.00%` (worst `<= 0.00%`) | `0.00%` | `TARGET_MET` |
 | **Durability:** `recovery_time_s` | `tor` | `14,200 s` | `3,120 s` | `-11,080 s [-11,900, -10,250]` | `3,890 s` | `<= 15,000 s` | `<= 3,600 s` | `TARGET_MET` |
+| **Durability:** `time_below_k2_s` | `tor` | `4,860 s` | `940 s` | `-3,920 s [-4,310, -3,540]` | `1,280 s` | `<= 5,400 s` | `<= 1,200 s` | `TARGET_MET` |
 | **Hosting:** `storage_gb_per_useful_gb` | `tor` | `3.28` | `3.28` | `0.00 [-0.01, +0.01]` | `3.31` | `<= 3.50` | `<= 3.30` | `TARGET_MET` |
 | **Hosting:** `traffic_gb_per_useful_gb/day` | `tor` | `0.42` | `0.37` | `-0.05 [-0.07, -0.03]` | `0.41` | `<= 0.50` | `<= 0.35` | `PASS` |
 | **Edit:** `shards_changed_per_edit` | `tor` | `1` | `1` | `0 [0, 0]` | `1` | `<= 2` | `<= 1` | `TARGET_MET` |
 | **Edit:** `bytes_sent_per_edit` | `tor` | `48.2 KB` | `44.9 KB` | `-3.3 KB [-4.1, -2.5]` | `47.0 KB` | `<= 60.0 KB` | `<= 40.0 KB` | `PASS` |
+| **Edit:** `edit_propagation_time_s` (`p95`) | `tor` | `14.6 s` | `6.1 s` | `-8.5 s [-9.4, -7.6]` | `7.8 s` | `<= 20.0 s` | `<= 10.0 s` | `TARGET_MET` |
 | **Fairness:** `busiest_uplink_utilization` | `direct` | `62.0%` | `68.5%` | `+6.5 pp [+4.2, +8.8]` | `74.0%` | `<= 85.0%` | `<= 70.0%` | `PASS` (trade-off) |
-| **Fairness:** `serve_consume_p10` / `p90` | `direct` | `0.64 / 1.55` | `0.66 / 1.62` | `+0.02 / +0.07` | `0.58 / 1.78` | `>= 0.50` / `<= 2.00` | `>= 0.70` / `<= 1.50` | `PASS` |
+| **Fairness:** `peak_window_uplink_utilization` | `direct` | `78.0%` | `83.5%` | `+5.5 pp [+3.1, +7.9]` | `87.2%` | `<= 90.0%` | `<= 85.0%` | `PASS` (trade-off) |
+| **Fairness:** `capacity_share_p10` / `p90` | `direct` | `0.64x / 1.55x` | `0.66x / 1.62x` | `+0.02x / +0.07x` | `0.58x / 1.78x` | `>= 0.50x` / `<= 2.00x` | `>= 0.70x` / `<= 1.50x` | `PASS` |
 | **Attack:** `ttfp_p95_ms` multiplier (20% hostile) | `tor` | `1.48x` | `1.39x` | `-0.09x [-0.15, -0.03]` | `1.56x` | `<= 2.00x` | `<= 1.50x` | `TARGET_MET` |
+| **Attack:** `worst_cohort_read_success_delta` | `tor` | `-2.4 pp` | `-1.9 pp` | `+0.5 pp [+0.1, +0.9]` | `-2.8 pp` | `>= -4.0 pp` | `>= -2.0 pp` | `TARGET_MET` |
+| **Attack:** `honest_peer_isolation_rate` | `tor` | `0.6%` | `0.4%` | `-0.2 pp [-0.4, +0.0]` | `0.9%` | `<= 2.0%` | `<= 0.5%` | `TARGET_MET` |
 | **Attack:** `corrupt_accepted_count` | `tor` | `0` | `0` | `0` | `0` | `== 0` (100% seeds) | `0` | `TARGET_MET` |
 | **Privacy:** `remote_read_traceability_rate` | `tor` | `11.2%` | `11.5%` | `+0.3 pp [-0.4, +1.0]` | `13.1%` | `<= 15.0%` | `<= 10.0%` | `PASS` (noise) |
 
 Every rule fires cleanly without a composite number:
 
-- **Signal verified:** Tor `ttfp_p95_ms` (`-4,660 ms`) and `recovery_time_s`
-  (`-11,080 s`) have 95% CIs far from zero and reach their targets across both
+- **Signal verified:** Tor `ttfp_p95_ms` (`-4,660 ms`), `recovery_time_s`
+  (`-11,080 s`), `time_below_k2_s` (`-3,920 s`), and `edit_propagation_time_s`
+  (`-8.5 s`) have 95% CIs far from zero and reach their targets across both
   `tor` and `direct`.
 - **Noise distinguished from regression:** Privacy's `+0.3 pp` shift has a 95%
   CI `[-0.4, +1.0]` spanning zero — classified as noise, not a privacy hit.
 - **Explicit non-floor trade-off:** Direct `busiest_uplink_utilization` rises
-  by `+6.5 pp` (`62.0% -> 68.5%`) during bursty shard streaming. Because it
-  stays comfortably under the `85.0%` floor while delivering a 3.1x Tor opening
-  speedup and 4.5x faster durability recovery, the ADR discloses this trade-off
-  explicitly and advances to the holdout gate.
+  by `+6.5 pp` (`62.0% -> 68.5%`) and `peak_window_uplink_utilization` rises by
+  `+5.5 pp` (`78.0% -> 83.5%`) during bursty shard streaming. Because both stay
+  comfortably under their floors (`85.0%` and `90.0%`) while delivering a 3.1x
+  Tor opening speedup and 4.5x faster durability recovery, the ADR discloses
+  this trade-off explicitly and advances to the holdout gate.
 
 ### Step 4: Holdout gate and non-simulated checks
 
@@ -803,10 +944,12 @@ topologies, heavier mobile loss, and staggered departures):
 - **Holdout verdict — KEEP:** Tor `ttfp_p95_ms` improves by 64% (95% CI
   excludes zero), `recovery_time_s` drops by 74%, `data_loss_fraction` stays
   `0.00%` on every seed, `busiest_uplink_utilization` reaches `73.2%` (below
-  `85.0%`), and `corrupt_accepted_count` is `0`. Had Candidate B overfit
+  `85.0%`), `peak_window_uplink_utilization` reaches `86.4%` (below `90.0%`),
+  `worst_cohort_read_success_delta` stays above `-2.5 pp` on the harsher mobile
+  cohort, and `corrupt_accepted_count` is `0`. Had Candidate B overfit
   `idle_chunk_timeout` to Full ADR's RTT, the high-jitter mobile holdout would
-  have triggered spurious timeouts, breached `read_success_rate`, and
-  **rejected** the change as overfit.
+  have triggered spurious timeouts, breached `read_success_rate` and
+  `worst_cohort_read_success_delta`, and **rejected** the change as overfit.
 - **Non-simulated companion check:** The ADR attaches duplex-stream HTTP/1.1
   streaming conformance tests
   ([ADR 0006](./0006-transport-independent-service-interfaces.md)) and

@@ -3,7 +3,7 @@
 # Precedence: CLI flags > environment variables > .fabrica/config.yml > built-in defaults.
 version: 1
 
-repo: timfpark/conjunto
+repo: null
 
 runner:
   min_version: null # Optional SemVer floor (e.g., "0.1.0"); startup fails fast if runner is older
@@ -24,10 +24,11 @@ backlog:
   issue: null            # Optional explicit issue number; overrides label lookup
 
 models:
-  default: gpt-6.3-astra
+
+  default: gemini-4-neon
   readiness: null         # Inherits default when null
   implementation: null
-  review: claude-opus-5.6  # Independent peer code review
+  review: gpt-6.3-astra  # Independent peer code review
   feedback: null
   ci_fix: null
   conflict_resolution: null
@@ -36,12 +37,12 @@ models:
 reasoning_effort:
   default: high           # none | minimal | low | medium | high | xhigh | max
   readiness: medium
-  implementation: max
+  implementation: xhigh
   review: null
   feedback: null
   ci_fix: null
   conflict_resolution: null
-  followup: low
+  followup: medium
 
 context_tier:
   default: long_context   # default | long_context
