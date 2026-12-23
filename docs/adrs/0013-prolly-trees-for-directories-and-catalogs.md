@@ -1,6 +1,6 @@
 ---
 title: History-independent Prolly trees for directories and catalogs
-description: How Collective represents directories and large catalogs as deterministic, content-addressed Prolly trees with language-independent boundaries, inline small-directory fast paths, and logarithmic updates and diffs.
+description: How Collective represents directories and large catalogs as deterministic, content-addressed Prolly trees with language-independent boundaries, inline small-directory fast paths, and expected-logarithmic updates and diffs.
 author: Collective contributors
 ms.date: 2026-12-23
 ms.topic: reference
@@ -35,12 +35,19 @@ stores core child summary metadata inside leaf entries:
    filename bytes inside a balanced multi-way search tree whose node boundaries
    depend solely on the sorted keys and their logical weights — never on
    insertion, update, or deletion history. Two branches that reach the same
-   directory entries through opposite edit orders always compute the **exact
-   same tree topology** (and, for uncompressed unencrypted canonical editions
-   or same-epoch convergent editions, the **exact same root content identifier
-   (CID)**), while supporting `O(log n)` point lookups, stateless paginated
-   alphabetical `readdir`, `O(log n)` incremental updates, and `O(d log n)`
-   structural diffs.
+   sorted key set through opposite edit orders always compute the **exact same
+   tree topology** regardless of encoding or encryption; when their logical
+   entries and directory attributes also match under a single **pinned
+   deterministic encoding and CID profile** (same CID version and hash
+   algorithm, same envelope and canonical serializer/schema versions,
+   `compression = none`, `encryption = none`, per
+   [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)), they
+   compute bit-for-bit identical node bytes and the **exact same root content
+   identifier (CID)**. Canonical trees guarantee worst-case `O(log n)` point
+   lookups and `O(log n + k/B)` stateless paginated alphabetical `readdir`,
+   while providing **expected `O(log n)`** incremental updates and **expected
+   `O(d log n)`** structural diffs under non-adversarial key distributions
+   (with an `O(n)` worst case under adversarial hash-miss cap cascades).
 2. **Define a strictly integer, serializer-free, encryption-invariant boundary
    rule.** Compute chunk boundaries at tree level `L` (`u16`, `0` = leaf,
    `L >= 1` = internal) using exact unsigned 64-bit integer arithmetic and a
@@ -60,13 +67,14 @@ stores core child summary metadata inside leaf entries:
      keys at level `L`, emit a node boundary immediately **after** item `i`
      when any of these hold: `i` is the last item at level `L`;
      `entry_count >= MAX_ENTRIES` (`512`);
-     `logical_weight >= MAX_WEIGHT` (`65,536`); or
+     `logical_weight >= MAX_WEIGHT` (`73,728`); or
      `logical_weight >= MIN_WEIGHT` (`8,192`) **and** `(h & 63) == 0`
      (lowest 6 bits zero, split probability `1 / 64`).
    - Internal nodes store `(max_key, child: ObjectRef, subtree_entries: u64)`
      per child and enforce a hard height ceiling `MAX_TREE_HEIGHT = 16`.
-     Readers mechanically verify canonical split compliance locally on every
-     fetched node with zero extra object fetches.
+     Readers mechanically verify canonical split compliance, inherited key
+     bounds, root minimality, and wrapper totals locally on every fetched node
+     with zero extra object fetches.
 3. **Use a canonical hybrid `Directory` wrapper with inline small-directory
    fast paths and inline core child summary metadata.**
    - Every directory is a `Directory` entity carrying optional directory-level
@@ -74,14 +82,14 @@ stores core child summary metadata inside leaf entries:
      plus a tagged canonical `content`:
      - `DirectoryContent::Inline(entries)` **if and only if**
        `entry_count <= INLINE_MAX_ENTRIES` (`32`) **and**
-       `total_logical_weight <= INLINE_MAX_WEIGHT` (`4,096`), including empty
+       `total_logical_weight <= INLINE_MAX_WEIGHT` (`5,120`), including empty
        directories (`0` entries). Small directories resolve `stat`, lookup, and
        `readdir` in **1 single object fetch** instead of paying a 2-hop wrapper
        penalty on every nested folder over Tor.
      - `DirectoryContent::Tree { root, height, total_entries }`
        (`root: ObjectRef`, `height: u8`, `total_entries: u64`)
        whenever entries exceed the inline threshold. Because
-       `INLINE_MAX_WEIGHT (4,096) < MIN_WEIGHT (8,192)`, every multi-leaf tree
+       `INLINE_MAX_WEIGHT (5,120) < MIN_WEIGHT (8,192)`, every multi-leaf tree
        is guaranteed to exceed the inline ceiling, every Prolly node is
        guaranteed non-empty, `stat()` on a 1,000,000-entry directory fetches
        one ~150-byte wrapper, attribute-only `touch`/`chmod` rewrites only that
@@ -99,17 +107,20 @@ stores core child summary metadata inside leaf entries:
      convergence, and unbounded extended attributes stay out of leaf entries.
      Readers cross-check `kind` and `size` against the child entity on open and
      report any discrepancy as a writer metadata mismatch.
-4. **Enforce strict canonical keys, logarithmic operations, and ADR 0003 / 0009
+4. **Enforce strict canonical keys, incremental algorithms, and ADR 0003 / 0009
    / 0010 boundaries.**
    - Entry keys must be valid UTF-8 of `1..=255` bytes, sorted strictly in
      ascending unsigned bytewise order with no duplicates, rejecting `.`, `..`,
      `/`, and NUL (`0x00`), with no automatic Unicode normalization.
-   - Implementations must provide `O(log n)` point lookup, stateless key-cursor
-     paginated `readdir` (plus `O(log n)` numeric-offset seeking via
-     `subtree_entries`), **incremental `O(log n)` insert/update/delete** via
-     left-boundary invariance and right cursor resynchronization (never full
-     `O(n)` rebuilds), and **`O(d log n)` structural diffing** pruning
-     identical child CIDs.
+   - Implementations must provide worst-case `O(log n)` point lookup,
+     worst-case `O(log n + k/B)` stateless key-cursor paginated `readdir`
+     (plus `O(log n)` numeric-offset seeking via `subtree_entries`),
+     **incremental cursor-resynchronization insert/update/delete** (expected
+     `O(log n)` per edit under unground keys; `O(n)` worst-case under
+     adversarial hash-miss cascades, rather than unconditional full `O(n)`
+     rebuilds), and **CID-pruned structural diffing** (expected `O(d log n)`
+     under unground keys; `O(n)` worst-case when boundaries cascade or
+     independent random keys prevent CID sharing).
    - Every `Directory`, `ProllyLeaf`, and `ProllyInternal` object populates its
      [ADR 0003](./0003-storage-objects-and-application-entities.md) visible
      `links` with the sorted, **deduplicated** bare CIDs from `ObjectRef::cid()`
@@ -118,6 +129,10 @@ stores core child summary metadata inside leaf entries:
      Encrypted directory nodes default to `compression = none`
      ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
      [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
+     The wire specification under `spec/formats/directory-v1.md` must establish
+     worst-case encoded-size calculations across all admitted CID, reference,
+     metadata, and codec profiles and ensure alignment with ADR 0009's
+     independent raw-size, link-count, and decompressed-size caps.
    - Before storing durable data, `directory-v1` must pass
      [ADR 0004](./0004-implementation-language-and-stored-formats.md)'s
      five-gate publication process with committed valid, permutation-invariance,
@@ -202,18 +217,19 @@ cleanly before entity schemas and filesystem layers solidify:
 
 We compared five candidate representations against Collective's goals:
 `O(log n)` point lookup, paginated alphabetical listing, history independence
-across concurrent offline branches, `O(log n)` incremental edits, `O(d log n)`
-diffs, bounded node sizes, and `#![no_std]` cross-language determinism.
+across concurrent offline branches, expected `O(log n)` incremental edits,
+expected `O(d log n)` diffs, bounded node sizes, and `#![no_std]`
+cross-language determinism.
 
 | Criterion | Flat sorted list | Conventional B-tree / B+-tree | HAMT (Hash Array Mapped Trie) | Pure memoryless Prolly / MST (no min weight) | Shifted-geometric logical-weight Prolly tree (chosen) |
 | --- | --- | --- | --- | --- | --- |
-| Point lookup (`stat` / `open`) | `O(n)` transfer (~120 MB at 1M) | `O(log n)` fetches | `O(log n)` fetches | `O(log n)` fetches | `O(log n)` fetches (3–4 tree nodes at 1M) |
-| Sorted alphabetical listing (`readdir` pagination) | Full download + slice | `O(log n + k/B)` in order | **Unordered:** requires fetching & sorting all `n` entries | `O(log n + k/B)` in order | `O(log n + k/B)` in order (plus `O(log n)` numeric-offset seek) |
+| Point lookup (`stat` / `open`) | `O(n)` transfer (~120 MB at 1M) | `O(log n)` fetches | `O(log n)` fetches | Expected `O(log n)` (adversarial height `O(n)` without caps) | **Worst-case `O(log n)`** fetches (3–4 tree nodes at 1M) |
+| Sorted alphabetical listing (`readdir` pagination) | Full download + slice | `O(log n + k/B)` in order | **Unordered:** requires fetching & sorting all `n` entries | Expected `O(log n + k/B)` in order | **Worst-case `O(log n + k/B)`** in order (plus `O(log n)` numeric-offset seek) |
 | Range & prefix queries (`"town-*"`) | Full download | Native | Impossible without full scan | Native | Native |
 | History independence (opposite insertion orders yield same tree) | Yes | **No** (splits/merges depend on edit history) | Yes | Yes | Yes |
-| Single-entry edit complexity | `O(n)` full rewrite | `O(log n)` | `O(log n)` (localized batches still scatter) | `O(log n)` (~1–2 leaves) | `O(log n)` (~1 leaf for update; ~1.05–1.58 avg leaves for insert/delete) |
-| Structural diff (`d` changes) | `O(n)` | Breaks across independent writers | `O(d log n)` | `O(d log n)` | `O(d log n)` skipping identical child CIDs |
-| Node size variance & tiny-node waste | Unbounded single object | Tight `[B/2, B]` | Good | **High variance** (many 1–15 entry nodes; heavy right tail) | **Tight:** zero tiny interior nodes (`>= MIN_WEIGHT`); rare cap hits (~0.2%) |
+| Single-entry edit complexity | `O(n)` full rewrite | `O(log n)` | `O(log n)` (localized batches still scatter) | Expected `O(log n)` (~1–2 leaves; `O(n)` worst-case under hash-miss grinding) | **Expected `O(log n)`** (~1 leaf for update; ~1.05–1.58 avg leaves for insert/delete; `O(n)` worst-case under adversarial cap-cascade grinding) |
+| Structural diff (`d` changes) | `O(n)` | Breaks across independent writers | `O(d log n)` | Expected `O(d log n)` (`O(n)` worst-case under hash-miss grinding) | **Expected `O(d log n)`** skipping identical child CIDs (`O(n)` worst-case under cap-cascade grinding) |
+| Node size variance & tiny-node waste | Unbounded single object | Tight `[B/2, B]` | Good | **High variance** (many 1–15 entry nodes; heavy right tail) | **Tight:** zero tiny interior nodes (`>= MIN_WEIGHT`); rare cap hits (`~0.05%`) |
 | Long-filename (255 B) byte-size control | Unbounded | Needs byte-weighted splits | Needs byte caps | Entry-count-only blows up 4x on 255 B names | Bounded automatically via `128 + byte_len(key)` |
 | Cross-language spec simplicity ([ADR 0004](./0004-implementation-language-and-stored-formats.md)) | Trivial | Complex rebalance rules | Moderate (bitmaps + collision buckets) | Very simple | Very simple (SHA-256 + 4 integer constants, zero floats) |
 
@@ -269,13 +285,15 @@ family, we evaluated three boundary rules:
    splits until `logical_weight >= MIN_WEIGHT` (`8,192`) eliminates tiny
    under-filled nodes completely, while applying one constant power-of-two mask
    (`(h & 63) == 0`, `p = 1/64`) above `MIN_WEIGHT` preserves a memoryless
-   hazard rate that resynchronizes immediately after edits (~1.05 leaves for
-   random inserts, ~1.06 for random deletes, ~1.58 even when deleting an exact
-   chunk boundary key, max <= 3 in 100k-entry tests). Hard caps
-   (`MAX_WEIGHT = 65,536`, `MAX_ENTRIES = 512`) trigger on only ~0.2% of leaves
-   yet strictly bound worst-case node bytes and visible link counts even under
-   adversarial filenames. The entire predicate uses zero floating-point
-   arithmetic and four integer constants.
+   hazard rate that resynchronizes immediately after edits on non-adversarial
+   keys (~1.05 leaves for random inserts, ~1.06 for random deletes, ~1.58 even
+   when deleting an exact chunk boundary key, max <= 3 in 100k-entry unground
+   tests). Hard caps (`MAX_WEIGHT = 73,728`, `MAX_ENTRIES = 512`) trigger on
+   only ~0.05% of leaves yet strictly bound per-node logical weight, entry
+   count, visible link count, and tree height even under adversarial filenames
+   (while leaving adversarial hash-miss cap cascades as an explicit linear
+   worst case for mutations and diffs, documented below). The entire predicate
+   uses zero floating-point arithmetic and four integer constants.
 
 ## Exact language-independent specification rules
 
@@ -314,12 +332,12 @@ checks (impossible within normative caps).
 | --- | --- | --- |
 | `DOMAIN_TAG` | `b"collective:prolly:v1\x00"` (21 bytes) | Versioned domain separator for `directory-v1` boundary hashes |
 | `ENTRY_BASE_WEIGHT` | `128` | Fixed logical weight per leaf or internal entry, independent of serializer or `ObjectRef` key bytes |
-| `INLINE_MAX_ENTRIES` | `32` | Maximum entries permitted in `DirectoryContent::Inline` |
-| `INLINE_MAX_WEIGHT` | `4,096` | Maximum cumulative logical weight permitted in `DirectoryContent::Inline` |
+| `INLINE_MAX_ENTRIES` | `32` | Maximum entries permitted in `DirectoryContent::Inline` (reachable with `1..=32`-byte keys) |
+| `INLINE_MAX_WEIGHT` | `5,120` | Maximum cumulative logical weight permitted in `DirectoryContent::Inline` (`< MIN_WEIGHT`; reachable with `< 32` longer keys) |
 | `MIN_WEIGHT` | `8,192` | Minimum cumulative logical weight before probabilistic splits are enabled (`> INLINE_MAX_WEIGHT`) |
 | `SPLIT_MASK` | `63` (`0x3F`, low 6 bits) | Split probability `1 / 64` once `logical_weight >= MIN_WEIGHT` |
-| `MAX_WEIGHT` | `65,536` | Hard logical weight threshold forcing an immediate boundary after the crossing item |
-| `MAX_ENTRIES` | `512` | Hard entry-count (and visible link-count) ceiling per Prolly node |
+| `MAX_WEIGHT` | `73,728` | Hard logical weight threshold forcing an immediate boundary after the crossing item (reachable with `< 512` keys of `>= 17` bytes) |
+| `MAX_ENTRIES` | `512` | Hard entry-count (and visible link-count) ceiling per Prolly node (reachable with `512` keys of `1..=15` bytes) |
 | `MAX_TREE_HEIGHT` | `16` | Maximum allowed tree level (`0 <= level <= 16`) against hostile deep chains |
 
 For each item `i` with canonical key `k_i` at tree level `L: u16` (`L = 0` for
@@ -360,7 +378,7 @@ immediately upon reaching `MIN_WEIGHT`.
    - Emit the current node immediately **after** item `i` if and only if:
      - `i` is the final item at level `L`; **or**
      - `entry_count >= MAX_ENTRIES` (`512`); **or**
-     - `logical_weight >= MAX_WEIGHT` (`65,536`); **or**
+     - `logical_weight >= MAX_WEIGHT` (`73,728`); **or**
      - `logical_weight >= MIN_WEIGHT` (`8,192`) **and** `(h & SPLIT_MASK) == 0`.
    - When emitting a node, record its `max_key = k_i` and `subtree_entries`
      (`entry_count` at `L = 0`, or checked sum of child `subtree_entries` at
@@ -369,46 +387,104 @@ immediately upon reaching `MIN_WEIGHT`.
    `(max_key, child_ref, subtree_entries)` entries to level `L + 1` and repeat.
    Stop when a level emits exactly `1` node (the root, with `height = L`).
 
-**Resulting size bounds and public/encrypted shape identity:**
+**Resulting logical bounds, illustrative byte estimates, and wire-spec
+requirements:**
 
-- Every non-final node holds `>= 22` items (even with all 255-byte keys) and
-  typically `~118–120` items (`~17 KiB` logical weight).
-- Every node holds at most `512` items (`<= 512` visible `links`) and at most
-  `65,536 + 383 - 1 = 65,918` logical weight.
-- Because `128 + byte_len(key)` tracks encrypted raw entry plus visible link
-  bytes within ~5–10% across 1-byte to 255-byte filenames, even a worst-case
-  encrypted node (`ObjectRef::Keyed`, 32-byte keys, 255-byte names, `compression
-  = none`) stays under **~85 KiB** raw stored bytes — well within
-  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) object size
-  and link-count ceilings and friendly to single-burst Tor transfers.
-- Because `logical_weight` excludes `ObjectRef` key length and optional
-  metadata fields, **public (`ObjectRef::Public`) and encrypted
-  (`ObjectRef::Keyed`) copies of the same directory build the exact same tree
-  topology**.
+- **Normative logical bounds:** Every non-final node holds `>= 22` items (even
+  with all 255-byte keys) and typically `~118–120` items (`~17 KiB` logical
+  weight). Every node holds at most `512` items (`<= 512` visible `links`) and
+  at most `73,728 + 383 - 1 = 74,110` logical weight. Because both caps are
+  independently reachable (`512` short `1..=15`-byte keys reach `MAX_ENTRIES`
+  at `< 73,728` weight, while `< 512` keys of `>= 17` bytes reach `MAX_WEIGHT`
+  first), neither constant is dead. Because `logical_weight` excludes
+  `ObjectRef` key length and optional metadata fields, **public
+  (`ObjectRef::Public`) and encrypted (`ObjectRef::Keyed`) copies of the same
+  directory build the exact same tree topology**.
+- **Non-normative illustrative byte estimate:** Under an illustrative profile
+  using 32-byte-digest CIDs (appearing once in the payload `ObjectRef` and once
+  in visible `links`), 32-byte symmetric keys (`ObjectRef::Keyed`), optional
+  `mtime_ns`/`mode`, and `compression = none`, a typical ~120-entry node is
+  ~17–20 KiB and a worst-case capped node (`512` 15-byte entries or `193`
+  255-byte entries) is roughly **~75–95 KiB** raw stored bytes. This estimate
+  is illustrative only and does **not** establish compliance with
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s deferred
+  byte ceilings, because ADR 0009 permits mixed CID versions and hash
+  algorithms (including longer digests) and defers exact framing overhead.
+- **Normative wire-specification size and compatibility requirements:**
+  `spec/formats/directory-v1.md` (alongside the object-envelope and CID specs)
+  MUST:
+  1. Establish an explicit **worst-case encoded-size calculation** across all
+     admitted CID versions and hash algorithms (counting every distinct CID in
+     **both** payload `ObjectRef` values and visible `links`), all `ObjectRef`
+     variants, optional metadata fields, canonical serialization framing, and
+     AEAD framing overhead.
+  2. Set or verify that the format's normative ADR 0009 ceilings
+     (`max_raw_object_bytes`, `max_links >= MAX_ENTRIES`, and
+     `max_decompressed_payload_bytes`) accommodate every canonical
+     `directory-v1` node produced under all admitted CID and codec
+     combinations, while readers continue to enforce all three ADR 0009 caps
+     independently of logical weight.
+  3. Enforce **profile compatibility without silent re-chunking**: writers MUST
+     NOT alter `directory-v1` split boundaries to squeeze a node under a raw or
+     decompressed byte cap (which would violate canonical topology and fail
+     reader validation). If a future CID or codec profile's worst-case
+     `directory-v1` node can exceed the normative raw-size or decompressed-size
+     cap, writers MUST reject that incompatible profile combination for
+     `directory-v1` or target a new versioned directory format (such as
+     `directory-v2`) with updated bounds and domain tag.
 
 ### Local canonical tree validation (zero extra fetches)
 
-To prevent faulty or malicious writers from crafting bloated, unbalanced, or
-non-canonical trees (such as depth-16 chains of 1-entry nodes), readers track
-one boolean during top-down traversal — `is_rightmost = parent_is_rightmost &&
-(child_index == parent.entries.len() - 1)` (starting `true` at the root) — and
-validate every fetched node locally with zero extra network calls:
+To prevent faulty or malicious writers from crafting bloated, unbalanced,
+overlapping, or non-canonical trees (such as chains of single-child internal
+roots or overlapping subtrees), readers propagate two inherited descent bounds
+during top-down traversal — starting at `is_rightmost = true` and
+`lower_bound: Option<&[u8]> = None` at the root, and descending into child `i`
+of an internal node with:
+
+```text
+child_is_rightmost = is_rightmost && (i == node.entries.len() - 1)
+child_lower_bound  = if i > 0 {
+    Some(node.entries[i - 1].max_key)
+} else {
+    lower_bound
+}
+```
+
+Using that inherited state, readers validate every fetched node locally with
+zero extra network calls:
 
 1. `1 <= entries.len() <= MAX_ENTRIES` (`512`) and
-   `logical_weight <= MAX_WEIGHT + 382` (`65,918`).
-2. All keys pass canonical UTF-8 validation and are strictly ascending.
+   `logical_weight <= MAX_WEIGHT + 382` (`74,110`).
+2. All keys pass canonical UTF-8 validation and are strictly ascending. If
+   `lower_bound` is `Some(lb)`, then `node.first_key() > lb` (strictly greater
+   in unsigned bytewise order) on **every** fetched internal node and leaf —
+   preserving ancestor separator bounds even when descending through
+   `child_index == 0`.
 3. For every interior entry `j < entries.len() - 1`, the split predicate MUST
    evaluate to **false** (no missed split inside the node).
 4. If `!is_rightmost`, the final entry `entries.len() - 1` MUST satisfy the
    split predicate (no premature split before a natural boundary or hard cap).
 5. When descending from an internal entry `(m_i, child_ref, count_i)` at level
-   `L`: `child.level == L - 1`, `child.last_key() == m_i`, if `i > 0` then
-   `child.first_key() > m_{i-1}`, and `child.total_entries() == count_i`.
-6. When opening a `Directory`: `height <= MAX_TREE_HEIGHT` (`16`); if `Inline`,
-   `entry_count <= 32` and `total_logical_weight <= 4,096`; if `Tree` with
-   `height == 0`, the single leaf MUST exceed the inline threshold
-   (`entry_count > 32` or `logical_weight > 4,096`), and `total_entries` MUST
-   equal the root's leaf count.
+   `L`: `count_i >= 1`, `child.level == L - 1` (with `ProllyLeaf` iff `L == 1`
+   and `ProllyInternal` iff `L > 1`), `child.last_key() == m_i`,
+   `child.first_key() > lb` whenever `child_lower_bound == Some(lb)`, and
+   `child.total_entries() == count_i` (where `total_entries()` is
+   `entries.len() as u64` on a leaf and the overflow-checked `u64` sum of
+   `entries[*].subtree_entries` on an internal node).
+6. When opening a `Directory`:
+   - If `Inline`: `entries.len() <= INLINE_MAX_ENTRIES` (`32`) and
+     `total_logical_weight <= INLINE_MAX_WEIGHT` (`5,120`).
+   - If `Tree { root, height, total_entries }`: `height <= MAX_TREE_HEIGHT`
+     (`16`); at **every** height, the fetched root's `level` MUST equal
+     `height`, its entity kind MUST match (`ProllyLeaf` iff `height == 0`,
+     `ProllyInternal` iff `height >= 1`), and its checked `total_entries()`
+     MUST equal `Directory.total_entries`. Additionally, if `height == 0`, the
+     single leaf root MUST exceed the inline ceiling
+     (`entries.len() > INLINE_MAX_ENTRIES` or
+     `logical_weight > INLINE_MAX_WEIGHT`); if `height >= 1`, the internal root
+     MUST have **`entries.len() >= 2`** (forbidding redundant unary internal
+     roots and unary root chains).
 
 Any violation after CID hash verification implicates the object's **writer**,
 never the peer that served the verified bytes
@@ -424,7 +500,7 @@ We resolved two tightly coupled filesystem design tensions together:
 | --- | --- | --- | --- | --- |
 | Always separate wrapper (`Directory -> Tree`) | **8 sequential fetches** (2 per folder — 2x latency) | 1 tiny fetch (~150 B); rewrites 1 tiny object | Full | Simple |
 | Always inline root inside `Directory` (no wrapper) | 4 fetches | Fetches/rewrites ~17–64 KiB root node | Broken (directory attributes pollute root) | Conflates directory & tree schemas |
-| **Hybrid `Directory` with canonical inline threshold (`<= 32` entries & `<= 4,096` weight) (chosen)** | **4 fetches** (1 per small folder — zero wrapper hop) | **1 tiny fetch (~150 B); rewrites 1 tiny object** | **Full** (for all tree-backed directories & catalogs) | Simple & deterministic (`4,096 < MIN_WEIGHT`) |
+| **Hybrid `Directory` with canonical inline threshold (`<= 32` entries & `<= 5,120` weight) (chosen)** | **4 fetches** (1 per small folder — zero wrapper hop) | **1 tiny fetch (~150 B); rewrites 1 tiny object** | **Full** (for all tree-backed directories & catalogs) | Simple & deterministic (`5,120 < MIN_WEIGHT`) |
 
 ```text
 Entity schemas (directory-v1, logical structure)
@@ -435,7 +511,7 @@ Directory {
 }
 
 DirectoryContent =
-    | Inline { entries: [DirEntry] }    // iff count <= 32 && weight <= 4096
+    | Inline { entries: [DirEntry] }    // iff count <= 32 && weight <= 5120
     | Tree {
           root: ObjectRef,              // ProllyLeaf (h=0) or Internal (h>0)
           height: u8,                   // 0..=16
@@ -444,7 +520,7 @@ DirectoryContent =
 
 ProllyInternal {
     level: u16,                         // 1..=16
-    entries: [InternalEntry],           // 1..=512, strictly ascending max_key
+    entries: [InternalEntry],           // 2..=512 if root; 1..=512 if non-root
 }
 InternalEntry {
     max_key: Utf8Name,                  // exact last key of child (1..=255 B)
@@ -466,15 +542,15 @@ DirEntry {
 }
 ```
 
-Because `INLINE_MAX_WEIGHT (4,096) < MIN_WEIGHT (8,192)`, the transition
+Because `INLINE_MAX_WEIGHT (5,120) < MIN_WEIGHT (8,192)`, the transition
 between `Inline` and `Tree` is seamless and unambiguous:
 
 - Empty directories use `Inline { entries: [] }`, eliminating empty Prolly
   nodes entirely (`ProllyLeaf` and `ProllyInternal` are always non-empty).
-- Small directories (`<= 32` entries and `<= 4,096` weight — the vast majority
+- Small directories (`<= 32` entries and `<= 5,120` weight — the vast majority
   of folders in nested hierarchies) pay **1 single object fetch** for `stat`,
   lookup, and `readdir`, cutting cold Tor path-traversal latency in half.
-- Growing past `32` entries or `4,096` weight transitions deterministically to
+- Growing past `32` entries or `5,120` weight transitions deterministically to
   `Tree`, and shrinking back below both limits transitions deterministically
   back to `Inline` — preserving strict history independence across growth and
   shrinkage.
@@ -511,8 +587,10 @@ the worst performance trap in remote and local-first filesystems:
      `EntryKind::Directory` so editing a deep file never invalidates ancestor
      metadata for size propagation.
   2. **Keep `mtime_ns` and `mode` optional:** Archival public-domain catalogs
-     can omit timestamps and permissions (`None`) so independent branches
-     produce identical bytes and identical root CIDs without clock skew.
+     can omit timestamps and permissions (`None`) so independent branches using
+     the same pinned uncompressed, unencrypted canonical encoding and CID
+     profile produce identical bytes and identical root CIDs without clock
+     skew.
   3. **Authoritative cross-check on open:** When a reader opens `entry.target`,
      it checks that the decoded entity matches `entry.kind` and (for files and
      symlinks) `entry.size`. Any mismatch is reported as a **writer metadata
@@ -555,44 +633,68 @@ entries into memory:
   entry `#offset` in `O(log n)` fetches without scanning preceding leaves, and
   reports exact total entry counts in `O(1)` via `Directory.total_entries`.
 
-### 3. Incremental insert, update, and delete — `O(log n)` per edit
+### 3. Incremental insert, update, and delete — expected `O(log n)` per edit
 
-Collective **forbids** rebuilding a Prolly tree from all `n` entries on small
-mutations. Instead, `apply_edits(dir_ref, sorted_edits)` applies a sorted batch
-of `Put(key, entry)` / `Delete(key)` mutations bottom-up in `O(k log n)` time
-(and `O(log n + k/B)` when `k` edits are alphabetically adjacent):
+Implementations MUST mutate existing Prolly trees using incremental
+cursor-resynchronization (`apply_edits(dir_ref, sorted_edits)`) rather than
+unconditionally rebuilding the entire tree from all `n` entries. Under the
+non-adversarial key assumption (where SHA-256 boundary hashes hit `SPLIT_MASK`
+with independent probability `1 / 64` once `logical_weight >= MIN_WEIGHT`),
+applying a sorted batch of `k` `Put(key, entry)` / `Delete(key)` edits runs in
+**expected `O(k log n)`** time (and **expected `O(log n + k/B)`** when edits
+are alphabetically adjacent):
 
-- **Value-only updates rewrite zero boundaries:** Updating an existing key's
-  `target`, `size`, `mtime_ns`, or `mode` leaves `key`, `byte_len(key)`,
-  `logical_weight`, and `boundary_hash` completely unchanged. The writer
-  rewrites **exactly 1 node per level** along the single path from that leaf to
-  the root plus the `Directory` wrapper, fetching zero sibling leaves.
-- **Insertions and deletions resynchronize locally:** For each modified key `k`
-  falling in leaf `C_i` (smallest `i` with `k <= C_i.max_key`, or the last leaf
-  if `k` exceeds all keys):
+- **Value-only updates rewrite zero boundaries (strictly `O(log n)`):**
+  Updating an existing key's `target`, `size`, `mtime_ns`, or `mode` leaves
+  `key`, `byte_len(key)`, `logical_weight`, and `boundary_hash` completely
+  unchanged. The writer rewrites **exactly 1 node per level** along the single
+  path from that leaf to the root plus the `Directory` wrapper, fetching zero
+  sibling leaves — even on adversarial key sets.
+- **Insertions and deletions resynchronize via cursor streaming:** For each
+  modified key `k` falling in leaf `C_i` (smallest `i` with `k <= C_i.max_key`,
+  or the last leaf if `k` exceeds all keys):
   1. **Left-boundary invariance:** Every key in `C_0 .. C_{i-1}` is strictly
      less than `k`. Because boundaries scan strictly left-to-right, `C_0 ..
      C_{i-1}` are mathematically guaranteed unchanged.
   2. **Right cursor resynchronization:** Start a chunker at the first entry of
      `C_i` (`entry_count = 0, logical_weight = 0`), streaming merged original
      entries and sorted edits through the exact boundary predicate. Continue
-     into `C_{i+1}, ...` only until a newly emitted chunk boundary lands on the
-     exact same `max_key` as an original leaf `C_j` (with no further edits in
-     that window). Because `(entry_count, logical_weight)` resets to `(0, 0)`
-     at `C_j.max_key`, every leaf `C_{j+1}, ...` to the right is bit-for-bit
-     identical and reused verbatim.
-  3. **Upward propagation:** Replace the small modified range `C_i..=C_j` with
-     the newly emitted leaf descriptors at level `L = 1` and run the exact same
+     into `C_{i+1}, ...` until either a newly emitted chunk boundary lands on
+     the exact same `max_key` as an original leaf `C_j` (with no further edits
+     in that window) or the directory ends. Once a boundary aligns at
+     `C_j.max_key`, `(entry_count, logical_weight)` resets to `(0, 0)`, so
+     every leaf `C_{j+1}, ...` to the right is bit-for-bit identical and reused
+     verbatim.
+  3. **Upward propagation:** Replace the modified range `C_i..=C_j` with the
+     newly emitted leaf descriptors at level `L = 1` and run the exact same
      cursor-resynchronization step upward until a level produces 1 root node
      (growing height by 1 if the root splits, shrinking height if top levels
      collapse, or collapsing cleanly back to `DirectoryContent::Inline` if
-     `total_entries <= 32` and `total_logical_weight <= 4,096`).
+     `total_entries <= 32` and `total_logical_weight <= 5,120`).
+- **Linear `O(n)` worst case and resource implications:** Resynchronization is
+  **not** guaranteed to occur within a bounded number of leaves. If an
+  adversary (or pathological dataset) constructs equal-length keys whose
+  boundary hashes all miss `SPLIT_MASK`, every non-final leaf splits solely at
+  `MAX_WEIGHT` or `MAX_ENTRIES`; inserting or deleting a single key near the
+  start shifts every subsequent cap-forced boundary by one entry, cascading to
+  the end of the directory (`O(n)` rewritten nodes). Implementations must
+  handle non-resynchronizing cascades cleanly, enforce caller-configurable work
+  or object-write budgets and cooperative cancellation on untrusted or large
+  mutations, and never assume `O(1)` affected leaves for buffer sizing.
 
 By induction on the left-to-right chunker state, incremental mutation produces
-the **exact same node boundaries and bytes** as building the entire tree from
-scratch from the final sorted entry set.
+the **exact same node boundaries, tree topology, and logical node contents** as
+building the entire tree from scratch from the final sorted entry set — and
+**bit-for-bit identical encoded node bytes and root CID** whenever encoded
+under the same pinned deterministic encoding and CID profile (`compression =
+none`, `encryption = none`, fixed CID version/hash and format versions, per
+[ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). Under
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+default fresh random per-object keys, incremental mutation produces the exact
+same topology while encrypting newly written nodes under fresh random keys and
+reusing unchanged subtrees' `ObjectRef::Keyed` verbatim.
 
-### 4. Structural tree diff — `O(d log n)` fetches
+### 4. Structural tree diff — expected `O(d log n)` fetches
 
 Given `(dir_a, dir_b)` differing in `d` entries:
 
@@ -604,18 +706,27 @@ Given `(dir_a, dir_b)` differing in `d` entries:
    ordered by `max_key` (stepping the taller cursor down whenever heights
    differ). Whenever both cursors encounter an identical child `Cid`
    (`child_a.cid() == child_b.cid()`), **prune that entire subtree without
-   fetching it**. Only the `O(d log n)` nodes along paths covering differing
-   keys are fetched and compared.
+   fetching it**. Under non-adversarial keys where each edit resynchronizes in
+   expected `O(1)` leaves, diffing fetches **expected `O(d log n)`** nodes.
+   If a single edit triggered an adversarial cap-cascade shifting every leaf
+   CID to the end of the directory, structural diffing falls back to scanning
+   the shifted range (`O(n)` worst-case), so callers diffing untrusted editions
+   should apply work/fetch budgets and cancellation.
 
-*Note on encrypted editions ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):*
+*Note on encoding profiles and encryption ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md), [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):*
 Across an edition lineage (`R1 -> R2`), unchanged subtrees copy their existing
-`ObjectRef::Keyed` verbatim, so their CIDs match and `diff(R1, R2)` prunes them
-in `O(d log n)`. Two independent writers encrypting the same directory under
-fresh random per-object keys intentionally produce distinct ciphertexts and
-CIDs (preventing ciphertext-guessing attacks per ADR 0010); in that case, the
-two-cursor merge falls back cleanly to key-ordered comparison without losing
-correctness, while public uncompressed editions and same-epoch convergent
-editions achieve full CID pruning across independent writers.
+`ObjectRef` (`Public` or `Keyed`) verbatim, so their CIDs match and
+`diff(R1, R2)` prunes them in expected `O(d log n)`. Across **independent
+writers**, CID pruning is guaranteed only when both writers produce identical
+logical entries under the same pinned uncompressed, unencrypted canonical
+encoding and CID profile. Independent writers using fresh random per-object
+keys intentionally produce distinct ciphertexts and CIDs (preventing
+ciphertext-guessing attacks per ADR 0010), and deduplication under
+compression or any future opt-in epoch-scoped convergent encryption (deferred
+by ADR 0010) is **best-effort** per ADR 0009 because encoder settings, nonces,
+ciphertext framing, or reused child references may differ; in all such cases,
+the two-cursor merge falls back cleanly to key-ordered comparison (`O(n)`)
+without losing correctness.
 
 ## Coordination with ADRs 0003, 0007, 0009, 0010, and 0012
 
@@ -623,9 +734,9 @@ editions achieve full CID pruning across independent writers.
 | --- | --- |
 | [ADR 0003](./0003-storage-objects-and-application-entities.md) (visible links & host/reader boundary) | Every `Directory`, `ProllyLeaf`, and `ProllyInternal` derives its visible `links` strictly from `ObjectRef::cid()` of its required child references (`entries[*].target`, `root`, `entries[*].child`, and optional `attributes.xattrs`), sorted in unsigned-byte CID order and **deduplicated** (if two filenames reference the exact same file CID, that CID appears once in `links`). Hosts replicate, verify, shard, and GC directory trees using only visible `links`; readers cross-check exact link equality on decode. |
 | [ADR 0007](./0007-workspace-layout-and-dependency-rules.md) (workspace & `#![no_std]`) | Directory entity types, canonical key validation, SHA-256 boundary predicate, local canonical verifier, and pure state-machine lookup/edit/diff logic use zero wall clocks, ambient OS randomness, `HashMap`, or I/O — keeping them clean for `#![no_std]` + `alloc` / `deterministic` crates and bit-identical simulation ([ADR 0005](./0005-deterministic-simulated-network.md)). |
-| [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) (CIDs, codecs, fault attribution) | Every directory object runs the full six-step pipeline (verify raw CID -> parse envelope -> check `payload_codec` -> check key/encryption agreement & AEAD decrypt -> bounded decompress -> deserialize + verify canonical Prolly invariants and visible links). Hard node bounds (`MAX_ENTRIES = 512`, `MAX_WEIGHT = 65,536`, `MAX_TREE_HEIGHT = 16`) keep every object well within normative caps. Post-CID structural, boundary, link, or metadata mismatches implicate the **writer**, never honest serving peers. |
+| [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) (CIDs, codecs, fault attribution) | Every directory object runs the full six-step pipeline (verify raw CID -> parse envelope -> check `payload_codec` -> check key/encryption agreement & AEAD decrypt -> bounded decompress -> deserialize + verify canonical Prolly invariants and visible links). Readers enforce ADR 0009's normative `max_raw_object_bytes`, `max_links`, and `max_decompressed_payload_bytes` caps independently of logical weight; `spec/formats/directory-v1.md` must verify worst-case encoded sizes across all admitted CID/codec profiles and reject incompatible profiles rather than silently altering split boundaries. Post-CID structural, boundary, link, or metadata mismatches implicate the **writer**, never honest serving peers. |
 | [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) (`ObjectRef` & encryption) | `DirEntry.target`, `DirectoryContent::Tree.root`, and `InternalEntry.child` use tagged `ObjectRef` (`Public` or `Keyed`) strictly inside opaque payloads — never in visible `links`. Encrypted directory nodes (`encryption != none`) follow ADR 0010's writer default of `compression = none` to avoid compression-length leakage on key-bearing metadata nodes. Public collections use `ObjectRef::Public` with zero key bytes; mixed private directories may link public-domain items via `ObjectRef::Public` without re-encryption. Readers reject confidentiality downgrades (`ObjectRef::Keyed` -> `encryption = none`). |
-| [ADR 0012](./0012-threat-model-and-privacy-goals.md) (threat model & structural metadata) | As accepted in ADR 0012, raw-object holders see node link counts, tree depth, ciphertext sizes, and shared unchanged child CIDs across editions (revealing coarse edit locality unless a community opts into writer-side padding or eager re-encryption). Meanwhile, `MIN_WEIGHT`, `MAX_WEIGHT`, `MAX_ENTRIES`, `MAX_TREE_HEIGHT`, local boundary verification, and SHA-256 hashing defeat malicious filename-grinding and deep-tree DoS attacks. |
+| [ADR 0012](./0012-threat-model-and-privacy-goals.md) (threat model & structural metadata) | As accepted in ADR 0012, raw-object holders see node link counts, tree depth, ciphertext sizes, and shared unchanged child CIDs across editions (revealing coarse edit locality unless a community opts into writer-side padding or eager re-encryption). `MIN_WEIGHT`, `MAX_WEIGHT`, `MAX_ENTRIES`, `MAX_TREE_HEIGHT`, and local canonical validation defeat single-object bloat, tiny-node fragmentation, overlapping-range spoofing, unary-root chains, and deep-tree lookup DoS. However, an adversary who grinds filenames whose SHA-256 boundary hashes evade `SPLIT_MASK` can still force cap-cascade `O(n)` edit and diff amplification; implementations mitigate that operationally via writer/diff work budgets and cancellation rather than the boundary predicate alone. |
 
 ## Walkthrough: three scenarios on a 1,000,000-title library catalog
 
@@ -633,17 +744,17 @@ Consider a county library preserving a **1,000,000-title catalog directory**
 containing `999,999` catalog titles (`catalog-0000000` .. `catalog-0999998`)
 plus `town-history` (referencing book `B1`). Under the exact `directory-v1`
 rules above (`ENTRY_BASE_WEIGHT = 128`, `MIN_WEIGHT = 8,192`, `SPLIT_MASK =
-63`, `MAX_WEIGHT = 65,536`, `MAX_ENTRIES = 512`), verified directly against a
+63`, `MAX_WEIGHT = 73,728`, `MAX_ENTRIES = 512`), verified directly against a
 1,000,000-entry simulation:
 
 - **Tree shape:** **3 Prolly levels** (`L2` root -> `L1` internal -> `L0`
   leaves; some 1,000,000-entry key sets split once at `L1` into 2–3 `L2` nodes,
   giving **3–4 tree levels** — and still only 4 levels up to ~190,000,000
   titles).
-- **Object counts:** `8,302` `L0` leaves (mean `120.5` entries/leaf, ~17 KiB
-  logical weight), `70` `L1` internal nodes (mean `118.6` children/node), `1`
-  `L2` root (`70` children), plus `1` `Directory` wrapper (~150 B) = **`8,374`
-  objects total**.
+- **Object counts:** `8,299` `L0` leaves (mean `120.5` entries/leaf, ~17 KiB
+  logical weight, only `4` cap-forced splits), `70` `L1` internal nodes (mean
+  `118.6` children/node), `1` `L2` root (`70` children), plus `1` `Directory`
+  wrapper (~150 B) = **`8,371` objects total**.
 
 ### Scenario 1: Looking up `town-history` (direct and over a Tor-like link)
 
@@ -697,7 +808,7 @@ native OS mount `readdirplus`, or loopback browser):
    and logical weight, **zero chunk boundaries move** at any level:
    - Rewritten objects: **4 small objects total** (`1` `L0` leaf, `1` `L1`
      node, `1` `L2` root, and `1` `Directory` wrapper — ~40 KiB total).
-   - Preserved objects: **`8,370` of `8,373` tree nodes (99.96%) keep their
+   - Preserved objects: **`8,367` of `8,370` tree nodes (99.96%) keep their
      exact CIDs** and require zero re-storage or re-transfer.
    - Structural diff `diff(catalog_1, catalog_2)`: prunes all `69` unchanged
      `L1` subtrees and `104` unchanged `L0` siblings by CID equality, reading
@@ -706,17 +817,21 @@ native OS mount `readdirplus`, or loopback browser):
 2. **Two branches adding the same titles in opposite orders:** Offline, Branch
    A adds `almanac-1892` (`M1`, at the very start of the catalog) and then
    `west-valley-map` (`W1`, at the very end) using two sequential incremental
-   `O(log n)` commits, while Branch B adds `west-valley-map` (`W1`) first and
-   then `almanac-1892` (`M1`) using two sequential incremental commits (for the
-   same public uncompressed edition with matching directory attributes):
+   commits, while Branch B adds `west-valley-map` (`W1`) first and then
+   `almanac-1892` (`M1`) using two sequential incremental commits, with
+   matching logical entries and directory attributes under the same **pinned
+   uncompressed, unencrypted canonical encoding and CID profile** (same CID
+   version and hash algorithm, same envelope/serializer/schema versions,
+   `compression = none`, `encryption = none`, per
+   [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)):
    - Because incremental cursor resynchronization produces the exact same chunk
-     boundaries as a fresh canonical scan over the sorted entries, **both
-     branches compute the exact same Prolly tree topology, exact same internal
-     and leaf node bytes, and the exact same root CID** (`100%` convergence
-     with zero coordination).
+     boundaries and logical nodes as a fresh canonical scan over the sorted
+     entries, **both branches compute the exact same Prolly tree topology,
+     exact same internal and leaf node bytes, and the exact same root CID**
+     (`100%` convergence with zero coordination).
    - Even inserting `almanac-1892` ahead of all `1,000,000` existing titles
-     resynchronizes within 1 leaf: compared to the original catalog, **8,300 of
-     8,302 `L0` leaves** and **68 of 70 `L1` nodes** (**8,368 of 8,373 tree
+     resynchronizes within 1 leaf: compared to the original catalog, **8,297 of
+     8,299 `L0` leaves** and **68 of 70 `L1` nodes** (**8,365 of 8,370 tree
      nodes, 99.94%**) retain their exact original CIDs.
    - For a private collection using [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
      default fresh random per-object keys, both branches still produce the
@@ -738,48 +853,83 @@ library) passing every vector, and a permanent version freeze for `v1`.
 The committed `spec/vectors/directory-v1/` suite must include four mandatory
 vector groups:
 
-1. **Boundary-hash and weight unit vectors:** Exact `(level, key_bytes) ->
-   (logical_weight, sha256_digest, h_u64_le, split_triggered)` vectors covering
-   ASCII names, multi-byte UTF-8 names (e.g., accented Latin, CJK, emoji),
-   1-byte and 255-byte boundary lengths, levels `0`, `1`, `2`, and `16`,
-   exact mask hits (`(h & 63) == 0`) and misses, and exact threshold edges
-   (`logical_weight = 8191` vs. `8192`, `65535` vs. `65536`, `entry_count =
-   511` vs. `512`, and inline edges `32 / 4096` vs. `33 / 4097`).
-2. **Valid structural and round-trip vectors:**
-   - Empty directory (`Inline([])`), small inline directory, exact
-     inline-to-tree transitions (`32 -> 33` short names, and `< 32` long names
-     crossing `logical_weight = 4,097`), and multi-level trees (`L0..L2`).
+1. **Boundary-hash, weight, and synthetic predicate-state unit vectors**
+   (explicitly distinguished from valid full-tree fixtures):
+   - **Pure hash-and-weight vectors:** Exact `(level, key_bytes) ->
+     (logical_weight, sha256_digest, h_u64_le, mask_hit)` vectors covering
+     ASCII names, multi-byte UTF-8 names (e.g., accented Latin, CJK, emoji),
+     1-byte and 255-byte boundary lengths, levels `0`, `1`, `2`, and `16`, and
+     exact mask hits (`(h & 63) == 0`) versus misses.
+   - **Synthetic predicate-state vectors:** Exact
+     `(level, key_bytes, prev_entry_count, prev_logical_weight, is_final) ->
+     (next_entry_count, next_logical_weight, split_triggered, split_reason)`
+     vectors covering exact threshold edges (`next_logical_weight = 8,191` vs.
+     `8,192` with both `mask_hit = true` and `mask_hit = false`;
+     `next_logical_weight = 73,727` vs. `73,728`; `next_entry_count = 511` vs.
+     `512`; and `is_final = true` vs. `false`).
+2. **Valid structural, sizing, and round-trip fixtures** (all reachable under
+   the normative constants):
+   - Empty directory (`Inline([])`), small inline directory, reachable
+     **count-driven** inline-to-tree transition (`32 -> 33` short names, e.g.,
+     1-byte names weighing `4,128 -> 4,257 <= 5,120`), reachable
+     **weight-driven** inline-to-tree transition (`<= 32` longer names crossing
+     `5,120 -> 5,121` and `13 -> 14` 255-byte names), reachable **count-cap**
+     leaf split (`512` short `1..=15`-byte hash-miss keys, total weight
+     `< 73,728`), reachable **weight-cap** leaf split (`< 512` longer hash-miss
+     keys crossing `MAX_WEIGHT = 73,728`), and multi-level trees (`L0..L2`).
    - Duplicate-target directories (two distinct filenames referencing the exact
      same target CID, verifying deduplicated sorted visible `links`).
-   - Parallel **public (`ObjectRef::Public`)** and **fixed-key encrypted
-     (`ObjectRef::Keyed`)** vectors for the exact same logical directory,
+   - **Maximum-size** canonical nodes (capped `512`-entry and `MAX_WEIGHT`
+     255-byte-name encrypted nodes) and **mixed-CID** directories (mixing
+     distinct admitted CID versions/hash algorithms within one node, verifying
+     unsigned-byte `links` sorting and compliance with ADR 0009's raw-size,
+     link-count, and decompressed-size caps).
+   - Parallel **public (`ObjectRef::Public`)** and **encrypted
+     (`ObjectRef::Keyed`)** fixtures for the exact same logical directory,
      verifying identical chunk boundaries, identical `max_key` separators, and
      identical tree height across public and encrypted copies.
-3. **Permutation-invariance and incremental-equivalence vectors:** Fixed entry
-   sets (spanning inline-to-tree growth, multi-level splits, boundary-key
-   deletions, and tree-to-inline shrinkage) applied in:
+3. **Permutation-invariance, incremental-equivalence, and cascade-resync
+   vectors:** Fixed entry sets (spanning inline-to-tree growth, multi-level
+   splits, boundary-key deletions, tree-to-inline shrinkage, **delayed
+   resynchronization** across multiple leaves before matching an old boundary,
+   and **non-resynchronization reaching the end without matching an old
+   boundary** via equal-length hash-miss keys cascading at the cap) applied in:
    - forward sorted bulk build,
    - reverse insertion order (one incremental edit at a time),
    - multiple seeded pseudo-random insertion permutations, and
    - mixed insert + update + delete sequences converging on the same final
      entry set.
-   Every path MUST yield **bit-for-bit identical node bytes and the exact same
-   root CID** in both Rust and the independent second-language implementation.
+   Under a **pinned deterministic canonical encoding and CID profile** (same
+   CID version/hash, envelope/serializer/schema versions, `compression = none`,
+   `encryption = none`, matching attributes), every path MUST yield **bit-for-bit
+   identical node bytes and the exact same root CID** in both Rust and the
+   independent second-language implementation. Under fresh random per-object
+   keys (`ObjectRef::Keyed`), every path MUST yield the **exact same tree
+   topology** (identical chunk boundaries, `max_key` separators, `subtree_entries`,
+   and height).
 4. **Malformed and adversarial negative vectors (every conforming reader must
    reject):**
    - Invalid keys: empty name, 256-byte name, invalid UTF-8, `.`, `..`, names
      containing `/` or `\0`, unsorted keys, and duplicate keys.
-   - Bound violations: `Inline` exceeding `32` entries or `4,096` weight; empty
+   - Bound violations: `Inline` exceeding `32` entries or `5,120` weight; empty
      `ProllyLeaf` or `ProllyInternal`; `entries.len() > 512`;
-     `logical_weight > 65,918`; `height > 16`; `Tree` at `height == 0` whose
-     entries fit within the `Inline` ceiling.
+     `logical_weight > 74,110`; `height > 16`; `Tree` at `height == 0` whose
+     entries fit within the `Inline` ceiling; objects exceeding ADR 0009's
+     normative `max_raw_object_bytes`, `max_links`, or
+     `max_decompressed_payload_bytes` caps.
    - Canonical split violations: any interior entry (`j < len - 1`) that
      satisfies the split predicate, or any non-rightmost node whose final entry
      fails the split predicate.
-   - Parent-child consistency violations: wrong child `level`,
-     `child.last_key() != parent.max_key`,
-     `child.first_key() <= prev_parent.max_key`, `subtree_entries` mismatch or
-     arithmetic overflow, `Directory.total_entries` mismatch.
+   - Root and parent-child consistency violations: redundant **unary internal
+     root** (`ProllyInternal` root with `entries.len() == 1`, including chains
+     of unary roots); **wrapper/root `height`/`level` or entity-kind mismatch**
+     (e.g., `height > 0` pointing to `ProllyLeaf`, or `root.level != height`);
+     incorrect `Directory.total_entries` at both `height == 0` and
+     **`height >= 1`**; wrong child `level`; `child.last_key() !=
+     parent.max_key`; **multi-level cross-subtree overlap** where a first child
+     (`child_index == 0`) beneath a non-first internal subtree has
+     `first_key <= inherited_lower_bound` from an ancestor's preceding
+     separator; `subtree_entries == 0`, mismatch, or `u64` arithmetic overflow.
    - Envelope/access/metadata mismatches: missing, extra, unsorted, or
      duplicate visible `links`; `ObjectRef::Keyed` pointing to `encryption =
      none`; `DirEntry.kind` or `DirEntry.size` disagreeing with the decoded
@@ -793,11 +943,20 @@ vector groups:
   `[B/2, B]` fill guarantee, shifted-geometric nodes range from `MIN_WEIGHT`
   (`~55` typical entries) up to `MAX_WEIGHT` / `MAX_ENTRIES` (p95 `~240`
   entries, max `512`). We accept this modest spread in exchange for 100%
-  history independence, ~1-leaf edit resynchronization, and a 4-constant
-  integer specification.
+  history-independent topology, expected ~1-leaf edit resynchronization, and a
+  4-constant integer specification.
+- **Linear `O(n)` worst-case edit and diff cascade under adversarial keys:**
+  Although lookups and paginated reads stay strictly `O(log n)` /
+  `O(log n + k/B)` worst-case, an adversary who grinds equal-length keys whose
+  hashes all miss `SPLIT_MASK` forces every non-final node to split at
+  `MAX_WEIGHT` or `MAX_ENTRIES`, so a single insertion or deletion near the
+  start shifts every subsequent boundary to the end (`O(n)` edit writes and
+  `O(n)` diff scans). We accept this fundamental property of content-defined
+  chunking with hard caps and mitigate resource exhaustion operationally with
+  work/object budgets and cooperative cancellation.
 - **One extra hop on cold lookups of large directories:** Separating the
   ~150-byte `Directory` wrapper from the Prolly tree root adds 1 cold round
-  trip on directories larger than `32` entries / `4,096` weight, in exchange
+  trip on directories larger than `32` entries / `5,120` weight, in exchange
   for `O(1)` `stat()`/`chmod`/`touch`, zero-cost directory copies, and
   attribute-free Prolly trees — while keeping small directories at 1 hop via
   `DirectoryContent::Inline`.
@@ -811,11 +970,16 @@ vector groups:
   link counts, tree height, and unchanged child CIDs across editions, as
   explicitly accepted in
   [ADR 0012](./0012-threat-model-and-privacy-goals.md).
-- **No cross-branch root CID equality under fresh random per-object keys:**
-  Two independent writers encrypting the same private directory with fresh
-  random keys share identical tree topology, not identical ciphertexts, unless
-  they opt into [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
-  epoch-scoped convergent encryption.
+- **Exact root CID equality requires a pinned deterministic profile:** Under
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md), guaranteed
+  cross-writer root CID equality applies only to identical logical entries and
+  attributes under the same pinned uncompressed, unencrypted canonical encoding
+  and CID profile. Two independent writers encrypting the same private
+  directory under [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+  default fresh random per-object keys share identical tree topology, not
+  identical ciphertexts; any future opt-in epoch-scoped convergent encryption
+  is deferred under ADR 0010 and provides only best-effort deduplication per
+  ADR 0009.
 
 **Deferred to separate decisions:**
 
