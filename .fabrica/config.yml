@@ -105,6 +105,7 @@ merge:
     - .fabrica/**
     - .github/CODEOWNERS
     - .github/workflows/**
+    - "**/AGENTS.md"
 
 copilot:
   max_ai_credits: null                       # Optional per-session soft credit cap (--max-ai-credits)
