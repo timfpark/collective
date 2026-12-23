@@ -1,0 +1,876 @@
+---
+title: File splitting and bounded file Merkle trees
+description: How Collective splits files into content-defined chunks and bounded Merkle trees for fast Tor reads, O(log N) seeks, low edit cost, and identical CIDs across writers.
+author: Collective contributors
+ms.date: 2026-12-23
+ms.topic: reference
+keywords:
+  - adr
+  - storage
+  - filesystem
+  - chunking
+  - fastcdc
+  - merkle-tree
+  - prolly-tree
+estimated_reading_time: 18
+subsystems:
+  - Storage
+  - Filesystem
+  - Versioning
+  - Networking
+---
+
+## Decision summary
+
+Split file bytes into bounded **content-addressed** objects using
+**FastCDC** (a fast, deterministic content-defined chunking algorithm built on
+a 64-bit Gear rolling hash) and organize multi-chunk files into a bounded,
+uniform-height **content-defined (Prolly-style) Merkle tree**, separating pure
+file content from filesystem attributes:
+
+1. **Split file bytes with deterministic FastCDC (`16 KiB` min, `64 KiB`
+   normal, `256 KiB` max, normalization level `NC = 2`), with zero wrapper for
+   single-chunk files.**
+   - Every file chunk is stored as a `FileChunk` leaf object (`height = 0`,
+     `links = []`). With a 64-byte hash warm-up before `16 KiB` and normalized
+     18-bit / 14-bit masks pivoted at `64 KiB`, chunks average `~73.0 KiB`
+     (median `~72.1 KiB`), **82.9%** of chunks are `>= 64 KiB` (matching
+     [ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s `64 KiB`
+     first-page Opening Speed prefix in one leaf fetch), and hard-cap hits at
+     `256 KiB` occur with probability `~5.1 × 10^-6` on non-degenerate data.
+   - Any file producing one chunk — **100%** of files `<= 16 KiB` (including
+     empty `0`-byte files) and `~83%` of files up to `64 KiB` — is represented
+     directly by its single `FileChunk` object as the file content root, with
+     no interior `FileNode` or wrapper object and no extra round trip.
+2. **Organize multi-chunk files into a uniform-height, content-defined
+   (Prolly-style) `FileNode` Merkle tree with per-child byte lengths.**
+   - When a file produces two or more chunks, group entries bottom-up into
+     `FileNode` interior objects (`height = 1, 2, ...`, capped at
+     `MAX_TREE_HEIGHT = 8`) using a normalized boundary hash over
+     `(level_u8 || child_cid_canonical_bytes)` with `min_fanout = 32`,
+     `normal_fanout = 128`, `max_fanout = 512`, and `NC = 2` (empirical mean
+     `~145` children per node; `~11.4 KiB` public / `~15.9 KiB` encrypted, max
+     `~40–58 KiB`). Every root-to-leaf path has identical length (`height + 1`
+     objects): a 500 MB book has height `2` (3 objects on any path) and a
+     100 GiB file has height `3` (4 objects on any path).
+   - Each `FileNode` stores `height`, `total_byte_len`, and an ordered list of
+     `ChildEntry { target: ObjectRef, byte_len: u64 }` entries. Readers
+     validate `byte_len >= 1` and `checked_sum(byte_len) == total_byte_len`,
+     compute prefix sums in memory, and perform **`O(log N)` random byte-range
+     seeks** (`read(offset, len)`) without fetching sibling subtrees.
+3. **Separate pure file content from filesystem attributes.**
+   - `FileChunk` and `FileNode` carry file content bytes and tree geometry
+     only — never filenames, permissions (`mode`), or timestamps (`mtime`).
+   - Per-entry file attributes (`mode`, optional `mtime`, and cached
+     `byte_len`) live on the referencing directory entry (governed by the
+     companion directory-splitting ADR) alongside `content: ObjectRef`.
+     Metadata-only updates (`chmod`, `touch`, rename) never rewrite a single
+     file-content object; directory listings (`ls`, `stat`) require zero file
+     fetches; identical files with different names or timestamps deduplicate to
+     one content root CID; and readers cross-check `directory_entry.byte_len`
+     against the opened content root's verified byte length.
+4. **Enforce ADR 0003 deduplicated visible `links`, ADR 0009 codecs, and
+   ADR 0010 `ObjectRef` invariants — including duplicate chunks.**
+   - Inside a `FileNode`'s opaque payload, `entries` preserves logical file
+     order and may reference the same child CID multiple times at distinct byte
+     offsets (for example, repeated blank pages or zero-filled regions).
+     Visible `links` in the object envelope
+     ([ADR 0003](./0003-storage-objects-and-application-entities.md)) always
+     lists each distinct bare child CID **exactly once**, sorted in
+     unsigned-byte lexicographic order (`links.len() <= entries.len()`).
+   - Readers check **set equality** between distinct CIDs in `entries` and
+     visible `links` (never length equality) and verify that every duplicate
+     occurrence of the same CID in `entries` uses the exact same `ObjectRef`
+     variant and `ObjectKey`. Encrypted `FileNode`s default to
+     `compression = none` per
+     [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md),
+     while `FileChunk` leaves compress normally (skipping compression
+     adaptively on incompressible media per
+     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)).
+5. **Keep splitting rules deterministic, language-independent, and write-side
+   only so parameters evolve without breaking historical citations.**
+   - All FastCDC and Prolly boundary rules use exact unsigned 64-bit integer
+     arithmetic (zero floating-point math, zero platform word-size dependence,
+     published `GEAR_TABLE` and strict bit-subset masks under `spec/formats/`)
+     and must pass committed `spec/vectors/` test vectors plus an independent
+     second-language verifier before durable use
+     ([ADR 0004](./0004-implementation-language-and-stored-formats.md)).
+   - Readers never re-run FastCDC or Prolly boundary predicates; they validate
+     structural safety bounds only (`raw_object_size`, `entries.len() <= 512`,
+     `height <= 8`, `byte_len >= 1`, `sum == total_byte_len`, child height and
+     length agreement). Splitting constants live in versioned writer profiles
+     (`file-chunking-v1`, `file-chunking-v2`, ...), so future parameter tuning
+     or opt-in privacy-hardened writer profiles never invalidate historical
+     citations or require upgrading older hosts or readers.
+
+**Scope and exceptions.** This record governs how files inside immutable
+editions are split into `FileChunk` leaves and bounded `FileNode` Merkle trees
+across Collective's storage, filesystem, versioning, and networking subsystems.
+Working drafts and mutable local host records outside immutable editions are
+excluded. Exact wire-byte encodings and canonical hex constant tables under
+`spec/formats/`
+([ADR 0004](./0004-implementation-language-and-stored-formats.md)), directory
+splitting and entry attribute schemas (companion ADR), shard partitioning and
+prefix trees (Step 2), mutable staging/commit pipelines (Step 3), and concrete
+hash, compression, and key-committing AEAD algorithms are separate decisions.
+No runtime implementation is added by this record.
+
+Status: Accepted
+
+## Problem and constraints
+
+In Collective's [library collection](../../README.md#vision), files span nine
+orders of magnitude: 200-byte catalog notes, 20 KiB single-page transcriptions,
+50 MB edited manuscripts, 500 MB scanned books, and 100 GiB archival map
+datasets. Every file must honor six architectural constraints set by earlier
+records:
+
+- **Bounded, content-addressed Merkle DAG objects
+  ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)):** Every
+  stored object is identified by a cryptographic hash (**content identifier
+  (CID)**) over its raw bytes, identical inputs written independently should
+  share CIDs for deduplication, and structures that grow with file size must
+  split across bounded objects obeying normative raw-size and link-count caps.
+- **Blind host traversal and sorted unique visible links
+  ([ADR 0003](./0003-storage-objects-and-application-entities.md)):** Visible
+  `links` list sorted, duplicate-free bare child CIDs only so hosts verify,
+  replicate, and shard files without decryption keys.
+- **Fast opening over Tor and low edit cost
+  ([ADR 0006](./0006-transport-independent-service-interfaces.md),
+  [ADR 0008](./0008-scorecard-for-evaluating-changes.md)):** Opening Speed
+  measures time to verify the first `64 KiB` prefix (or page) under both
+  `direct` and `tor` profiles, while Edit Cost measures wire bytes sent
+  (`bytes_sent_per_edit`) and shards changed (`shards_changed_per_edit`) after
+  a single-page correction.
+- **Offline local-first edits on partial shards
+  ([ADR 0001](./0001-decentralized-local-first-storage.md)):** A branch holding
+  a subset of a large collection must stage localized edits offline without
+  fetching unrelated parts of an edition.
+- **Language-independent byte specifications and `#![no_std]` purity
+  ([ADR 0004](./0004-implementation-language-and-stored-formats.md),
+  [ADR 0007](./0007-workspace-layout-and-dependency-rules.md)):** Chunk
+  boundaries and tree shapes must be defined by exact integer rules verified by
+  committed test vectors and an independent second-language implementation,
+  with zero floating-point math, wall clocks, or OS randomness.
+- **Capability links and codec coordination
+  ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
+  [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):**
+  Interior file-tree nodes store tagged `ObjectRef` (`Public` or `Keyed`) child
+  references inside opaque payloads (defaulting to `compression = none` when
+  encrypted), while leaf data chunks compress normally.
+
+### Why a flat, fixed-1-MiB block list fails
+
+A conventional design cuts every file at fixed `1 MiB` offsets (`0`, `1 MiB`,
+`2 MiB`, ...) and lists every block inside one flat `File { attributes, blocks
+}` object. That design breaks Collective on three separate fronts:
+
+1. **Boundary shift on edits:** Inserting or deleting even 200 bytes near the
+   start of a 50 MB transcription shifts every subsequent `1 MiB` offset by
+   200 bytes. All 48 blocks change bytes and CIDs, forcing a 100% rewrite
+   (`50 MB` transmitted) and destroying cross-edition reuse.
+2. **Unbounded single-object block lists:** A 100 GiB archival map packs
+   `102,400` block entries into one `File` object (`~8.0 MiB` public /
+   `~11.2 MiB` encrypted), violating
+   [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)'s
+   bounded-object rule and
+   [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s normative
+   raw-size and link-count limits. Checking one page requires fetching and
+   hashing the entire manifest.
+3. **First-page over-fetching on slow links:** Downloading an entire `1 MiB`
+   leaf (plus a large flat manifest) just to preview a `64 KiB` first page or
+   seek to a small section wastes `16x` leaf bandwidth over Tor and mobile
+   links.
+
+## Choosing a chunking algorithm and chunk size bounds
+
+### Fixed-size blocks versus content-defined chunking (CDC)
+
+**Content-defined chunking (CDC)** chooses chunk boundaries from the file bytes
+themselves using a **rolling hash** (a fast integer fingerprint updated one
+byte at a time over a fixed sliding window) rather than fixed byte offsets.
+When bytes are inserted or deleted, the rolling hash falls back into lockstep
+on unchanged bytes within one to two chunks, leaving every remaining chunk in
+the file untouched.
+
+We compared fixed-size chunking against three established CDC algorithms:
+
+| Criterion | Fixed-size blocks (`64 KiB` or `1 MiB`) | Rabin fingerprinting (GF(2) polynomial) | Buzhash (cyclic polynomial) | FastCDC (64-bit Gear rolling hash + normalization, chosen) |
+| --- | --- | --- | --- | --- |
+| Reuse after insertion/deletion near start of file | **0%** (boundary shift rewrites 100% of subsequent chunks) | High (resynchronizes in ~1–2 chunks) | High (resynchronizes in ~1–2 chunks) | **High** (resynchronizes in ~1–2 chunks; bit-subset masks keep pivot stable) |
+| Operations per byte & window buffer | Zero hashing | Sliding window buffer + outgoing-byte removal + GF(2) table shifts | Sliding window buffer + outgoing-byte removal + XOR/rotate | **3 wrapping `u64` ops/byte, zero sliding-window buffer** (64-bit left shift drops old bytes automatically) |
+| Throughput on ordinary CPUs | Fastest | Moderate (~200–400 MB/s) | Fast (~500–900 MB/s) | **Very fast (~1.5–4 GB/s)**; skips hashing below `min_chunk_size` |
+| Chunk-size variance & hard-cap rate | Zero variance | High variance (exponential tail; ~2.4% hit `4x` max cap) | High variance (exponential tail; ~2.4% hit `4x` max cap) | **Tight variance via `NC = 2` normalization** (`~5.1 × 10^-6` hit `4x` max cap) |
+| Cross-language spec complexity ([ADR 0004](./0004-implementation-language-and-stored-formats.md)) | Trivial | Medium (irreducible polynomial + mod/out-table derivation) | Low-medium (window ring buffer + rotation rules) | **Very low (~30 lines of integer code + published 256-entry `u64` table)** |
+| Host-visible size patterns ([ADR 0003](./0003-storage-objects-and-application-entities.md)) | Uniform leaf sizes *only* when `compression = none` | Variable chunk sizes visible to hosts | Variable chunk sizes visible to hosts | Variable chunk sizes visible to hosts (see privacy mitigations below) |
+
+**Why FastCDC wins.** Fixed-size blocks fail Collective's core living-archive
+use case: correcting one line on page 1 of a 50 MB transcription rewrites the
+entire file. Among CDC algorithms, **FastCDC** (Gear rolling hash with
+normalized chunking) eliminates the sliding-window byte-removal buffer required
+by Rabin and Buzhash, runs several times faster on ordinary branch hardware,
+uses strictly unsigned 64-bit wrapping arithmetic (`h = (h << 1) +
+GEAR_TABLE[byte]`), and tightens chunk-size distribution via two-stage
+normalized masks so almost no non-degenerate chunks hit the maximum-size hard
+cap. Its complete core loop takes roughly 30 lines of code in Rust, Python, Go,
+or C, making [ADR 0004](./0004-implementation-language-and-stored-formats.md)'s
+independent-verifier requirement easy to meet.
+
+### Chunk size targets across `direct` and `tor` links
+
+Chunk size trades off four competing scorecard dimensions from
+[ADR 0008](./0008-scorecard-for-evaluating-changes.md): **Opening Speed**
+(first `64 KiB` prefix over `direct` and `tor`), **Edit Cost**
+(`bytes_sent_per_edit`), **Hosting Cost** (metadata overhead and local object
+index RAM), and sequential bulk throughput.
+
+Under [ADR 0003](./0003-storage-objects-and-application-entities.md) and
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md), each
+unique child edge inside an interior node stores the child's ~34-byte CID twice
+(once in visible `links`, once in the payload `ObjectRef`) plus a 32-byte
+`ObjectKey` when encrypted and a variable-length `byte_len` (~`80 B` per child
+public, ~`112 B` per child encrypted), alongside ~`80 B` of envelope, codec,
+and AEAD framing per stored object.
+
+| Metric | Small (`4 / 16 / 64 KiB`, `NC=2`) | Medium (`16 / 64 / 256 KiB`, `NC=2`, chosen) | Large (`64 / 256 / 1024 KiB`, `NC=2`) | Fixed `1 MiB` (flat list) |
+| --- | --- | --- | --- | --- |
+| Empirical mean / median chunk size | `~18.3 KiB` / `~18.0 KiB` | **`~73.0 KiB` / `~72.1 KiB`** | `~292 KiB` / `~288 KiB` | `1,024 KiB` (except final chunk) |
+| Leaf fetches for `64 KiB` Opening Speed prefix | ~4 leaves (extra fetches/overhead) | **1 leaf in 82.9% of files** (2 leaves in 17.1%, fetched in parallel) | 1 leaf, but `~292 KiB` average (up to `1 MiB`) over-fetched over Tor | 1 leaf, always `1 MiB` (`16x` over-fetch) |
+| Leaf bytes rewritten on 200 B insert (50 MB file) | `~18–36 KiB` | **`~73–146 KiB`** | `~292–584 KiB` (4x higher edit cost) | **`50.0 MB`** (100% rewrite) |
+| Leaves in 500 MB scanned book | `~26,740` | **`~6,686`** | `~1,672` | `477` |
+| Leaves per 500 GB branch disk | `~26.7M` (heavy local index) | **`~6.7M`** (manageable index) | `~1.7M` | `~477K` |
+| Total structural + framing overhead (public / encrypted) | `~0.95%` / `~1.15%` | **`~0.25%` / `~0.30%`** | `~0.06%` / `~0.08%` | `~0.01%` |
+
+**Chosen leaf bounds (`file-chunking-v1`):**
+
+- `MIN_CHUNK_SIZE = 16 KiB` (`16,384` bytes)
+- `NORMAL_CHUNK_SIZE = 64 KiB` (`65,536` bytes; base `k = 16`)
+- `MAX_CHUNK_SIZE = 256 KiB` (`262,144` bytes)
+- Normalization level `NC = 2`: `MASK_S` tests **18 bits** (`p = 2^-18`) over
+  lengths `[16 KiB, 64 KiB)`, and `MASK_L` tests **14 bits** (`p = 2^-14`) over
+  lengths `[64 KiB, 256 KiB)`.
+
+On high-entropy byte streams, this distribution clusters tightly around its
+target: `p10 = 43.0 KiB`, `p25 = 65.6 KiB`, `p50 = 72.1 KiB`, `mean =
+73.0 KiB`, `p75 = 83.2 KiB`, `p90 = 97.8 KiB`, `p95 = 108.9 KiB`, and `p99 =
+134.7 KiB`. Crucially, **82.9% of chunks are at least `64 KiB`**, meaning the
+very first leaf satisfies [ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s
+`64 KiB` Opening Speed prefix in one leaf fetch four-fifths of the time without
+downloading a 256 KiB–1 MiB blob. Meanwhile, total metadata and framing
+overhead stays at roughly **0.30%** even when every object is encrypted, and
+every raw leaf object stays strictly bounded well below a normative raw-object
+cap (even after envelope, codec header, and AEAD framing). Sequential reads of
+large files stream multiple verified chunks cleanly over
+[ADR 0006](./0006-transport-independent-service-interfaces.md)'s backpressured
+chunked streams so `~73 KiB` chunks never force one-chunk-per-RTT stalls.
+
+### Small-file handling: zero-wrapper single `FileChunk` roots
+
+We evaluated four ways to store small files (for example, a 0-byte marker, a
+500-byte catalog note, or a 10 KiB single-page transcription):
+
+1. **Direct single `FileChunk` content root (chosen):** Whenever FastCDC emits
+   exactly one chunk — which holds for **100%** of files `<= 16 KiB` (including
+   0-byte empty files) and **~83%** of files `<= 64 KiB` — that single
+   `FileChunk` object *is* the file content root (`height = 0`, `links = []`).
+   Reading a small file after opening its parent directory takes **1 fetch**,
+   with zero wrapper object, zero interior node, normal leaf compression, and
+   a standalone content CID usable in direct citations. All empty files across
+   a public library deduplicate to one canonical ~50-byte `FileChunk`.
+2. **Inlining small files (e.g., `<= 4 KiB`) inside directory entries
+   (rejected):** Saves one fetch when reading a tiny file right after its
+   directory, *but* bloats directory nodes — which hold `ObjectRef::Keyed`
+   capabilities and default to `compression = none` when encrypted
+   ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md))
+   — multiplies directory split churn when one small file is edited, prevents
+   standalone file citations, and couples file payload handling into directory
+   schemas. Over Tor, pipelined or batched prefetching over
+   [ADR 0006](./0006-transport-independent-service-interfaces.md) chunked
+   streams achieves the same round-trip savings without embedding file bytes in
+   directories.
+3. **Wrapping every file in a `File { attributes, body }` object with inline
+   small payloads (rejected):** Still takes 1 fetch after directory lookup for
+   small files (no faster than option 1), while adding a permanent extra hop
+   (`Directory -> File -> FileNode root -> ...`, +1 Tor RTT) to every large
+   file — unless `File` embeds the root's child table, which then forces
+   rewriting the root node on `chmod`/`touch` and breaks cross-file content
+   deduplication across differing timestamps.
+4. **Always wrapping 1-chunk files in a 1-child `FileNode` (rejected):** Pays
+   an extra object, extra metadata, and an extra Tor round trip on every small
+   file for no benefit.
+
+## Bounded multi-level file Merkle trees and attribute separation
+
+### Comparing tree structures for large files
+
+Once a file spans two or more `FileChunk` leaves, those leaves must be
+organized into bounded interior nodes (`FileNode`). We compared four designs:
+
+| Criterion | Flat block list | Fixed-fanout balanced Merkle tree (arity `128`) | Mutable / unbalanced rope or B-tree | Content-defined Prolly-style file tree (chosen) |
+| --- | --- | --- | --- | --- |
+| Bounded object size & link count ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md), [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) | **Fails** (`100 GiB` -> `102K` entries in 1 object) | Yes | Yes | **Yes** (hard cap `<= 512` children/node) |
+| `O(log N)` random byte-range seeks | Fetches entire list first | Yes | Yes (if depth stays balanced) | **Yes** (uniform height `<= 8`) |
+| History-independent CIDs across independent writers | Yes (for same chunks) | Yes (for same chunks) | **No** (tree shape depends on edit history, breaking deduplication) | **Yes** (tree shape depends strictly on child sequence) |
+| Interior nodes rewritten when 1 chunk splits into 2 near start of 500 MB file | 1 giant object | **All ~53 Level-1 nodes** (index shift cascades across the entire level!) | 1 node per level | **~1 node per level** (content-defined boundaries resynchronize immediately) |
+| Offline partial-shard edits ([ADR 0001](./0001-decentralized-local-first-storage.md)) | Requires entire list | Rewriting shifted nodes requires reading every Level-1 node in the file | Local, but breaks history independence | **Local** (resynchronizes within 1–2 interior nodes; untouched nodes stay un-fetched) |
+
+**Why a content-defined Prolly-style tree wins.** A fixed-fanout tree groups
+leaves strictly by position (`[0..127]`, `[128..255]`, ...). Even with FastCDC
+leaves, if an insertion near the start of a 500 MB book turns one leaf into two
+leaves, every subsequent leaf index shifts by `+1` — rewriting **every single
+Level-1 interior node** across the entire 500 MB file (~500–750 KiB of
+unnecessary rewrites, and tens of megabytes on a 50 GiB archive!). A
+**Prolly-style tree** (a probabilistic B-tree whose interior node boundaries
+are determined by hashing each child entry rather than counting fixed slots)
+applies the exact same content-defined resynchronization idea to interior
+levels: two independent writers encoding the same file produce the exact same
+tree and root CID, while inserting or deleting chunks near the front of a huge
+file rewrites only `~1` interior node per level!
+
+### Tree geometry, fan-out bounds, and height scaling
+
+`file-chunking-v1` builds `FileNode` levels bottom-up from Level 0 (`FileChunk`
+leaves) until a level contains exactly one node:
+
+- `MIN_FANOUT = 32` children (non-trailing nodes at any level)
+- `NORMAL_FANOUT = 128` children (base `k = 7`)
+- `MAX_FANOUT = 512` children (hard structural ceiling)
+- Normalization level `NC = 2`: `NODE_MASK_S` tests **9 bits** (`p = 2^-9`) for
+  entry counts `[32, 128)`, and `NODE_MASK_L` tests **5 bits** (`p = 2^-5`) for
+  entry counts `[128, 512)`, with `(NODE_MASK_S & NODE_MASK_L) == NODE_MASK_L`.
+- Empirical mean fan-out: **`~145.1` children** per interior node, with hard-cap
+  probability `~4.2 × 10^-6` (over `5,500x` lower than an unnormalized 7-bit
+  mask's `2.3%` hard-cap rate).
+- `MAX_TREE_HEIGHT = 8` (hard reader ceiling; even at worst-case `min_fanout =
+  32` and `min_chunk_size = 16 KiB`, height 8 exceeds `16 PiB`).
+
+Like FastCDC's final trailing chunk, the final right-edge `FileNode` of a
+multi-node level may hold `1 ..= 512` children so building streams in one pass
+with `O(height)` memory and appending to a file reuses every earlier finalized
+node unchanged. The **root** `FileNode` always holds `2 ..= 512` children
+(because a level with 1 node terminates the build immediately), preventing
+redundant unary root wrappers. Every root-to-leaf path has identical length
+(`height + 1` objects):
+
+| File size | Leaves (`~73 KiB` mean) | Level-1 `FileNode`s (`~145` mean) | Level-2 `FileNode`s | Level-3 `FileNode`s | Tree height `H` | Objects on any seek path (`H + 1`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0 B` – `16 KiB` (100% of files; ~83% up to `64 KiB`) | `1` | `0` | `0` | `0` | `0` | **`1`** |
+| `5 MB` | `~69` | `1` | `0` | `0` | `1` | **`2`** |
+| `50 MB` transcription | `~669` | `~5` | `1` (root, ~5 entries) | `0` | `2` | **`3`** |
+| `500 MB` scanned book | `~6,686` | `~47` | `1` (root, ~47 entries) | `0` | `2` | **`3`** |
+| `10 GiB` dataset | `~143,582` | `~990` | `~7` | `1` (root, ~7 entries) | `3` | **`4`** |
+| `100 GiB` archive | `~1,435,815` | `~9,896` | `~69` | `1` (root, ~69 entries) | `3` | **`4`** |
+
+At mean fan-out `~145`, an interior `FileNode` is **`~11.4 KiB`** public or
+**`~15.9 KiB`** encrypted (`~40 KiB` public / `~58 KiB` encrypted even at the
+512-child hard cap) — compact enough to fetch in one packet burst while half
+the rewrite size of a `256`-fan-out node, with the exact same height (`H = 2`)
+for a 500 MB book and (`H = 3`) for a 100 GiB file.
+
+```text
+DirectoryEntry (in parent directory object; companion ADR)
+  ├── name: "town-history-scans.pdf"
+  ├── attributes: mode, optional mtime, cached byte_len = 500,000,000
+  └── content: ObjectRef
+        └──► FileNode (height = 2, total_byte_len = 500,000,000)
+               ├── links: [sorted unique bare CIDs of ~47 L1 nodes]
+               └── entries (~47 × { ObjectRef, byte_len }):
+                     ├── [0]  ──► FileNode (height = 1, ~10.6 MiB)
+                     │              ├── links: [unique CIDs of ~145 leaves]
+                     │              └── entries: [Leaf 0, ..., Leaf 144]
+                     │                    └── Leaf 0: FileChunk (height = 0,
+                     │                                links = [], ~73 KiB)
+                     ├── ...
+                     └── [23] ──► FileNode (height = 1, covers byte 250 MB)
+                                    └── entries: [..., Leaf 3343, ...]
+```
+
+### Per-child `byte_len` versus cumulative offsets
+
+Each `ChildEntry` in a `FileNode` stores the child's own **`byte_len: u64`**
+(exact uncompressed logical byte span of that child subtree) rather than a
+cumulative end offset from byte `0` of the node:
+
+- **Direct verification:** Descending into a child immediately checks
+  `child.actual_byte_len == entry.byte_len` with zero subtraction.
+- **Compact canonical integers:** Leaf `byte_len` values (~`64–256 KiB`) encode
+  in 3 varint bytes instead of 5–8 bytes for multi-gigabyte cumulative offsets.
+- **Eliminates ordering faults:** A writer cannot construct non-monotonic
+  cumulative offsets inside one `FileNode`.
+- **Instant in-memory lookup:** Because a `FileNode` has at most `512` entries,
+  the reader validates `byte_len >= 1`, accumulates checked prefix sums during
+  decode (confirming `sum == total_byte_len`), and binary-searches the prefix
+  table in nanoseconds — delivering **`O(log N)` remote object fetches** across
+  the tree.
+
+### Separating pure file content from filesystem attributes
+
+Keeping `FileChunk` and `FileNode` strictly free of filenames, POSIX `mode`
+bits, and `mtime` timestamps while placing per-entry attributes plus a cached
+`byte_len` on the referencing directory entry solves four problems at once:
+
+1. **Zero extra indirection hop:** Opening a file moves directly from the
+   directory entry to the `FileContent` root (`1` fetch for small files, `3`
+   fetches for a 500 MB book), avoiding a `+1` Tor RTT wrapper on every open.
+2. **Metadata touches never rewrite content trees:** Running `chmod`, `touch`,
+   or renaming a 500 MB book updates only the parent directory entry — reusing
+   the entire `FileContent` tree CID unchanged.
+3. **Zero file fetches for `ls -l` / `stat()`:** Mounting a 50 TB library via
+   `collective mount`
+   ([ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)) serves
+   directory listings and file sizes straight from directory nodes without
+   fetching any file objects. When a reader later opens the file, it verifies
+   `directory_entry.byte_len == content_root.byte_len` (flagging any writer
+   discrepancy).
+4. **Cross-file content deduplication and standalone citations:** Two branches
+   archiving identical public books with different filenames or scan timestamps
+   produce the exact same `FileContent` root CID, and a researcher can cite a
+   standalone file by its pure `FileContent` CID without dragging along OS
+   metadata.
+
+### Reader structural validation invariants and fault attribution
+
+After passing [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s
+six-step verification and decoding pipeline (CID hash -> envelope -> payload
+codec -> key/AEAD -> bounded decompression -> entity decode), every reader
+enforces five structural invariants on file objects:
+
+1. **Bounded height:** `FileNode.height` satisfies `1 <= height <=
+   MAX_TREE_HEIGHT` (`8`).
+2. **Bounded arity:** `FileNode.entries.len()` satisfies `1 <= len <=
+   MAX_FANOUT` (`512`), and a root `FileNode` satisfies `len >= 2`.
+3. **Strictly positive child spans and exact total:** Every `ChildEntry` in a
+   `FileNode` has `byte_len >= 1`, and checked `u64` summation of all
+   `entry.byte_len` values equals `FileNode.total_byte_len` without overflow.
+   (Only a standalone height-0 `FileChunk` may carry `0` bytes to represent an
+   empty file.)
+4. **Uniform child height and length agreement:** When descending into a child
+   of a `FileNode` at height `h`, if `h == 1` the child must decode as a
+   `FileChunk` whose byte length equals `entry.byte_len`; if `h > 1` the child
+   must decode as a `FileNode` with `child.height == h - 1` and
+   `child.total_byte_len == entry.byte_len`.
+5. **Link set equality and duplicate-reference consistency:** Visible `links`
+   equals the sorted unique set of bare CIDs in `entries`, and any CID
+   appearing multiple times in `entries` carries the exact same `ObjectRef`
+   variant and `ObjectKey`.
+
+Per [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md), because
+Step 1 already verified the raw bytes against the requested CID, violating any
+of these invariants implicates the **object's writer** — never the peer that
+served the bytes — and must never trigger
+[ADR 0006](./0006-transport-independent-service-interfaces.md) peer penalties.
+
+## Interaction with ADR 0003 links, duplicate chunks, and ADR 0009/0010 codecs
+
+### The duplicate-chunk edge case under ADR 0003
+
+Real library files routinely contain repeated identical regions: blank
+separator pages in a scanned book, repeated boilerplate headers, or megabytes
+of `0x00` padding in uncompressed TIFF scans and archival disk images. Under
+[ADR 0003](./0003-storage-objects-and-application-entities.md), visible `links`
+in an object envelope **must be sorted in unsigned-byte lexicographic order and
+strictly duplicate-free**, so a faulty envelope listing the same CID twice is
+rejected by hosts at Step 2.
+
+Suppose a public scanned book contains two identical blank separator pages at
+logical indices `4` (byte offset `280 KiB`) and `91` (byte offset `6.2 MiB`).
+Both chunk identically and serialize canonically to the exact same stored bytes
+and CID `C_blank`:
+
+```text
+FileNode (height = 1, 145 logical child entries, 144 unique child CIDs)
+  ├── Visible envelope (ADR 0003: sorted, strictly duplicate-free)
+  │     └── links = [..., C_blank, ...]     <-- 144 CIDs (C_blank listed ONCE)
+  └── Opaque payload (logical file byte order)
+        └── entries = [
+              [0]  { Public(C_0),     byte_len = 74,102 },
+              ...
+              [4]  { Public(C_blank), byte_len = 65,536 },  <-- offset 280 KiB
+              ...
+              [91] { Public(C_blank), byte_len = 65,536 },  <-- offset 6.2 MiB
+              ...
+            ]                               <-- 145 entries (listed TWICE)
+```
+
+This creates four concrete rules for writers, hosts, and readers:
+
+1. **Writer deduplication:** Build `links` by collecting the unique bare CIDs
+   from `entries` into an ordered set (`BTreeSet<Cid>`, sorted in unsigned-byte
+   lexicographic order of canonical binary CID encodings). `links.len() <
+   entries.len()` is normal and expected whenever chunks repeat.
+2. **Host behavior:** Hosts store, verify, replicate, and flush `C_blank`
+   **once**, accurately report a complete copy once `C_blank` is durable, and
+   retain `C_blank` while any parent `FileNode` links to it.
+3. **Reader set-equality and key-consistency validation:** At Step 6, readers
+   verify `unique_cids(entries) == links` (set equality, **never**
+   `entries.len() == links.len()`). When a `Cid` repeats inside `entries`, the
+   reader also verifies that every occurrence uses the **exact same `ObjectRef`
+   variant and identical `ObjectKey`** — immediately catching a faulty writer
+   that pairs one CID with conflicting keys or mixes `Public` and `Keyed`
+   references.
+4. **Private files and duplicate interior nodes:**
+   - Under [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+     default fresh random per-object keys, two freshly written identical blank
+     pages receive distinct random keys and nonces, producing distinct
+     ciphertexts and distinct CIDs (`C_blank_1 != C_blank_2`), which also
+     avoids exposing intra-file repetition to hosts. Even in private files,
+     duplicate CIDs legitimately arise when a writer copies an existing
+     `ObjectRef::Keyed` or when a collection opts into epoch-scoped convergent
+     encryption ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
+   - The exact same deduplication applies to **interior `FileNode`s**: if a
+     sparse 10 GiB file contains gigabytes of `0x00` bytes, repeated identical
+     `256 KiB` zero leaves collapse to one leaf CID `C_zero`, and repeated
+     identical Level-1 `FileNode`s pointing to `[C_zero, ...]` collapse to one
+     Level-1 CID `N_zero`, storing the entire sparse region in a few kilobytes
+     while preserving exact `O(log N)` byte-offset seeks across all 10 GiB.
+
+### Codec and capability defaults (`FileChunk` versus `FileNode`)
+
+Following [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md):
+
+- **`FileNode` (interior tree nodes):** Holds `ObjectRef::Public` (for public
+  editions) or `ObjectRef::Keyed` (for private editions). When encrypted,
+  writers default to **`compression = none`** on `FileNode` objects to prevent
+  compression-length side channels over key-bearing metadata nodes (and because
+  random `Cid` + `ObjectKey` pairs are mostly incompressible anyway). AEAD
+  binds `envelope_version || links || payload_codec` as associated data.
+- **`FileChunk` (leaf data chunks):** Declares `links = []` and carries raw
+  file bytes. Writers compress leaf chunks normally — and may adaptively set
+  `compression = none` per chunk on pre-compressed media (such as JPEG page
+  scans or compressed PDF streams) without changing readers.
+- **Mixed codecs and hashes in one file:** Because each object carries its own
+  `payload_codec` and each `ChildEntry` carries a self-describing `Cid`, an
+  edited book can mix older `comp-1` or `H1` chunks with newly written `comp-2`
+  or `H2` chunks inside the exact same `FileNode` without rewriting unchanged
+  leaves ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)).
+
+## Three library walkthroughs
+
+All three walkthroughs assume `file-chunking-v1` (`16 / 64 / 256 KiB` FastCDC
+`NC = 2`, mean `~73.0 KiB`; `32 / 128 / 512` Prolly tree `NC = 2`, mean `~145`
+children; ~`80 B`/entry public, ~`112 B`/entry encrypted). Decimal file sizes
+are given alongside binary equivalents (`500 MB = 500,000,000 B ≈ 476.8 MiB`;
+`50 MB = 50,000,000 B ≈ 47.7 MiB`).
+
+### 1. Reading page 1 (first `64 KiB`) of a 500 MB scanned book over Tor
+
+A branch librarian opens a 500 MB scanned book (`~6,686` `FileChunk` leaves,
+`~47` Level-1 `FileNode`s, `1` Level-2 root `FileNode` with `~47` entries;
+tree height `H = 2`) over a high-latency Tor-like link:
+
+1. **Directory lookup (already fetched when browsing the catalog):** The
+   directory entry supplies `content = ObjectRef(Root_L2)` and cached
+   `byte_len = 500,000,000`.
+2. **Hop 1 — Fetch root `FileNode` (`Root_L2`):** `~3.8 KiB` public /
+   `~5.2 KiB` encrypted. Verify CID, decode ~47 entries, confirm
+   `total_byte_len == 500,000,000`, select entry `0` (`L1_0`, covering bytes
+   `[0 .. ~10.6 MiB)`).
+3. **Hop 2 — Fetch Level-1 `FileNode` (`L1_0`):** `~11.4 KiB` public /
+   `~15.9 KiB` encrypted. Verify CID, confirm `height == 1` and
+   `total_byte_len == entry[0].byte_len`, inspect entry `0` (`Leaf_0.byte_len`).
+4. **Hop 3 — Fetch first leaf chunk (`Leaf_0`):**
+   - **Common case (82.9% of files):** `Leaf_0.byte_len >= 65,536` (`~73 KiB`
+     average). One leaf fetch delivers the entire verified `64 KiB` prefix.
+     Total transferred: **3 objects**, **`~88 KiB` public / `~94 KiB`
+     encrypted**.
+   - **Short first-chunk case (17.1% of files):** `Leaf_0.byte_len` is between
+     `16 KiB` and `63.9 KiB`. Because `L1_0` already lists every child's
+     `byte_len`, the reader knows *before* fetching `Leaf_0` that it needs both
+     `Leaf_0` and `Leaf_1` to reach `64 KiB` and fetches them concurrently (or
+     in one batched stream) — **4 objects** (`~105–145 KiB`), still in **3
+     sequential hops**, never 4.
+
+**Comparison with a flat `1 MiB` block list:** A flat `1 MiB` file object for
+500 MB takes 2 sequential hops (`File` manifest `~37–52 KiB` + `1 MiB` leaf =
+`~1,060–1,076 KiB`), paying **`~11–12x` more wire bytes** over
+bandwidth-constrained Tor circuits just to verify `64 KiB` — and fails outright
+at 100 GiB where the flat manifest grows to `8–11 MiB`. On cold unbatched Tor
+fetches, `file-chunking-v1` trades one extra sequential RTT (3 hops instead of
+2) for bounded objects and `~12x` smaller transfer; warm keep-alive connections
+and batched prefix streams over
+[ADR 0006](./0006-transport-independent-service-interfaces.md) mitigate that
+extra hop when a peer already holds the file prefix.
+
+### 2. Seeking to an interior page at byte offset `250 MB` (`O(log N)` fetches)
+
+The librarian jumps straight to an interior page at byte offset `250,000,000`
+(`read(offset = 250_000_000, len = 65_536)`) inside the same 500 MB book:
+
+1. **Hop 1 — Root `FileNode` (`Root_L2`, `~3.8–5.2 KiB`; 0 fetches if already
+   cached from page 1):** Prefix-sum lookup over the `~47` entries finds
+   `L1_23` (say covering `[243,900,000 .. 254,500,000)` -> relative offset
+   `6,100,000`). The other 46 Level-1 subtrees are untouched.
+2. **Hop 2 — Level-1 `FileNode` (`L1_23`, `~11.4–15.9 KiB`):** Verify CID,
+   `height == 1`, and `total_byte_len`. Prefix-sum lookup over the `~145`
+   entries identifies `Leaf_3343` covering relative byte `6,100,000` (plus
+   `Leaf_3344` if the `64 KiB` read crosses the chunk boundary, known upfront
+   from `L1_23`'s `byte_len` table so both fetch concurrently). The other
+   `~6,684` leaves are untouched.
+3. **Hop 3 — Leaf `FileChunk` (`Leaf_3343`, plus `Leaf_3344` if straddling):**
+   Verify CID, decrypt/decompress, check `actual_byte_len == entry.byte_len`,
+   and slice the exact `65,536` requested bytes.
+
+Total work: **`H + 1 = 3` sequential hops (`O(log_{145} N)` fetches)** cold —
+or just **2 hops** (`L1_23` + leaf) when `Root_L2` is cached — transferring
+`~90 KiB` (`~160 KiB` if straddling one leaf boundary) instead of scanning
+`250 MB`. Even on a 100 GiB file (`~1.44M` leaves), any random byte-range seek
+takes at most **4 hops** (`H + 1 = 4`).
+
+### 3. Inserting a 200-byte correction near the start of a 50 MB transcription
+
+A volunteer inserts a 200-byte historical footnote at byte offset `10,000` near
+the start of a 50 MB (`50,000,000 B`) transcription (`~669` leaves, `~5`
+Level-1 `FileNode`s, `1` Level-2 root `FileNode` with `~5` entries):
+
+- **Leaf resynchronization:** FastCDC re-chunks from the start of `Leaf_0`
+  through the inserted 200 bytes. Because `Leaf_0`'s original cut point (say at
+  byte `72,000`) depended solely on its trailing 64-byte window and
+  `(MASK_S & MASK_L) == MASK_L` guarantees any `MASK_S` cut shifted across the
+  `64 KiB` pivot still matches `MASK_L`, in the common case FastCDC cuts at the
+  exact shifted boundary (`byte 72,200`), rewriting **1 leaf chunk**
+  (`Leaf_0'`, `~72.2 KiB`). Even if a byte crossing the `64 KiB` pivot triggers
+  an earlier `MASK_L` match, resynchronization finishes within **2 leaf
+  chunks** (`~145 KiB`), leaving leaves `1..668` (`99.7–99.85%` of the file)
+  completely unchanged.
+- **Interior Prolly resynchronization:** Updating entry `0` in `L1_0` changes
+  only `L1_0` (`~11.4–15.9 KiB`) and `Root_L2` (`~0.5–0.6 KiB`). Even in the
+  2-leaf split case where `L1_0` grows by `+1` entry, `L1_0`'s right boundary
+  was content-defined on its final unchanged child CID (again with
+  `NODE_MASK_L ⊂ NODE_MASK_S`), so `L1_0` resynchronizes immediately and the
+  other **4 Level-1 nodes stay untouched**.
+- **Offline partial-shard editing ([ADR 0001](./0001-decentralized-local-first-storage.md)):**
+  Because FastCDC stops scanning as soon as a new cut hits an original leaf
+  boundary and the Prolly tree stops re-grouping once a node hits an original
+  Level-1 boundary, a branch holding only the root, `L1_0`, and the first few
+  leaves stages this correction **completely offline** without fetching the
+  remaining `~49.8 MB` of unchanged leaves or `L1_1..L1_4`.
+
+| Metric for 200-byte insert at offset `10,000` in 50 MB file | Fixed `1 MiB` offsets + flat block list | Fixed `64 KiB` offsets + balanced tree (`arity = 128`) | FastCDC + fixed-fanout tree (`arity = 128`, 2-leaf split) | FastCDC + Prolly tree (`file-chunking-v1`, chosen) |
+| --- | --- | --- | --- | --- |
+| Leaf chunks rewritten | **48 / 48 (100%)** | **763 / 763 (100%)** | 2 / ~669 (0.3%) | **1 / ~669 (0.15%)** common; **2 / ~669 (0.3%)** on split |
+| Interior / file metadata objects rewritten | 1 flat object (`~4–5 KiB`) | 7 nodes (`~62–87 KiB`) | **All 6 L1 nodes + root** (`~54–76 KiB`; on 500 MB: all ~53 L1 nodes!) | **1 L1 node + root** (`~12–16.5 KiB`; stays ~1 L1 node even on 500 MB!) |
+| Total objects rewritten | **49 objects** | **770 objects** | 9 objects | **3 objects** (common) / **4 objects** (2-leaf split) |
+| Uncompressed bytes written & sent (`bytes_sent_per_edit`) | **`~50.0 MB`** | **`~50.1 MB`** | `~200–222 KiB` | **`~85–90 KiB`** (common; **`>550x` smaller**) / `~158–165 KiB` (`~300x` smaller) |
+
+## Determinism, language-independent specification, and parameter evolution
+
+### Exact integer rules for `file-chunking-v1`
+
+To guarantee bit-for-bit identical chunk boundaries, tree shapes, and root CIDs
+across Rust and independent second-language implementations
+([ADR 0004](./0004-implementation-language-and-stored-formats.md)) and inside
+Collective's `#![no_std]` + `alloc` format layer
+([ADR 0007](./0007-workspace-layout-and-dependency-rules.md)),
+`file-chunking-v1` uses **zero floating-point arithmetic, zero platform word
+size (`usize`) dependence, zero `HashMap`, zero wall clocks, and zero ambient
+randomness**. Every offset, length, and rolling hash is an unsigned 64-bit
+integer (`u64`) using wrapping two's-complement arithmetic (`mod 2^64`), and
+every byte is an unsigned 8-bit integer (`u8`):
+
+1. **Published constant table and strict bit-subset masks (`spec/formats/`):**
+   - `GEAR_TABLE: [u64; 256]`: derived once from a published nothing-up-my-sleeve
+     cryptographic counter seed and committed verbatim as 256 64-bit hex
+     literals so implementations never re-derive it.
+   - Leaf masks `MASK_S` (18 set bits) and `MASK_L` (14 set bits) and interior
+     node masks `NODE_MASK_S` (9 set bits) and `NODE_MASK_L` (5 set bits),
+     published verbatim in hex and satisfying `(MASK_S & MASK_L) == MASK_L` and
+     `(NODE_MASK_S & NODE_MASK_L) == NODE_MASK_L`.
+2. **Exact FastCDC leaf-boundary rule on remaining slice `data[start..N]`:**
+   - Let `remaining = N - start`. If `N == 0`, emit one empty `FileChunk`
+     (`b""`) and stop. If `remaining <= 16_384` (`MIN_CHUNK_SIZE`), emit
+     `data[start..N]` as the final `FileChunk` and stop.
+   - Let `limit = min(remaining, 262_144)` (`MAX_CHUNK_SIZE`) and
+     `normal_limit = min(remaining, 65_536)` (`NORMAL_CHUNK_SIZE`).
+   - **63-byte window warm-up:** Set `h: u64 = 0`. For `i` from `16_320`
+     (`MIN_CHUNK_SIZE - 64`) to `16_382` (`MIN_CHUNK_SIZE - 2`) inclusive:
+     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`.
+     *(After absorbing the first tested byte at `i = 16_383`, `h` reflects
+     exactly the trailing 64-byte window `[16_320 ..= 16_383]`.)*
+   - **Phase 1 (chunk lengths `16_384 ..= normal_limit - 1`):** For `i` from
+     `16_383` (`MIN_CHUNK_SIZE - 1`) to `normal_limit - 2` inclusive (skip if
+     the upper bound is below the lower bound): update
+     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
+     `(h & MASK_S) == 0`, emit `data[start .. start + i + 1]` (length `i + 1`)
+     and advance `start += i + 1`.
+   - **Phase 2 (chunk lengths `normal_limit ..= limit - 1`):** For `i` from
+     `normal_limit - 1` to `limit - 2` inclusive (skip if the upper bound is
+     below the lower bound): update
+     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
+     `(h & MASK_L) == 0`, emit `data[start .. start + i + 1]` (length `i + 1`)
+     and advance `start += i + 1`.
+   - **Hard cap / EOF fallback:** If no mask matched, emit
+     `data[start .. start + limit]` (length `limit`) and advance
+     `start += limit`.
+3. **Exact Prolly interior-boundary rule at level `L >= 1`:**
+   - Repeat while the current entry list has length `>= 2` (starting from Level
+     0's `FileChunk` list):
+   - Accumulate entries into a `FileNode` (`height = L`, 1-based entry count
+     `c`). For each appended `(target, byte_len)`:
+     - Compute `h = split_hash(L, target.cid_canonical_bytes)`: initialize
+       `h = L as u64`, fold every byte `b` of `target.cid`'s canonical binary
+       encoding via `h = (h << 1).wrapping_add(GEAR_TABLE[b])`, and apply the
+       published 64-bit SplitMix64 finalizer (`h ^= h >> 30; h =
+       h.wrapping_mul(0xbf58_476d_1ce4_e5b9); h ^= h >> 27; h =
+       h.wrapping_mul(0x94d0_49bb_1331_11eb); h ^= h >> 31`).
+     - Finalize the current `FileNode` right after this entry if: (a) it is the
+       last entry at level `L - 1`, or (b) `c == 512` (`MAX_FANOUT`), or (c)
+       `32 <= c < 128` and `(h & NODE_MASK_S) == 0`, or (d) `128 <= c < 512`
+       and `(h & NODE_MASK_L) == 0`.
+   - Build each finalized `FileNode`'s sorted unique `links`, serialize and
+     encode it, and feed `(node_ref, total_byte_len)` to level `L + 1`. Stop as
+     soon as a level yields 1 node (the `FileContent` root).
+
+Following [ADR 0003](./0003-storage-objects-and-application-entities.md) and
+[ADR 0007](./0007-workspace-layout-and-dependency-rules.md), `FileChunk`,
+`FileNode`, FastCDC, and Prolly tree building belong in a **separate `no_std`
+`contract` crate above `collective-object`** (alongside directory and edition
+entity schemas, never inside `collective-object` or `collective-host`), keeping
+storage hosts mechanically isolated from application entity schemas while
+making pure file-splitting logic directly reusable by CLI tools, mounts, and
+simulator workloads.
+
+### Required test vectors and ADR 0004 durability gate
+
+Before `file-chunking-v1` and the `FileChunk`/`FileNode` entity formats freeze
+for durable editions, `spec/formats/` and `spec/vectors/` must publish
+byte-level specifications and committed test vectors verified by an independent
+second-language implementation covering six families:
+
+1. **Small-file and boundary sizes:** `0 B`, `1 B`, `16,383 B`, `16,384 B`,
+   `16,385 B`, `65,536 B`, `262,144 B`, and `262,145 B`.
+2. **FastCDC resynchronization:** a fixed-seed deterministic byte stream before
+   and after a 200-byte insertion near offset `10,000`, a 500-byte mid-file
+   deletion, and an in-place 16-byte edit — asserting exact chunk boundary
+   offsets, chunk counts, and reused chunk CIDs.
+3. **Degenerate and duplicate chunks:** a `1 MiB` all-zero stream (`0x00`) and
+   a stream repeating identical `64 KiB` blocks, verifying duplicate CIDs in
+   `FileNode.entries` alongside deduplicated sorted `links`
+   (`links.len() < entries.len()`).
+4. **Multi-level Prolly trees and byte-range seeks:** trees spanning heights
+   `0`, `1`, `2`, and `3`, asserting exact `FileNode` boundaries, exact root
+   CIDs, and exact `read(offset, len)` slices straddling chunk and Level-1
+   boundaries.
+5. **Public versus encrypted codec coordination:** both `ObjectRef::Public`
+   (`encryption = none`) and `ObjectRef::Keyed` (`compression = none` on
+   `FileNode`, compressed `FileChunk`) trees.
+6. **Negative / malformed writer-fault vectors:** `height = 0` or `height > 8`,
+   `0` or `> 512` entries, 1-entry root `FileNode`, `byte_len = 0` entry,
+   `total_byte_len` mismatch or `u64` overflow, child height or length
+   mismatch, duplicate CID in visible `links`, missing/extra CID in `links`,
+   conflicting `ObjectRef` variant or `ObjectKey` on duplicate CIDs, and
+   `ObjectRef::Keyed` pointing to `encryption = none`.
+
+### How splitting parameters evolve without invalidating historical citations
+
+Splitting parameters are **strictly write-side choices** — matching
+[ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s rule against
+baking writer settings into stored object headers:
+
+- **Readers are chunker-agnostic:** A reader verifies, seeks, and reads any
+  file solely from `FileNode` and `FileChunk` entity fields and structural
+  safety bounds. Readers **never** re-run FastCDC or Prolly boundary predicates
+  and **never** reject a valid `FileChunk` for being smaller than `16 KiB` or
+  having boundaries that do not match `file-chunking-v1` (so long as every
+  object obeys the format specification's normative raw-size and link-count
+  caps).
+- **Versioned writer profiles:** `file-chunking-v1` is frozen once its
+  `spec/formats/` specification and `spec/vectors/` test vectors pass the
+  [ADR 0004](./0004-implementation-language-and-stored-formats.md) gate; its
+  constants never silently change. If future
+  [ADR 0008](./0008-scorecard-for-evaluating-changes.md) scorecard experiments
+  justify a different chunk target or fan-out (for example, `file-chunking-v2`),
+  writers adopt `v2` for new writes while:
+  - Every historical citation (`R1`) written under `v1` stays 100% readable and
+    verifiable forever with zero host or reader upgrades;
+  - Incremental edits on a `v1` file using `v2` splice new `v2` chunks cleanly
+    beside reused unchanged `v1` leaves and subtrees, because every
+    `ChildEntry` records its own `byte_len` explicitly; and
+  - Two independent writers running the same profile (`v1` or `v2`) under the
+    same canonical uncompressed, unencrypted codec still produce bit-for-bit
+    identical root CIDs.
+
+## Costs, privacy visibility, limitations, and deferred decisions
+
+### Chunk-size visibility and privacy mitigations (ADR 0003 & ADR 0008)
+
+Under [ADR 0003](./0003-storage-objects-and-application-entities.md), hosts and
+passive observers see every stored object's raw byte length and parent-child
+`links` graph even when payloads are encrypted:
+
+- **What FastCDC reveals:** Because FastCDC boundaries depend on plaintext
+  bytes before compression and encryption, an encrypted file emits a distinct
+  set of chunk sizes. Although sorting visible `links` lexicographically by CID
+  scrambles intra-node chunk order (so a host does not see sequential chunk
+  order within one `FileNode`), a host still observes the **multiset of leaf
+  object sizes** under each `FileNode` and the file's subtree shape. Against a
+  catalog of known public files (a confirmation attack), matching that size
+  multiset can identify a known encrypted file.
+- **Why fixed blocks alone do not eliminate size leakage:** Fixed `64 KiB`
+  blocks hide cut positions *only* if leaf compression is also disabled
+  (`compression = none`) — compressing fixed blocks immediately reintroduces
+  variable ciphertext lengths — and disabling both CDC and compression trades
+  away `~300–550x` edit-cost savings and compression space savings for every
+  ordinary library collection.
+- **Clean writer-side opt-in for high-sensitivity collections:** Because
+  readers are chunker-agnostic and `payload_codec` is per-object
+  ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)), Collective
+  keeps FastCDC (`16 / 64 / 256 KiB`) + leaf compression as the default for
+  general public and standard private libraries, while supporting two opt-in
+  writer policies for sensitive collections that must resist size-multiset
+  fingerprinting:
+  1. **Bucket-padded encryption (preferred once a padded
+     `payload_codec_version` is specified per
+     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)):** Keep
+     FastCDC's low edit cost while disabling leaf compression and padding each
+     encrypted leaf ciphertext to uniform size buckets (for example, `256 KiB`),
+     explicitly accepting `~2.5–3.5x` storage and bandwidth overhead on those
+     sensitive collections only.
+  2. **Fixed-size uncompressed writer policy (`64 KiB` fixed chunks,
+     `compression = none`, plus optional final-chunk padding once supported):**
+     Zero reader or format changes required today, trading byte-shifting edit
+     efficiency for uniform leaf sizes on collections where files are mostly
+     append-only or static.
+
+### Other accepted costs and limitations
+
+- **Structural metadata overhead (~0.25%–0.30%):** Storing each child CID in
+  both visible `links` and payload `entries`
+  ([ADR 0003](./0003-storage-objects-and-application-entities.md)), plus a
+  per-edge `ObjectKey` when encrypted
+  ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
+  adds ~0.25% public / ~0.30% encrypted overhead at `~73 KiB` average leaves.
+- **Local object-index scale:** A 500 GB donated branch stores roughly `~6.7M`
+  file objects (versus `~477K` at `1 MiB` chunks), which local storage engines
+  and shard indexes must size for explicitly and track via
+  [ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s real-machine
+  RAM-per-million-objects benchmark.
+- **Extra cold unbatched RTT for multi-level files:** A 500 MB file has height
+  `2` (3 sequential hops when cold and unbatched versus 2 for a flat manifest),
+  mitigated by root caching and
+  [ADR 0006](./0006-transport-independent-service-interfaces.md) chunked
+  streaming.
+- **Best-effort cross-writer deduplication under compression or random keys:**
+  As established in
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
+  [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md),
+  bit-for-bit cross-writer CID equality is guaranteed for canonical
+  uncompressed, unencrypted writes under the same profile (`file-chunking-v1`),
+  while cross-edition reuse works unconditionally across codecs, profiles, and
+  random per-object encryption keys by copying existing `ObjectRef` entries.
+
+### Deferred decisions
+
+- Concrete canonical wire-byte schemas for `FileChunk` and `FileNode`, exact
+  normative raw-object size ceilings, and the verbatim `GEAR_TABLE` / mask hex
+  tables and test vectors under `spec/formats/` and `spec/vectors/`
+  ([ADR 0004](./0004-implementation-language-and-stored-formats.md)).
+- Directory splitting, bounded directory trees, and exact directory-entry
+  attribute schemas (companion ADR).
+- Shard partitioning, prefix-tree boundaries, and replication placement
+  (Step 2).
+- Mutable working-draft overlays, incremental editor staging, and commit
+  pipelines (Step 3).
+- Concrete hash, compression, key-committing AEAD, and optional bucket-padded
+  `payload_codec_version` specifications.
