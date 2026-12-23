@@ -148,7 +148,8 @@ shard-partitioning and placement algorithms, mutable collection naming and
 signed heads, OS-specific FUSE/FSKit/WinFsp driver internals, and formal
 threat-model proofs are separate decisions.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-23 by
+[ADR 0012](./0012-threat-model-and-privacy-goals.md)
 
 ## Problem and constraints
 
