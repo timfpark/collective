@@ -4,5 +4,6 @@
 /.fabrica/ @timfpark
 /.github/CODEOWNERS @timfpark
 /.github/workflows/ @timfpark
+docs/adrs/ @timfpark
 **/AGENTS.md @timfpark
 # fabrica:codeowners:end
