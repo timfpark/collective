@@ -66,7 +66,8 @@ the process edge. Node identity formats, peer authentication and authorization,
 discovery and routing protocols, concrete wire encodings, shard-transfer wire
 formats, and Cargo workspace crate layout are separate decisions.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-22 by
+[ADR 0007](./0007-workspace-layout-and-dependency-rules.md)
 
 ## Problem and constraints
 

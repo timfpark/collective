@@ -57,7 +57,8 @@ runtime (such as Tokio), disks, and real HTTP or Tor transports at the process
 edge. Real-machine benchmarks remain mandatory for CPU cost, disk I/O cost,
 live Tor dynamics, and calibration.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-22 by
+[ADR 0007](./0007-workspace-layout-and-dependency-rules.md)
 
 ## Why Collective simulates first
 
