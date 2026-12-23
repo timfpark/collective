@@ -59,10 +59,12 @@ The [dev container](./.devcontainer/devcontainer.json) installs
 `markdownlint-cli2` through Microsoft's npm proxy alongside the pinned Rust
 toolchain from [`rust-toolchain.toml`](./rust-toolchain.toml) (`rustc`,
 `cargo`, `rustfmt`, and `clippy`). Run [`./tools/check`](./tools/check) from
-the repository root to lint Markdown, verify the Rust toolchain and workspace
-manifest, and check formatting when workspace crates are present. To run the
-check outside the container, use the same npm registry, tool versions, and
-Rust toolchain as the [Dockerfile](./.devcontainer/Dockerfile).
+the repository root to lint Markdown, run the
+[`tools/check-workspace-deps`](./tools/check-workspace-deps) policy checker
+and its self-tests, verify the Rust toolchain, and — when workspace crates are
+present — check formatting, `#![no_std]` compilation, dual-pass Clippy, and
+tests. To run the check outside the container, use the same npm registry, tool
+versions, and Rust toolchain as the [Dockerfile](./.devcontainer/Dockerfile).
 
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
 dev container on pushes and pull requests.
