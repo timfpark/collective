@@ -3,4 +3,44 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+require_tool() {
+    if ! "$@" >/dev/null; then
+        printf 'error: required tool check failed: %s\n' "$*" >&2
+        exit 1
+    fi
+}
+
 markdownlint-cli2 "**/*.{md,markdown}"
+
+require_tool rustc --version
+require_tool cargo --version
+require_tool rustfmt --version
+require_tool cargo fmt --version
+require_tool cargo clippy --version
+
+workspace_metadata="$(cargo metadata --no-deps --format-version 1)"
+
+if command -v node >/dev/null 2>&1; then
+    has_members="$(printf '%s' "$workspace_metadata" | node -e '
+        const fs = require("fs");
+        const meta = JSON.parse(fs.readFileSync(0, "utf8"));
+        if (!Array.isArray(meta.workspace_members)) {
+            console.error("error: unexpected cargo metadata output");
+            process.exit(1);
+        }
+        process.stdout.write(meta.workspace_members.length > 0 ? "yes" : "no");
+    ')"
+else
+    case "$(printf '%s' "$workspace_metadata" | tr -d '[:space:]')" in
+        *'"workspace_members":[]'*) has_members="no" ;;
+        *'"workspace_members":['*) has_members="yes" ;;
+        *)
+            printf 'error: unexpected cargo metadata output\n' >&2
+            exit 1
+            ;;
+    esac
+fi
+
+if [ "$has_members" = "yes" ]; then
+    cargo fmt --all -- --check
+fi

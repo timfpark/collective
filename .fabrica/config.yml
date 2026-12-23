@@ -124,13 +124,13 @@ prompts:
     total_prompt_bytes: 196608
 
 timeouts:
-  readiness_seconds: 300
-  implementation_seconds: 1800
+  readiness_seconds: 900
+  implementation_seconds: 3600
   review_seconds: 1800
   feedback_seconds: 1800
-  ci_fix_seconds: 900
-  conflict_resolution_seconds: 600
-  followup_seconds: 300
+  ci_fix_seconds: 1800
+  conflict_resolution_seconds: 1800
+  followup_seconds: 900
 
 observability:
   log_format: json          # json | pretty

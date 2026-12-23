@@ -1,0 +1,29 @@
+# Strict workspace-default Clippy configuration for `runtime = "no_std"` and
+# `runtime = "deterministic"` crates (ADRs 0004, 0005, and 0007).
+#
+# Edge crates (`runtime = "io"` and `runtime = "isolated"`) override this file
+# via `CLIPPY_CONF_DIR=tools/lints/edge`.
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "Iteration order is randomized and breaks seed repeatability; use BTreeMap instead (ADRs 0004, 0005, 0007)." },
+    { path = "std::collections::HashSet", reason = "Iteration order is randomized and breaks seed repeatability; use BTreeSet instead (ADRs 0004, 0005, 0007)." },
+    { path = "std::collections::hash_map::RandomState", reason = "Uses OS entropy for hashing and breaks seed repeatability; use BTreeMap/BTreeSet or a fixed-seed hasher instead (ADRs 0004, 0005, 0007)." },
+    { path = "std::time::Instant", reason = "Reads the ambient OS monotonic clock and breaks deterministic simulation; inject collective-runtime Clock instead (ADRs 0005, 0007)." },
+    { path = "std::time::SystemTime", reason = "Reads the ambient wall clock and breaks deterministic simulation; inject collective-runtime Clock instead (ADRs 0005, 0007)." },
+    { path = "rand::rngs::OsRng", reason = "Reads OS entropy directly and breaks seed repeatability; use an injected collective-runtime Rng instead (ADRs 0005, 0007).", allow-invalid = true },
+    { path = "rand::rngs::StdRng", reason = "Algorithm is version-dependent and non-portable across rand releases; use an injected collective-runtime Rng (pinned ChaCha20) instead (ADRs 0005, 0007).", allow-invalid = true },
+]
+
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "Spawns unmanaged OS threads outside deterministic scheduling; use collective-runtime TaskGroup instead (ADRs 0005, 0007)." },
+    { path = "std::thread::sleep", reason = "Blocks the OS thread on real wall time; use collective-runtime Clock timers instead (ADRs 0005, 0007)." },
+    { path = "rand::rng", reason = "Reads thread-local OS-seeded randomness and breaks seed repeatability; use an injected collective-runtime Rng instead (ADRs 0005, 0007).", allow-invalid = true },
+    { path = "rand::thread_rng", reason = "Reads thread-local OS-seeded randomness and breaks seed repeatability; use an injected collective-runtime Rng instead (ADRs 0005, 0007).", allow-invalid = true },
+    { path = "rand::random", reason = "Reads ambient randomness and breaks seed repeatability; use an injected collective-runtime Rng instead (ADRs 0005, 0007).", allow-invalid = true },
+    { path = "std::env::var", reason = "Reads ambient process environment state; inject configuration explicitly from a binary composition root instead (ADRs 0005, 0007)." },
+    { path = "std::env::var_os", reason = "Reads ambient process environment state; inject configuration explicitly from a binary composition root instead (ADRs 0005, 0007)." },
+]
+
+disallowed-macros = [
+    { path = "tokio::select", reason = "Randomizes ready-branch selection using ambient state; use collective-runtime deterministic biased select instead (ADRs 0005, 0007).", allow-invalid = true },
+]
