@@ -120,9 +120,9 @@ prompts:
     comments_bytes: 49152
     adrs_bytes: 32768
     scoped_guides_bytes: 32768
-    pr_diff_bytes: 65536
+    pr_diff_bytes: 98304
     ci_logs_bytes: 49152
-    total_prompt_bytes: 196608
+    total_prompt_bytes: 262144
 
 timeouts:
   readiness_seconds: 900
