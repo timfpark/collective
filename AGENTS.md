@@ -37,7 +37,8 @@ Leave changes to `merge.require_human_paths` for human review.
      `fabrica backlog lock exec --purpose groom -- <cmd>`).
    - Re-read the Backlog Issue body under the lock.
    - Insert or patch only the intended rows in priority order using these
-     columns (`Owner` must be blank so Issue Agents can claim it):
+     columns. Leave `Owner` blank on newly queued rows so Issue Agents can
+     claim them; preserve existing ownership when patching rows:
 
      | # | Work item | Subsystems | Owner | Outcome | Prerequisite |
      | --- | --- | --- | --- | --- | --- |
