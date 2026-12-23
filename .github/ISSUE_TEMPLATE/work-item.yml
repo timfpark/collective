@@ -1,0 +1,53 @@
+name: Work item
+description: Propose a new feature, enhancement, or engineering task for human triage and backlog prioritization
+labels:
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: >
+        New issues start with the `needs-triage` label per ADR 0002. Issue Agents
+        will not claim this issue until a human triages it, removes `needs-triage`,
+        and adds it to the central Backlog Issue in priority order.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Background, motivation, and links to relevant ADRs or issues.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Concrete deliverables and boundaries for a single reviewable pull request.
+    validations:
+      required: true
+
+  - type: input
+    id: subsystems
+    attributes:
+      label: Subsystems
+      description: Comma-separated subsystem tags.
+      placeholder: "`repo`, `config`"
+    validations:
+      required: false
+
+  - type: input
+    id: prerequisites
+    attributes:
+      label: Prerequisites
+      description: Issue numbers that must be completed first, or `None`.
+      placeholder: "None"
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      description: Verifiable outcomes required before closing this issue.
+    validations:
+      required: true
