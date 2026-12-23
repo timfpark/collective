@@ -40,13 +40,13 @@ models:
 
 reasoning_effort:
   default: high           # none | minimal | low | medium | high | xhigh | max
-  readiness: medium
+  readiness: null
   implementation: xhigh
   review: null
   feedback: null
   ci_fix: null
   conflict_resolution: null
-  followup: medium
+  followup: null
 
 context_tier:
   default: long_context   # default | long_context
