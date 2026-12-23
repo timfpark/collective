@@ -116,27 +116,37 @@ codec pipeline:
      convergence secret must be scoped to a revocable **epoch** wrapped inside
      the access envelope and rotated on every revocation — never a static
      deployment-wide secret retained by revoked writers.
-5. **Enforce reference/codec agreement and fix the Stage 1 crate contract
-   early.**
+5. **Enforce reference/codec agreement, safe writer defaults, and the Stage 1
+   crate contract early.**
    - Readers enforce
      [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s
      six-step decoding pipeline and reject any `ObjectRef::Keyed` pointing to
      an object whose `payload_codec` declares `encryption = none`, preventing
-     silent confidentiality downgrades.
+     silent confidentiality downgrades. Relying on
+     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s
+     **key-committing authenticated encryption with associated data (AEAD)**
+     requirement also prevents a malicious publisher from placing two different
+     keys for the same `target_cid` into different slots of `E1` so two readers
+     verify one citation yet decrypt different plaintexts.
+   - Writers should default to `compression = none` on encrypted metadata
+     objects that carry `ObjectRef::Keyed` capabilities (such as collection
+     roots, books, and directory nodes), while continuing to compress leaf
+     content chunks normally. This remains a writer default rather than a
+     codec-layer restriction.
    - Place `ObjectRef`, `ObjectKey`, and `AccessEnvelope` data types in
      `collective-object` (`contract`, `#![no_std]` with `alloc` per
      [ADR 0007](./0007-workspace-layout-and-dependency-rules.md)) before Stage
-     1 entities spread across crates, so real **authenticated encryption with
-     associated data (AEAD)** and public-key wrapping land in Step 3 without
-     rewriting entity graphs or host crates.
+     1 entities spread across crates, so real key-committing AEAD and
+     public-key wrapping land in Step 3 without rewriting entity graphs or host
+     crates.
 
 **Scope and exceptions.** This record governs read access control, payload
 reference shapes, subtree delegation, and revocation for immutable editions
 across Collective's storage, filesystem, versioning, and networking subsystems.
 Working drafts and local host databases outside immutable editions are
-excluded. Concrete AEAD and public-key wrapping (key-encapsulation) algorithms,
-optional convergent key derivation algorithms, canonical byte-level wire
-encodings and test vectors
+excluded. Concrete key-committing AEAD and public-key wrapping
+(key-encapsulation) algorithms, optional convergent key derivation algorithms,
+canonical byte-level wire encodings and test vectors
 ([ADR 0004](./0004-implementation-language-and-stored-formats.md)), mutable
 collection naming and signed edition heads, write/membership-change
 authorization and concurrent membership merges, and peer transport
@@ -406,13 +416,17 @@ grants Branch 1, Branch 2, and volunteer `V` access to `R1`:
 | Object | Visible `links` (CIDs only) | `payload_codec` | Logical payload (encrypted except `E1`) |
 | --- | --- | --- | --- |
 | `E1` | `[R1]` | `(ser-1, none, none)` | `target = Cid(R1)`; anonymous wrapped slots of `(R1, K_R1)` for `[PK_B1, PK_B2, PK_V]`; encrypted roster |
-| `R1` | `[A, B1]` | `(ser-1, comp-1, enc-1)` | town history=`Keyed(B1, K_B1)`, atlas=`Keyed(A, K_A)` |
-| `B1` | `[P1, Q]` | `(ser-1, comp-1, enc-1)` | p.7=`Keyed(P1, K_P1)`, p.8=`Keyed(Q, K_Q)`, related mention=`Cid(A)` *(no `K_A`)* |
+| `R1` | `[A, B1]` | `(ser-1, none, enc-1)` | town history=`Keyed(B1, K_B1)`, atlas=`Keyed(A, K_A)` |
+| `B1` | `[P1, Q]` | `(ser-1, none, enc-1)` | p.7=`Keyed(P1, K_P1)`, p.8=`Keyed(Q, K_Q)`, related mention=`Cid(A)` *(no `K_A`)* |
 | `P1`, `Q`, `A` | `[]` (or atlas children) | `(ser-1, comp-1, enc-1)` | Encrypted page / atlas content |
 
-Notice how `B1` records its non-required mention of related atlas `A` as a bare
-`Cid(A)` (per [ADR 0003](./0003-storage-objects-and-application-entities.md),
-mentions stay out of `links` too) rather than `ObjectRef::Keyed(A, K_A)`.
+Notice two details: `B1` records its non-required mention of related atlas `A`
+as a bare `Cid(A)` (per
+[ADR 0003](./0003-storage-objects-and-application-entities.md), mentions stay
+out of `links` too) rather than `ObjectRef::Keyed(A, K_A)`, and key-bearing
+interior nodes (`R1`, `B1`) default to `compression = none` because they carry
+mostly incompressible `(Cid, ObjectKey)` pairs while leaf content (`P1`, `Q`,
+`A`) compresses normally.
 
 Now Branch 1 wants to let a visiting researcher `U` read **only town history
 `B1`** — without exposing atlas `A` or the rest of `R1`:
@@ -550,9 +564,26 @@ object's `payload_codec.encryption` slot:
 | Reference followed | Target `payload_codec.encryption` | Reader behavior |
 | --- | --- | --- |
 | `ObjectRef::Public { cid }` | `none` | **Valid:** bypass decryption with zero key overhead and proceed to Step 5. |
-| `ObjectRef::Keyed { cid, key }` | Registered AEAD (`enc-*`) | **Valid:** AEAD-decrypt using `key`, binding `envelope_version \|\| links \|\| payload_codec` as associated data. |
-| `ObjectRef::Public { cid }` (or bare `Cid`) | Registered AEAD (`enc-*`) | **Missing permission:** report decryption key required (unless the caller separately holds a grant for `cid`, such as from an access envelope). |
+| `ObjectRef::Keyed { cid, key }` | Registered key-committing AEAD (`enc-*`) | **Valid:** AEAD-decrypt using `key`, binding `envelope_version \|\| links \|\| payload_codec` as associated data. |
+| `ObjectRef::Public { cid }` (or bare `Cid`) | Registered key-committing AEAD (`enc-*`) | **Missing permission:** report decryption key required (unless the caller separately holds a grant for `cid`, such as from an access envelope). |
 | `ObjectRef::Keyed { cid, key }` | `none` | **Reference/codec mismatch:** reject the object; never silently treat unencrypted plaintext as confidential when the parent reference expected encryption. |
+
+Two additional coordination rules apply between this record and
+[ADR 0009](./0009-self-describing-cids-and-composable-codecs.md):
+
+- **Key commitment protects multi-recipient envelopes:** Because `E1` wraps
+  `K_R1` independently per recipient, requiring key-committing AEAD in
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) ensures a
+  malicious publisher cannot hand Alice `K_1` and Bob `K_2` for the same cited
+  root `R1` and have both decrypt valid but different editions.
+- **Skip compression by default on key-bearing metadata nodes:** Encrypted
+  interior objects (`R1`, `B1`, directories) hold mostly incompressible
+  `(Cid, ObjectKey)` pairs and make up a tiny fraction of total archive bytes.
+  Defaulting writers to `compression = none` on encrypted objects carrying
+  `ObjectRef::Keyed` eliminates compression-length side channels
+  ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) at
+  negligible space cost while keeping compression enabled on leaf content
+  chunks and keeping the codec layer itself schema-agnostic.
 
 ### How Stage 1 builds without premature Step 3 cryptography
 
@@ -567,10 +598,10 @@ object's `payload_codec.encryption` slot:
   `AccessEnvelope` wrapping through a narrow, runtime-neutral `AccessResolver`
   / `KeySupply` seam.
 - **Step 3 (real disks, encryption, and Tor):** Replacing the stand-in seam
-  with audited AEAD ciphers, real key-private public-key wrapping, and
-  OS/hardware-backed reader key storage requires **zero changes** to entity
-  graphs, DAG traversal logic, visible object envelopes, sharding, placements,
-  commitments, or peer transport interfaces.
+  with audited key-committing AEAD ciphers, real key-private public-key
+  wrapping, and OS/hardware-backed reader key storage requires **zero changes**
+  to entity graphs, DAG traversal logic, visible object envelopes, sharding,
+  placements, commitments, or peer transport interfaces.
 
 ## Interactions with deduplication, key loss, and recovery
 
@@ -658,10 +689,10 @@ management carries clear failure modes and decentralized mitigations:
 
 **Deferred to separate decisions (Step 3 and beyond):**
 
-- Concrete AEAD cipher and key-encapsulation / public-key wrapping schemes
-  (including post-quantum hybrid readiness), plus canonical byte-level wire
-  specifications and cross-language test vectors for `ObjectRef` and
-  `AccessEnvelope`
+- Concrete key-committing AEAD cipher and key-encapsulation / public-key
+  wrapping schemes (including post-quantum hybrid readiness), plus canonical
+  byte-level wire specifications and cross-language test vectors for
+  `ObjectRef` and `AccessEnvelope`
   ([ADR 0004](./0004-implementation-language-and-stored-formats.md)).
 - Optional epoch-scoped convergent key derivation algorithm and opt-in policy.
 - Mutable collection naming, signed edition heads (authenticating who published
