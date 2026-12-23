@@ -49,10 +49,12 @@ file content from filesystem attributes:
      `MAX_TREE_HEIGHT = 8`) using a normalized boundary hash over
      `(level_u8 || child_cid_canonical_bytes)` with `min_fanout = 32`,
      `normal_fanout = 128`, `max_fanout = 512`, and `NC = 2` (empirical mean
-     `~145` children per node; `~11.4 KiB` public / `~15.9 KiB` encrypted, max
-     `~40–58 KiB`). Every root-to-leaf path has identical length (`height + 1`
-     objects): a 500 MB book has height `2` (3 objects on any path) and a
-     100 GiB file has height `3` (4 objects on any path).
+     `~145` children per node; `~11.4 KiB` plaintext / `~15.9 KiB` encrypted,
+     max `~40–58 KiB`). Every root-to-leaf path has identical length
+     (`height + 1` objects): a 500 MB book typically has height `2` (3
+     sequential hops along a path) and a 100 GiB file typically has height `3`
+     (4 sequential hops), with all valid trees bounded structurally by
+     `MAX_TREE_HEIGHT = 8`.
    - Each `FileNode` stores `height`, `total_byte_len`, and an ordered list of
      `ChildEntry { target: ObjectRef, byte_len: u64 }` entries. Readers
      validate `byte_len >= 1` and `checked_sum(byte_len) == total_byte_len`,
@@ -168,10 +170,11 @@ A conventional design cuts every file at fixed `1 MiB` offsets (`0`, `1 MiB`,
 
 1. **Boundary shift on edits:** Inserting or deleting even 200 bytes near the
    start of a 50 MB transcription shifts every subsequent `1 MiB` offset by
-   200 bytes. All 48 blocks change bytes and CIDs, forcing a 100% rewrite
-   (`50 MB` transmitted) and destroying cross-edition reuse.
+   200 bytes. All 48 blocks change bytes and CIDs, forcing a 100% file-object
+   rewrite (`~50 MB` of rewritten leaf bytes) and destroying cross-edition
+   reuse.
 2. **Unbounded single-object block lists:** A 100 GiB archival map packs
-   `102,400` block entries into one `File` object (`~8.0 MiB` public /
+   `102,400` block entries into one `File` object (`~8.0 MiB` plaintext /
    `~11.2 MiB` encrypted), violating
    [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)'s
    bounded-object rule and
@@ -190,15 +193,16 @@ A conventional design cuts every file at fixed `1 MiB` offsets (`0`, `1 MiB`,
 **Content-defined chunking (CDC)** chooses chunk boundaries from the file bytes
 themselves using a **rolling hash** (a fast integer fingerprint updated one
 byte at a time over a fixed sliding window) rather than fixed byte offsets.
-When bytes are inserted or deleted, the rolling hash falls back into lockstep
-on unchanged bytes within one to two chunks, leaving every remaining chunk in
-the file untouched.
+On typical non-degenerate inputs, when bytes are inserted or deleted the
+rolling hash usually falls back into lockstep on unchanged bytes within one to
+two chunks, leaving almost all remaining chunks untouched (though pathological
+or hard-cap-dominated runs can propagate boundary shifts further, up to EOF).
 
 We compared fixed-size chunking against three established CDC algorithms:
 
 | Criterion | Fixed-size blocks (`64 KiB` or `1 MiB`) | Rabin fingerprinting (GF(2) polynomial) | Buzhash (cyclic polynomial) | FastCDC (64-bit Gear rolling hash + normalization, chosen) |
 | --- | --- | --- | --- | --- |
-| Reuse after insertion/deletion near start of file | **0%** (boundary shift rewrites 100% of subsequent chunks) | High (resynchronizes in ~1–2 chunks) | High (resynchronizes in ~1–2 chunks) | **High** (resynchronizes in ~1–2 chunks; bit-subset masks keep pivot stable) |
+| Reuse after insertion/deletion near start of file | **0%** (boundary shift rewrites 100% of subsequent chunks) | High typically (usually resynchronizes in ~1–2 chunks) | High typically (usually resynchronizes in ~1–2 chunks) | **High typically** (usually resynchronizes in ~1–2 chunks; propagation remains possible on suppressed or hard-cap runs) |
 | Operations per byte & window buffer | Zero hashing | Sliding window buffer + outgoing-byte removal + GF(2) table shifts | Sliding window buffer + outgoing-byte removal + XOR/rotate | **3 wrapping `u64` ops/byte, zero sliding-window buffer** (64-bit left shift drops old bytes automatically) |
 | Throughput on ordinary CPUs | Fastest | Moderate (~200–400 MB/s) | Fast (~500–900 MB/s) | **Very fast (~1.5–4 GB/s)**; skips hashing below `min_chunk_size` |
 | Chunk-size variance & hard-cap rate | Zero variance | High variance (exponential tail; ~2.4% hit `4x` max cap) | High variance (exponential tail; ~2.4% hit `4x` max cap) | **Tight variance via `NC = 2` normalization** (`~5.1 × 10^-6` hit `4x` max cap) |
@@ -230,17 +234,17 @@ Under [ADR 0003](./0003-storage-objects-and-application-entities.md) and
 unique child edge inside an interior node stores the child's ~34-byte CID twice
 (once in visible `links`, once in the payload `ObjectRef`) plus a 32-byte
 `ObjectKey` when encrypted and a variable-length `byte_len` (~`80 B` per child
-public, ~`112 B` per child encrypted), alongside ~`80 B` of envelope, codec,
+plaintext, ~`112 B` per child encrypted), alongside ~`80 B` of envelope, codec,
 and AEAD framing per stored object.
 
 | Metric | Small (`4 / 16 / 64 KiB`, `NC=2`) | Medium (`16 / 64 / 256 KiB`, `NC=2`, chosen) | Large (`64 / 256 / 1024 KiB`, `NC=2`) | Fixed `1 MiB` (flat list) |
 | --- | --- | --- | --- | --- |
 | Empirical mean / median chunk size | `~18.3 KiB` / `~18.0 KiB` | **`~73.0 KiB` / `~72.1 KiB`** | `~292 KiB` / `~288 KiB` | `1,024 KiB` (except final chunk) |
-| Leaf fetches for `64 KiB` Opening Speed prefix | ~4 leaves (extra fetches/overhead) | **1 leaf in 82.9% of files** (2 leaves in 17.1%, fetched in parallel) | 1 leaf, but `~292 KiB` average (up to `1 MiB`) over-fetched over Tor | 1 leaf, always `1 MiB` (`16x` over-fetch) |
-| Leaf bytes rewritten on 200 B insert (50 MB file) | `~18–36 KiB` | **`~73–146 KiB`** | `~292–584 KiB` (4x higher edit cost) | **`50.0 MB`** (100% rewrite) |
+| Leaf fetches for `64 KiB` Opening Speed prefix | ~4 leaves typical (up to 16 worst-case) | **1 leaf in 82.9% of files** (typically 2 when shorter; up to 4 under v1's `16 KiB` min, fetched concurrently) | 1 leaf, but `~292 KiB` average (up to `1 MiB`) over-fetched over Tor | 1 leaf, always `1 MiB` (`16x` over-fetch) |
+| Typical leaf bytes rewritten on 200 B insert (50 MB file) | `~18–36 KiB` | **`~73–146 KiB`** (illustrative; rare propagation possible) | `~292–584 KiB` (4x higher rewrite volume) | **`50.0 MB`** (100% rewrite) |
 | Leaves in 500 MB scanned book | `~26,740` | **`~6,686`** | `~1,672` | `477` |
 | Leaves per 500 GB branch disk | `~26.7M` (heavy local index) | **`~6.7M`** (manageable index) | `~1.7M` | `~477K` |
-| Total structural + framing overhead (public / encrypted) | `~0.95%` / `~1.15%` | **`~0.25%` / `~0.30%`** | `~0.06%` / `~0.08%` | `~0.01%` |
+| Total structural + framing overhead (plaintext / encrypted) | `~0.95%` / `~1.15%` | **`~0.25%` / `~0.30%`** | `~0.06%` / `~0.08%` | `~0.01%` |
 
 **Chosen leaf bounds (`file-chunking-v1`):**
 
@@ -277,7 +281,7 @@ We evaluated four ways to store small files (for example, a 0-byte marker, a
    Reading a small file after opening its parent directory takes **1 fetch**,
    with zero wrapper object, zero interior node, normal leaf compression, and
    a standalone content CID usable in direct citations. All empty files across
-   a public library deduplicate to one canonical ~50-byte `FileChunk`.
+   plaintext public libraries deduplicate to one canonical ~50-byte `FileChunk`.
 2. **Inlining small files (e.g., `<= 4 KiB`) inside directory entries
    (rejected):** Saves one fetch when reading a tiny file right after its
    directory, *but* bloats directory nodes — which hold `ObjectRef::Keyed`
@@ -312,8 +316,8 @@ organized into bounded interior nodes (`FileNode`). We compared four designs:
 | Bounded object size & link count ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md), [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) | **Fails** (`100 GiB` -> `102K` entries in 1 object) | Yes | Yes | **Yes** (hard cap `<= 512` children/node) |
 | `O(log N)` random byte-range seeks | Fetches entire list first | Yes | Yes (if depth stays balanced) | **Yes** (uniform height `<= 8`) |
 | History-independent CIDs across independent writers | Yes (for same chunks) | Yes (for same chunks) | **No** (tree shape depends on edit history, breaking deduplication) | **Yes** (tree shape depends strictly on child sequence) |
-| Interior nodes rewritten when 1 chunk splits into 2 near start of 500 MB file | 1 giant object | **All ~53 Level-1 nodes** (index shift cascades across the entire level!) | 1 node per level | **~1 node per level** (content-defined boundaries resynchronize immediately) |
-| Offline partial-shard edits ([ADR 0001](./0001-decentralized-local-first-storage.md)) | Requires entire list | Rewriting shifted nodes requires reading every Level-1 node in the file | Local, but breaks history independence | **Local** (resynchronizes within 1–2 interior nodes; untouched nodes stay un-fetched) |
+| Interior nodes rewritten when 1 chunk splits into 2 near start of 500 MB file | 1 giant object | **All ~53 Level-1 nodes** (index shift cascades across the entire level!) | 1 node per level | **~1 node per level typical** (content-defined boundaries usually resynchronize locally; rare cascades remain possible) |
+| Offline partial-shard edits ([ADR 0001](./0001-decentralized-local-first-storage.md)) | Requires entire list | Rewriting shifted nodes requires reading every Level-1 node in the file | Local, but breaks history independence | **Typically local** (usually resynchronizes within 1–2 interior nodes so untouched subtrees stay un-fetched; completing a canonical rebuild requires neighboring nodes if shifts propagate past retained objects) |
 
 **Why a content-defined Prolly-style tree wins.** A fixed-fanout tree groups
 leaves strictly by position (`[0..127]`, `[128..255]`, ...). Even with FastCDC
@@ -324,9 +328,11 @@ unnecessary rewrites, and tens of megabytes on a 50 GiB archive!). A
 **Prolly-style tree** (a probabilistic B-tree whose interior node boundaries
 are determined by hashing each child entry rather than counting fixed slots)
 applies the exact same content-defined resynchronization idea to interior
-levels: two independent writers encoding the same file produce the exact same
-tree and root CID, while inserting or deleting chunks near the front of a huge
-file rewrites only `~1` interior node per level!
+levels: two independent writers encoding the same file canonically produce the
+exact same tree and root CID, while inserting or deleting chunks near the front
+of a huge file typically rewrites only `~1` interior node per level (though
+rare boundary cascades remain possible when a new cut lands within `min_fanout`
+entries of an existing boundary or hits `max_fanout`).
 
 ### Tree geometry, fan-out bounds, and height scaling
 
@@ -353,7 +359,7 @@ node unchanged. The **root** `FileNode` always holds `2 ..= 512` children
 redundant unary root wrappers. Every root-to-leaf path has identical length
 (`height + 1` objects):
 
-| File size | Leaves (`~73 KiB` mean) | Level-1 `FileNode`s (`~145` mean) | Level-2 `FileNode`s | Level-3 `FileNode`s | Tree height `H` | Objects on any seek path (`H + 1`) |
+| File size | Typical leaves (`~73 KiB` mean) | Typical Level-1 `FileNode`s (`~145` mean) | Typical Level-2 `FileNode`s | Typical Level-3 `FileNode`s | Typical tree height `H` | Typical path depth (`H + 1`) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `0 B` – `16 KiB` (100% of files; ~83% up to `64 KiB`) | `1` | `0` | `0` | `0` | `0` | **`1`** |
 | `5 MB` | `~69` | `1` | `0` | `0` | `1` | **`2`** |
@@ -362,11 +368,16 @@ redundant unary root wrappers. Every root-to-leaf path has identical length
 | `10 GiB` dataset | `~143,582` | `~990` | `~7` | `1` (root, ~7 entries) | `3` | **`4`** |
 | `100 GiB` archive | `~1,435,815` | `~9,896` | `~69` | `1` (root, ~69 entries) | `3` | **`4`** |
 
-At mean fan-out `~145`, an interior `FileNode` is **`~11.4 KiB`** public or
-**`~15.9 KiB`** encrypted (`~40 KiB` public / `~58 KiB` encrypted even at the
-512-child hard cap) — compact enough to fetch in one packet burst while half
-the rewrite size of a `256`-fan-out node, with the exact same height (`H = 2`)
-for a 500 MB book and (`H = 3`) for a 100 GiB file.
+*(The heights above reflect typical mean chunk sizes and fan-out; under
+`file-chunking-v1`'s minimum bounds of `16 KiB` leaves and `32` children per
+non-trailing node, structural height can be higher — for example, up to `H = 5`
+on a `100 GiB` file — always capped by `MAX_TREE_HEIGHT = 8`.)*
+
+At mean fan-out `~145`, an interior `FileNode` is **`~11.4 KiB`** plaintext or
+**`~15.9 KiB`** encrypted (`~40 KiB` plaintext / `~58 KiB` encrypted even at
+the 512-child hard cap) — compact enough to fetch in one packet burst while
+half the rewrite size of a `256`-fan-out node, with the exact same typical
+height (`H = 2`) for a 500 MB book and (`H = 3`) for a 100 GiB file.
 
 ```text
 DirectoryEntry (in parent directory object; companion ADR)
@@ -424,10 +435,10 @@ bits, and `mtime` timestamps while placing per-entry attributes plus a cached
    `directory_entry.byte_len == content_root.byte_len` (flagging any writer
    discrepancy).
 4. **Cross-file content deduplication and standalone citations:** Two branches
-   archiving identical public books with different filenames or scan timestamps
-   produce the exact same `FileContent` root CID, and a researcher can cite a
-   standalone file by its pure `FileContent` CID without dragging along OS
-   metadata.
+   archiving identical plaintext public books with different filenames or scan
+   timestamps produce the exact same `FileContent` root CID, and a researcher
+   can cite a standalone file by its pure `FileContent` CID without dragging
+   along OS metadata.
 
 ### Reader structural validation invariants and fault attribution
 
@@ -473,10 +484,10 @@ in an object envelope **must be sorted in unsigned-byte lexicographic order and
 strictly duplicate-free**, so a faulty envelope listing the same CID twice is
 rejected by hosts at Step 2.
 
-Suppose a public scanned book contains two identical blank separator pages at
-logical indices `4` (byte offset `280 KiB`) and `91` (byte offset `6.2 MiB`).
-Both chunk identically and serialize canonically to the exact same stored bytes
-and CID `C_blank`:
+Suppose a plaintext public scanned book contains two identical blank separator
+pages at logical indices `4` (byte offset `280 KiB`) and `91` (byte offset
+`6.2 MiB`). Both chunk identically and serialize canonically to the exact same
+stored bytes and CID `C_blank`:
 
 ```text
 FileNode (height = 1, 145 logical child entries, 144 unique child CIDs)
@@ -509,12 +520,12 @@ This creates four concrete rules for writers, hosts, and readers:
    variant and identical `ObjectKey`** — immediately catching a faulty writer
    that pairs one CID with conflicting keys or mixes `Public` and `Keyed`
    references.
-4. **Private files and duplicate interior nodes:**
+4. **Encrypted files and duplicate interior nodes:**
    - Under [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
      default fresh random per-object keys, two freshly written identical blank
      pages receive distinct random keys and nonces, producing distinct
      ciphertexts and distinct CIDs (`C_blank_1 != C_blank_2`), which also
-     avoids exposing intra-file repetition to hosts. Even in private files,
+     avoids exposing intra-file repetition to hosts. Even in encrypted files,
      duplicate CIDs legitimately arise when a writer copies an existing
      `ObjectRef::Keyed` or when a collection opts into epoch-scoped convergent
      encryption ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
@@ -527,15 +538,26 @@ This creates four concrete rules for writers, hosts, and readers:
 
 ### Codec and capability defaults (`FileChunk` versus `FileNode`)
 
-Following [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
-[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md):
+Following [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md), and
+[ADR 0012](./0012-threat-model-and-privacy-goals.md):
 
-- **`FileNode` (interior tree nodes):** Holds `ObjectRef::Public` (for public
-  editions) or `ObjectRef::Keyed` (for private editions). When encrypted,
-  writers default to **`compression = none`** on `FileNode` objects to prevent
-  compression-length side channels over key-bearing metadata nodes (and because
-  random `Cid` + `ObjectKey` pairs are mostly incompressible anyway). AEAD
-  binds `envelope_version || links || payload_codec` as associated data.
+- **`FileNode` (interior tree nodes):** Selects each child's `ObjectRef`
+  variant strictly according to whether that referenced child object is
+  encrypted — keeping network admission and publication posture separate from
+  content encryption:
+  - Use **`ObjectRef::Public`** when the child object is unencrypted
+    (`encryption = none`, such as plaintext public datasets on Public Commons).
+  - Use **`ObjectRef::Keyed`** whenever the child object is encrypted
+    (`encryption != none`), which covers **both**
+    [ADR 0012](./0012-threat-model-and-privacy-goals.md)'s
+    **capability-encrypted public datasets** on Public Commons and **encrypted
+    private datasets** in Private Communities.
+  - When encrypted, writers default to **`compression = none`** on `FileNode`
+    objects to prevent compression-length side channels over key-bearing
+    metadata nodes (and because random `Cid` + `ObjectKey` pairs are mostly
+    incompressible anyway). AEAD binds `envelope_version || links ||
+    payload_codec` as associated data.
 - **`FileChunk` (leaf data chunks):** Declares `links = []` and carries raw
   file bytes. Writers compress leaf chunks normally — and may adaptively set
   `compression = none` per chunk on pre-compressed media (such as JPEG page
@@ -550,45 +572,58 @@ Following [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
 
 All three walkthroughs assume `file-chunking-v1` (`16 / 64 / 256 KiB` FastCDC
 `NC = 2`, mean `~73.0 KiB`; `32 / 128 / 512` Prolly tree `NC = 2`, mean `~145`
-children; ~`80 B`/entry public, ~`112 B`/entry encrypted). Decimal file sizes
-are given alongside binary equivalents (`500 MB = 500,000,000 B ≈ 476.8 MiB`;
-`50 MB = 50,000,000 B ≈ 47.7 MiB`).
+children; ~`80 B`/entry plaintext, ~`112 B`/entry encrypted). Decimal file
+sizes are given alongside binary equivalents (`500 MB = 500,000,000 B ≈
+476.8 MiB`; `50 MB = 50,000,000 B ≈ 47.7 MiB`). For any byte-range read
+`[offset, offset + len)`, readers compute child byte spans from each decoded
+`FileNode`'s `byte_len` entries, select **every** child whose span intersects
+the requested range, and fetch all intersecting children at that level
+concurrently (or in one batched stream) where possible.
 
 ### 1. Reading page 1 (first `64 KiB`) of a 500 MB scanned book over Tor
 
-A branch librarian opens a 500 MB scanned book (`~6,686` `FileChunk` leaves,
-`~47` Level-1 `FileNode`s, `1` Level-2 root `FileNode` with `~47` entries;
-tree height `H = 2`) over a high-latency Tor-like link:
+A branch librarian opens a 500 MB scanned book (typically `~6,686` `FileChunk`
+leaves, `~47` Level-1 `FileNode`s, and `1` Level-2 root `FileNode` with `~47`
+entries; typical tree height `H = 2`) over a high-latency Tor-like link:
 
 1. **Directory lookup (already fetched when browsing the catalog):** The
    directory entry supplies `content = ObjectRef(Root_L2)` and cached
    `byte_len = 500,000,000`.
-2. **Hop 1 — Fetch root `FileNode` (`Root_L2`):** `~3.8 KiB` public /
+2. **Hop 1 — Fetch root `FileNode` (`Root_L2`):** `~3.8 KiB` plaintext /
    `~5.2 KiB` encrypted. Verify CID, decode ~47 entries, confirm
-   `total_byte_len == 500,000,000`, select entry `0` (`L1_0`, covering bytes
-   `[0 .. ~10.6 MiB)`).
-3. **Hop 2 — Fetch Level-1 `FileNode` (`L1_0`):** `~11.4 KiB` public /
-   `~15.9 KiB` encrypted. Verify CID, confirm `height == 1` and
-   `total_byte_len == entry[0].byte_len`, inspect entry `0` (`Leaf_0.byte_len`).
-4. **Hop 3 — Fetch first leaf chunk (`Leaf_0`):**
-   - **Common case (82.9% of files):** `Leaf_0.byte_len >= 65,536` (`~73 KiB`
-     average). One leaf fetch delivers the entire verified `64 KiB` prefix.
-     Total transferred: **3 objects**, **`~88 KiB` public / `~94 KiB`
-     encrypted**.
+   `total_byte_len == 500,000,000`, and select every child whose byte span
+   intersects `[0, 65_536)`. Under `file-chunking-v1`, every non-trailing
+   Level-1 node spans at least `32 × 16 KiB = 512 KiB`, so entry `0` (`L1_0`,
+   typically covering `[0 .. ~10.6 MiB)`) covers the entire `64 KiB` prefix.
+   *(If a chunker-agnostic reader opens a non-v1 tree whose `L1_0` spans fewer
+   than `64 KiB`, it selects and fetches every intersecting Level-1 node
+   concurrently at Hop 2.)*
+3. **Hop 2 — Fetch intersecting Level-1 `FileNode` (`L1_0`):** `~11.4 KiB`
+   plaintext / `~15.9 KiB` encrypted. Verify CID, confirm `height == 1` and
+   `total_byte_len == entry[0].byte_len`, compute leaf byte spans from
+   `L1_0.entries`, and select every leaf whose span intersects `[0, 65_536)`.
+4. **Hop 3 — Fetch intersecting leaf chunks concurrently:**
+   - **Common case (82.9% of high-entropy files):** `Leaf_0.byte_len >= 65,536`
+     (`~73 KiB` average). One leaf fetch delivers the entire verified `64 KiB`
+     prefix. Total transferred: **3 objects**, **`~88 KiB` plaintext /
+     `~94 KiB` encrypted**, in **3 sequential hops**.
    - **Short first-chunk case (17.1% of files):** `Leaf_0.byte_len` is between
      `16 KiB` and `63.9 KiB`. Because `L1_0` already lists every child's
-     `byte_len`, the reader knows *before* fetching `Leaf_0` that it needs both
-     `Leaf_0` and `Leaf_1` to reach `64 KiB` and fetches them concurrently (or
-     in one batched stream) — **4 objects** (`~105–145 KiB`), still in **3
-     sequential hops**, never 4.
+     `byte_len`, the reader selects every leaf intersecting `[0, 65_536)`
+     upfront and fetches them concurrently (or in one batched stream):
+     **typically 2 leaves** (**4 objects**, `~105–145 KiB`), and up to **4
+     leaves** (**6 objects**) in the `file-chunking-v1` worst case of four
+     consecutive `16 KiB` chunks — still in **3 sequential hops** (`H + 1`),
+     never serializing leaf fetches.
 
 **Comparison with a flat `1 MiB` block list:** A flat `1 MiB` file object for
 500 MB takes 2 sequential hops (`File` manifest `~37–52 KiB` + `1 MiB` leaf =
-`~1,060–1,076 KiB`), paying **`~11–12x` more wire bytes** over
-bandwidth-constrained Tor circuits just to verify `64 KiB` — and fails outright
-at 100 GiB where the flat manifest grows to `8–11 MiB`. On cold unbatched Tor
-fetches, `file-chunking-v1` trades one extra sequential RTT (3 hops instead of
-2) for bounded objects and `~12x` smaller transfer; warm keep-alive connections
+`~1,060–1,076 KiB`), paying **`~7–12x` more wire bytes** compared to typical
+`file-chunking-v1` prefix fetches (`~88–145 KiB`) over bandwidth-constrained
+Tor circuits just to verify `64 KiB` — and fails outright at 100 GiB where the
+flat manifest grows to `8–11 MiB`. On cold unbatched Tor fetches,
+`file-chunking-v1` trades one extra sequential RTT (typically 3 hops instead of
+2) for bounded objects and much smaller transfer; warm keep-alive connections
 and batched prefix streams over
 [ADR 0006](./0006-transport-independent-service-interfaces.md) mitigate that
 extra hop when a peer already holds the file prefix.
@@ -596,63 +631,108 @@ extra hop when a peer already holds the file prefix.
 ### 2. Seeking to an interior page at byte offset `250 MB` (`O(log N)` fetches)
 
 The librarian jumps straight to an interior page at byte offset `250,000,000`
-(`read(offset = 250_000_000, len = 65_536)`) inside the same 500 MB book:
+(`read(offset = 250_000_000, len = 65_536)`) inside the same 500 MB book
+(typical height `H = 2`):
 
 1. **Hop 1 — Root `FileNode` (`Root_L2`, `~3.8–5.2 KiB`; 0 fetches if already
-   cached from page 1):** Prefix-sum lookup over the `~47` entries finds
-   `L1_23` (say covering `[243,900,000 .. 254,500,000)` -> relative offset
-   `6,100,000`). The other 46 Level-1 subtrees are untouched.
-2. **Hop 2 — Level-1 `FileNode` (`L1_23`, `~11.4–15.9 KiB`):** Verify CID,
-   `height == 1`, and `total_byte_len`. Prefix-sum lookup over the `~145`
-   entries identifies `Leaf_3343` covering relative byte `6,100,000` (plus
-   `Leaf_3344` if the `64 KiB` read crosses the chunk boundary, known upfront
-   from `L1_23`'s `byte_len` table so both fetch concurrently). The other
-   `~6,684` leaves are untouched.
-3. **Hop 3 — Leaf `FileChunk` (`Leaf_3343`, plus `Leaf_3344` if straddling):**
-   Verify CID, decrypt/decompress, check `actual_byte_len == entry.byte_len`,
-   and slice the exact `65,536` requested bytes.
+   cached from page 1):** Prefix-sum lookup over the `~47` entries selects
+   every Level-1 child whose span intersects `[250_000_000, 250_065_536)`.
+   Typically this is a single node `L1_23` (say covering `[243,900,000 ..
+   254,500,000)` -> relative offset `6,100,000`), leaving the other 46 Level-1
+   subtrees untouched; if the `64 KiB` window straddles a Level-1 boundary, the
+   reader selects **both adjacent Level-1 nodes** (`L1_23` and `L1_24`) and
+   fetches them concurrently in Hop 2.
+2. **Hop 2 — Intersecting Level-1 `FileNode`(s) (`~11.4–15.9 KiB` each):**
+   Verify each node's CID, `height == 1`, and `total_byte_len`. Prefix-sum
+   lookup over each node's `byte_len` table selects every leaf whose byte span
+   intersects `[250_000_000, 250_065_536)` — typically **1 leaf** (`Leaf_3343`)
+   or **2 leaves** (`Leaf_3343` and `Leaf_3344` if straddling one chunk
+   boundary), and up to **5 leaves** in the `file-chunking-v1` worst case for
+   an unaligned `64 KiB` read (for example, trailing bytes of one leaf, three
+   consecutive `16 KiB` leaves, and leading bytes of a fifth leaf). All
+   selected leaves fetch concurrently in Hop 3, leaving the other `~6,681–6,685`
+   leaves untouched.
+3. **Hop 3 — Intersecting leaf `FileChunk`(s):** Verify each CID,
+   decrypt/decompress, check `actual_byte_len == entry.byte_len`, and
+   concatenate the exact `65,536` requested bytes.
 
-Total work: **`H + 1 = 3` sequential hops (`O(log_{145} N)` fetches)** cold —
-or just **2 hops** (`L1_23` + leaf) when `Root_L2` is cached — transferring
-`~90 KiB` (`~160 KiB` if straddling one leaf boundary) instead of scanning
-`250 MB`. Even on a 100 GiB file (`~1.44M` leaves), any random byte-range seek
-takes at most **4 hops** (`H + 1 = 4`).
+Total work for the 500 MB example: **`H + 1 = 3` sequential hops
+(`O(log_{145} N)` typical)** cold — or **2 hops** when `Root_L2` is cached —
+typically fetching **3–4 objects** (`~90–160 KiB`) in the single-subtree case,
+and up to **8 objects** cold in the `file-chunking-v1` worst case (root + 2
+adjacent Level-1 nodes + 5 leaves when an unaligned `64 KiB` window crosses a
+Level-1 boundary across three consecutive `16 KiB` chunks), instead of scanning
+`250 MB`. On a 100 GiB file (`~1.44M` leaves typical), a random byte-range seek
+**typically** takes **4 sequential hops** (`H + 1 = 4` at mean chunk size and
+fan-out); under `file-chunking-v1`'s structural minimums (`16 KiB` leaves, `32`
+children per non-trailing node), height can reach `H = 5` (`6` sequential
+hops), and all valid trees are structurally bounded at `MAX_TREE_HEIGHT = 8`
+(`9` hops).
 
 ### 3. Inserting a 200-byte correction near the start of a 50 MB transcription
 
 A volunteer inserts a 200-byte historical footnote at byte offset `10,000` near
-the start of a 50 MB (`50,000,000 B`) transcription (`~669` leaves, `~5`
-Level-1 `FileNode`s, `1` Level-2 root `FileNode` with `~5` entries):
+the start of a 50 MB (`50,000,000 B`) transcription (typically `~669` leaves,
+`~5` Level-1 `FileNode`s, `1` Level-2 root `FileNode` with `~5` entries):
 
-- **Leaf resynchronization:** FastCDC re-chunks from the start of `Leaf_0`
-  through the inserted 200 bytes. Because `Leaf_0`'s original cut point (say at
-  byte `72,000`) depended solely on its trailing 64-byte window and
-  `(MASK_S & MASK_L) == MASK_L` guarantees any `MASK_S` cut shifted across the
-  `64 KiB` pivot still matches `MASK_L`, in the common case FastCDC cuts at the
-  exact shifted boundary (`byte 72,200`), rewriting **1 leaf chunk**
-  (`Leaf_0'`, `~72.2 KiB`). Even if a byte crossing the `64 KiB` pivot triggers
-  an earlier `MASK_L` match, resynchronization finishes within **2 leaf
-  chunks** (`~145 KiB`), leaving leaves `1..668` (`99.7–99.85%` of the file)
-  completely unchanged.
-- **Interior Prolly resynchronization:** Updating entry `0` in `L1_0` changes
-  only `L1_0` (`~11.4–15.9 KiB`) and `Root_L2` (`~0.5–0.6 KiB`). Even in the
-  2-leaf split case where `L1_0` grows by `+1` entry, `L1_0`'s right boundary
-  was content-defined on its final unchanged child CID (again with
-  `NODE_MASK_L ⊂ NODE_MASK_S`), so `L1_0` resynchronizes immediately and the
-  other **4 Level-1 nodes stay untouched**.
-- **Offline partial-shard editing ([ADR 0001](./0001-decentralized-local-first-storage.md)):**
-  Because FastCDC stops scanning as soon as a new cut hits an original leaf
-  boundary and the Prolly tree stops re-grouping once a node hits an original
-  Level-1 boundary, a branch holding only the root, `L1_0`, and the first few
-  leaves stages this correction **completely offline** without fetching the
-  remaining `~49.8 MB` of unchanged leaves or `L1_1..L1_4`.
+- **Illustrative leaf resynchronization (typical case and assumptions):**
+  FastCDC re-chunks from the start of `Leaf_0` through the inserted 200 bytes.
+  Because `(MASK_S & MASK_L) == MASK_L`, an original `MASK_S` cut shifted
+  across the `64 KiB` pivot still satisfies `MASK_L`. Suppose `Leaf_0`'s
+  original cut at byte `72,000` stays below `MAX_CHUNK_SIZE` after the `+200`
+  byte shift (`byte 72,200`), and no new earlier `MASK_S`/`MASK_L` match lands
+  in the inserted or shifted region (or if a new earlier match triggers, it
+  falls at least `MIN_CHUNK_SIZE = 16,384` bytes before `72,200` so the next
+  chunk does not skip past `72,200`). Under those typical conditions, FastCDC
+  resynchronizes at byte `72,200`, rewriting **1 leaf chunk** (`Leaf_0'`,
+  `~72.2 KiB`) or **2 leaf chunks** (`~145 KiB` on a clean split), leaving
+  leaves `1..668` (`99.7–99.85%` of the file) unchanged.
+- **Illustrative interior Prolly resynchronization:** Updating entry `0` in
+  `L1_0` changes `L1_0` (`~11.4–15.9 KiB`) and `Root_L2` (`~0.5–0.6 KiB`). Even
+  in the 2-leaf split case where `L1_0` grows by `+1` entry, provided `L1_0`
+  neither hits `MAX_FANOUT` nor triggers a new `NODE_MASK_S`/`NODE_MASK_L` cut
+  within `MIN_FANOUT` entries of its original right boundary, `L1_0`'s right
+  boundary stays anchored on its final unchanged child CID (with
+  `NODE_MASK_L ⊂ NODE_MASK_S`), leaving the other **4 Level-1 nodes untouched**.
+- **Why resynchronization is typical rather than guaranteed:** Neither FastCDC
+  nor Prolly grouping guarantees resynchronization within two chunks or one
+  interior node. The bit-subset masks do **not** prevent an earlier mask match
+  or a forced hard-cap cut: for example, if a new cut triggers near byte
+  `65,536`, fewer than `16,384` bytes remain before the shifted original
+  boundary at `72,200`, so the next chunk's `MIN_CHUNK_SIZE` skip steps past
+  `72,200`. More generally, repeated `256 KiB` hard-cap cuts (such as on
+  zero-filled or low-entropy spans) or successive `MIN_CHUNK_SIZE` /
+  `MIN_FANOUT` suppressions can keep boundaries displaced through EOF and
+  across all remaining interior `FileNode`s.
+- **Offline staging versus completing a canonical rebuild
+  ([ADR 0001](./0001-decentralized-local-first-storage.md)):** A branch holding
+  only the root, `L1_0`, and the first few leaves can always **stage** this
+  local edit offline (recording the user's change in a working draft without
+  peers). Completing a **canonical `file-chunking-v1` rebuild** offline also
+  succeeds without fetching the remaining `~49.8 MB` whenever leaf re-chunking
+  and Prolly re-grouping resynchronize within the locally retained prefix (the
+  typical case above). If boundary shifts propagate past locally retained
+  leaves or `FileNode`s, the branch cannot compute the canonical post-edit
+  boundaries offline and must fetch the required neighboring objects when peers
+  are reachable before finishing a canonical rebuild.
 
-| Metric for 200-byte insert at offset `10,000` in 50 MB file | Fixed `1 MiB` offsets + flat block list | Fixed `64 KiB` offsets + balanced tree (`arity = 128`) | FastCDC + fixed-fanout tree (`arity = 128`, 2-leaf split) | FastCDC + Prolly tree (`file-chunking-v1`, chosen) |
+| Metric for 200-byte insert at offset `10,000` in 50 MB file | Fixed `1 MiB` offsets + flat block list | Fixed `64 KiB` offsets + balanced tree (`arity = 128`) | FastCDC + fixed-fanout tree (`arity = 128`, illustrative 2-leaf split) | FastCDC + Prolly tree (`file-chunking-v1`, chosen; illustrative typical case*) |
 | --- | --- | --- | --- | --- |
-| Leaf chunks rewritten | **48 / 48 (100%)** | **763 / 763 (100%)** | 2 / ~669 (0.3%) | **1 / ~669 (0.15%)** common; **2 / ~669 (0.3%)** on split |
-| Interior / file metadata objects rewritten | 1 flat object (`~4–5 KiB`) | 7 nodes (`~62–87 KiB`) | **All 6 L1 nodes + root** (`~54–76 KiB`; on 500 MB: all ~53 L1 nodes!) | **1 L1 node + root** (`~12–16.5 KiB`; stays ~1 L1 node even on 500 MB!) |
-| Total objects rewritten | **49 objects** | **770 objects** | 9 objects | **3 objects** (common) / **4 objects** (2-leaf split) |
-| Uncompressed bytes written & sent (`bytes_sent_per_edit`) | **`~50.0 MB`** | **`~50.1 MB`** | `~200–222 KiB` | **`~85–90 KiB`** (common; **`>550x` smaller**) / `~158–165 KiB` (`~300x` smaller) |
+| Leaf chunks rewritten | **48 / 48 (100%)** | **763 / 763 (100%)** | 2 / ~669 (0.3%) | **1 / ~669 (0.15%)** typical 1-leaf; **2 / ~669 (0.3%)** typical 2-leaf split |
+| Interior / file metadata objects rewritten | 1 flat object (`~4–5 KiB`) | 7 nodes (`~62–87 KiB`) | **All 6 L1 nodes + root** (`~54–76 KiB`; on 500 MB: all ~53 L1 nodes) | **1 L1 node + root** (`~12–16.5 KiB`; typically ~1 L1 node even on 500 MB) |
+| Total objects rewritten | **49 objects** | **770 objects** | 9 objects | **3 objects** (typical 1-leaf) / **4 objects** (typical 2-leaf split) |
+| Estimated uncompressed file-object rewrite volume | **`~50.0 MB`** | **`~50.1 MB`** | `~200–222 KiB` | **`~85–90 KiB`** typical 1-leaf (`>550x` less file-object volume) / `~158–165 KiB` typical 2-leaf (`~300x` less) |
+
+*\*Illustrative typical counts assume local resynchronization; pathological
+inputs or repeated hard-cap runs can propagate rewrites up to the remainder of
+the file and tree. The bottom row estimates **local uncompressed file-object
+rewrite volume** only — it is **not**
+[ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s `bytes_sent_per_edit`,
+which measures total honest-host `PeerTransport` `tx` wire bytes from commit
+until `k_target` durable copies exist (including control chatter, framing,
+compression/encryption, directory/root updates, and multi-replica propagation).
+Actual wire-traffic savings are established only by running the ADR 0008 edit
+propagation benchmark.*
 
 ## Determinism, language-independent specification, and parameter evolution
 
@@ -677,32 +757,48 @@ every byte is an unsigned 8-bit integer (`u8`):
      node masks `NODE_MASK_S` (9 set bits) and `NODE_MASK_L` (5 set bits),
      published verbatim in hex and satisfying `(MASK_S & MASK_L) == MASK_L` and
      `(NODE_MASK_S & NODE_MASK_L) == NODE_MASK_L`.
-2. **Exact FastCDC leaf-boundary rule on remaining slice `data[start..N]`:**
-   - Let `remaining = N - start`. If `N == 0`, emit one empty `FileChunk`
-     (`b""`) and stop. If `remaining <= 16_384` (`MIN_CHUNK_SIZE`), emit
-     `data[start..N]` as the final `FileChunk` and stop.
-   - Let `limit = min(remaining, 262_144)` (`MAX_CHUNK_SIZE`) and
-     `normal_limit = min(remaining, 65_536)` (`NORMAL_CHUNK_SIZE`).
-   - **63-byte window warm-up:** Set `h: u64 = 0`. For `i` from `16_320`
-     (`MIN_CHUNK_SIZE - 64`) to `16_382` (`MIN_CHUNK_SIZE - 2`) inclusive:
-     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`.
-     *(After absorbing the first tested byte at `i = 16_383`, `h` reflects
-     exactly the trailing 64-byte window `[16_320 ..= 16_383]`.)*
-   - **Phase 1 (chunk lengths `16_384 ..= normal_limit - 1`):** For `i` from
-     `16_383` (`MIN_CHUNK_SIZE - 1`) to `normal_limit - 2` inclusive (skip if
-     the upper bound is below the lower bound): update
-     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
-     `(h & MASK_S) == 0`, emit `data[start .. start + i + 1]` (length `i + 1`)
-     and advance `start += i + 1`.
-   - **Phase 2 (chunk lengths `normal_limit ..= limit - 1`):** For `i` from
-     `normal_limit - 1` to `limit - 2` inclusive (skip if the upper bound is
-     below the lower bound): update
-     `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
-     `(h & MASK_L) == 0`, emit `data[start .. start + i + 1]` (length `i + 1`)
-     and advance `start += i + 1`.
-   - **Hard cap / EOF fallback:** If no mask matched, emit
-     `data[start .. start + limit]` (length `limit`) and advance
-     `start += limit`.
+2. **Exact FastCDC leaf-boundary rule on byte sequence `data[0..N]`:**
+   - **Empty file (checked once before looping):** If `N == 0`, emit one empty
+     `FileChunk` (`b""`) and **terminate** (never enter the loop below).
+   - **Non-empty file outer loop:** Set `start: u64 = 0`. Repeat **while
+     `start < N`** (and **terminate** immediately as soon as `start == N`, so
+     a non-empty file never emits an empty trailing `FileChunk`):
+     - Let `remaining = N - start` (always `>= 1`). If `remaining <= 16_384`
+       (`MIN_CHUNK_SIZE`), emit `data[start..N]` as the final `FileChunk`, set
+       `start = N`, and **terminate**.
+     - Otherwise (`remaining > 16_384`), compute fresh bounds for this chunk:
+       `limit = min(remaining, 262_144)` (`MAX_CHUNK_SIZE`) and
+       `normal_limit = min(remaining, 65_536)` (`NORMAL_CHUNK_SIZE`).
+     - **63-byte window warm-up:** Initialize a fresh `h: u64 = 0`. For `i`
+       from `16_320` (`MIN_CHUNK_SIZE - 64`) to `16_382` (`MIN_CHUNK_SIZE - 2`)
+       inclusive: `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`.
+       *(After absorbing the first tested byte at `i = 16_383`, `h` reflects
+       exactly the trailing 64-byte window `[16_320 ..= 16_383]`.)*
+     - **Phase 1 (candidate chunk lengths `16_384 ..= normal_limit - 1`):**
+       For `i` from `16_383` (`MIN_CHUNK_SIZE - 1`) to `normal_limit - 2`
+       inclusive (always at least one iteration since `remaining > 16_384`):
+       update `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
+       `(h & MASK_S) == 0`, emit **one** `FileChunk`
+       `data[start .. start + i + 1]` (length `i + 1`), set `start += i + 1`,
+       **exit both Phase 1 and Phase 2 (skipping the fallback)**, and restart
+       the outer `while start < N` loop with a fresh `h = 0` and recomputed
+       limits.
+     - **Phase 2 (candidate chunk lengths `normal_limit ..= limit - 1`):**
+       Executed **only if Phase 1 did not match** (carrying `h` forward from
+       Phase 1 without resetting). For `i` from `normal_limit - 1` to
+       `limit - 2` inclusive (skip if `limit - 2 < normal_limit - 1`, i.e.,
+       `remaining <= 65_536`): update
+       `h = (h << 1).wrapping_add(GEAR_TABLE[data[start + i]])`; if
+       `(h & MASK_L) == 0`, emit **one** `FileChunk`
+       `data[start .. start + i + 1]` (length `i + 1`), set `start += i + 1`,
+       **exit Phase 2 (skipping the fallback)**, and restart the outer
+       `while start < N` loop with a fresh `h = 0` and recomputed limits.
+     - **Hard cap / EOF fallback:** Executed **only if neither Phase 1 nor
+       Phase 2 matched**. Emit **one** `FileChunk` `data[start .. start + limit]`
+       (length `limit`) and set `start += limit`. If `start == N` (EOF reached
+       by fallback), the outer `while start < N` loop **terminates**; otherwise
+       (`start < N`, after a `262_144`-byte hard-cap cut), restart the outer
+       loop with a fresh `h = 0` and recomputed limits.
 3. **Exact Prolly interior-boundary rule at level `L >= 1`:**
    - Repeat while the current entry list has length `>= 2` (starting from Level
      0's `FileChunk` list):
@@ -736,26 +832,46 @@ simulator workloads.
 Before `file-chunking-v1` and the `FileChunk`/`FileNode` entity formats freeze
 for durable editions, `spec/formats/` and `spec/vectors/` must publish
 byte-level specifications and committed test vectors verified by an independent
-second-language implementation covering six families:
+second-language implementation covering seven families:
 
-1. **Small-file and boundary sizes:** `0 B`, `1 B`, `16,383 B`, `16,384 B`,
-   `16,385 B`, `65,536 B`, `262,144 B`, and `262,145 B`.
-2. **FastCDC resynchronization:** a fixed-seed deterministic byte stream before
-   and after a 200-byte insertion near offset `10,000`, a 500-byte mid-file
-   deletion, and an in-place 16-byte edit — asserting exact chunk boundary
-   offsets, chunk counts, and reused chunk CIDs.
+1. **Small-file, boundary, and EOF-termination cases:** `0 B`, `1 B`,
+   `16,383 B`, `16,384 B`, `16,385 B`, `65,536 B`, `262,144 B`, and
+   `262,145 B`, explicitly including **EOF reached by the fallback** (both with
+   `remaining < 262,144` and exact `remaining == 262,144`, asserting
+   termination with zero trailing empty leaves) and **a Phase 1 or Phase 2
+   match followed by a short final chunk** (`remaining <= 16,384`, including a
+   `1`-byte tail).
+2. **FastCDC and Prolly resynchronization (typical and pathological):** a
+   fixed-seed deterministic byte stream before and after a 200-byte insertion
+   near offset `10,000`, a 500-byte mid-file deletion, and an in-place 16-byte
+   edit — asserting exact chunk boundary offsets, chunk counts, and reused
+   chunk CIDs — plus **pathological non-resynchronizing vectors** covering (a)
+   an insertion triggering a new cut within `16,384` bytes of an original
+   boundary so `MIN_CHUNK_SIZE` skips the prior cut, (b) a front insertion into
+   a `> 1 MiB` hard-cap-dominated stream displacing `256 KiB` cuts through EOF,
+   and (c) a Prolly interior shift propagating past `MIN_FANOUT` / `MAX_FANOUT`.
 3. **Degenerate and duplicate chunks:** a `1 MiB` all-zero stream (`0x00`) and
    a stream repeating identical `64 KiB` blocks, verifying duplicate CIDs in
    `FileNode.entries` alongside deduplicated sorted `links`
    (`links.len() < entries.len()`).
 4. **Multi-level Prolly trees and byte-range seeks:** trees spanning heights
    `0`, `1`, `2`, and `3`, asserting exact `FileNode` boundaries, exact root
-   CIDs, and exact `read(offset, len)` slices straddling chunk and Level-1
-   boundaries.
-5. **Public versus encrypted codec coordination:** both `ObjectRef::Public`
-   (`encryption = none`) and `ObjectRef::Keyed` (`compression = none` on
-   `FileNode`, compressed `FileChunk`) trees.
-6. **Negative / malformed writer-fault vectors:** `height = 0` or `height > 8`,
+   CIDs, and exact `read(offset, len)` slices including unaligned `64 KiB`
+   reads intersecting up to five `16 KiB`-minimum leaves and straddling
+   adjacent Level-1 `FileNode` boundaries.
+5. **Plaintext versus encrypted codec coordination:** both `ObjectRef::Public`
+   (`encryption = none`) and `ObjectRef::Keyed` (`encryption != none`, covering
+   both capability-encrypted public datasets and encrypted private datasets per
+   [ADR 0012](./0012-threat-model-and-privacy-goals.md), with
+   `compression = none` on encrypted `FileNode`s and compressed `FileChunk`s)
+   trees.
+6. **Profile-transition behavior:** identical final file bytes encoded both as
+   (a) a valid, readable history-dependent mixed-profile incremental splice
+   combining retained `file-chunking-v1` leaves with newly written
+   alternative-profile chunks (asserting exact decoded bytes and a distinct
+   root CID from a clean build) and (b) a full canonical rebuild under the
+   target profile (asserting the history-independent canonical root CID).
+7. **Negative / malformed writer-fault vectors:** `height = 0` or `height > 8`,
    `0` or `> 512` entries, 1-entry root `FileNode`, `byte_len = 0` entry,
    `total_byte_len` mismatch or `u64` overflow, child height or length
    mismatch, duplicate CID in visible `links`, missing/extra CID in `links`,
@@ -775,21 +891,37 @@ baking writer settings into stored object headers:
   having boundaries that do not match `file-chunking-v1` (so long as every
   object obeys the format specification's normative raw-size and link-count
   caps).
-- **Versioned writer profiles:** `file-chunking-v1` is frozen once its
-  `spec/formats/` specification and `spec/vectors/` test vectors pass the
+- **Versioned writer profiles and explicit reproducibility scope:**
+  `file-chunking-v1` is frozen once its `spec/formats/` specification and
+  `spec/vectors/` test vectors pass the
   [ADR 0004](./0004-implementation-language-and-stored-formats.md) gate; its
   constants never silently change. If future
   [ADR 0008](./0008-scorecard-for-evaluating-changes.md) scorecard experiments
   justify a different chunk target or fan-out (for example, `file-chunking-v2`),
-  writers adopt `v2` for new writes while:
-  - Every historical citation (`R1`) written under `v1` stays 100% readable and
-    verifiable forever with zero host or reader upgrades;
-  - Incremental edits on a `v1` file using `v2` splice new `v2` chunks cleanly
-    beside reused unchanged `v1` leaves and subtrees, because every
-    `ChildEntry` records its own `byte_len` explicitly; and
-  - Two independent writers running the same profile (`v1` or `v2`) under the
-    same canonical uncompressed, unencrypted codec still produce bit-for-bit
-    identical root CIDs.
+  writers adopt `v2` for new writes while honoring three distinct rules:
+  - **Historical citations remain permanently readable:** Every citation (`R1`)
+    written under `v1` stays 100% readable and verifiable forever with zero
+    host or reader upgrades.
+  - **Full canonical writes (history-independent CIDs):** Two independent
+    writers produce bit-for-bit identical chunks, `FileNode` trees, and root
+    CIDs **only** when both perform a full canonical build over the same file
+    bytes using the **same splitting profile** (`v1` or `v2`), the **same CID
+    version, hash algorithm, object envelope version, payload codec version,
+    canonical serializer, and entity schema versions**
+    ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)), and
+    `compression = none`, `encryption = none`.
+  - **Incremental cross-profile splices (valid, readable, history-dependent):**
+    When a `v2` writer performs an incremental edit on an existing `v1` file
+    without rebuilding the entire file from scratch, it may splice newly
+    written `v2` chunks beside reused unchanged `v1` leaves and subtrees to
+    avoid rewriting untouched bytes during a profile transition. Because every
+    `ChildEntry` records its own `byte_len` explicitly, that mixed tree is
+    100% valid, verifiable, and seekable — **but it is history-dependent** and
+    will generally produce a different leaf sequence and root CID than a full
+    canonical `v2` write of the identical final bytes. Workflows that require
+    history-independent canonical `v2` root CIDs must perform a **full
+    canonical rebuild** under `v2` rather than retaining prior-profile
+    boundaries.
 
 ## Costs, privacy visibility, limitations, and deferred decisions
 
@@ -811,8 +943,8 @@ passive observers see every stored object's raw byte length and parent-child
   blocks hide cut positions *only* if leaf compression is also disabled
   (`compression = none`) — compressing fixed blocks immediately reintroduces
   variable ciphertext lengths — and disabling both CDC and compression trades
-  away `~300–550x` edit-cost savings and compression space savings for every
-  ordinary library collection.
+  away CDC's typical localized file-object rewrite savings on byte-shifting
+  edits and compression space savings for every ordinary library collection.
 - **Clean writer-side opt-in for high-sensitivity collections:** Because
   readers are chunker-agnostic and `payload_codec` is per-object
   ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)), Collective
@@ -840,25 +972,27 @@ passive observers see every stored object's raw byte length and parent-child
   ([ADR 0003](./0003-storage-objects-and-application-entities.md)), plus a
   per-edge `ObjectKey` when encrypted
   ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
-  adds ~0.25% public / ~0.30% encrypted overhead at `~73 KiB` average leaves.
+  adds ~0.25% plaintext / ~0.30% encrypted overhead at `~73 KiB` average leaves.
 - **Local object-index scale:** A 500 GB donated branch stores roughly `~6.7M`
   file objects (versus `~477K` at `1 MiB` chunks), which local storage engines
   and shard indexes must size for explicitly and track via
   [ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s real-machine
   RAM-per-million-objects benchmark.
-- **Extra cold unbatched RTT for multi-level files:** A 500 MB file has height
-  `2` (3 sequential hops when cold and unbatched versus 2 for a flat manifest),
-  mitigated by root caching and
+- **Extra cold unbatched RTT for multi-level files:** A 500 MB file typically
+  has height `2` (3 sequential hops when cold and unbatched versus 2 for a flat
+  manifest), mitigated by root caching and
   [ADR 0006](./0006-transport-independent-service-interfaces.md) chunked
   streaming.
-- **Best-effort cross-writer deduplication under compression or random keys:**
-  As established in
+- **Best-effort cross-writer deduplication under compression, random keys, or
+  cross-profile splices:** As established in
   [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) and
   [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md),
-  bit-for-bit cross-writer CID equality is guaranteed for canonical
-  uncompressed, unencrypted writes under the same profile (`file-chunking-v1`),
-  while cross-edition reuse works unconditionally across codecs, profiles, and
-  random per-object encryption keys by copying existing `ObjectRef` entries.
+  bit-for-bit cross-writer CID equality is guaranteed only for full canonical
+  builds under the same splitting profile, CID version, hash algorithm,
+  envelope/codec/entity format versions, and `compression = none`,
+  `encryption = none`, while cross-edition reuse works unconditionally across
+  codecs, profiles (via history-dependent incremental splices), and random
+  per-object encryption keys by copying existing `ObjectRef` entries.
 
 ### Deferred decisions
 
