@@ -157,12 +157,11 @@ struct TaskGroupInner {
 
 impl Drop for TaskGroupInner {
     fn drop(&mut self) {
-        if let Some((parent_weak, child_id)) = &self.parent {
-            if let Some(parent) = parent_weak.upgrade() {
-                if let Ok(mut state) = parent.state.lock() {
-                    state.children.remove(child_id);
-                }
-            }
+        if let Some((parent_weak, child_id)) = &self.parent
+            && let Some(parent) = parent_weak.upgrade()
+            && let Ok(mut state) = parent.state.lock()
+        {
+            state.children.remove(child_id);
         }
     }
 }

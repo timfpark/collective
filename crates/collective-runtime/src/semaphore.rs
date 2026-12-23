@@ -496,10 +496,10 @@ impl Future for OwnedAcquireFuture {
 
 impl Drop for OwnedAcquireFuture {
     fn drop(&mut self) {
-        if let Some(id) = self.waiter_id.take() {
-            if let Some(semaphore) = &self.semaphore {
-                semaphore.cancel_waiter(id);
-            }
+        if let Some(id) = self.waiter_id.take()
+            && let Some(semaphore) = &self.semaphore
+        {
+            semaphore.cancel_waiter(id);
         }
     }
 }

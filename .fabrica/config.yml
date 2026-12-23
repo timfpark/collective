@@ -105,6 +105,7 @@ merge:
     - .fabrica/**
     - .github/CODEOWNERS
     - .github/workflows/**
+    - docs/adrs/**
     - "**/AGENTS.md"
 
 copilot:

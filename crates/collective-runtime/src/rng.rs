@@ -355,8 +355,8 @@ impl ChaCha20Rng {
     #[must_use]
     pub fn from_seed(seed: [u8; 32]) -> Self {
         let mut key = [0u32; 8];
-        for (i, chunk) in seed.chunks_exact(4).enumerate() {
-            key[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in seed.as_chunks::<4>().0.iter().enumerate() {
+            key[i] = u32::from_le_bytes(*chunk);
         }
         Self {
             seed,
@@ -855,8 +855,8 @@ mod tests {
             0x1c, 0x1d, 0x1e, 0x1f,
         ];
         let mut key = [0u32; 8];
-        for (i, chunk) in key_bytes.chunks_exact(4).enumerate() {
-            key[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in key_bytes.as_chunks::<4>().0.iter().enumerate() {
+            key[i] = u32::from_le_bytes(*chunk);
         }
         // Counter = 1, nonce = 00:00:00:09:00:00:00:4a:00:00:00:00
         let input = [1u32, 0x0900_0000, 0x4a00_0000, 0x0000_0000];
