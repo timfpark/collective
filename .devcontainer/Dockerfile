@@ -31,6 +31,11 @@ RUN apt-get update \
         'export PATH="/usr/local/cargo/bin:$PATH"' \
         > /etc/profile.d/rust.sh \
     && chmod 0644 /etc/profile.d/rust.sh \
-    && chown -R node:node "${RUSTUP_HOME}" "${CARGO_HOME}" \
-    && chmod -R a+rwX "${RUSTUP_HOME}" "${CARGO_HOME}" \
-    && su - node -c 'rustc --version && cargo --version && rustfmt --version && cargo fmt --version && cargo clippy --version'
+    && if ! getent group rustlang >/dev/null; then groupadd --system rustlang; fi \
+    && usermod -aG rustlang node \
+    && chown -hR root:rustlang "${RUSTUP_HOME}" "${CARGO_HOME}" \
+    && chmod -R u+rwX,g+rwX,o-w "${RUSTUP_HOME}" "${CARGO_HOME}" \
+    && find "${RUSTUP_HOME}" "${CARGO_HOME}" -type d -exec chmod g+s {} + \
+    && test -z "$(find "${RUSTUP_HOME}" "${CARGO_HOME}" ! -type l -perm -0002)" \
+    && su - node -c 'rustc --version && cargo --version && rustfmt --version && cargo fmt --version && cargo clippy --version && touch "${RUSTUP_HOME}/.write-check" "${CARGO_HOME}/.write-check" && rm -f "${RUSTUP_HOME}/.write-check" "${CARGO_HOME}/.write-check"' \
+    && su -s /bin/sh -c "test ! -w '${RUSTUP_HOME}' && test ! -w '${CARGO_HOME}' && test ! -w '${CARGO_HOME}/bin' && test ! -w '${CARGO_HOME}/bin/cargo' && ! touch '${RUSTUP_HOME}/.write-check' 2>/dev/null && ! touch '${CARGO_HOME}/.write-check' 2>/dev/null && ! touch '${CARGO_HOME}/bin/.write-check' 2>/dev/null" nobody
