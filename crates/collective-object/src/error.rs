@@ -30,15 +30,18 @@ impl ObjectBounds {
 /// or reader faults (ADR 0006, ADR 0009).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FaultAttribution {
-    /// Raw bytes failed cryptographic verification against the expected CID.
-    /// The serving peer delivered corrupted or mismatched bytes.
+    /// Step 1 failure on unverified raw bytes: either the raw byte length
+    /// exceeded the normative raw-object bound before hashing
+    /// ([`ObjectError::RawObjectTooLarge`]) or the recomputed cryptographic
+    /// digest did not match the expected CID ([`ObjectError::CidMismatch`]).
+    /// The serving peer delivered invalid or mismatched bytes.
     Peer,
     /// This node cannot verify the CID because its CID version or hash algorithm
     /// is unsupported; neither peer corruption nor writer fault is established.
     Unverifiable,
-    /// Raw bytes matched the CID, so the serving peer delivered exact requested
-    /// bytes. Failure implicates the object writer, format support, or caller
-    /// credentials — never the serving peer.
+    /// Raw bytes passed Step 1 CID verification, so the serving peer delivered
+    /// exact requested bytes. Failure implicates the object writer, format
+    /// support, or caller credentials — never the serving peer.
     PostCid,
 }
 
@@ -130,6 +133,10 @@ pub enum ObjectError {
     /// Step 1 peer fault: recomputed hash of raw bytes did not match expected CID.
     CidMismatch { expected: Cid, actual: Cid },
 
+    /// Step 1 peer fault: unverified raw bytes exceeded the normative raw-object
+    /// byte ceiling before CID hashing could run (ADR 0006, ADR 0009).
+    RawObjectTooLarge { actual: usize, limit: usize },
+
     /// Step 1 unverifiable CID: CID version is unknown or disallowed by policy.
     UnsupportedCidVersion { version: CidVersion },
 
@@ -147,7 +154,7 @@ pub enum ObjectError {
         kind: LinkOrderViolation,
     },
 
-    /// Normative size, count, or nesting bound exceeded.
+    /// Post-CID or structural normative size, count, or nesting bound exceeded.
     BoundsExceeded {
         kind: BoundKind,
         actual: usize,
@@ -187,15 +194,17 @@ pub enum ObjectError {
 }
 
 impl ObjectError {
-    /// Classifies fault attribution per ADR 0009.
+    /// Classifies fault attribution per ADR 0006 and ADR 0009.
     ///
-    /// Only [`ObjectError::CidMismatch`] blames the serving peer. Every failure
-    /// after raw-byte CID verification implicates the writer, format support, or
-    /// caller credentials — never the peer that served the verified bytes.
+    /// Step 1 rejections on unverified raw bytes ([`ObjectError::CidMismatch`]
+    /// and [`ObjectError::RawObjectTooLarge`]) blame the serving peer. Every
+    /// failure after raw-byte CID verification succeeds implicates the writer,
+    /// format support, or caller credentials — never the peer that served the
+    /// verified bytes.
     #[must_use]
     pub const fn fault_attribution(&self) -> FaultAttribution {
         match self {
-            Self::CidMismatch { .. } => FaultAttribution::Peer,
+            Self::CidMismatch { .. } | Self::RawObjectTooLarge { .. } => FaultAttribution::Peer,
             Self::UnsupportedCidVersion { .. } | Self::UnsupportedHashAlgorithm { .. } => {
                 FaultAttribution::Unverifiable
             }
@@ -212,7 +221,8 @@ impl ObjectError {
         }
     }
 
-    /// Returns `true` if this error is a serving-peer integrity fault (`CidMismatch`).
+    /// Returns `true` if this error is a Step 1 serving-peer fault
+    /// ([`ObjectError::CidMismatch`] or [`ObjectError::RawObjectTooLarge`]).
     #[must_use]
     pub const fn is_peer_fault(&self) -> bool {
         matches!(self.fault_attribution(), FaultAttribution::Peer)
@@ -230,6 +240,12 @@ impl fmt::Display for ObjectError {
         match self {
             Self::CidMismatch { expected, actual } => {
                 write!(f, "CID mismatch: expected {expected}, computed {actual}")
+            }
+            Self::RawObjectTooLarge { actual, limit } => {
+                write!(
+                    f,
+                    "raw object bytes exceed normative bound before CID verification: {actual} > {limit}"
+                )
             }
             Self::UnsupportedCidVersion { version } => {
                 write!(f, "unsupported CID version 0x{:02x}", version.as_u8())

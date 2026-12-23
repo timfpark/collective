@@ -7,11 +7,12 @@ use zeroize::ZeroizeOnDrop;
 
 use crate::{
     AccessEnvelope, AccessSlot, BoundKind, CID_HEADER_LEN, Cid, CidVersion, CodecStage,
-    CompressionCodec, EncryptionCodec, EnvelopeVersion, FaultAttribution, FormatPolicy,
-    HashAlgorithm, LinkOrderViolation, MAX_DIGEST_LEN, ObjectBounds, ObjectEnvelope, ObjectError,
-    ObjectKey, ObjectRef, PayloadCodecHeader, PayloadCodecVersion, SHA256_DIGEST_LEN,
-    SerializationCodec, UnsupportedCodecReason, canonical_links_from_refs, canonicalize_links,
-    is_draft_id, is_durable_id, validate_canonical_links, validate_canonical_slots,
+    CompressionCodec, ENVELOPE_VERSION_LEN, EncryptionCodec, EnvelopeVersion, FaultAttribution,
+    FormatPolicy, HashAlgorithm, LinkOrderViolation, MAX_DIGEST_LEN, MIN_LINK_COUNT_FRAMING_LEN,
+    ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef, PayloadCodecHeader,
+    PayloadCodecVersion, SHA256_DIGEST_LEN, SerializationCodec, UnsupportedCodecReason,
+    canonical_links_from_refs, canonicalize_links, is_draft_id, is_durable_id,
+    validate_canonical_links, validate_canonical_slots,
 };
 
 fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
@@ -141,23 +142,36 @@ fn cid_unknown_version_and_hash_algorithm_are_unverifiable_but_parseable_in_link
         })
     );
 
-    // Bounds check runs before hashing in verify_raw_bytes_within_bounds.
+    // Bounds check runs before hashing in verify_raw_bytes_within_bounds and
+    // must NOT be classified as PostCid even for unrelated oversized bytes.
     let tiny_bounds = ObjectBounds {
         max_raw_object_bytes: 4,
         ..ObjectBounds::DRAFT_DEFAULT
     };
+    let oversized_err = draft_cid
+        .verify_raw_bytes_within_bounds(b"exceeds 4 bytes", &tiny_bounds, FormatPolicy::AllowDraft)
+        .expect_err("oversized input must fail before hashing");
     assert_eq!(
-        draft_cid.verify_raw_bytes_within_bounds(
-            b"exceeds 4 bytes",
-            &tiny_bounds,
-            FormatPolicy::AllowDraft
-        ),
-        Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
+        oversized_err,
+        ObjectError::RawObjectTooLarge {
             actual: 15,
             limit: 4,
-        })
+        }
     );
+    assert_eq!(oversized_err.fault_attribution(), FaultAttribution::Peer);
+    assert!(oversized_err.is_peer_fault());
+    assert!(!oversized_err.is_post_cid_fault());
+
+    // Exact boundary passes when bytes match CID and fails with CidMismatch when they do not.
+    let exact_cid = Cid::from_draft_sha256(b"abcd");
+    assert_eq!(
+        exact_cid.verify_raw_bytes_within_bounds(b"abcd", &tiny_bounds, FormatPolicy::AllowDraft),
+        Ok(())
+    );
+    assert!(matches!(
+        exact_cid.verify_raw_bytes_within_bounds(b"abce", &tiny_bounds, FormatPolicy::AllowDraft),
+        Err(ObjectError::CidMismatch { .. })
+    ));
 }
 
 #[test]
@@ -208,6 +222,43 @@ fn cid_rejects_malformed_parts_and_canonical_encodings() {
             limit: MAX_DIGEST_LEN,
         })
     );
+    // Known hash algorithm fixes exactly one canonical digest length (32 for SHA-256),
+    // even when paired with an unrecognized CID version (ADR 0009).
+    let unknown_ver = CidVersion::from_u8(0x02);
+    for bad_len in [1usize, 31, 33] {
+        let bad_digest = vec![0x11; bad_len];
+        assert!(matches!(
+            Cid::from_parts(unknown_ver, HashAlgorithm::DRAFT_SHA256, &bad_digest),
+            Err(ObjectError::MalformedEncoding { .. })
+        ));
+        let mut raw = vec![
+            unknown_ver.as_u8(),
+            HashAlgorithm::DRAFT_SHA256.as_u8(),
+            bad_len as u8,
+        ];
+        raw.extend_from_slice(&bad_digest);
+        assert!(matches!(
+            Cid::from_canonical_bytes(&raw),
+            Err(ObjectError::MalformedEncoding { .. })
+        ));
+    }
+    let unknown_ver_valid_sha = Cid::from_parts(
+        unknown_ver,
+        HashAlgorithm::DRAFT_SHA256,
+        &[0x22; SHA256_DIGEST_LEN],
+    )
+    .expect("unknown version with valid canonical SHA-256 digest length must parse");
+    assert_eq!(
+        Cid::from_canonical_bytes(unknown_ver_valid_sha.as_canonical_bytes()),
+        Ok(unknown_ver_valid_sha.clone())
+    );
+    assert_eq!(
+        unknown_ver_valid_sha.verify_raw_bytes(b"any"),
+        Err(ObjectError::UnsupportedCidVersion {
+            version: unknown_ver,
+        })
+    );
+
     // Truncated / trailing canonical bytes rejected.
     assert!(matches!(
         Cid::from_canonical_bytes(&[0x81, 0x81]),
@@ -364,6 +415,168 @@ fn object_envelope_enforces_sorted_unique_links_and_unknown_version() {
             limit: 2,
         })
     );
+}
+
+#[test]
+fn object_envelope_accounts_for_version_framing_and_link_bytes_in_raw_object_bound() {
+    let header_overhead = ENVELOPE_VERSION_LEN + MIN_LINK_COUNT_FRAMING_LEN;
+    let link_a = cid_for(b"link-a");
+    let link_b = cid_for(b"link-b");
+    let two_links = canonicalize_links([link_b, link_a.clone()]);
+    let cid_len = link_a.as_canonical_bytes().len();
+    assert_eq!(cid_len, CID_HEADER_LEN + SHA256_DIGEST_LEN);
+
+    // Regression: 4-byte raw limit must reject a 4-byte payload paired with a 35-byte draft CID
+    // in both new_with_policy and validate_with_policy.
+    let four_byte_bounds = ObjectBounds {
+        max_raw_object_bytes: 4,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let expected_min = header_overhead + cid_len + 4;
+    assert_eq!(
+        ObjectEnvelope::new_with_policy(
+            EnvelopeVersion::DRAFT_V1,
+            vec![link_a.clone()],
+            vec![1, 2, 3, 4],
+            &four_byte_bounds,
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: expected_min,
+            limit: 4,
+        })
+    );
+    let env_with_one_link = ObjectEnvelope::new(
+        EnvelopeVersion::DRAFT_V1,
+        vec![link_a.clone()],
+        vec![1, 2, 3, 4],
+    )
+    .expect("syntactically valid envelope");
+    assert_eq!(env_with_one_link.min_encoded_len(), Some(expected_min));
+    assert_eq!(
+        env_with_one_link.validate_with_policy(&four_byte_bounds, FormatPolicy::AllowDraft),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: expected_min,
+            limit: 4,
+        })
+    );
+
+    // Boundary for envelope overhead with no links (header_overhead + 4 payload bytes).
+    let no_link_min = header_overhead + 4;
+    let under_no_link = ObjectBounds {
+        max_raw_object_bytes: no_link_min - 1,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let exact_no_link = ObjectBounds {
+        max_raw_object_bytes: no_link_min,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    assert_eq!(
+        ObjectEnvelope::new_with_policy(
+            EnvelopeVersion::DRAFT_V1,
+            Vec::new(),
+            vec![1, 2, 3, 4],
+            &under_no_link,
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: no_link_min,
+            limit: no_link_min - 1,
+        })
+    );
+    let env_no_links = ObjectEnvelope::new_with_policy(
+        EnvelopeVersion::DRAFT_V1,
+        Vec::new(),
+        vec![1, 2, 3, 4],
+        &exact_no_link,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("exact min_encoded_len must pass");
+    assert_eq!(
+        env_no_links.validate_with_policy(&under_no_link, FormatPolicy::AllowDraft),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: no_link_min,
+            limit: no_link_min - 1,
+        })
+    );
+    assert_eq!(
+        env_no_links.validate_with_policy(&exact_no_link, FormatPolicy::AllowDraft),
+        Ok(())
+    );
+
+    // Boundary for multiple links + payload.
+    let two_link_min = header_overhead + (2 * cid_len) + 3;
+    let env_two_links =
+        ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, two_links, vec![0xAA, 0xBB, 0xCC])
+            .expect("valid envelope");
+    assert_eq!(env_two_links.min_encoded_len(), Some(two_link_min));
+    assert_eq!(
+        env_two_links.validate_with_policy(
+            &ObjectBounds {
+                max_raw_object_bytes: two_link_min - 1,
+                ..ObjectBounds::DRAFT_DEFAULT
+            },
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: two_link_min,
+            limit: two_link_min - 1,
+        })
+    );
+    assert_eq!(
+        env_two_links.validate_with_policy(
+            &ObjectBounds {
+                max_raw_object_bytes: two_link_min,
+                ..ObjectBounds::DRAFT_DEFAULT
+            },
+            FormatPolicy::AllowDraft,
+        ),
+        Ok(())
+    );
+
+    // Exact wire-encoded length validation accounts for wider codec framing (e.g., 4-byte link count).
+    let wire_len_with_u32_count = two_link_min + 3;
+    let tight_wire_bounds = ObjectBounds {
+        max_raw_object_bytes: wire_len_with_u32_count - 1,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let exact_wire_bounds = ObjectBounds {
+        max_raw_object_bytes: wire_len_with_u32_count,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    assert_eq!(
+        env_two_links.validate_with_encoded_len(
+            wire_len_with_u32_count,
+            &tight_wire_bounds,
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: wire_len_with_u32_count,
+            limit: wire_len_with_u32_count - 1,
+        })
+    );
+    assert_eq!(
+        env_two_links.validate_with_encoded_len(
+            wire_len_with_u32_count,
+            &exact_wire_bounds,
+            FormatPolicy::AllowDraft,
+        ),
+        Ok(())
+    );
+    assert!(matches!(
+        env_two_links.validate_with_encoded_len(
+            two_link_min - 1,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
 }
 
 #[test]
@@ -741,6 +954,13 @@ fn object_error_separates_peer_unverifiable_and_post_cid_faults() {
             ObjectError::CidMismatch {
                 expected: cid_a.clone(),
                 actual: cid_b.clone(),
+            },
+            FaultAttribution::Peer,
+        ),
+        (
+            ObjectError::RawObjectTooLarge {
+                actual: 100,
+                limit: 50,
             },
             FaultAttribution::Peer,
         ),

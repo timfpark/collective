@@ -382,9 +382,7 @@ impl AccessEnvelope {
                 detail: "access envelope subgroup_links must not include target_cid",
             });
         }
-        if let Some(ref bytes) = roster
-            && bytes.is_empty()
-        {
+        if roster.as_ref().is_some_and(Vec::is_empty) {
             return Err(ObjectError::MalformedEncoding {
                 detail: "access envelope encrypted roster must not be empty when present",
             });

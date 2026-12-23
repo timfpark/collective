@@ -15,9 +15,9 @@
 //! - [`ObjectKey`], [`ObjectRef`], and [`AccessEnvelope`]: redacted,
 //!   zeroize-on-drop symmetric keys, tagged entity payload capabilities, and
 //!   recipient-anonymous access envelopes.
-//! - [`ObjectError`]: typed error hierarchy separating serving-peer
-//!   [`ObjectError::CidMismatch`] faults from unverifiable CIDs and post-CID
-//!   writer/codec/permission faults.
+//! - [`ObjectError`]: typed error hierarchy separating Step 1 serving-peer
+//!   faults ([`ObjectError::CidMismatch`], [`ObjectError::RawObjectTooLarge`])
+//!   from unverifiable CIDs and post-CID writer/codec/permission faults.
 
 extern crate alloc;
 
@@ -34,8 +34,8 @@ pub use codec::{
     CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion, SerializationCodec,
 };
 pub use envelope::{
-    EnvelopeVersion, ObjectEnvelope, canonical_links_from_refs, canonicalize_links,
-    validate_canonical_links,
+    ENVELOPE_VERSION_LEN, EnvelopeVersion, MIN_LINK_COUNT_FRAMING_LEN, ObjectEnvelope,
+    canonical_links_from_refs, canonicalize_links, validate_canonical_links,
 };
 pub use error::{
     BoundKind, CodecStage, FaultAttribution, LinkOrderViolation, ObjectBounds, ObjectError,

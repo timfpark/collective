@@ -36,9 +36,9 @@ randomness, async runtimes, or application entity schemas:
   explicit `.cid() -> &Cid`, and recipient-anonymous access envelopes with
   bounded nesting depth
   ([ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md)).
-- **Typed fault attribution (`ObjectError`):** Separates raw-byte `CidMismatch`
-  (peer fault) and unverifiable CIDs from post-CID writer, codec, permission,
-  and link faults
+- **Typed fault attribution (`ObjectError`):** Separates Step 1 raw-byte peer
+  faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
+  post-CID writer, codec, permission, and link faults
   ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
 
 ## Boundary

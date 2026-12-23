@@ -14,6 +14,14 @@ use crate::cid::Cid;
 use crate::error::{BoundKind, LinkOrderViolation, ObjectBounds, ObjectError};
 use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
 
+/// Encoded byte length of the `envelope_version` prefix field (`u8`).
+pub const ENVELOPE_VERSION_LEN: usize = 1;
+
+/// Minimum encoded byte length required to frame the variable-length link list
+/// (at least one byte for a link count or list delimiter before the opaque
+/// payload section). Actual wire codecs may use wider framing.
+pub const MIN_LINK_COUNT_FRAMING_LEN: usize = 1;
+
 /// Host-readable object envelope version identifier (ADR 0003, ADR 0009).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EnvelopeVersion(u8);
@@ -159,12 +167,19 @@ impl ObjectEnvelope {
     /// Constructs and validates an [`ObjectEnvelope`] with explicit normative
     /// bounds and [`FormatPolicy`] enforcement (ADR 0009 Step 2).
     ///
+    /// Enforces `bounds.max_links` and checks that the envelope's minimum
+    /// encoded byte size ([`Self::min_encoded_len`]: 1-byte `envelope_version`,
+    /// at least 1 byte of link-list framing, all canonical child CID bytes, and
+    /// `payload_section.len()`) fits within `bounds.max_raw_object_bytes`.
+    /// Callers with an exact wire-encoded length should additionally verify
+    /// with [`Self::validate_with_encoded_len`].
+    ///
     /// # Errors
     ///
     /// - [`ObjectError::UnknownEnvelopeVersion`] if `version` is unsupported or
     ///   disallowed under `policy`.
     /// - [`ObjectError::BoundsExceeded`] if `links.len()` exceeds `bounds.max_links`
-    ///   or `payload_section.len()` exceeds `bounds.max_raw_object_bytes`.
+    ///   or the minimum encoded object size exceeds `bounds.max_raw_object_bytes`.
     /// - [`ObjectError::UnsortedOrDuplicateLinks`] if `links` is non-canonical.
     pub fn new_with_policy(
         version: EnvelopeVersion,
@@ -173,27 +188,31 @@ impl ObjectEnvelope {
         bounds: &ObjectBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ObjectError> {
-        validate_envelope_version(version, policy)?;
-        if links.len() > bounds.max_links {
-            return Err(ObjectError::BoundsExceeded {
-                kind: BoundKind::LinkCount,
-                actual: links.len(),
-                limit: bounds.max_links,
-            });
-        }
-        if payload_section.len() > bounds.max_raw_object_bytes {
-            return Err(ObjectError::BoundsExceeded {
-                kind: BoundKind::RawObjectBytes,
-                actual: payload_section.len(),
-                limit: bounds.max_raw_object_bytes,
-            });
-        }
-        validate_canonical_links(&links)?;
+        validate_envelope_parts_with_policy(
+            version,
+            &links,
+            &payload_section,
+            None,
+            bounds,
+            policy,
+        )?;
         Ok(Self {
             version,
             links,
             payload_section,
         })
+    }
+
+    /// Returns the lower bound on this envelope's canonical raw encoded byte
+    /// length, accounting for [`ENVELOPE_VERSION_LEN`],
+    /// [`MIN_LINK_COUNT_FRAMING_LEN`], every child CID's canonical byte length,
+    /// and `payload_section.len()`, or `None` on `usize` overflow.
+    ///
+    /// Concrete wire codecs may add wider link-count framing overhead; pass the
+    /// exact wire length to [`Self::validate_with_encoded_len`] when available.
+    #[must_use]
+    pub fn min_encoded_len(&self) -> Option<usize> {
+        min_encoded_len_for_parts(&self.links, &self.payload_section)
     }
 
     /// Re-verifies this envelope's invariants under [`FormatPolicy::AllowDraft`].
@@ -206,7 +225,9 @@ impl ObjectEnvelope {
         validate_canonical_links(&self.links)
     }
 
-    /// Re-verifies this envelope's invariants against explicit `bounds` and `policy`.
+    /// Re-verifies this envelope's invariants against explicit `bounds` and `policy`,
+    /// enforcing `bounds.max_links` and [`Self::min_encoded_len`] against
+    /// `bounds.max_raw_object_bytes`.
     ///
     /// # Errors
     ///
@@ -217,22 +238,42 @@ impl ObjectEnvelope {
         bounds: &ObjectBounds,
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
-        validate_envelope_version(self.version, policy)?;
-        if self.links.len() > bounds.max_links {
-            return Err(ObjectError::BoundsExceeded {
-                kind: BoundKind::LinkCount,
-                actual: self.links.len(),
-                limit: bounds.max_links,
-            });
-        }
-        if self.payload_section.len() > bounds.max_raw_object_bytes {
-            return Err(ObjectError::BoundsExceeded {
-                kind: BoundKind::RawObjectBytes,
-                actual: self.payload_section.len(),
-                limit: bounds.max_raw_object_bytes,
-            });
-        }
-        validate_canonical_links(&self.links)
+        validate_envelope_parts_with_policy(
+            self.version,
+            &self.links,
+            &self.payload_section,
+            None,
+            bounds,
+            policy,
+        )
+    }
+
+    /// Re-verifies this envelope's invariants against explicit `bounds`,
+    /// `policy`, and the exact wire-encoded `encoded_len` in bytes.
+    ///
+    /// # Errors
+    ///
+    /// - [`ObjectError::UnknownEnvelopeVersion`] if `version` is unsupported or
+    ///   disallowed under `policy`.
+    /// - [`ObjectError::MalformedEncoding`] if `encoded_len` is smaller than
+    ///   [`Self::min_encoded_len`].
+    /// - [`ObjectError::BoundsExceeded`] if `links.len()` exceeds
+    ///   `bounds.max_links` or `encoded_len` exceeds `bounds.max_raw_object_bytes`.
+    /// - [`ObjectError::UnsortedOrDuplicateLinks`] if `links` is non-canonical.
+    pub fn validate_with_encoded_len(
+        &self,
+        encoded_len: usize,
+        bounds: &ObjectBounds,
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
+        validate_envelope_parts_with_policy(
+            self.version,
+            &self.links,
+            &self.payload_section,
+            Some(encoded_len),
+            bounds,
+            policy,
+        )
     }
 
     /// Returns the object envelope format version.
@@ -302,6 +343,55 @@ impl ObjectEnvelope {
     ) -> Result<(), ObjectError> {
         self.verify_required_links(required_refs.into_iter().map(ObjectRef::cid))
     }
+}
+
+fn min_encoded_len_for_parts(links: &[Cid], payload_section: &[u8]) -> Option<usize> {
+    let mut total = ENVELOPE_VERSION_LEN.checked_add(MIN_LINK_COUNT_FRAMING_LEN)?;
+    for cid in links {
+        total = total.checked_add(cid.as_canonical_bytes().len())?;
+    }
+    total.checked_add(payload_section.len())
+}
+
+fn validate_envelope_parts_with_policy(
+    version: EnvelopeVersion,
+    links: &[Cid],
+    payload_section: &[u8],
+    encoded_len: Option<usize>,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<(), ObjectError> {
+    validate_envelope_version(version, policy)?;
+    if links.len() > bounds.max_links {
+        return Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::LinkCount,
+            actual: links.len(),
+            limit: bounds.max_links,
+        });
+    }
+    let min_encoded =
+        min_encoded_len_for_parts(links, payload_section).ok_or(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: usize::MAX,
+            limit: bounds.max_raw_object_bytes,
+        })?;
+    let effective_len = match encoded_len {
+        Some(len) if len < min_encoded => {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "declared encoded object length is smaller than minimum envelope size",
+            });
+        }
+        Some(len) => len,
+        None => min_encoded,
+    };
+    if effective_len > bounds.max_raw_object_bytes {
+        return Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: effective_len,
+            limit: bounds.max_raw_object_bytes,
+        });
+    }
+    validate_canonical_links(links)
 }
 
 fn validate_envelope_version(

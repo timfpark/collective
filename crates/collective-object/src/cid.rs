@@ -197,9 +197,9 @@ impl Cid {
     ///
     /// Unrecognized `version` or `hash_algorithm` identifiers are preserved so
     /// older hosts can parse, sort-check, and skip over unfamiliar child CIDs
-    /// inside visible link lists (ADR 0009). When `version` and `hash_algorithm`
-    /// are recognized, `digest.len()` must equal the algorithm's single
-    /// canonical digest length.
+    /// inside visible link lists (ADR 0009). Whenever `hash_algorithm` is
+    /// recognized (regardless of whether `version` is supported), `digest.len()`
+    /// must equal the algorithm's single canonical digest length.
     ///
     /// # Errors
     ///
@@ -303,6 +303,40 @@ impl Cid {
         raw_bytes: &[u8],
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
+        let (version, algorithm) = self.check_verifiable(policy)?;
+        self.verify_checked_raw_bytes(version, algorithm, raw_bytes)
+    }
+
+    /// Executes Step 1 of the ADR 0009 verification pipeline: checks CID version
+    /// and hash algorithm support under `policy`, enforces `bounds.max_raw_object_bytes`
+    /// before hashing, and verifies the hash over `raw_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError::UnsupportedCidVersion`],
+    /// [`ObjectError::UnsupportedHashAlgorithm`],
+    /// [`ObjectError::RawObjectTooLarge`] (pre-verification peer fault), or
+    /// [`ObjectError::CidMismatch`] (peer fault).
+    pub fn verify_raw_bytes_within_bounds(
+        &self,
+        raw_bytes: &[u8],
+        bounds: &ObjectBounds,
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
+        let (version, algorithm) = self.check_verifiable(policy)?;
+        if raw_bytes.len() > bounds.max_raw_object_bytes {
+            return Err(ObjectError::RawObjectTooLarge {
+                actual: raw_bytes.len(),
+                limit: bounds.max_raw_object_bytes,
+            });
+        }
+        self.verify_checked_raw_bytes(version, algorithm, raw_bytes)
+    }
+
+    fn check_verifiable(
+        &self,
+        policy: FormatPolicy,
+    ) -> Result<(CidVersion, HashAlgorithm), ObjectError> {
         let version = self.version();
         if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
             return Err(ObjectError::UnsupportedCidVersion { version });
@@ -311,7 +345,15 @@ impl Cid {
         if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
             return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
         }
+        Ok((version, algorithm))
+    }
 
+    fn verify_checked_raw_bytes(
+        &self,
+        version: CidVersion,
+        algorithm: HashAlgorithm,
+        raw_bytes: &[u8],
+    ) -> Result<(), ObjectError> {
         let computed = compute_digest(algorithm, raw_bytes)?;
         if bool::from(self.digest().ct_eq(&computed)) {
             Ok(())
@@ -322,39 +364,6 @@ impl Cid {
                 actual,
             })
         }
-    }
-
-    /// Executes Step 1 of the ADR 0009 verification pipeline: checks CID version
-    /// and hash algorithm support under `policy`, enforces `bounds.max_raw_object_bytes`,
-    /// and verifies the hash over `raw_bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError::UnsupportedCidVersion`],
-    /// [`ObjectError::UnsupportedHashAlgorithm`], [`ObjectError::BoundsExceeded`],
-    /// or [`ObjectError::CidMismatch`].
-    pub fn verify_raw_bytes_within_bounds(
-        &self,
-        raw_bytes: &[u8],
-        bounds: &ObjectBounds,
-        policy: FormatPolicy,
-    ) -> Result<(), ObjectError> {
-        let version = self.version();
-        if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-            return Err(ObjectError::UnsupportedCidVersion { version });
-        }
-        let algorithm = self.hash_algorithm();
-        if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
-            return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
-        }
-        if raw_bytes.len() > bounds.max_raw_object_bytes {
-            return Err(ObjectError::BoundsExceeded {
-                kind: BoundKind::RawObjectBytes,
-                actual: raw_bytes.len(),
-                limit: bounds.max_raw_object_bytes,
-            });
-        }
-        self.verify_raw_bytes_with_policy(raw_bytes, policy)
     }
 
     fn from_validated_parts(
@@ -400,9 +409,9 @@ fn validate_cid_parts(
             limit: MAX_DIGEST_LEN,
         });
     }
-    if version.is_supported()
-        && let Some(expected_len) = hash_algorithm.digest_len()
-        && digest.len() != expected_len
+    if hash_algorithm
+        .digest_len()
+        .is_some_and(|expected_len| digest.len() != expected_len)
     {
         return Err(ObjectError::MalformedEncoding {
             detail: "CID digest length does not match hash algorithm canonical length",
