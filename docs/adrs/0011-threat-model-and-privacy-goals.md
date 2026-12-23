@@ -10,8 +10,9 @@ keywords:
   - privacy
   - security
   - tor
+  - anti-censorship
   - abuse-resistance
-estimated_reading_time: 24
+estimated_reading_time: 30
 subsystems:
   - Storage
   - Filesystem
@@ -23,60 +24,96 @@ subsystems:
 ## Decision summary
 
 Protect Collective communities against realistic peer-to-peer, storage-host,
-revoked-member, and local-network adversaries — while stating plainly what is
-out of scope — through a **hybrid two-posture security model**, **layered
-transport and identity isolation**, and **local, evidence-based abuse
-defense**:
+revoked-member, active censoring-network, and host/content-scanner adversaries
+— while stating plainly what is out of scope — through a **hybrid two-posture
+security model** (with orthogonal content encryption modes), **layered
+transport, storage, and identity isolation**, and **local, evidence-based
+abuse defense**:
 
 1. **Define explicit adversary boundaries so users are never misled.**
-   Collective defends against six in-scope adversary classes: **colluding
+   Collective defends against seven in-scope adversary classes: **colluding
    passive peers** (baseline `10%`), **active hostile peers** (baseline `20%`,
    spanning droppers, **tarpits** that trickle bytes to pin connection slots,
-   flooders, corrupt-byte peers, false-claim hosts, and **Sybil clusters**
-   where one attacker creates many cheap fake identities), **untrusted
-   storage hosts**, **revoked former members**
+   flooders, corrupt-byte peers, false-claim hosts, **Sybil clusters** where
+   one attacker creates many cheap fake identities, and peers selectively
+   suppressing one dataset), **untrusted storage hosts**, **revoked former
+   members**
    ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
-   **malicious or faulty publishers and editors**, and **single-edge local
-   network or ISP observers** (protected in Tor-only mode, and shielded from
-   cleartext wire contents once direct transport encryption lands in Step 3).
-   Collective explicitly marks **global passive adversaries (GPAs)**
-   (state-level internet-wide traffic correlation), **compromised endpoint
-   devices**, **retroactive revocation**, **physical coercion**, and
-   **unbridged state-wide Tor blocking** as **out of scope**.
-2. **Use a hybrid two-posture model: open Public Commons and invitation-gated
-   Private Communities.**
-   - **Public Commons** (for example, public-domain library archives) allow
-     open participation without manual invitations, using public shard
-     discovery and resisting Sybils through local resource caps, reciprocal
+   **malicious or faulty publishers and editors**, **single-edge local or
+   national network observers and active censors** (capable of IP/port
+   blocking, deep packet inspection (**DPI**) and protocol fingerprinting,
+   blocking public Tor entry guards and known bootstrap peers, and targeted
+   dataset blocking — defended via **Tor bridges**, **pluggable transports**,
+   and censorship-resistant bootstrap), and **host and content scanners**
+   (disk/storage-volume scanners inspecting plaintext, recognizable framing,
+   known CIDs/ciphertext hashes, or local pin lists, plus active network
+   known-CID probers — defended via per-host `LocalStore` encryption at rest /
+   on-disk blinding, capability-encrypted public datasets, Tor-only serving,
+   and Private Community admission gating). Collective explicitly marks
+   **global passive adversaries (GPAs)** (state-level internet-wide traffic
+   correlation), **compromised live endpoint devices** (live malware,
+   rootkits, keyloggers, and RAM extraction on unlocked machines — distinct
+   from offline/storage-volume scans), **retroactive revocation**, **physical
+   coercion**, and **complete internet blackouts / physical link severance**
+   (or total exhaustion of every reachable bridge and pluggable transport) as
+   **out of scope**.
+2. **Use a hybrid two-posture network model with orthogonal content
+   encryption modes.**
+   - **Public Commons** (open join without manual invitations) supports
+     **both** public dataset modes while preserving bare-`Cid` host interfaces
+     ([ADR 0003](./0003-storage-objects-and-application-entities.md)):
+     - **Plaintext public datasets** (`encryption = none`, `ObjectRef::Public`
+       per [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):
+       retained for zero-key-overhead public-domain archives where simple
+       cross-writer deduplication matters and host scanning is not a concern.
+     - **Capability-encrypted public datasets** (`encryption != none`,
+       `ObjectRef::Keyed` capability DAG per
+       [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):
+       openly readable via a publicly shared root capability `(Cid, ObjectKey)`
+       (or public access envelope) without requiring Private Community
+       invitations, yet stored completely blind so volunteer hosts never hold
+       or serve inspectable plaintext — paired with per-host `LocalStore`
+       at-rest blinding and Tor-only mode for locally censored public archives.
+     Public Commons resists Sybils through local resource caps, reciprocal
      service priority, randomized **proof-of-storage challenges** (checks
      proving a peer has recent access to intact bytes of a claimed shard),
      and replica-independence controls rather than global ban lists.
-   - **Private Communities** (for example, sensitive manuscript collections)
-     confine discovery, shard announcements, and peer membership to an
-     **invitation-only peer pool** admitted by a collection-scoped **network
-     admission credential**. Admission credentials stay strictly separate from
+   - **Private Communities** (for example, sensitive manuscript collections or
+     censored collections needing active-probe resistance) confine discovery,
+     shard announcements, and peer membership to an **invitation-only peer
+     pool** admitted by a collection-scoped **network admission credential**.
+     Admission credentials stay strictly separate from
      [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
      read decryption keys (`ObjectKey`), so a community can invite trusted
-     blind storage helpers into a private pool without granting read access.
-3. **Protect all four privacy surfaces with explicit, non-contradictory
-   rules.**
+     blind storage helpers into a private pool without granting read access
+     and block uninvited network content scanners entirely.
+3. **Protect all four privacy surfaces plus local storage against scanners
+   with explicit, non-contradictory rules.**
    - **Readers:** Local-first reads emit zero network traffic
      ([ADR 0001](./0001-decentralized-local-first-storage.md)). Direct mode
      protects content confidentiality (when encrypted) and wire privacy (with
-     Step 3 transport encryption), not reader IP anonymity. Tor-only mode
-     hides reader IPs and isolates outbound circuits and ephemeral client
-     identities per `(collection_scope, destination_peer, rotation_window)` so
-     reads reuse circuits within a session without reusing circuits,
-     credentials, or inbound serving identities across unrelated collections
-     or rotated sessions (retaining request-pattern, timing, and
-     small-anonymity-set correlation as bounded residual risks).
+     Step 3 transport encryption), not reader IP anonymity or ISP censorship
+     resistance. Tor-only mode (with first-class Arti Tor bridges and
+     pluggable transports where public Tor relays are blocked) hides reader
+     IPs, prevents selective single-dataset ISP blocking, and isolates
+     outbound circuits and ephemeral client identities per
+     `(collection_scope, destination_peer, rotation_window)` so reads reuse
+     circuits within a session without reusing circuits, credentials, or
+     inbound serving identities across unrelated collections or rotated
+     sessions (retaining request-pattern, timing, and small-anonymity-set
+     correlation as bounded residual risks).
    - **Holders and pinners:** Never tie all collections to one global
      persistent `PeerId`. Private collections use distinct, cryptographically
      unlinkable per-collection host pseudonyms (`CollectionPeerId`) and (over
      Tor) dedicated `.onion` endpoints, announcing shards and inviting blind
      storage helpers strictly inside the collection's scoped pool. Hosts never
      announce whether a retained shard is a user-pinned local preference or
-     donated preservation space.
+     donated preservation space. To defeat disk/storage-volume content
+     scanners, `LocalStore` (`collective-storage-fs`) must support **per-host
+     encryption at rest and on-disk blinding** (under a host-local key
+     distinct from content `ObjectKey`s) covering stored objects, CID indexes,
+     envelopes, and local pin metadata so zero plaintext, Collective framing,
+     or raw known-CID/hash matches appear on disk.
    - **Publishers and editors:** Keep content-edition signing keys strictly
      separate from network host identities. In Tor-only mode, publish new
      editions (`R2`, `E2`) over fresh isolated outbound circuits using a
@@ -85,50 +122,62 @@ defense**:
      origin attribution (identifying an author simply because they announced
      an object first).
    - **Structural and access metadata:** Explicitly accept that raw-object
-     holders see sorted visible `links`, exact ciphertext sizes,
-     `payload_codec` headers, and upper-bound access-envelope slot counts
+     holders on the wire or in memory see sorted visible `links`, exact
+     ciphertext sizes, `payload_codec` headers, and upper-bound
+     access-envelope slot counts
      ([ADR 0003](./0003-storage-objects-and-application-entities.md),
      [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
      [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
-     while supporting opt-in writer-side mitigations (uniform chunking,
-     bucketed padding, `compression = none`, decoy envelope slots, and eager
-     re-encryption) for high-sensitivity collections with zero host changes.
-4. **Keep transport promises crisp and forbid cross-transport identity
-   bridging.** Direct mode maximizes opening speed and simplicity while
-   exposing peer IPs to contacted peers and destination IPs to local ISPs.
+     while keeping on-disk volumes blinded via host-local `LocalStore`
+     at-rest encryption and supporting opt-in writer-side mitigations (uniform
+     chunking, bucketed padding, `compression = none`, decoy envelope slots,
+     and eager re-encryption) for high-sensitivity collections with zero host
+     changes.
+4. **Keep transport promises crisp, make anti-censorship first-class, and
+   forbid cross-transport identity bridging.** Direct mode maximizes opening
+   speed and simplicity while exposing peer IPs to contacted peers and
+   destination IPs (and IP/port/DPI blocking surfaces) to local ISPs.
    Tor-only mode registers no direct TCP dialer in `TransportRouter`
    ([ADR 0006](./0006-transport-independent-service-interfaces.md)), making
-   accidental clearnet leaks structurally impossible. Dual-transport hosts
-   must **never** advertise a direct IP endpoint and a private Tor `.onion`
-   endpoint under the same host identity.
+   accidental clearnet leaks structurally impossible, and includes first-class
+   Arti **Tor bridges**, **pluggable transports**, and **censorship-resistant
+   bootstrap** (no single central bootstrap chokepoint) so users can defeat
+   general Collective/Tor blocking and targeted single-dataset ISP filtering.
+   Dual-transport hosts must **never** advertise a direct IP endpoint and a
+   private Tor `.onion` endpoint under the same host identity.
 5. **Resolve anonymity versus abuse resistance locally and govern Stage 3
-   with paired simulation plus independent security review.** Penalize
-   provable protocol violations (`IntegrityMismatch`, `MalformedResponse`,
-   failed proof-of-storage challenges, rate-limit floods) strictly and
-   locally, while treating ambiguous transport failures (`Unreachable`,
-   `TimedOut`, `Overloaded`) with soft, fast-decaying backoff so honest
-   lossy-mobile, NAT-restricted, and Tor cohorts are never isolated. Partition
-   serving capacity so established contributors earn priority while a bounded
-   best-effort pool serves anonymous readers and newcomers, and enforce
-   finite per-stream lifetime bounds (`max_stream_duration`, or a finite
-   `max_total_bytes` cap paired with a minimum-progress floor) alongside open
-   and idle deadlines so trickling or never-completing tarpits cannot pin
-   slots indefinitely. Feed concrete
-   20% active-attacker mixes, deterministic 100%-emission protocol-hygiene
-   audits, and sampled 10% passive-observer attribution estimators into
-   Stage 3 of [ADR 0008](./0008-scorecard-for-evaluating-changes.md), paired
-   with mandatory independent human security reviews for cryptographic and
-   unmodeled side-channel claims.
+   with paired simulation plus independent real-machine and security review.**
+   Penalize provable protocol violations (`IntegrityMismatch`,
+   `MalformedResponse`, failed proof-of-storage challenges, rate-limit floods)
+   strictly and locally, while treating ambiguous transport failures
+   (`Unreachable`, `TimedOut`, `Overloaded`) with soft, fast-decaying backoff
+   so honest lossy-mobile, NAT-restricted, and Tor (including bridged-Tor)
+   cohorts are never isolated. Partition serving capacity so established
+   contributors earn priority while a bounded best-effort pool serves
+   anonymous readers and newcomers, and enforce finite per-stream lifetime
+   bounds (`max_stream_duration`, or a finite `max_total_bytes` cap paired
+   with a minimum-progress floor) alongside open and idle deadlines so
+   trickling or never-completing tarpits cannot pin slots indefinitely. Feed
+   concrete 20% active-attacker mixes (including blocked-bootstrap and
+   targeted-dataset-suppression scenarios), capability-encrypted public
+   workloads, deterministic 100%-emission protocol-hygiene audits (including
+   zero public-capability `ObjectKey` wire leakage), and sampled 10%
+   passive-observer attribution estimators into Stage 3 of
+   [ADR 0008](./0008-scorecard-for-evaluating-changes.md), paired with
+   mandatory independent human security reviews and real-machine on-disk
+   `LocalStore` scanner and live bridged-Tor anti-censorship audits.
 
-**Scope and exceptions.** This governs threat assumptions, privacy rules,
-transport security promises, cohort-safe abuse-defense requirements, and
-Stage 3 scorecard adversary/observer inputs across Collective's storage,
-filesystem, versioning, networking, and simulation subsystems. No runtime
-implementation is added by this record. Concrete bootstrap and invitation
-protocols, cryptographic node-identity key formats, direct transport
-encryption (TLS) handshakes, discovery/routing algorithms, fairness ledgers,
-proof-of-storage constructions, and signed collection heads are separate
-Step 2 and Step 3 decisions that must satisfy the rules set here.
+**Scope and exceptions.** This governs threat assumptions, anti-censorship and
+host-scanner boundaries, privacy rules, transport and local-storage security
+promises, cohort-safe abuse-defense requirements, and Stage 3 scorecard
+adversary/observer inputs across Collective's storage, filesystem, versioning,
+networking, and simulation subsystems. No runtime implementation is added by
+this record. Concrete bootstrap and invitation protocols, Arti bridge and
+pluggable-transport configuration schemas, host-local `LocalStore` at-rest
+encryption/blinding formats, cryptographic node-identity key formats, direct
+transport encryption (TLS) handshakes, discovery/routing algorithms, fairness
+ledgers, proof-of-storage constructions, and signed collection heads are
+separate Step 2 and Step 3 decisions that must satisfy the rules set here.
 
 Status: Accepted
 
@@ -160,7 +209,7 @@ settled core data and transport building blocks:
   envelopes, and forward revocation while leaving envelope slot counts and
   subgroup topology visible.
 
-Without a settled threat model, three architectural tensions pull downstream
+Without a settled threat model, five architectural tensions pull downstream
 protocols in contradictory directions:
 
 1. **Long-lived identity linkability:** If a host advertises every shard it
@@ -183,25 +232,114 @@ protocols in contradictory directions:
    fresh circuit for every object destroys interactive opening speed, whereas
    reusing one circuit indefinitely across unrelated collections lets
    colluding peers stitch a reader's entire reading history together.
+4. **Active censorship versus open accessibility:** Censoring ISPs and
+   national firewalls may try either to block Collective in general (blocking
+   ports, default bootstrap endpoints, or public Tor guards via DPI) or to
+   suppress one specific dataset (blocking known holders or disrupting
+   discovery for a targeted root CID).
+5. **Openly readable censored archives versus host content scanning:** A
+   community may publish an archive meant to be openly readable by anyone
+   (for example, LGBTQ+ educational resources in a censoring jurisdiction),
+   yet volunteer hosts storing those shards face disk/hosting-provider
+   content scanners looking for plaintext, recognizable Collective framing,
+   or blacklisted content-addressed CIDs/hashes, as well as active network
+   probers testing whether a host serves a known CID.
 
 This record resolves those tensions before concrete networking, identity,
-fairness, and proof-of-storage protocols are designed.
+local-storage, fairness, and proof-of-storage protocols are designed.
 
 ## Adversary catalog: in-scope versus out-of-scope
 
 ### In-scope adversaries
 
 Collective's protocols, storage boundaries, and Stage 3 evaluations defend
-explicitly against six adversary classes:
+explicitly against seven adversary classes:
 
 | Adversary class | Assumed capability & scale | Primary objectives | Core Collective defenses |
 | --- | --- | --- | --- |
 | **1. Colluding passive peers** | Control a configurable fraction of participating hosts (baseline `f_obs = 10%`; Holdout stress `20%`). Log everything arriving at their own `PeerTransport` and discovery boundaries (caller handles, requested CIDs, timestamps, circuit reuse, announcements, and raw objects they hold). Cannot inspect traffic between two honest peers or honest `LocalStore`s. | Trace which branch reads which titles; map which branches hold or pin sensitive collections; identify who published `R2`/`E2`; link a host across collections. | Local-first offline reads; Tor-only transport with collection-and-window-scoped circuit isolation; unlinked read fetches; per-collection pseudonyms and invitation-scoped private discovery; Tor stem/relay publish handoff. |
-| **2. Active hostile peers** | Control a configurable fraction of peers (baseline `f_adv = 20%`). Run **droppers**, **tarpits** (stalling, trickling tiny chunks inside idle deadlines, or sustaining a minimum rate without completing to pin slots), **flooders**, **Byzantine corrupt-byte peers**, **false-claim hosts** (claiming to hold shards they discarded without access or proxying challenges to a shared copy), and **Sybil clusters** (creating many fake identities, including mature colluding identities sharing one storage copy). | Cause permanent data loss; stall or fail honest reads; saturate home uplinks; exhaust disk budgets; smuggle corrupt bytes; trigger false bans isolating honest lossy/NAT/Tor peers. | Mandatory raw-byte CID verification (`corrupt_accepted_count == 0`); strict local rate/byte/concurrency/storage caps; `open_timeout`, `idle_chunk_timeout`, and finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` + `min_bytes_per_window`); randomized proof-of-storage challenges, maturation, and replica-independence controls; fault separation protecting flaky honest cohorts. |
-| **3. Untrusted storage hosts** | Hold raw shards of private collections (encrypted objects, visible `links`, `payload_codec` headers, and unencrypted `AccessEnvelope` objects `E1`, `E2`) with zero `ObjectKey` or reader private keys. May retain bytes indefinitely and collude with passive peers. | Read private plaintext; tamper with bytes or links undetected; learn reader identities from `E1`/`E2`; falsely claim durable retention while dropping shards. | Bare-`Cid` host boundary ([ADR 0003](./0003-storage-objects-and-application-entities.md)); key-committing **authenticated encryption with associated data (AEAD)** binding envelope + links + codec ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)); recipient-anonymous slots ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)); proof-of-storage checks and replica-independence rules. |
+| **2. Active hostile peers** | Control a configurable fraction of peers (baseline `f_adv = 20%`). Run **droppers**, **tarpits** (stalling, trickling tiny chunks inside idle deadlines, or sustaining a minimum rate without completing to pin slots), **flooders**, **Byzantine corrupt-byte peers**, **false-claim hosts** (claiming to hold shards they discarded without access or proxying challenges to a shared copy), **Sybil clusters** (creating many fake identities, including mature colluding identities sharing one storage copy), and **targeted dataset suppressors** (selectively blackholing discovery or lookups for one blacklisted CID). | Cause permanent data loss; suppress a targeted dataset; stall or fail honest reads; saturate home uplinks; exhaust disk budgets; smuggle corrupt bytes; trigger false bans isolating honest lossy/NAT/Tor peers. | Mandatory raw-byte CID verification (`corrupt_accepted_count == 0`); strict local rate/byte/concurrency/storage caps; `open_timeout`, `idle_chunk_timeout`, and finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` + `min_bytes_per_window`); randomized proof-of-storage challenges, maturation, and replica-independence controls; multi-path discovery and out-of-band peer hints; fault separation protecting flaky honest cohorts. |
+| **3. Untrusted storage hosts** | Hold raw shards of encrypted collections — both Private Communities and capability-encrypted public datasets — (encrypted objects, visible `links`, `payload_codec` headers, and any unencrypted `AccessEnvelope` objects `E1`, `E2`) with zero `ObjectKey` or reader private keys. May retain bytes indefinitely and collude with passive peers. | Read encrypted plaintext; tamper with bytes or links undetected; learn reader identities from `E1`/`E2`; falsely claim durable retention while dropping shards. | Bare-`Cid` host boundary ([ADR 0003](./0003-storage-objects-and-application-entities.md)); key-committing **authenticated encryption with associated data (AEAD)** binding envelope + links + codec ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)); recipient-anonymous slots ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)); proof-of-storage checks and replica-independence rules. |
 | **4. Revoked former members** | Previously held valid read access to `R1` (including `K_R1`, `K_B1`, `K_Q`, `K_A`, and epoch-1 secrets); may keep historical plaintexts/keys, continue operating a storage host receiving raw bytes of `R2`/`E2`, and mount low-entropy guess attacks (`"1890"` -> `"1891"`). | Decrypt post-revocation edits (`P2`, `B2`, `R2`), new manuscripts (`M`), or updated rosters; confirm guessed edits against ciphertexts. | Forward revocation omitting revoked keys from `E2`; fresh random per-object keys on all new/edited paths (or epoch-rotated convergence secrets); optional eager re-encryption of unchanged sensitive subtrees ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)). |
 | **5. Malicious or faulty publishers & editors** | Hold valid write/delegation capability (or publish unauthenticated objects) and emit malformed envelopes, omitted/extra visible `links`, decompression bombs, confidentiality downgrades (`ObjectRef::Keyed` -> `encryption = none`), or equivocating multi-key ciphertexts. | Cause silent data loss on hosts; exhaust reader memory; trick readers into accepting plaintext as encrypted; make one cited CID decrypt to two editions for two readers. | Normative size/link/decompression caps ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)); hard rejection of confidentiality downgrades (`downgrade_accepted_count == 0`); key-committing AEAD; reader link-mismatch reporting ([ADR 0003](./0003-storage-objects-and-application-entities.md)); writer fault attribution (no false peer penalties). |
-| **6. Single-edge local network / ISP observer** | Passively monitors packets leaving one participant's local ISP, campus network, or coffee-shop Wi-Fi (IPs, ports, packet sizes, timing). Does not monitor both ends of the internet simultaneously and cannot break Tor or **Transport Layer Security (TLS)**. | Learn which peer IPs a user contacts, which collections they access, or read wire payloads in transit. | Tor-only mode hides destination peer IPs and collection endpoints from the local ISP (ISP sees Tor traffic only). On direct links, Step 3 authenticated transport encryption (TLS) hides CIDs and payloads from the ISP, while peer IPs and coarse traffic volume remain visible. |
+| **6. Single-edge local or national network observer & active censor** | Passively monitors and **actively interferes with** traffic crossing one participant's local ISP, campus network, or national firewall. Capable of IP/port blocking, **deep packet inspection (DPI)** and TLS/protocol fingerprinting, blocking public Tor entry guards and well-known bootstrap peers, and **targeted dataset blocking** (attempting selective ISP filtering or holder-IP blocking for one blacklisted dataset). Does not monitor both ends of the internet simultaneously and cannot break Tor or **Transport Layer Security (TLS)**. | Learn contacted peers or collections; block Collective in general; block default Tor or bootstrap chokepoints; selectively suppress one dataset without cutting off general traffic. | Tor-only mode with first-class **Tor bridges** and **pluggable transports** (via Arti in `collective-tor`) defeating IP/port, DPI, and public-guard blocking; **censorship-resistant bootstrap** (no single central chokepoint; out-of-band/peer-seeded bootstrap hints); encrypted Tor multiplexing preventing selective single-dataset ISP filtering; Step 3 direct TLS hiding wire payloads on uncensored direct links. |
+| **7. Host and content scanners** | Two distinct scanner roles targeting locally illegal or censored material: **(a) Disk / hosting-provider / OS storage-volume scanners** inspecting Collective's stored files on disk for plaintext keywords/media, recognizable Collective framing (`envelope_version`, `links`, `payload_codec`, `AccessEnvelope`), **known CIDs or raw ciphertext hashes** of blacklisted datasets (identical across hosts under ADRs 0002/0003), or local pin lists; and **(b) Active network content scanners** crawling Public Commons or probing hosts with known blacklisted CIDs to detect who serves censored material. Does not include live kernel/memory extraction on an unlocked machine (see Out-of-scope #2). | Identify volunteers storing or serving censored material by scanning storage volumes or probing public peers with blacklisted CIDs. | **Per-host `LocalStore` encryption at rest and on-disk blinding** (host-local storage key distinct from content `ObjectKey`s) eliminating plaintext, recognizable framing, known-CID/hash matches, and cleartext pin lists on disk; **capability-encrypted public datasets** keeping plaintext off blind hosts; Tor-only `.onion` serving hiding host IPs from network probers; never advertising pin-vs-donated status (supporting plausible deniability / blind preservation); **Private Community** admission gating blocking uninvited network probes completely. |
+
+#### Anti-censorship scope: general blocking versus targeted dataset suppression
+
+Adversary 6 spans two distinct censorship objectives that require coordinated
+network, bootstrap, and dataset-mode defenses:
+
+- **Blocking Collective in general:** An active ISP or national firewall may
+  block standard TCP ports, fingerprint direct peer handshakes via DPI, block
+  known public bootstrap IPs/domains, and block published Tor directory
+  authorities and public entry guards. Collective treats **Tor bridges**
+  (unlisted Tor relays) and **pluggable transports** (traffic-obfuscation
+  transports such as obfs4 or Snowflake supported by Arti in `collective-tor`)
+  as **first-class, in-scope architectural requirements**, paired with
+  **censorship-resistant bootstrap** (never relying on one central bootstrap
+  chokepoint; supporting peer-seeded, multi-seed, and out-of-band importable
+  bootstrap hints and bridge lines).
+- **Blocking a specific dataset (targeted dataset suppression):** A censor may
+  try to suppress one blacklisted dataset (for example, an LGBTQ+ archive or
+  banned historical record) without blocking the whole internet. In Tor-only
+  mode (bridged or unbridged), all CID requests and object transfers travel
+  inside encrypted Tor circuits, so an ISP or national firewall **cannot**
+  inspect requested CIDs or selectively block one dataset without blocking all
+  bridged Tor traffic. Combining Tor-only mode with **capability-encrypted
+  public datasets** prevents plaintext inspection on blind hosts and hides
+  holder IPs from targeted enumeration; when a censor also runs active hostile
+  peers to blackhole discovery of a targeted CID, multi-path Sybil-resistant
+  discovery, local-first offline retention, and out-of-band peer hints sustain
+  availability. If a community must also prevent an active censor from probing
+  whether specific endpoints hold a blacklisted CID at all, it places the
+  dataset in an invitation-gated **Private Community** peer pool.
+
+#### Host/content scanner boundary versus compromised live endpoints
+
+Adversary 7 separates **storage-volume and network-probe scanning** (in scope)
+from **full live endpoint compromise** (Out-of-scope #2):
+
+- **Disk / hosting-provider / OS storage-volume scanners (in scope):** Because
+  content addressing ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
+  [ADR 0003](./0003-storage-objects-and-application-entities.md)) gives every
+  host the exact same CID and exact same raw ciphertext bytes for a given
+  object, encrypting payloads under content `ObjectKey`s alone is **not
+  enough** to defeat a disk scanner: a scanner holding a blocklist of known
+  CIDs or SHA-256/BLAKE3 hashes of blacklisted ciphertext files — or scanning
+  for Collective's unencrypted outer framing (`envelope_version`, `links`,
+  `payload_codec`, `AccessEnvelope`) or local pin tables — would still flag
+  any host storing those bytes in the clear on disk. Collective therefore
+  requires `LocalStore` implementations (`collective-storage-fs`) to support
+  **per-host encryption at rest and on-disk blinding** keyed by a
+  **host-local storage key** (strictly independent of content `ObjectKey`s and
+  never transmitted on the wire). Every stored object, CID lookup index,
+  cached access envelope, and local pin/placement record is encrypted/blinded
+  at the `LocalStore` disk boundary so cold/offline disk scans, VPS/cloud
+  volume scans, and OS file/hash scanners find zero plaintext, zero
+  recognizable Collective object framing, zero raw known-CID or ciphertext
+  hash matches, and zero readable pin metadata.
+- **Active network content scanners (in scope, posture-dependent):** An active
+  scanner crawling Public Commons or probing peers directly with a known
+  blacklisted CID is blocked outright on **Private Communities** (uninvited
+  peers fail admission before any CID lookup). On **Public Commons** (for
+  either plaintext or capability-encrypted public datasets), any host that
+  publicly advertises or serves a CID will answer valid probes for that CID:
+  Tor-only mode prevents the scanner from linking that response to the host's
+  IP address, capability-encrypted public datasets guarantee blind hosts hold
+  and serve zero plaintext, and omitting any pin-versus-donated flag lets
+  volunteers perform blind preservation without inspecting what shards
+  contain (plausible deniability / involuntary blind hosting). Communities
+  requiring zero probe detectability even against `.onion` endpoints must use
+  a Private Community pool.
+- **Where live endpoint compromise begins (out of scope):** Per-host at-rest
+  blinding defeats offline/cold disk inspection and naive storage-volume
+  file/hash scans. A privileged VPS/hypervisor or OS-root adversary inspecting
+  live process memory, tracing active syscalls, or intercepting plaintext on
+  an unlocked reader device remains part of Out-of-scope #2 (*Compromised
+  endpoint devices*) — although even under live memory inspection, blind
+  storage-only hosts still hold **zero content `ObjectKey`s** in RAM, so
+  encrypted collection plaintext remains unreadable to that host.
 
 ### Explicitly out-of-scope adversaries
 
@@ -218,17 +356,20 @@ Tor can deliver, five adversary classes are explicitly **out of scope**:
    cover traffic that would violate Collective's interactive opening speed
    and home-broadband hosting cost goals. Collective does **not** claim GPA
    resistance.
-2. **Compromised endpoint devices:** Malware, rootkits, OS keyloggers, or
-   physical seizure of an unlocked reader device gives an attacker direct
-   access to decrypted plaintext, local `LocalStore` history, and reader
-   private keys. Collective limits blast radius through per-device reader
-   keys (enabling single-device revocation per
+2. **Compromised live endpoint devices:** Live malware, rootkits, OS
+   keyloggers, privileged hypervisor/VPS RAM extraction on a running unlocked
+   host, or physical seizure of an unlocked reader device gives an attacker
+   direct access to live decrypted plaintext, unlocked host-local storage
+   keys in memory, and active reader private keys. Collective defends against
+   offline/cold disk and storage-volume scanners via per-host `LocalStore`
+   at-rest blinding (Adversary 7) and limits live-compromise blast radius
+   through per-device reader keys (enabling single-device revocation per
    [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
    redacted and zeroized `ObjectKey` handling, hardened `0700` state
    directories
    ([ADR 0006](./0006-transport-independent-service-interfaces.md)), and
-   keeping keys completely off storage-only hosts — but cannot protect an
-   already-compromised endpoint.
+   keeping content `ObjectKey`s completely off storage-only hosts — but
+   cannot protect an already-compromised live endpoint.
 3. **Retroactive revocation and uncooperative deletion:** As established in
    [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md),
    no protocol can erase plaintext or keys a former member saved while
@@ -238,10 +379,15 @@ Tor can deliver, five adversary classes are explicitly **out of scope**:
    social engineering, and physical hardware attacks (electromagnetic, power,
    or microarchitectural probing beyond standard constant-time software
    cryptography in Step 3) are outside protocol scope.
-5. **State-wide blocking of public Tor relays without bridges:** If a local
-   network blocks all public Tor entry guards, Collective relies on
-   user-configured Tor bridges or pluggable transports supported by Arti
-   rather than designing a bespoke covert transport.
+5. **Complete internet blackouts, physical link severance, and total
+   bridge/transport exhaustion:** While active blocking of Collective,
+   default bootstrap peers, and public Tor guards *is* in scope via Arti Tor
+   bridges and pluggable transports (Adversary 6), no live peer-to-peer
+   transport can cross a physically severed network, a total national
+   internet blackout, or a censor that simultaneously enumerates and blocks
+   every bridge and pluggable transport reachable by a user. Even then,
+   local-first offline reads of already-retained data continue working
+   ([ADR 0001](./0001-decentralized-local-first-storage.md)).
 
 ## Privacy goals across four surfaces
 
@@ -267,7 +413,10 @@ another (for example, hiding who holds or reads a collection).
   speed**, not reader network anonymity.
 - **Tor-only mode (`tor`) — resolving circuit correlation versus latency:**
   Contacted peers never see the reader's IP, and the reader's ISP never sees
-  which library peers or collections are accessed. To avoid both extremes
+  which library peers or collections are accessed (nor can an active ISP
+  selectively block one dataset without blocking all Tor or bridged-Tor
+  traffic). Where public Tor relays are blocked, `collective-tor` connects
+  via configured Tor bridges and pluggable transports. To avoid both extremes
   (per-object circuit churn destroying `ttfp_p95_ms`, versus one eternal
   circuit linking every read forever), Tor-only readers enforce two rules:
   1. **Collection-and-window-scoped circuit isolation:** Outbound Tor
@@ -314,36 +463,39 @@ Collective rejects global persistent holder identities in favor of
 | **Global persistent `PeerId` + blinded shard tokens only** | Public shards mapped | Hides collection identity from outsiders until CID/token leaks, but still groups all tokens per node | High (same signing key ties tokens across collections) | **Insufficient alone** |
 | **Per-collection unlinkable `CollectionPeerId` + scoped discovery (chosen)** | Stable public-commons serving ID supports durable public preservation and fairness | Zero leakage to public outsiders; private shards announced only inside the invitation-gated collection pool | Zero direct identity, key, or endpoint overlap across collections *(residual uptime/timing correlation remains measured in Stage 3)* | **Chosen** |
 
-Three normative rules govern holders and pinners:
+Four normative rules govern holders and pinners:
 
 1. **Unlinkable per-collection host identities and endpoints:** A host
-   serving public-domain collections uses a stable **public-commons serving
-   identity** so peers can track storage durability and reciprocal service
-   over time. For each private collection it participates in, the host
-   generates an independent, cryptographically unlinkable
-   **`CollectionPeerId`** — and in Tor mode, an independent v3 `.onion`
-   service endpoint — sharing zero keys, signatures, or endpoint addresses
-   with its public-commons identity or any other private collection.
-   *(Cryptographic and endpoint separation eliminates direct identity overlap;
-   probabilistic cross-collection correlation via correlated online/offline
-   churn or traffic timing remains a residual risk measured in Stage 3.)*
+   serving Public Commons collections (plaintext or capability-encrypted)
+   uses a stable **public-commons serving identity** so peers can track
+   storage durability and reciprocal service over time. For each Private
+   Community it participates in, the host generates an independent,
+   cryptographically unlinkable **`CollectionPeerId`** — and in Tor mode, an
+   independent v3 `.onion` service endpoint — sharing zero keys, signatures,
+   or endpoint addresses with its public-commons identity or any other
+   private collection. *(Cryptographic and endpoint separation eliminates
+   direct identity overlap; probabilistic cross-collection correlation via
+   correlated online/offline churn or traffic timing remains a residual risk
+   measured in Stage 3.)*
 2. **Never expose Private Community CIDs or shards on the Public Commons:**
    Root CIDs, child CIDs, shard identifiers, access envelopes (`E1`, `E2`),
    and holder records for a Private Community never enter Public Commons
-   discovery, gossip, object transfers, or uninvited public-commons peers. Because
-   [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md) and
+   discovery, gossip, object transfers, or uninvited public-commons peers.
+   Because [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md) and
    [ADR 0003](./0003-storage-objects-and-application-entities.md) require
    every storage host to verify an object's real raw-byte CID and visible
    child `links`, blinding a lease tag cannot hide private CIDs or DAG
    structure from an external host. Therefore, any external blind storage
    helper assisting a Private Community **must** be admitted into the
-   collection's scoped private peer pool using a helper-only network admission
-   credential (zero `ObjectKey` read keys) — keeping uninvited Public Commons
-   observers strictly at zero private-CID exposure (`outsider_private_leak_count
-   == 0`). *(Supporting uninvited Public Commons placement for encrypted
-   collections would require defining a separate explicitly opted-in third
-   disclosure posture, observer boundary, and audit policy in a future
-   amending ADR.)*
+   collection's scoped private peer pool using a helper-only network
+   admission credential (zero `ObjectKey` read keys) — keeping uninvited
+   Public Commons observers and active network content probers strictly at
+   zero private-CID exposure (`outsider_private_leak_count == 0`). *(By
+   contrast, a **capability-encrypted public dataset** is intentionally
+   distributed on the Public Commons without invitation gating — protecting
+   blind hosts from storing plaintext while accepting that its CIDs are
+   publicly queryable on Public Commons unless the community opts into a
+   Private Community pool.)*
 3. **Never advertise why a host keeps a shard:** Local user pins (keeping a
    specific sensitive manuscript offline per
    [ADR 0001](./0001-decentralized-local-first-storage.md)) stay strictly in
@@ -351,7 +503,18 @@ Three normative rules govern holders and pinners:
    ([ADR 0003](./0003-storage-objects-and-application-entities.md)). Peer
    announcements report only *which shards a host is willing to serve*,
    never a flag distinguishing "personally pinned" from "donated blind
-   preservation space".
+   preservation space". On capability-encrypted public datasets, this rule
+   preserves plausible deniability for volunteers performing involuntary or
+   automated blind preservation without inspecting shard contents.
+4. **Blind local storage at rest against disk/content scanners:** To defeat
+   disk, hosting-provider, and OS storage-volume scanners looking for
+   plaintext, Collective object framing, known blacklisted CIDs/ciphertext
+   hashes, or local pin lists, `LocalStore` (`collective-storage-fs`) must
+   support **per-host encryption at rest and on-disk blinding** keyed by a
+   host-local storage key (strictly separate from content `ObjectKey`s). All
+   stored objects, CID indexes, cached envelopes, and local pin records are
+   encrypted/blinded on disk while preserving canonical bare-`Cid` raw-byte
+   interfaces in memory.
 
 ### 3. Publishers and editors: decoupling authorship from network origin
 
@@ -406,6 +569,7 @@ The table below fixes the exact metadata boundary:
 | **DAG shape & cross-edition reuse (`links`)** | **Yes** | **Accepted by design:** holders see child counts, tree depth, and shared children (`R1` and `R2` both linking `Q` and `A`), showing which subtree changed. | Periodic eager re-encryption / full-subtree rewrites when hiding edit locality outweighs bandwidth and citation retention. |
 | **Object ciphertext sizes & `payload_codec` headers** | **Yes** | **Accepted by design:** exact raw byte lengths and `(serialization, compression, encryption)` labels are visible, allowing coarse size-fingerprinting of known documents or tiny edits. | Uniform block chunking + power-of-two/bucketed padding on sensitive leaf chunks; `compression = none` on sensitive mixed-input objects (extending ADR 0010's default for key-bearing metadata nodes). |
 | **Access-envelope links & upper-bound slot count (`E1`, `E2`)** | **Yes** | **Accepted by design:** holders see `E1 -> [R1]` (plus subgroup links) and an upper bound on direct recipient slots from `E1`'s size, never who the recipients are. | Pad slot lists to fixed power-of-two buckets with indistinguishable random **decoy slots** so single-member additions or revocations do not change slot count; use subgroup envelopes ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)). |
+| **On-disk framing, known CIDs, ciphertext hashes & local pins** | **No** (on disk when `LocalStore` at-rest blinding is enabled) | **Hard storage-volume guarantee (in scope):** host-local encryption/blinding eliminates plaintext, recognizable Collective framing, raw known-CID/ciphertext-hash matches, and cleartext pin records on disk *(live memory extraction on a compromised endpoint remains Out-of-scope #2)*. | Enable per-host `LocalStore` encryption at rest / on-disk blinding (recommended default whenever hosting sensitive or locally censored material). |
 
 Applying padding and decoy slots trades away `storage_gb_per_useful_gb` and
 `traffic_gb_per_useful_gb` for tighter metadata privacy, so they remain
@@ -414,19 +578,23 @@ mandatory overhead on 50 TB public-domain archives.
 
 ### Direct mode versus Tor-only mode promises
 
-| Security or privacy property | Direct mode (`direct` — Step 3 TLS-authenticated TCP) | Tor-only mode (`tor` — Arti onion services & circuits) |
+| Security or privacy property | Direct mode (`direct` — Step 3 TLS-authenticated TCP) | Tor-only mode (`tor` — Arti onion services, circuits & bridges) |
 | --- | --- | --- |
 | **Content integrity (`corrupt_accepted_count == 0`)** | Guaranteed (raw-byte CID hash verified before parsing) | Guaranteed (identical core verification) |
-| **Content confidentiality (private editions)** | Guaranteed via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD + anonymous envelopes | Guaranteed via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD + anonymous envelopes |
+| **Content confidentiality (private & capability-encrypted collections)** | Guaranteed against blind hosts via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD (plus anonymous envelopes for Private Communities) | Guaranteed against blind hosts via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD (plus anonymous envelopes for Private Communities) |
 | **Local ISP cannot read CIDs or wire payloads** | Guaranteed once Step 3 direct link encryption (TLS) lands *(not on cleartext loopback test links)* | Guaranteed (all peer traffic encrypted through Tor) |
-| **Local ISP cannot see contacted library peer IPs** | **Not protected** (ISP sees peer IPs and timing/volume) | **Protected** (ISP sees Tor guard traffic only) |
+| **Local ISP cannot see contacted library peer IPs** | **Not protected** (ISP sees peer IPs and timing/volume) | **Protected** (ISP sees Tor guard or bridge traffic only) |
+| **Resisting general network blocking (IP/port, DPI, Tor guard & bootstrap blocking)** | **Not protected** (censoring ISP can block peer IPs/ports or fingerprint direct handshakes) | **Protected** via first-class Arti **Tor bridges**, **pluggable transports**, and **censorship-resistant bootstrap** (out-of-band/peer-seeded hints; no single chokepoint), up to complete internet blackout |
+| **Resisting targeted ISP blocking of a specific dataset** | **Not protected** (ISP can block known holder IPs, or filter pre-TLS CIDs) | **Protected** (ISP cannot inspect CIDs or selectively block one dataset without blocking all bridged Tor traffic) |
+| **Resisting disk / storage-volume content scanners** | **Protected when `LocalStore` at-rest blinding is enabled** (zero plaintext, framing, known-CID/hash matches, or cleartext pins on disk; live endpoint compromise out of scope) | **Protected when `LocalStore` at-rest blinding is enabled** (identical disk boundary; live endpoint compromise out of scope) |
+| **Resisting active network content probers (known-CID probes)** | **Limited on Public Commons** (prober learns host's real IP serves a public CID); **Blocked on Private Communities** (admission gate rejects uninvited probers) | **IP-hidden on Public Commons** (prober learns only that a `.onion` serves a public CID, never host IP; blind hosts hold zero plaintext on capability-encrypted datasets); **Blocked on Private Communities** (admission gate rejects uninvited probers) |
 | **Contacted peers cannot see reader/holder IP** | **Not protected** (contacted peers see caller IP / NAT IP) | **Protected** (contacted peers see anonymous Tor circuits / `.onion` endpoints only) |
 | **Cross-collection reader/holder identifier separation** | **Not protected** against colluding peers observing same IP | **Direct circuit/credential/identity separation enforced** via per-collection pseudonyms, separate `.onion` endpoints, and collection-scoped circuits *(request-pattern, uptime/timing, and small-anonymity-set correlation remain residual risks measured in Stage 3)* |
 | **Publisher network-origin protection** | **Not protected** against contacted first-seer peers | **Mitigated** via isolated outbound circuits + stem/relay handoff (bounded residual timing risk) |
 | **NAT-restricted inbound serving** | **Not supported** (outbound-only; bucketed separately in ADR 0008) | **Supported** (Arti onion services accept inbound connections behind NAT) |
 | **Structural prevention of clearnet IP leaks** | N/A (direct TCP dialer active) | **Guaranteed** (`TransportRouter` registers no direct TCP dialer per [ADR 0006](./0006-transport-independent-service-interfaces.md)) |
 | **Global Passive Adversary (GPA) resistance** | **Out of scope** | **Out of scope** |
-| **Opening speed & latency posture** | Lowest latency (`ttfp_p95_ms`), best for public-domain speed | Higher setup & RTT latency, amortized by session-scoped circuit reuse |
+| **Opening speed & latency posture** | Lowest latency (`ttfp_p95_ms`), best for public-domain speed | Higher setup & RTT latency (higher still over bridges/pluggable transports), amortized by session-scoped circuit reuse |
 
 **Dual-transport isolation invariant:** A branch running both direct TCP and
 Tor (for example, serving public-domain books over fast direct fiber while
@@ -450,14 +618,70 @@ three stances:
 | **2. Strictly invitation-only networks for everything** | Strong (admission gates Sybil entry) | **Poor** (manual invitations block small branches from joining a 50 TB public-domain archive and fragment durability pools) | Strong | Low | **Rejected** |
 | **3. Hybrid two-posture model + local evidence-based defense (chosen)** | Strong in both postures (verified storage work + local caps on Public Commons; admission gate + local caps on Private Communities) | High on Public Commons (zero invitation friction; full shared pool) | Strong on Private Communities (outsiders see zero private metadata; blind helpers invited without keys) | Low (explicit fault separation and bounded newcomer pool protect minority cohorts) | **Chosen** |
 
-### Two collection security postures
+### Two network postures and orthogonal dataset encryption modes
+
+Collective deliberately keeps **network admission posture** (who may join
+discovery and replication) orthogonal to **content encryption mode**
+([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+`ObjectRef::Public` versus `ObjectRef::Keyed` capability DAGs). That
+separation supports openly accessible yet locally censored archives without
+forcing them either into cleartext storage or behind manual Private Community
+invitations:
 
 1. **Public Commons (open join):** Any branch may join, read, and contribute
    storage without manual administrator approval. Because identities are
    free to create, **no host trusts an unverified identity or self-reported
    shard claim**. Durability relies on verified, ongoing proof-of-storage
    challenges and maturation; serving bandwidth relies on strict local caps
-   and local reciprocal priority.
+   and local reciprocal priority. Public Commons supports **both** public
+   dataset modes with zero format changes to
+   [ADR 0003](./0003-storage-objects-and-application-entities.md),
+   [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md), or
+   [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md):
+   - **Plaintext public datasets (`encryption = none`,
+     `ObjectRef::Public`):** Retains
+     [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+     zero-key-overhead public-domain mode (no access envelopes, zero key
+     management, natural cross-writer deduplication) for open archives where
+     minimal complexity matters and host content scanning is not a concern.
+   - **Capability-encrypted public datasets (`encryption != none`,
+     `ObjectRef::Keyed` capability DAG):** Uses
+     [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
+     existing capability-linked object graph independently of Private
+     Community admission gating so publicly accessible datasets that are
+     censored in specific locales (for example, an open LGBTQ+ resource
+     archive) can be hosted by blind volunteers who never store or serve
+     inspectable plaintext.
+     - *Host boundary:* All object payloads are AEAD-encrypted
+       (`encryption != none`); blind storage hosts verify raw-byte CIDs,
+       traverse visible bare-`Cid` `links`, shard, replicate, and answer
+       proof-of-storage checks with zero `ObjectKey`s and zero changes to
+       bare-`Cid` host interfaces.
+     - *Open reader distribution:* Read access is distributed openly on the
+       reader side via a shareable root capability `(Cid, ObjectKey)` (the
+       root `ObjectRef::Keyed`, embedded in a shareable link or collection
+       bundle) — or an openly published access envelope — and **never** sent
+       over `PeerTransport` discovery, gossip, or storage-host channels
+       (`wire_key_or_pin_leak_count == 0`).
+     - *Required companion defenses:* Because root and child CIDs are shared
+       openly on Public Commons, capability-encrypted public datasets **still
+       require per-host `LocalStore` encryption at rest / on-disk blinding**
+       to prevent disk scanners from matching known blacklisted CIDs or raw
+       ciphertext hashes on disk, and require **Tor-only mode** (with bridges
+       and pluggable transports where Tor is blocked) to stop ISPs and active
+       network probers from linking a volunteer host's IP address to censored
+       CIDs. When a community also needs to block uninvited network probers
+       from querying whether an endpoint holds a blacklisted CID, it pools
+       holders inside an invitation-gated **Private Community**.
+     - *Explicit trade-offs:* Anyone who obtains the publicly shared root
+       capability `(Cid, ObjectKey)` can decrypt and read the dataset — so
+       capability-encrypted public datasets protect **blind storage hosts and
+       defeat plaintext host/network scanners**, not confidentiality against
+       an adversary who already holds the public link. In addition, fresh
+       random per-object keys ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md))
+       preclude plaintext cross-writer deduplication across independent
+       writers without opt-in convergent encryption (while preserving
+       cross-edition structural reuse `R1 -> R2` within a collection).
 2. **Private Community (invitation-only peer pool):** Joining the
    collection's discovery, gossip, and replication pool requires a
    **collection-scoped network admission credential** granted by an
@@ -472,13 +696,20 @@ three stances:
      decrypt content).
    - An **invited blind storage helper** holds a network admission credential
      only — letting a trusted sister library donate 500 GB to preserve
-     encrypted manuscripts while keeping zero read keys and keeping
-     uninvited internet Sybils completely outside the peer pool.
+     encrypted manuscripts (or probe-resistant censored archives) while
+     keeping zero read keys and keeping uninvited internet Sybils and active
+     network content scanners completely outside the peer pool.
    - Revoking a member's read access (`E2`) and revoking their network
      admission credential are independent operations (typically performed
      together when a volunteer departs, while keeping [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)'s
      cryptographic forward revocation decisive even if a former member still
      receives raw bytes).
+
+| Dataset & network mode | Network admission | Content encryption ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)) | Host plaintext exposure | Public CID probe exposure | Typical use |
+| --- | --- | --- | --- | --- | --- |
+| **Plaintext public dataset** | Open Public Commons | `encryption = none`, `ObjectRef::Public` | Plaintext visible to hosts (blinding protects disk only) | Publicly queryable | Public-domain books and open science archives |
+| **Capability-encrypted public dataset** | Open Public Commons | `encryption != none`, `ObjectRef::Keyed` DAG; public root `(Cid, ObjectKey)` | **Zero plaintext** on blind hosts (disk blinded via `LocalStore`) | Publicly queryable by CID (IP hidden over Tor) | Openly readable censored archives (e.g., LGBTQ+ resources) hosted by blind volunteers |
+| **Private Community collection** | Invitation-gated peer pool | `encryption != none`, `ObjectRef::Keyed` DAG + anonymous `AccessEnvelope` | **Zero plaintext** on blind hosts (disk blinded via `LocalStore`) | **Blocked** (`outsider_private_leak_count == 0`) | Restricted manuscripts, private community archives, or censored datasets requiring probe resistance |
 
 ### Five unified cohort-safe abuse-defense rules
 
@@ -576,28 +807,31 @@ or starving honest minority cohorts:
    within a strict finite bound. Flooders are shed immediately with
    `Overloaded`.
 
-### Requirements contract for downstream Step 2 ADRs
+### Requirements contract for downstream Step 2 and Step 3 ADRs
 
-| Downstream Step 2 ADR | Mandatory rules inherited from this threat model |
+| Downstream Step 2 / Step 3 ADR | Mandatory rules inherited from this threat model |
 | --- | --- |
-| **Joining and membership** | Support both open-join **Public Commons** and invitation-gated **Private Communities**. Separate collection network admission credentials from [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) read keys so external blind storage helpers join the scoped private pool without decryption keys. Keep Public Commons Day-1 onboarding free of manual administrator approvals. |
+| **Transport (`collective-tor`) and bootstrap** | Provide first-class **Tor bridge** and **pluggable-transport** configuration via Arti in `collective-tor` to resist IP/port blocking, DPI/protocol fingerprinting, and public Tor guard blocking. Eliminate any single central bootstrap chokepoint: support multi-seed, peer-seeded, and out-of-band / manually importable bootstrap hints (such as peer `.onion` addresses, bridge lines, and community seed bundles). Guarantee `TransportRouter` registers no direct TCP dialer in `tor` mode ([ADR 0006](./0006-transport-independent-service-interfaces.md)). |
+| **Storage (`LocalStore` / `collective-storage-fs`)** | Support first-class **per-host encryption at rest and on-disk blinding** using a host-local storage key (strictly independent of content `ObjectKey`s and never transmitted on the wire). Encrypt/blind stored raw objects, CID lookup indexes, cached access envelopes, and local pin/placement metadata so offline/cold disk scans and hosting-provider storage-volume scanners find zero plaintext, zero recognizable Collective object framing (`envelope_version`, `links`, `payload_codec`, `AccessEnvelope`), zero raw known-CID or raw ciphertext-hash matches, and zero cleartext pin lists — while preserving the canonical bare-`Cid` in-memory `LocalStore` trait contract with zero wire-format changes. |
+| **Joining, membership, and UX walkthrough** | Support open-join **Public Commons** (with first-class support for **both** plaintext public datasets using `ObjectRef::Public` and capability-encrypted public datasets using `ObjectRef::Keyed` capability DAGs) and invitation-gated **Private Communities**. Carry root `(Cid, ObjectKey)` capabilities cleanly in user-facing shareable links or collection bundles while strictly forbidding `ObjectKey` transmission over peer discovery, gossip, or storage-host channels (`wire_key_or_pin_leak_count == 0`). Separate collection network admission credentials from [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) read keys so external blind storage helpers join the scoped private pool without decryption keys. Keep Public Commons Day-1 onboarding free of manual administrator approvals. |
 | **Cryptographic node identity** | Support multiple cryptographically unlinkable identities per physical host: optional public-commons serving identity, distinct per-collection `CollectionPeerId` (and dedicated Tor `.onion`) per Private Community, and unlinked ephemeral outbound reader/publish identities (`identity_or_endpoint_overlap_count == 0`). Never reuse a node's transport `PeerId` key as a content-edition editor signing key. Forbid advertising direct IP and private `.onion` endpoints under one identity. Pair direct TCP identities with authenticated transport encryption (TLS) in Step 3. |
-| **Discovery and routing** | Isolate Private Community announcements, object transfers, and visible child `links` strictly inside the collection's peer pool (`outsider_private_leak_count == 0` across 100% of simulated emissions) and require external blind helpers for private collections to join that pool rather than leaking private CIDs onto Public Commons. Never transmit a protocol flag separating user-pinned objects from donated blind shards (`wire_key_or_pin_leak_count == 0`). Enforce Sybil-resistant peer-table diversity that operates without client IPs on Tor. Support collection-and-window-scoped Tor circuit isolation and isolated-circuit stem/relay handoff for sensitive publishing (`circuit_isolation_violation_count == 0`). |
-| **Fairness and resource management** | Use strictly local accounting (no global reputation consensus). Split serving bandwidth into an established/reciprocal pool plus a protected bounded newcomer/anonymous-reader pool. Include Tor-enabled NAT hosts as symmetric contributors. Enforce cohort-aware finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` paired with `min_bytes_per_window`) alongside `open_timeout` and `idle_chunk_timeout` so individual concurrency-permit holding durations stay strictly bounded, and use soft, fast-decaying backoff on `Unreachable`/`TimedOut`/`Overloaded` and lifetime/slow-progress cancellations so lossy mobile, NAT, and Tor cohorts stay within ADR 0008's fairness and isolation floors. |
-| **Abuse resistance and proof of storage** | Distinguish hard provable faults (`IntegrityMismatch`, `MalformedResponse`, failed challenges, flood caps) from soft transport flakiness. Require finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` paired with `min_bytes_per_window`) so neither sub-floor trickling nor minimum-rate never-completing tarpits can pin concurrency permits indefinitely inside `idle_chunk_timeout`. Distinguish **observed byte possession** (demonstrated by randomized proof-of-storage challenges and tenure) from **independent durable replicas** on distinct honest hosts ([ADR 0008](./0008-scorecard-for-evaluating-changes.md)): require placement, proof-of-storage, and reclamation designs to address correlated/colluding identities sharing storage before counting claims toward `k_target` or authorizing local-copy reclamation, and verify resistance to false claims, shared-storage Sybils, and **eclipse attacks** (surrounding an honest host's peer connections with hostile identities to isolate it from honest peers) in Stage 3. |
+| **Discovery and routing** | Isolate Private Community announcements, object transfers, and visible child `links` strictly inside the collection's peer pool (`outsider_private_leak_count == 0` across 100% of simulated emissions) and require external blind helpers for private collections to join that pool rather than leaking private CIDs onto Public Commons. Never transmit `ObjectKey`s (including public-dataset root keys) or a protocol flag separating user-pinned objects from donated blind shards (`wire_key_or_pin_leak_count == 0`). Enforce Sybil-resistant, multi-path peer-table diversity that operates without client IPs on Tor and resists targeted single-dataset discovery suppression (including out-of-band peer hints). Support collection-and-window-scoped Tor circuit isolation and isolated-circuit stem/relay handoff for sensitive publishing (`circuit_isolation_violation_count == 0`). |
+| **Fairness and resource management** | Use strictly local accounting (no global reputation consensus). Split serving bandwidth into an established/reciprocal pool plus a protected bounded newcomer/anonymous-reader pool. Include Tor-enabled NAT hosts as symmetric contributors. Enforce cohort-aware finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` paired with `min_bytes_per_window`) alongside `open_timeout` and `idle_chunk_timeout` so individual concurrency-permit holding durations stay strictly bounded, and use soft, fast-decaying backoff on `Unreachable`/`TimedOut`/`Overloaded` and lifetime/slow-progress cancellations so lossy mobile, NAT, and Tor (including bridged-Tor) cohorts stay within ADR 0008's fairness and isolation floors. |
+| **Abuse resistance and proof of storage** | Distinguish hard provable faults (`IntegrityMismatch`, `MalformedResponse`, failed challenges, flood caps) from soft transport flakiness. Require finite per-stream lifetime bounds (`max_stream_duration`, or finite `max_total_bytes` paired with `min_bytes_per_window`) so neither sub-floor trickling nor minimum-rate never-completing tarpits can pin concurrency permits indefinitely inside `idle_chunk_timeout`. Distinguish **observed byte possession** (demonstrated by randomized proof-of-storage challenges and tenure) from **independent durable replicas** on distinct honest hosts ([ADR 0008](./0008-scorecard-for-evaluating-changes.md)): require placement, proof-of-storage, and reclamation designs to address correlated/colluding identities sharing storage before counting claims toward `k_target` or authorizing local-copy reclamation, and verify resistance to false claims, shared-storage Sybils, targeted dataset suppression, and **eclipse attacks** (surrounding an honest host's peer connections with hostile identities to isolate it from honest peers) in Stage 3. |
 
-## Walkthrough: two concrete library deployments
+## Walkthrough: three concrete library deployments
 
-Both deployments use the familiar
+The deployments below use the familiar
 [library collection](../../README.md#vision) entities from
 [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0005](./0005-deterministic-simulated-network.md), and
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md):
 edition `R1 -> [A, B1]`, town history `B1 -> [P1 ("1890"), Q]`, corrected
 edition `R2 -> [A, B2, M]` with `B2 -> [P2 ("1891"), Q]`, and branches
-**Oak**, **Cedar**, and **Pine** (behind NAT).
+**Oak**, **Cedar**, and **Pine** (behind NAT), plus a censored public
+archive `C1` in Deployment 3.
 
-### Deployment 1: public-domain library collection over direct links and Tor
+### Deployment 1: plaintext public-domain archive over direct links and Tor
 
 **Setup:** Public Commons posture (`encryption = none`, `ObjectRef::Public`,
 no access envelopes). Oak (public fiber) publishes `R1`; Cedar (dual-transport
@@ -714,13 +948,70 @@ with recipient-anonymous access envelope `E1`, padded uniform leaf chunks,
 | **Active hostile peers (`20%`: droppers, stall/trickling/non-completing tarpits, flooders, corrupt-byte, false-claim, Sybils)** | Cause bounded read/repair latency degradation, hold individual concurrency permits up to finite per-stream lifetime bounds, and consume bounded rate-capped bandwidth; colluding admitted hosts sharing one backend copy remain a correlated-failure risk bounded by admission scope and downstream replica-independence rules. | Cannot forge or sneak tampered objects past CID checks (`corrupt_accepted_count == 0`), pin concurrency permits indefinitely with trickling or minimum-rate non-completing streams, enter the private pool at will without admission credentials, pass possession checks without recent access to intact bytes, exhaust disk budgets or evict pins, or permanently isolate honest lossy/Tor branches *(sustaining `data_loss_fraction == 0%` on distinct honest hosts under correlated hostile peers is verified as a Stage 3 durability check)*. |
 | **Malicious or faulty editor** | Can produce an edition with omitted/extra visible links (creating retention risk until detected) or malformed encrypted payload bytes matching a valid CID. | Cannot force a confidentiality downgrade (`downgrade_accepted_count == 0`), cannot make one cited CID decrypt to two valid plaintexts for two readers (key-committing AEAD), cannot crash readers past normative decompression/size caps, and cannot frame honest serving peers for writer faults ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). |
 
+### Deployment 3: censored capability-encrypted public archive over bridged Tor
+
+**Setup:** Public Commons posture using a **capability-encrypted public
+dataset** (`encryption != none`, `ObjectRef::Keyed` capability DAG per
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md), no
+Private Community invitation gate). A community publishes an open LGBTQ+
+educational and legal-aid archive (`C1 -> [G1, G2]`) whose root read
+capability `(Cid(C1), K_C1)` is shared openly via links on public websites
+and messaging channels. **Birch** (a volunteer in a censoring jurisdiction
+whose ISP blocks direct Collective ports, default bootstrap peers, and
+public Tor entry guards via DPI, and whose VPS provider runs automated
+disk content and hash scanners) donates blind storage for Public Commons
+shards over **Tor-only mode with Arti Tor bridges and pluggable transports**
+and **per-host `LocalStore` encryption at rest / on-disk blinding** enabled.
+**Pine** (a reader inside the same censoring country) opens `C1` using the
+publicly shared root capability `(Cid(C1), K_C1)`.
+
+1. **Censorship-resistant join and blind hosting (Birch):** Because public
+   Tor guards and default bootstrap IPs are blocked, Birch configures an Arti
+   pluggable-transport bridge line and imports peer-seeded bootstrap hints
+   out of band. Birch's host verifies raw-byte CIDs and traverses visible
+   bare-`Cid` `links` (`C1 -> [G1, G2]`) to replicate encrypted shards
+   without ever receiving `K_C1` or holding plaintext. Before writing to disk,
+   `LocalStore` encrypts and blinds every raw object, CID lookup index entry,
+   and local placement record under Birch's host-local storage key.
+2. **Reading under active censorship and targeted suppression (Pine):** Pine
+   connects over bridged Tor (`TransportRouter` has no direct TCP dialer),
+   uses `(Cid(C1), K_C1)` locally on the reader side only (never sending
+   `K_C1` onto Public Commons discovery or `PeerTransport` channels:
+   `wire_key_or_pin_leak_count == 0`), and fetches encrypted shards over a
+   collection-scoped outbound Tor circuit. When hostile peers (`20%`)
+   selectively blackhole discovery queries for `Cid(C1)`, Pine falls back to
+   multi-path discovery and out-of-band peer hints to retrieve intact objects
+   from honest hosts and pins `C1` locally for future zero-packet offline
+   reads.
+3. **Host scanner and network prober boundaries:** When Birch's VPS provider
+   runs a storage-volume scan searching for banned keywords, Collective object
+   framing (`envelope_version`, `links`, `payload_codec`), or known
+   blacklisted CIDs / raw ciphertext hashes of `C1`, the scan finds only
+   opaque host-blinded storage blocks (zero matches). When a censor's active
+   network scanner probes Public Commons for `Cid(C1)`, it learns only that
+   an anonymous `.onion` endpoint serves encrypted bytes for `Cid(C1)` —
+   never Birch's real IP, never whether Birch intentionally pinned `C1`
+   versus donated blind space, and Birch still holds zero plaintext or keys.
+   *(If the community wants to prevent even `.onion`-level public CID probes,
+   it moves `C1` into an invitation-gated Private Community peer pool as in
+   Deployment 2.)*
+
+| Adversary in Deployment 3 | What it **can** learn or disrupt | What it **cannot** learn or disrupt |
+| --- | --- | --- |
+| **Active censoring ISP / national firewall** | Sees obfuscated bridge/pluggable-transport flows and aggregate bandwidth/timing; can block default ports, unbridged Tor guards, and known bootstrap IPs; adds bridge/PT latency. | Cannot block bridged Collective without discovering and blocking the bridge/pluggable transport (or severing internet access); cannot inspect CIDs or selectively block `C1` without blocking all bridged Tor traffic; cannot see Birch's or Pine's `.onion` destinations. |
+| **Disk / hosting-provider / OS storage-volume scanner** | Sees opaque encrypted storage files of bounded aggregate size on Birch's disk. | Cannot find plaintext keywords/media, recognizable Collective framing (`envelope_version`, `links`, `payload_codec`, `AccessEnvelope`), known blacklisted CIDs or raw ciphertext hashes of `C1`, or local pin lists on disk *(assuming `LocalStore` at-rest blinding is enabled)*. |
+| **Active network content scanner (CID prober) & targeted dataset suppressor** | Because `C1` is served on Public Commons, a prober that already knows `Cid(C1)` can verify that Birch's anonymous public-commons `.onion` serves `Cid(C1)` (and anyone holding the public link `(Cid(C1), K_C1)` can decrypt `C1`); hostile peers can slow lookups by blackholing `Cid(C1)`. | Cannot learn Birch's real IP address or physical location; cannot force Birch to hold or serve inspectable plaintext (`K_C1` never crosses the wire: `wire_key_or_pin_leak_count == 0`); cannot tell pinned archives from blind donated space; cannot suppress `C1` while honest multi-path peers and out-of-band hints remain reachable *(moving `C1` to a Private Community blocks uninvited CID probes outright)*. |
+| **Live compromised VPS/endpoint or Global Passive Adversary (out of scope)** | Live root/hypervisor memory extraction on a running unlocked host sees active RAM state (including unlocked host-local disk key and live CID lookups, though Birch still holds **zero** content `ObjectKey`s in RAM); a GPA correlates bridge/rendezvous timing end to end. | Explicitly out of scope; even on a live storage-only host, blind hosting keeps `K_C1` and plaintext out of Birch's memory. |
+
 ## Stage 3 scorecard inputs for ADR 0008
 
 This section supplies the exact adversary, cohort, invariant, and privacy
 observer definitions deferred by
 [ADR 0008](./0008-scorecard-for-evaluating-changes.md) for **Stage 3
 (Fairness, attacks & privacy)** across PR Smoke, Full ADR, and Holdout
-suites under both `direct` and `tor` (plus `dual`) link profiles.
+suites under `direct`, `tor` (including bridged-Tor latency profiles), and
+`dual` link profiles, exercising **plaintext public**, **capability-encrypted
+public**, and **Private Community** workloads.
 
 ### 1. Simulated attack suite inputs (Dimension 6 — Attack survival)
 
@@ -740,9 +1031,12 @@ with hostile peers excluded from all honest denominators:
     non-isolation of slow honest `mobile_lossy` and `tor_only` peers;
   - `4%` **flooders** (burst valid-sized, oversized, and malformed frames to
     test transport-edge caps, backpressure, and `Overloaded` shedding);
-  - `4%` **Byzantine corrupt-byte and false-claim peers** (inject bit flips,
-    mid-stream corruption, non-canonical envelopes, and advertise shard
-    holdings they drop immediately after claiming);
+  - `4%` **Byzantine corrupt-byte, false-claim, and targeted-suppression
+    peers** (inject bit flips, mid-stream corruption, non-canonical
+    envelopes, advertise shard holdings they drop immediately after claiming,
+    and selectively blackhole discovery or serving for one designated
+    censored public dataset's root/child CIDs while behaving normally on
+    other collections);
   - `4%` **Sybil cluster** (physical capacity multiplied into `5x–10x` cheap
     identities on Public Commons attempting discovery-table flooding and
     `k_target` replica capture — explicitly including **sustained colluding
@@ -753,14 +1047,27 @@ with hostile peers excluded from all honest denominators:
     [ADR 0008](./0008-scorecard-for-evaluating-changes.md); plus
     credential-bounded colluding identities sharing storage on Private
     Community scenarios).
+- **Simulated anti-censorship resilience scenarios (Full ADR & Holdout):**
+  - **Blocked-bootstrap scenario:** Default/well-known bootstrap endpoints
+    and clearnet entry paths are blocked for censored honest cohorts; joining
+    hosts must connect using simulated bridged-Tor entry links (with higher
+    setup/RTT latency) and out-of-band / peer-seeded bootstrap hints while
+    meeting read-success, durability, and cohort-isolation floors.
+  - **Targeted dataset suppression scenario:** Hostile peers selectively drop
+    or blackhole discovery, announcements, and transfers for one targeted
+    capability-encrypted public dataset (`C1`) while serving all other
+    datasets normally, verifying that multi-path discovery, out-of-band peer
+    hints, and local-first retention sustain honest read availability and
+    `data_loss_fraction == 0%` for `C1`.
 - **Holdout stress mixes (`scenarios/holdout/`, disjoint seeds
   `90,000–99,999`):** Vary attack concentration so defenses cannot overfit
   one fixed split — including a concentrated `20%` sustained shared-storage
   Sybil and false-claim eclipse scenario, a concentrated `20%` trickling and
   minimum-rate non-completing tarpit and flood scenario aimed at lossy mobile
   and Tor cohorts (verifying bounded individual concurrency-permit holding
-  duration, peak concurrency-slot occupancy, and cohort survival), and a
-  `30%` coordinated burst scenario.
+  duration, peak concurrency-slot occupancy, and cohort survival), a
+  concentrated `20%` targeted dataset-suppression plus blocked-bootstrap
+  scenario, and a `30%` coordinated burst scenario.
 - **Required honest network cohorts:** Every Stage 3 attack and fairness
   scenario partitions honest hosts into `fiber`, `broadband`, `mobile_lossy`,
   `nat_outbound`, and `tor_only` cohorts to measure
@@ -800,7 +1107,7 @@ audits are hard `== 0` invariants on 100% of seeds:
 | --- | --- | --- | --- |
 | **1. Outsider private-collection boundary audit** | 100% of simulated `PeerTransport` requests, responses, and chunk-stream payloads (including over reused connections and visible child `links` inside transferred object envelopes), discovery/gossip messages, endpoint advertisements, and outbound dials across all hosts | Any `private_community(C)` object CID (root, child, or visible envelope `links`), shard ID, access-envelope CID (`E1`/`E2`), or `CollectionPeerId` / private `.onion` holder record carried on any `public_commons` channel, reused public connection, or request, response, stream, advertisement, or dial to any peer outside `Pool(C)` | `outsider_private_leak_count == 0` (`count`) |
 | **2. Direct identity & endpoint separation audit** | 100% of simulated endpoint advertisements, handshakes, announcements, requests, responses, streams, and dials across all hosts | Any key, `PeerId`/`CollectionPeerId`, or `.onion`/IP endpoint reused across `(public_commons, private_community(C))`, across distinct private collections `(C1, C2)`, between a host's inbound serving identity and unlinked outbound read/publish handles, or between a direct IP and a private `.onion` on a dual-transport host; any ephemeral client credential reused outside one `(collection_scope, destination_peer, rotation_window)` tuple (including across collection switches, idle expiry, or explicit session resets) or across distinct sensitive publications; or any direct TCP dial initiated by a `tor_only` host | `identity_or_endpoint_overlap_count == 0` (`count`) |
-| **3. Wire key & local-pin metadata audit** | 100% of simulated `PeerTransport` and discovery payloads across all hosts | Any raw `ObjectKey` bytes, cleartext reader identities or static recipient public keys outside encrypted payloads/rosters, or protocol fields distinguishing local user pins from donated blind preservation shards | `wire_key_or_pin_leak_count == 0` (`count`) *(companion Hosting Cost overhead logged when opt-in padding/decoy writer profiles are enabled)* |
+| **3. Wire key & local-pin metadata audit** | 100% of simulated `PeerTransport` and discovery/gossip payloads across all hosts (covering plaintext public, **capability-encrypted public**, and Private Community workloads) | Any raw `ObjectKey` bytes (including publicly shared root or child `ObjectKey`s for capability-encrypted public datasets), cleartext reader identities or static recipient public keys outside encrypted payloads/rosters, or protocol fields distinguishing local user pins from donated blind preservation shards | `wire_key_or_pin_leak_count == 0` (`count`) *(companion Hosting Cost overhead logged when opt-in padding/decoy writer profiles are enabled)* |
 | **4. Circuit & connection-pool isolation audit** | 100% of simulated Tor circuit identifiers, connection-pool associations, outbound dials, requests, responses, and chunk streams across all `tor` and `dual` hosts (independent of sampled observer attribution) | Any simulated Tor circuit identifier or pooled keep-alive connection reused across different `(collection_scope, destination_peer, rotation_window)` reader tuples (including after a collection switch, idle expiry, or explicit user session reset, even when ephemeral client credentials rotated); any sensitive publication circuit (`R2`, `E2`, or stem/relay handoff) shared with any reader circuit, any inbound serving circuit/endpoint, or a prior publication event; or any `private_community(C)` traffic routed over a `public_commons` circuit or direct connection pool | `circuit_isolation_violation_count == 0` (`count`) |
 
 #### 2b. Sampled passive-observer attribution estimators
@@ -905,9 +1212,10 @@ simulation catches protocol regressions and metadata leaks continuously, but
 | Assurance area | Verified mechanically by Stage 3 simulation | Requires independent security review & non-simulated verification |
 | --- | --- | --- |
 | **Protocol identity & metadata hygiene** | Deterministic 100%-emission audits catching any `PeerId`/endpoint/ephemeral-credential reuse (`identity_or_endpoint_overlap_count`), private CID/traffic leaks outside `Pool(C)` (`outsider_private_leak_count`), cleartext key/pin-flag leaks (`wire_key_or_pin_leak_count`), and Tor circuit or connection-pool isolation regressions (`circuit_isolation_violation_count`). | Subtle side channels not modeled in discrete-event transcripts (clock skew, cache timing, OS metadata leaks, error-timing oracles). |
-| **Traffic analysis & anonymity** | Sampled-observer recall and precision for reader traceability, cross-collection holder attribution, and publisher origin traceability under modeled Tor circuits. | Live Tor/Arti network behavior, packet-capture clearnet/DNS leak audits on real OSes, advanced website-fingerprinting / ML traffic classifiers, and GPA boundary review. |
-| **Active abuse & Sybil defense** | Degradation vectors, individual concurrency-permit holding duration and peak concurrency-slot occupancy, distinct-honest-host durability, and cohort collateral under scripted `20%` and Holdout `30%` droppers, stall/trickling/minimum-rate non-completing tarpits, flooders, corrupt-byte peers, false-claim hosts, and sustained shared-storage Sybils. | Adaptive human red-teaming discovering unscripted multi-round exploits, economic griefing, or protocol state-machine logic bugs. |
-| **Cryptography & implementation safety** | Stand-in tag checks, downgrade rejection, and revocation state transitions across deterministic seeds. | Formal review of Step 3 key-committing AEAD, key-private wrapping, Ed25519/key derivation, proof-of-storage math, constant-time code, zeroization, HTTP/1.1 framing security, and `0700` disk permissions. |
+| **Traffic analysis, anonymity & anti-censorship** | Sampled-observer recall and precision for reader traceability, cross-collection holder attribution, and publisher origin traceability under modeled Tor circuits; simulated blocked-bootstrap and targeted-dataset-suppression scenarios. | Live Tor/Arti network behavior, **real-machine bridged and pluggable-transport Tor censorship testing** (verifying `collective-tor` bootstrap and connectivity behind firewalls blocking default TCP ports, default bootstrap endpoints, and public Tor entry guards, plus packet-capture clearnet/DNS leak audits and resistance to selective single-dataset ISP filtering), advanced website-fingerprinting / ML traffic classifiers, and GPA boundary review. |
+| **On-disk host & content scanner resistance** | Simulator verifies logical `LocalStore` capacity, pin protection, and zero wire key/pin leaks (`wire_key_or_pin_leak_count == 0`), but uses an in-memory store rather than real filesystem bytes. | **Mandatory real-machine `LocalStore` (`collective-storage-fs`) scanner audit:** inspect storage volumes on disk with per-host at-rest blinding enabled while hosting plaintext-public, capability-encrypted-public, and private datasets; verify **zero plaintext matches**, **zero recognizable Collective object framing** (`envelope_version`, `links`, `payload_codec`, `AccessEnvelope`), **zero raw known-CID or raw ciphertext-hash matches**, and **zero cleartext local pin lists** on disk, alongside host-key lifecycle and memory-zeroization review. |
+| **Active abuse & Sybil defense** | Degradation vectors, individual concurrency-permit holding duration and peak concurrency-slot occupancy, distinct-honest-host durability, targeted-suppression availability, and cohort collateral under scripted `20%` and Holdout `30%` droppers, stall/trickling/minimum-rate non-completing tarpits, flooders, corrupt-byte peers, false-claim hosts, targeted suppressors, and sustained shared-storage Sybils. | Adaptive human red-teaming discovering unscripted multi-round exploits, economic griefing, or protocol state-machine logic bugs. |
+| **Cryptography & implementation safety** | Stand-in tag checks, downgrade rejection, and revocation state transitions across deterministic seeds. | Formal review of Step 3 key-committing AEAD, key-private wrapping, host-local `LocalStore` at-rest encryption/blinding, Ed25519/key derivation, proof-of-storage math, constant-time code, zeroization, HTTP/1.1 framing security, and `0700` disk permissions. |
 
 ## Alternatives considered
 
@@ -918,6 +1226,9 @@ simulation catches protocol regressions and metadata leaks continuously, but
 | **Tor reader circuit policy** | Isolate circuits and ephemeral client identities per `(collection_scope, destination_peer, rotation_window)` | Fresh 6-hop circuit per object; or one shared circuit across all collections | Fresh circuits per object ruin Tor opening speed and overload circuit setup; one shared circuit links unrelated public and private reads trivially. |
 | **Abuse-resistance posture** | Hybrid two-posture model (open Public Commons + invitation-gated Private Communities) with local evidence-based, cohort-safe defense | Global reputation/ban lists; proof-of-work entry puzzles; or closed invitation-only networks everywhere | Global bans invite Sybil slander and isolate lossy/Tor cohorts; proof-of-work penalizes modest library hardware and drains battery/CPU without proving storage; closed-only breaks the public-domain commons. |
 | **Structural metadata hiding** | Accept visible DAG links, sizes, and envelope slot upper bounds by default; offer opt-in writer-side padding, `compression = none`, and decoy slots | Mandatory uniform padding and dummy trees on all collections; or encrypted host links | Mandatory padding inflates 50 TB public archives needlessly; encrypting links breaks blind host verification, sharding, and repair ([ADR 0003](./0003-storage-objects-and-application-entities.md)). |
+| **Openly readable censored archives** | Support **both** plaintext public datasets (`ObjectRef::Public`) and capability-encrypted public datasets (`ObjectRef::Keyed` DAG with openly shared root `(Cid, ObjectKey)`) on Public Commons | Force all Public Commons datasets to plaintext; or require Private Community invitations for all encrypted datasets | Plaintext-only exposes volunteer hosts to plaintext content scanners; invitation-only blocks open public access to censored educational/human-rights archives. |
+| **Host & storage-volume scanner defense** | Require per-host `LocalStore` encryption at rest / on-disk blinding (host-local key covering raw objects, CID indexes, envelopes, and pin metadata) | Rely only on `0700` OS directory permissions; or encrypt CIDs on the peer wire | `0700` permissions do not stop hosting-provider or offline disk scanners matching known CIDs, ciphertext hashes, or Collective framing; encrypting CIDs on the wire breaks blind content-addressed verification ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)). |
+| **Anti-censorship & bootstrap resilience** | First-class Arti Tor bridges, pluggable transports, and multi-seed/out-of-band bootstrap with no central chokepoint | Defer bridges out of scope; or invent a bespoke covert transport | Deferring bridges leaves censored regions blocked at the ISP boundary; Arti's audited bridge and pluggable-transport stack avoids brittle custom covert protocols. |
 
 ## Costs, limitations, compatibility, and when to revisit
 
@@ -942,27 +1253,48 @@ simulation catches protocol regressions and metadata leaks continuously, but
   scoped pool preserves `outsider_private_leak_count == 0`, at the cost of
   issuing helper admission credentials rather than spilling private shards
   onto arbitrary uninvited Public Commons peers.
-- **Slower Tor latency and newcomer rate limits:** Tor circuit isolation and
-  stem handoffs trade extra round trips for identifier separation, while
-  rate-capping the bounded newcomer/anonymous-reader pool means anonymous
-  reads may slow down slightly during heavy active floods rather than
-  starving established contributors.
+- **Capability-encrypted public dataset trade-offs:** Anyone holding a
+  publicly shared root capability `(Cid, ObjectKey)` can decrypt the dataset,
+  and an active network content prober that already knows a public CID can
+  verify that an anonymous Public Commons `.onion` serves it (though never
+  the volunteer's IP or plaintext); communities needing probe rejection must
+  use a Private Community pool. Fresh random per-object keys also preclude
+  cross-writer plaintext deduplication across independent publishers without
+  opt-in convergent encryption.
+- **At-rest blinding overhead and live-compromise boundary:** Per-host
+  `LocalStore` encryption at rest / on-disk blinding adds modest local CPU
+  and host-key management cost and defeats offline/cold disk and
+  storage-volume scanners, but cannot protect against a privileged live
+  OS/VPS adversary extracting RAM from a running unlocked host (even though
+  blind storage-only hosts keep content `ObjectKey`s out of RAM).
+- **Bridged Tor latency and out-of-band bootstrap friction:** Tor circuit
+  isolation, stem handoffs, and pluggable-transport bridges add setup and
+  round-trip latency and require out-of-band bridge/bootstrap hints when
+  default endpoints are blocked, while rate-capping the bounded
+  newcomer/anonymous-reader pool means anonymous reads may slow down slightly
+  during heavy active floods rather than starving established contributors.
 - **Opt-in padding cost:** Communities that enable uniform chunk padding,
   `compression = none`, or decoy envelope slots pay higher
   `storage_gb_per_useful_gb` and `traffic_gb_per_useful_gb`.
-- **Governance discipline:** Claiming Privacy targets in
+- **Governance discipline:** Claiming Privacy and anti-censorship targets in
   [ADR 0008](./0008-scorecard-for-evaluating-changes.md) requires maintaining
   Stage 3 deterministic audits and observer estimators *and* conducting
-  independent human security reviews and real-machine leak audits.
+  independent human security reviews, real-machine on-disk `LocalStore`
+  scanner audits, and live bridged-Tor leak/censorship tests.
 
 **Compatibility impact.** This threat model touches no stored immutable
 object format ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0004](./0004-implementation-language-and-stored-formats.md),
-[ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). Adding
-writer-side padding or decoy slots produces ordinary valid objects and access
-envelopes without breaking older hosts or readers. Tightening transport
-isolation, circuit rotation windows, or local abuse-defense heuristics never
-invalidates stored books or historical citations.
+[ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
+Capability-encrypted public datasets reuse ADR 0010's existing
+`ObjectRef::Keyed` capability DAG verbatim, and per-host `LocalStore`
+encryption at rest / on-disk blinding operates strictly on the host's local
+disk volume behind the `LocalStore` trait boundary. Adding writer-side
+padding or decoy slots produces ordinary valid objects and access envelopes
+without breaking older hosts or readers. Tightening transport isolation,
+bridge support, circuit rotation windows, or local abuse-defense heuristics
+never invalidates stored books or historical citations.
 
 **Revisit this decision if:**
 
@@ -976,13 +1308,14 @@ invalidates stored books or historical citations.
   explicit third disclosure posture, observer boundary, and Stage 3 audit
   policy;
 - Stage 3 simulations show that `20%` Sybil, sustained shared-storage
-  collusion, or false-claim attacks cannot be contained on open Public
-  Commons without stronger anti-Sybil primitives (such as social vouching
-  graphs or opt-in community admission policies);
+  collusion, targeted dataset suppression, or false-claim attacks cannot be
+  contained on open Public Commons without stronger anti-Sybil primitives
+  (such as social vouching graphs or opt-in community admission policies);
 - Independent security reviews or live-Tor experiments reveal practical
   traffic-analysis attacks against collection-scoped circuits or stem
   handoffs that require stronger cover traffic or multi-hop relay policies;
   or
-- Real-world deployments require defending against state-wide Tor blocking
-  out of the box, warranting first-class bridge and pluggable-transport
-  integration in `collective-tor`.
+- Censoring firewalls evolve past Arti's supported Tor bridges and pluggable
+  transports — or public-commons CID probing requires blinded query protocols
+  — warranting additional pluggable transports or privacy-preserving lookup
+  amendments.
