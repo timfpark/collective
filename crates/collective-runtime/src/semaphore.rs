@@ -112,39 +112,40 @@ impl SemaphoreState {
         waiter_id: &mut Option<u64>,
         requested: usize,
         cx: &Context<'_>,
-    ) -> Poll<Result<usize, AcquireError>> {
+    ) -> (Poll<Result<usize, AcquireError>>, Option<Waker>) {
         if let Some(id) = *waiter_id {
             if let Some(granted) = self.granted.remove(&id) {
                 *waiter_id = None;
+                let displaced = Some(granted.waker);
                 if self.closed {
                     self.permits = self.permits.saturating_add(granted.permits);
-                    return Poll::Ready(Err(AcquireError));
+                    return (Poll::Ready(Err(AcquireError)), displaced);
                 }
-                return Poll::Ready(Ok(granted.permits));
+                return (Poll::Ready(Ok(granted.permits)), displaced);
             }
             if self.closed {
-                self.pending.remove(&id);
+                let displaced = self.pending.remove(&id).map(|w| w.waker);
                 *waiter_id = None;
-                return Poll::Ready(Err(AcquireError));
+                return (Poll::Ready(Err(AcquireError)), displaced);
             }
             if let Some(pending) = self.pending.get_mut(&id) {
-                pending.waker = cx.waker().clone();
-                return Poll::Pending;
+                let old = core::mem::replace(&mut pending.waker, cx.waker().clone());
+                return (Poll::Pending, Some(old));
             }
             // Waiter was drained during close.
             *waiter_id = None;
-            return Poll::Ready(Err(AcquireError));
+            return (Poll::Ready(Err(AcquireError)), None);
         }
 
         if self.closed {
-            return Poll::Ready(Err(AcquireError));
+            return (Poll::Ready(Err(AcquireError)), None);
         }
         if requested == 0 {
-            return Poll::Ready(Ok(0));
+            return (Poll::Ready(Ok(0)), None);
         }
         if self.pending.is_empty() && self.permits >= requested {
             self.permits -= requested;
-            return Poll::Ready(Ok(requested));
+            return (Poll::Ready(Ok(requested)), None);
         }
 
         let id = self.next_waiter_id;
@@ -160,23 +161,23 @@ impl SemaphoreState {
             },
         );
         *waiter_id = Some(id);
-        Poll::Pending
+        (Poll::Pending, None)
     }
 
-    fn cancel_waiter(&mut self, waiter_id: u64) -> Vec<Waker> {
-        if self.pending.remove(&waiter_id).is_some() {
+    fn cancel_waiter(&mut self, waiter_id: u64) -> (Vec<Waker>, Option<Waker>) {
+        if let Some(removed) = self.pending.remove(&waiter_id) {
             // Removing a head-of-line waiter requesting more permits than
             // currently available may unblock smaller waiters behind it.
-            return self.assign_permits();
+            return (self.assign_permits(), Some(removed.waker));
         }
         if let Some(granted) = self.granted.remove(&waiter_id) {
             self.permits = self
                 .permits
                 .checked_add(granted.permits)
                 .expect("semaphore permit count overflow");
-            return self.assign_permits();
+            return (self.assign_permits(), Some(granted.waker));
         }
-        Vec::new()
+        (Vec::new(), None)
     }
 }
 
@@ -342,12 +343,13 @@ impl Semaphore {
     }
 
     fn cancel_waiter(&self, waiter_id: u64) {
-        let wakers = {
+        let (wakers, removed_waker) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             state.cancel_waiter(waiter_id)
         };
+        drop(removed_waker);
         for waker in wakers {
             waker.wake();
         }
@@ -431,8 +433,12 @@ impl<'a> Future for AcquireFuture<'a> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let requested = self.requested;
         let semaphore = self.semaphore;
-        let mut state = semaphore.state.lock().expect("semaphore lock poisoned");
-        match state.poll_acquire(&mut self.waiter_id, requested, cx) {
+        let (poll_res, displaced_waker) = {
+            let mut state = semaphore.state.lock().expect("semaphore lock poisoned");
+            state.poll_acquire(&mut self.waiter_id, requested, cx)
+        };
+        drop(displaced_waker);
+        match poll_res {
             Poll::Ready(Ok(permits)) => Poll::Ready(Ok(SemaphorePermit { semaphore, permits })),
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
             Poll::Pending => Poll::Pending,
@@ -462,7 +468,7 @@ impl Future for OwnedAcquireFuture {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let requested = this.requested;
-        let poll_res = {
+        let (poll_res, displaced_waker) = {
             let semaphore = this
                 .semaphore
                 .as_ref()
@@ -470,6 +476,7 @@ impl Future for OwnedAcquireFuture {
             let mut state = semaphore.state.lock().expect("semaphore lock poisoned");
             state.poll_acquire(&mut this.waiter_id, requested, cx)
         };
+        drop(displaced_waker);
         match poll_res {
             Poll::Ready(Ok(permits)) => {
                 let semaphore = this

@@ -896,38 +896,44 @@ impl Future for ManualSleep {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut state = this.state.lock().expect("manual clock lock poisoned");
-        if state.now >= this.deadline {
-            if let Some(key) = this.key.take() {
-                state.waiters.remove(&key);
-            }
-            return Poll::Ready(());
-        }
-
-        let key = match this.key {
-            Some(existing) => existing,
-            None => {
-                let seq = state.next_seq;
-                state.next_seq = state
-                    .next_seq
-                    .checked_add(1)
-                    .expect("timer sequence counter exhausted");
-                let key = (this.deadline, seq);
-                this.key = Some(key);
-                key
+        let (poll_res, displaced_waker) = {
+            let mut state = this.state.lock().expect("manual clock lock poisoned");
+            if state.now >= this.deadline {
+                let removed = this.key.take().and_then(|key| state.waiters.remove(&key));
+                (Poll::Ready(()), removed)
+            } else {
+                let key = match this.key {
+                    Some(existing) => existing,
+                    None => {
+                        let seq = state.next_seq;
+                        state.next_seq = state
+                            .next_seq
+                            .checked_add(1)
+                            .expect("timer sequence counter exhausted");
+                        let key = (this.deadline, seq);
+                        this.key = Some(key);
+                        key
+                    }
+                };
+                let old = state.waiters.insert(key, cx.waker().clone());
+                (Poll::Pending, old)
             }
         };
-        state.waiters.insert(key, cx.waker().clone());
-        Poll::Pending
+        drop(displaced_waker);
+        poll_res
     }
 }
 
 impl Drop for ManualSleep {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
-            if let Ok(mut state) = self.state.lock() {
-                state.waiters.remove(&key);
-            }
+            let removed_waker = {
+                let Ok(mut state) = self.state.lock() else {
+                    return;
+                };
+                state.waiters.remove(&key)
+            };
+            drop(removed_waker);
         }
     }
 }

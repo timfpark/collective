@@ -21,12 +21,15 @@ struct TokenState {
 
 #[derive(Debug)]
 struct TokenInner {
-    parent: Option<(Weak<TokenInner>, u64)>,
+    // Strong parent link keeps intermediate nodes alive while any descendant
+    // survives. Cleared iteratively in `Drop` to avoid recursive stack
+    // overflow on deep chains.
+    parent: Option<(Arc<TokenInner>, u64)>,
     state: Mutex<TokenState>,
 }
 
 impl TokenInner {
-    fn new(cancelled: bool, parent: Option<(Weak<TokenInner>, u64)>) -> Self {
+    fn new(cancelled: bool, parent: Option<(Arc<TokenInner>, u64)>) -> Self {
         Self {
             parent,
             state: Mutex::new(TokenState {
@@ -42,11 +45,16 @@ impl TokenInner {
 
 impl Drop for TokenInner {
     fn drop(&mut self) {
-        if let Some((parent_weak, child_id)) = &self.parent {
-            if let Some(parent) = parent_weak.upgrade() {
-                if let Ok(mut state) = parent.state.lock() {
-                    state.children.remove(child_id);
+        let mut current_parent = self.parent.take();
+        while let Some((parent, child_id)) = current_parent {
+            if let Ok(mut state) = parent.state.lock() {
+                state.children.remove(&child_id);
+            }
+            match Arc::try_unwrap(parent) {
+                Ok(mut inner) => {
+                    current_parent = inner.parent.take();
                 }
+                Err(_) => break,
             }
         }
     }
@@ -96,6 +104,12 @@ impl CancellationToken {
     /// [`CancelledFuture`] waiters are woken in deterministic FIFO order after
     /// all internal locks are released.
     pub fn cancel(&self) {
+        for waker in self.cancel_collect_wakers() {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn cancel_collect_wakers(&self) -> Vec<Waker> {
         let mut queue = VecDeque::new();
         queue.push_back(Arc::clone(&self.inner));
         let mut wakers_to_wake = Vec::new();
@@ -118,9 +132,7 @@ impl CancellationToken {
             }
         }
 
-        for waker in wakers_to_wake {
-            waker.wake();
-        }
+        wakers_to_wake
     }
 
     /// Create a child token that is cancelled whenever `self` is cancelled.
@@ -147,7 +159,7 @@ impl CancellationToken {
             .expect("cancellation child id counter exhausted");
         let child = Arc::new(TokenInner::new(
             false,
-            Some((Arc::downgrade(&self.inner), child_id)),
+            Some((Arc::clone(&self.inner), child_id)),
         ));
         state.children.insert(child_id, Arc::downgrade(&child));
         Self { inner: child }
@@ -185,41 +197,50 @@ impl Future for CancelledFuture {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut state = this
-            .inner
-            .state
-            .lock()
-            .expect("cancellation token lock poisoned");
-        if state.cancelled {
-            if let Some(id) = this.waiter_id.take() {
-                state.waiters.remove(&id);
-            }
-            return Poll::Ready(());
-        }
-
-        let id = match this.waiter_id {
-            Some(existing) => existing,
-            None => {
-                let id = state.next_waiter_id;
-                state.next_waiter_id = state
-                    .next_waiter_id
-                    .checked_add(1)
-                    .expect("cancellation waiter id counter exhausted");
-                this.waiter_id = Some(id);
-                id
+        let (poll_res, displaced_waker) = {
+            let mut state = this
+                .inner
+                .state
+                .lock()
+                .expect("cancellation token lock poisoned");
+            if state.cancelled {
+                let removed = this
+                    .waiter_id
+                    .take()
+                    .and_then(|id| state.waiters.remove(&id));
+                (Poll::Ready(()), removed)
+            } else {
+                let id = match this.waiter_id {
+                    Some(existing) => existing,
+                    None => {
+                        let id = state.next_waiter_id;
+                        state.next_waiter_id = state
+                            .next_waiter_id
+                            .checked_add(1)
+                            .expect("cancellation waiter id counter exhausted");
+                        this.waiter_id = Some(id);
+                        id
+                    }
+                };
+                let old = state.waiters.insert(id, cx.waker().clone());
+                (Poll::Pending, old)
             }
         };
-        state.waiters.insert(id, cx.waker().clone());
-        Poll::Pending
+        drop(displaced_waker);
+        poll_res
     }
 }
 
 impl Drop for CancelledFuture {
     fn drop(&mut self) {
         if let Some(id) = self.waiter_id.take() {
-            if let Ok(mut state) = self.inner.state.lock() {
-                state.waiters.remove(&id);
-            }
+            let removed = {
+                let Ok(mut state) = self.inner.state.lock() else {
+                    return;
+                };
+                state.waiters.remove(&id)
+            };
+            drop(removed);
         }
     }
 }

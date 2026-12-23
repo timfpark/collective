@@ -108,6 +108,7 @@ impl<S: TaskSpawner + ?Sized> TaskSpawner for Arc<S> {
 
 struct TaskSlotState {
     future: Option<BoxFuture<'static, ()>>,
+    managed_waker: Option<Waker>,
     aborted: bool,
     finished: bool,
 }
@@ -118,15 +119,17 @@ struct TaskSlot {
 }
 
 impl TaskSlot {
-    fn abort_and_take_future(&self) -> (Option<BoxFuture<'static, ()>>, Option<Waker>) {
-        let taken = {
+    fn abort_and_take_future(
+        &self,
+    ) -> (Option<BoxFuture<'static, ()>>, Option<Waker>, Option<Waker>) {
+        let (taken, managed_waker) = {
             let mut state = self.state.lock().expect("task slot lock poisoned");
             state.aborted = true;
             state.finished = true;
-            state.future.take()
+            (state.future.take(), state.managed_waker.take())
         };
         let join_waker = (self.cancel_join)();
-        (taken, join_waker)
+        (taken, managed_waker, join_waker)
     }
 }
 
@@ -228,11 +231,14 @@ impl TaskGroupInner {
         };
 
         if let Some(entry) = entry {
-            let (future_to_drop, join_waker) = entry.slot.abort_and_take_future();
+            let (future_to_drop, managed_waker, join_waker) = entry.slot.abort_and_take_future();
             if let Some(handle) = entry.abort_handle {
                 handle.abort();
             }
             drop(future_to_drop);
+            if let Some(waker) = managed_waker {
+                waker.wake();
+            }
             if let Some(waker) = join_waker {
                 waker.wake();
             }
@@ -249,7 +255,7 @@ impl TaskGroupInner {
 
         let mut tokens_to_cancel = Vec::new();
         let mut entries_to_abort = Vec::new();
-        let mut wakers_to_wake = Vec::new();
+        let mut idle_wakers = Vec::new();
 
         while let Some(group) = queue.pop_front() {
             let mut state = group.state.lock().expect("task group lock poisoned");
@@ -263,7 +269,7 @@ impl TaskGroupInner {
             entries_to_abort.extend(tasks.into_values());
 
             let idle = core::mem::take(&mut state.idle_waiters);
-            wakers_to_wake.extend(idle.into_values());
+            idle_wakers.extend(idle.into_values());
 
             let children = core::mem::take(&mut state.children);
             for child_weak in children.into_values() {
@@ -273,23 +279,35 @@ impl TaskGroupInner {
             }
         }
 
-        for token in tokens_to_cancel {
-            token.cancel();
-        }
-
+        // Mark every collected task slot aborted and extract its pending future
+        // BEFORE invoking any cancellation wakers or external callbacks so a
+        // re-entrant waker cannot resume a task awaiting its token.
         let mut futures_to_drop = Vec::with_capacity(entries_to_abort.len());
         let mut abort_handles = Vec::with_capacity(entries_to_abort.len());
+        let mut managed_wakers = Vec::with_capacity(entries_to_abort.len());
+        let mut join_wakers = Vec::with_capacity(entries_to_abort.len());
         for entry in entries_to_abort {
-            let (future, join_waker) = entry.slot.abort_and_take_future();
+            let (future, managed_waker, join_waker) = entry.slot.abort_and_take_future();
             if let Some(future) = future {
                 futures_to_drop.push(future);
             }
+            if let Some(waker) = managed_waker {
+                managed_wakers.push(waker);
+            }
             if let Some(waker) = join_waker {
-                wakers_to_wake.push(waker);
+                join_wakers.push(waker);
             }
             if let Some(handle) = entry.abort_handle {
                 abort_handles.push(handle);
             }
+        }
+
+        // Mark all tokens cancelled synchronously before dropping futures so
+        // drop impls observe `is_cancelled() == true`, while deferring waker
+        // invocation until after pending futures have been dropped.
+        let mut token_wakers = Vec::new();
+        for token in tokens_to_cancel {
+            token_wakers.extend(token.cancel_collect_wakers());
         }
 
         // Notify underlying spawner and drop every pending task future
@@ -300,7 +318,16 @@ impl TaskGroupInner {
         }
         drop(futures_to_drop);
 
-        for waker in wakers_to_wake {
+        for waker in managed_wakers {
+            waker.wake();
+        }
+        for waker in token_wakers {
+            waker.wake();
+        }
+        for waker in join_wakers {
+            waker.wake();
+        }
+        for waker in idle_wakers {
             waker.wake();
         }
     }
@@ -374,6 +401,7 @@ impl TaskGroupInner {
         let slot = Arc::new(TaskSlot {
             state: Mutex::new(TaskSlotState {
                 future: Some(wrapped),
+                managed_waker: None,
                 aborted: false,
                 finished: false,
             }),
@@ -401,7 +429,7 @@ impl TaskGroupInner {
         };
 
         let managed = Box::pin(ManagedTask {
-            group: Arc::clone(self),
+            group: Arc::downgrade(self),
             task_id,
             slot: Arc::clone(&slot),
             deregistered: false,
@@ -430,8 +458,9 @@ impl TaskGroupInner {
             }
             Err(err) => {
                 self.deregister_task(task_id);
-                let (future_to_drop, _) = slot.abort_and_take_future();
+                let (future_to_drop, managed_waker, _) = slot.abort_and_take_future();
                 drop(future_to_drop);
+                drop(managed_waker);
                 Err(err)
             }
         }
@@ -439,7 +468,9 @@ impl TaskGroupInner {
 }
 
 struct ManagedTask {
-    group: Arc<TaskGroupInner>,
+    // Weak reference prevents a strong ownership cycle
+    // `Executor -> ManagedTask -> TaskGroupInner -> Executor`.
+    group: Weak<TaskGroupInner>,
     task_id: u64,
     slot: Arc<TaskSlot>,
     deregistered: bool,
@@ -449,7 +480,9 @@ impl ManagedTask {
     fn finish_and_deregister(&mut self) {
         if !self.deregistered {
             self.deregistered = true;
-            self.group.deregister_task(self.task_id);
+            if let Some(group) = self.group.upgrade() {
+                group.deregister_task(self.task_id);
+            }
         }
     }
 }
@@ -462,8 +495,10 @@ struct PanicDeregisterGuard<'a> {
 impl Drop for PanicDeregisterGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let (future_to_drop, join_waker) = self.task.slot.abort_and_take_future();
+            let (future_to_drop, managed_waker, join_waker) =
+                self.task.slot.abort_and_take_future();
             drop(future_to_drop);
+            drop(managed_waker);
             self.task.finish_and_deregister();
             if let Some(waker) = join_waker {
                 waker.wake();
@@ -477,21 +512,29 @@ impl Future for ManagedTask {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let taken = {
+        let (taken, old_waker) = {
             let mut state = this.slot.state.lock().expect("task slot lock poisoned");
+            let old_waker = state.managed_waker.take();
             if state.aborted || state.finished {
                 let pending = state.future.take();
-                drop(state);
-                drop(pending);
-                None
+                (Err(pending), old_waker)
             } else {
-                state.future.take()
+                (Ok(state.future.take()), old_waker)
             }
         };
+        drop(old_waker);
 
-        let Some(mut future) = taken else {
-            this.finish_and_deregister();
-            return Poll::Ready(());
+        let mut future = match taken {
+            Ok(Some(fut)) => fut,
+            Ok(None) => {
+                this.finish_and_deregister();
+                return Poll::Ready(());
+            }
+            Err(pending) => {
+                drop(pending);
+                this.finish_and_deregister();
+                return Poll::Ready(());
+            }
         };
 
         let mut panic_guard = PanicDeregisterGuard {
@@ -505,24 +548,27 @@ impl Future for ManagedTask {
         match poll_result {
             Poll::Ready(()) => {
                 drop(future);
-                {
+                let old_waker = {
                     let mut state = this.slot.state.lock().expect("task slot lock poisoned");
                     state.finished = true;
-                }
+                    state.managed_waker.take()
+                };
+                drop(old_waker);
                 this.finish_and_deregister();
                 Poll::Ready(())
             }
             Poll::Pending => {
-                let drop_future = {
+                let (drop_future, displaced_waker) = {
                     let mut state = this.slot.state.lock().expect("task slot lock poisoned");
                     if state.aborted {
                         state.finished = true;
-                        Some(future)
+                        (Some(future), state.managed_waker.take())
                     } else {
                         state.future = Some(future);
-                        None
+                        (None, state.managed_waker.replace(cx.waker().clone()))
                     }
                 };
+                drop(displaced_waker);
                 if let Some(aborted_future) = drop_future {
                     // Task was aborted re-entrantly while polling; drop its
                     // future immediately and clear the group entry.
@@ -543,8 +589,9 @@ impl Future for ManagedTask {
 
 impl Drop for ManagedTask {
     fn drop(&mut self) {
-        let (future_to_drop, join_waker) = self.slot.abort_and_take_future();
+        let (future_to_drop, managed_waker, join_waker) = self.slot.abort_and_take_future();
         drop(future_to_drop);
+        drop(managed_waker);
         self.finish_and_deregister();
         if let Some(waker) = join_waker {
             waker.wake();
@@ -815,21 +862,29 @@ impl<T> Future for TaskHandle<T> {
     type Output = Result<T, TaskJoinError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.join_slot.lock().expect("join slot lock poisoned");
-        if let Some(outcome) = state.outcome.take() {
-            Poll::Ready(outcome)
-        } else {
-            state.waker = Some(cx.waker().clone());
-            Poll::Pending
-        }
+        let (poll_res, displaced_waker) = {
+            let mut state = self.join_slot.lock().expect("join slot lock poisoned");
+            if let Some(outcome) = state.outcome.take() {
+                (Poll::Ready(outcome), state.waker.take())
+            } else {
+                let old = state.waker.replace(cx.waker().clone());
+                (Poll::Pending, old)
+            }
+        };
+        drop(displaced_waker);
+        poll_res
     }
 }
 
 impl<T> Drop for TaskHandle<T> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.join_slot.lock() {
-            state.waker = None;
-        }
+        let removed_waker = {
+            let Ok(mut state) = self.join_slot.lock() else {
+                return;
+            };
+            state.waker.take()
+        };
+        drop(removed_waker);
     }
 }
 
@@ -844,37 +899,46 @@ impl Future for WaitIdleFuture {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut state = this.inner.state.lock().expect("task group lock poisoned");
-        if state.tasks.is_empty() {
-            if let Some(id) = this.waiter_id.take() {
-                state.idle_waiters.remove(&id);
-            }
-            return Poll::Ready(());
-        }
-
-        let id = match this.waiter_id {
-            Some(existing) => existing,
-            None => {
-                let id = state.next_idle_waiter_id;
-                state.next_idle_waiter_id = state
-                    .next_idle_waiter_id
-                    .checked_add(1)
-                    .expect("idle waiter id counter exhausted");
-                this.waiter_id = Some(id);
-                id
+        let (poll_res, displaced_waker) = {
+            let mut state = this.inner.state.lock().expect("task group lock poisoned");
+            if state.tasks.is_empty() {
+                let removed = this
+                    .waiter_id
+                    .take()
+                    .and_then(|id| state.idle_waiters.remove(&id));
+                (Poll::Ready(()), removed)
+            } else {
+                let id = match this.waiter_id {
+                    Some(existing) => existing,
+                    None => {
+                        let id = state.next_idle_waiter_id;
+                        state.next_idle_waiter_id = state
+                            .next_idle_waiter_id
+                            .checked_add(1)
+                            .expect("idle waiter id counter exhausted");
+                        this.waiter_id = Some(id);
+                        id
+                    }
+                };
+                let old = state.idle_waiters.insert(id, cx.waker().clone());
+                (Poll::Pending, old)
             }
         };
-        state.idle_waiters.insert(id, cx.waker().clone());
-        Poll::Pending
+        drop(displaced_waker);
+        poll_res
     }
 }
 
 impl Drop for WaitIdleFuture {
     fn drop(&mut self) {
         if let Some(id) = self.waiter_id.take() {
-            if let Ok(mut state) = self.inner.state.lock() {
-                state.idle_waiters.remove(&id);
-            }
+            let removed_waker = {
+                let Ok(mut state) = self.inner.state.lock() else {
+                    return;
+                };
+                state.idle_waiters.remove(&id)
+            };
+            drop(removed_waker);
         }
     }
 }

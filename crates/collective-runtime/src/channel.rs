@@ -396,48 +396,56 @@ impl<'a, T> Future for ReserveFuture<'a, T> {
     type Output = Result<SendPermit<'a, T>, SendError<()>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.inner.state.lock().expect("channel lock poisoned");
+        let (poll_res, displaced_waker) = {
+            let mut state = self.inner.state.lock().expect("channel lock poisoned");
 
-        if let Some(id) = self.waiter_id {
-            if state.granted_waiters.remove(&id).is_some() {
-                self.waiter_id = None;
-                if state.closed {
-                    return Poll::Ready(Err(SendError(())));
+            if let Some(id) = self.waiter_id {
+                if let Some(old) = state.granted_waiters.remove(&id) {
+                    self.waiter_id = None;
+                    if state.closed {
+                        (Poll::Ready(Err(SendError(()))), Some(old))
+                    } else {
+                        state.reserved_slots += 1;
+                        (
+                            Poll::Ready(Ok(SendPermit {
+                                inner: self.inner,
+                                active: true,
+                            })),
+                            Some(old),
+                        )
+                    }
+                } else if state.closed {
+                    let old = state.pending_waiters.remove(&id);
+                    self.waiter_id = None;
+                    (Poll::Ready(Err(SendError(()))), old)
+                } else {
+                    let old = state.pending_waiters.insert(id, cx.waker().clone());
+                    (Poll::Pending, old)
                 }
+            } else if state.closed {
+                (Poll::Ready(Err(SendError(()))), None)
+            } else if state.pending_waiters.is_empty() && state.used_slots() < state.capacity {
                 state.reserved_slots += 1;
-                return Poll::Ready(Ok(SendPermit {
-                    inner: self.inner,
-                    active: true,
-                }));
+                (
+                    Poll::Ready(Ok(SendPermit {
+                        inner: self.inner,
+                        active: true,
+                    })),
+                    None,
+                )
+            } else {
+                let id = state.next_waiter_id;
+                state.next_waiter_id = state
+                    .next_waiter_id
+                    .checked_add(1)
+                    .expect("channel waiter id counter exhausted");
+                let old = state.pending_waiters.insert(id, cx.waker().clone());
+                self.waiter_id = Some(id);
+                (Poll::Pending, old)
             }
-            if state.closed {
-                state.pending_waiters.remove(&id);
-                self.waiter_id = None;
-                return Poll::Ready(Err(SendError(())));
-            }
-            state.pending_waiters.insert(id, cx.waker().clone());
-            return Poll::Pending;
-        }
-
-        if state.closed {
-            return Poll::Ready(Err(SendError(())));
-        }
-        if state.pending_waiters.is_empty() && state.used_slots() < state.capacity {
-            state.reserved_slots += 1;
-            return Poll::Ready(Ok(SendPermit {
-                inner: self.inner,
-                active: true,
-            }));
-        }
-
-        let id = state.next_waiter_id;
-        state.next_waiter_id = state
-            .next_waiter_id
-            .checked_add(1)
-            .expect("channel waiter id counter exhausted");
-        state.pending_waiters.insert(id, cx.waker().clone());
-        self.waiter_id = Some(id);
-        Poll::Pending
+        };
+        drop(displaced_waker);
+        poll_res
     }
 }
 
@@ -446,20 +454,21 @@ impl<T> Drop for ReserveFuture<'_, T> {
         let Some(id) = self.waiter_id.take() else {
             return;
         };
-        let wakers = {
+        let (removed_waker, wakers) = {
             let Ok(mut state) = self.inner.state.lock() else {
                 return;
             };
-            if state.pending_waiters.remove(&id).is_some() {
-                Vec::new()
-            } else if state.granted_waiters.remove(&id).is_some() {
+            if let Some(removed) = state.pending_waiters.remove(&id) {
+                (Some(removed), Vec::new())
+            } else if let Some(removed) = state.granted_waiters.remove(&id) {
                 // Slot was already granted to this future before it was
                 // dropped; hand it immediately to the next FIFO waiter.
-                state.grant_next_waiters()
+                (Some(removed), state.grant_next_waiters())
             } else {
-                Vec::new()
+                (None, Vec::new())
             }
         };
+        drop(removed_waker);
         for waker in wakers {
             waker.wake();
         }
@@ -552,13 +561,17 @@ impl<T> Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let wakers = {
+        let (buffered, recv_waker, wakers) = {
             let Ok(mut state) = self.inner.state.lock() else {
                 return;
             };
-            state.recv_waker = None;
-            state.close_and_drain_waiters()
+            let buffered = core::mem::take(&mut state.buffer);
+            let recv_waker = state.recv_waker.take();
+            let wakers = state.close_and_drain_waiters();
+            (buffered, recv_waker, wakers)
         };
+        drop(buffered);
+        drop(recv_waker);
         for waker in wakers {
             waker.wake();
         }
@@ -575,23 +588,24 @@ impl<T> Future for RecvFuture<'_, T> {
     type Output = Option<T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let (result, wakers) = {
+        let (result, wakers, displaced_waker) = {
             let mut state = self.inner.state.lock().expect("channel lock poisoned");
             if let Some(value) = state.buffer.pop_front() {
                 self.registered = false;
-                state.recv_waker = None;
+                let old = state.recv_waker.take();
                 let wakers = state.grant_next_waiters();
-                (Poll::Ready(Some(value)), wakers)
+                (Poll::Ready(Some(value)), wakers, old)
             } else if state.sender_count == 0 || state.closed {
                 self.registered = false;
-                state.recv_waker = None;
-                (Poll::Ready(None), Vec::new())
+                let old = state.recv_waker.take();
+                (Poll::Ready(None), Vec::new(), old)
             } else {
-                state.recv_waker = Some(cx.waker().clone());
+                let old = state.recv_waker.replace(cx.waker().clone());
                 self.registered = true;
-                (Poll::Pending, Vec::new())
+                (Poll::Pending, Vec::new(), old)
             }
         };
+        drop(displaced_waker);
         for waker in wakers {
             waker.wake();
         }
@@ -602,9 +616,13 @@ impl<T> Future for RecvFuture<'_, T> {
 impl<T> Drop for RecvFuture<'_, T> {
     fn drop(&mut self) {
         if self.registered {
-            if let Ok(mut state) = self.inner.state.lock() {
-                state.recv_waker = None;
-            }
+            let removed_waker = {
+                let Ok(mut state) = self.inner.state.lock() else {
+                    return;
+                };
+                state.recv_waker.take()
+            };
+            drop(removed_waker);
         }
     }
 }

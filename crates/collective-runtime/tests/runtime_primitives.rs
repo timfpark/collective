@@ -9,10 +9,10 @@ use std::time::Duration;
 use collective_runtime::{
     AcquireError, BoxFuture, CancellationToken, ChaCha20Rng, ChaCha20RngSource, Clock, ClockExt,
     DeterministicRng, DeterministicRngExt, DurationNs, Either, Either3, Either4, InstantNs,
-    ManualClock, RngSource, Semaphore, SendError, SpawnError, TaskAbortHandle, TaskGroup,
-    TaskJoinError, TaskSpawner, TimeoutError, TryAcquireError, TryRecvError, TrySendError,
-    WallClockEpoch, WallTimeNs, bounded_channel, select_biased, select_biased_3, select_biased_4,
-    select_biased_all, timeout, timeout_at,
+    ManualClock, NoopAbortHandle, RngSource, Semaphore, SendError, Sender, SpawnError,
+    TaskAbortHandle, TaskGroup, TaskJoinError, TaskSpawner, TimeoutError, TryAcquireError,
+    TryRecvError, TrySendError, WallClockEpoch, WallTimeNs, bounded_channel, select_biased,
+    select_biased_3, select_biased_4, select_biased_all, timeout, timeout_at,
 };
 
 // ---------------------------------------------------------------------------
@@ -1130,4 +1130,384 @@ fn select_biased_macro_supports_non_unpin_priority_and_cancel_safe_drops() {
     };
     drop(handed_off);
     assert_eq!(sem.available_permits(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Lifecycle & cancellation regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cancellation_token_propagates_through_dropped_intermediate_handles() {
+    let root = CancellationToken::new();
+    // Intermediate child token is dropped immediately while leaf remains alive.
+    let leaf = root.child_token().child_token();
+
+    let wake_log = Arc::new(Mutex::new(Vec::new()));
+    let mut leaf_waiter = leaf.cancelled();
+    assert_eq!(
+        poll_once(&mut leaf_waiter, &recording_waker(1, &wake_log)),
+        Poll::Pending
+    );
+
+    root.cancel();
+    assert!(leaf.is_cancelled());
+    assert_eq!(*wake_log.lock().unwrap(), vec![1]);
+    assert_eq!(poll_once(&mut leaf_waiter, &noop_waker()), Poll::Ready(()));
+
+    // Deep chain without retaining any intermediate handles propagates
+    // cancellation cleanly and drops iteratively without stack overflow.
+    let deep_root = CancellationToken::new();
+    let mut deep_leaf = deep_root.child_token();
+    for _ in 0..2_000 {
+        deep_leaf = deep_leaf.child_token();
+    }
+    let mut deep_waiter = deep_leaf.cancelled();
+    assert_eq!(
+        poll_once(&mut deep_waiter, &recording_waker(2, &wake_log)),
+        Poll::Pending
+    );
+    deep_root.cancel();
+    assert!(deep_leaf.is_cancelled());
+    assert_eq!(*wake_log.lock().unwrap(), vec![1, 2]);
+    assert_eq!(poll_once(&mut deep_waiter, &noop_waker()), Poll::Ready(()));
+    drop(deep_waiter);
+    drop(deep_leaf);
+    drop(deep_root);
+}
+
+#[test]
+fn bounded_channel_drop_receiver_releases_buffered_values_immediately() {
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let sem = Arc::new(Semaphore::new(1));
+    let permit = Arc::clone(&sem).try_acquire_owned().unwrap();
+    let drops = Arc::new(AtomicUsize::new(0));
+
+    let (tx, rx) = bounded_channel(2);
+    tx.try_send((permit, DropCounter(Arc::clone(&drops))))
+        .unwrap();
+    assert_eq!(sem.available_permits(), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert_eq!(tx.len(), 1);
+
+    // Dropping the receiver while a sender still exists must drop all buffered
+    // messages immediately rather than retaining permits indefinitely.
+    drop(rx);
+    assert!(tx.is_closed());
+    assert!(tx.is_empty());
+    assert_eq!(sem.available_permits(), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+    // Sender remains safely usable (returns Closed) after receiver destruction.
+    let new_permit = Arc::clone(&sem).try_acquire_owned().unwrap();
+    let err = tx
+        .try_send((new_permit, DropCounter(Arc::clone(&drops))))
+        .unwrap_err();
+    assert!(matches!(err, TrySendError::Closed(_)));
+    drop(err);
+    assert_eq!(sem.available_permits(), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn bounded_channel_waker_drop_reentering_channel_does_not_deadlock() {
+    struct SenderHoldingWake<T> {
+        _tx: Sender<T>,
+        wakes: AtomicUsize,
+    }
+
+    impl<T: Send + 'static> Wake for SenderHoldingWake<T> {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // Cancelling a RecvFuture whose registered waker owns the last Sender must
+    // drop the waker after releasing the channel mutex (no self-deadlock).
+    let (tx, mut rx) = bounded_channel::<u32>(1);
+    let reentrant_waker = Waker::from(Arc::new(SenderHoldingWake {
+        _tx: tx,
+        wakes: AtomicUsize::new(0),
+    }));
+    {
+        let mut recv_fut = rx.recv();
+        assert_eq!(poll_once(&mut recv_fut, &reentrant_waker), Poll::Pending);
+        drop(reentrant_waker);
+        // Dropping `recv_fut` here destroys the last Sender via waker drop.
+    }
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+
+    // Replacing a registered recv_waker on a subsequent poll must also drop
+    // the displaced waker outside the channel mutex.
+    let (tx2, mut rx2) = bounded_channel::<u32>(1);
+    let reentrant_waker2 = Waker::from(Arc::new(SenderHoldingWake {
+        _tx: tx2,
+        wakes: AtomicUsize::new(0),
+    }));
+    let mut recv_fut2 = rx2.recv();
+    assert_eq!(poll_once(&mut recv_fut2, &reentrant_waker2), Poll::Pending);
+    drop(reentrant_waker2);
+    assert_eq!(poll_once(&mut recv_fut2, &noop_waker()), Poll::Pending);
+    drop(recv_fut2);
+    assert_eq!(rx2.try_recv(), Err(TryRecvError::Closed));
+
+    // Replacing and dropping a ReserveFuture waker that owns a Sender must not
+    // deadlock either.
+    let (tx3, _rx3) = bounded_channel::<u32>(1);
+    tx3.try_send(1).unwrap();
+    let reentrant_waker3 = Waker::from(Arc::new(SenderHoldingWake {
+        _tx: tx3.clone(),
+        wakes: AtomicUsize::new(0),
+    }));
+    {
+        let mut reserve_fut = tx3.reserve();
+        assert!(poll_once(&mut reserve_fut, &reentrant_waker3).is_pending());
+        drop(reentrant_waker3);
+        let reentrant_waker4 = Waker::from(Arc::new(SenderHoldingWake {
+            _tx: tx3.clone(),
+            wakes: AtomicUsize::new(0),
+        }));
+        assert!(poll_once(&mut reserve_fut, &reentrant_waker4).is_pending());
+        drop(reentrant_waker4);
+    }
+}
+
+#[test]
+fn task_group_shutdown_aborts_slots_before_invoking_cancellation_wakers() {
+    struct ReentrantExec {
+        task: Mutex<Option<BoxFuture<'static, ()>>>,
+    }
+
+    struct ReentrantWake {
+        exec: Arc<ReentrantExec>,
+    }
+
+    impl ReentrantExec {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                task: Mutex::new(None),
+            })
+        }
+
+        fn poll_now(self: &Arc<Self>) {
+            let fut = { self.task.lock().unwrap().take() };
+            let Some(mut fut) = fut else {
+                return;
+            };
+            let waker = Waker::from(Arc::new(ReentrantWake {
+                exec: Arc::clone(self),
+            }));
+            let mut cx = Context::from_waker(&waker);
+            if fut.as_mut().poll(&mut cx).is_pending() {
+                *self.task.lock().unwrap() = Some(fut);
+            }
+        }
+    }
+
+    impl Wake for ReentrantWake {
+        fn wake(self: Arc<Self>) {
+            self.exec.poll_now();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.exec.poll_now();
+        }
+    }
+
+    impl TaskSpawner for ReentrantExec {
+        fn spawn_boxed(
+            &self,
+            future: BoxFuture<'static, ()>,
+        ) -> Result<Box<dyn TaskAbortHandle>, SpawnError> {
+            *self.task.lock().unwrap() = Some(future);
+            Ok(Box::new(NoopAbortHandle))
+        }
+    }
+
+    let exec = ReentrantExec::new();
+    let spawner: Arc<dyn TaskSpawner> = Arc::clone(&exec) as Arc<dyn TaskSpawner>;
+    let group = TaskGroup::new(spawner);
+
+    let post_wait_runs = Arc::new(AtomicUsize::new(0));
+    let runs_clone = Arc::clone(&post_wait_runs);
+    let mut handle = group
+        .spawn_with_token(move |token| async move {
+            token.cancelled().await;
+            runs_clone.fetch_add(1, Ordering::SeqCst);
+            42u32
+        })
+        .unwrap();
+
+    // Park the task on `token.cancelled().await` with the re-entrant waker.
+    exec.poll_now();
+    assert_eq!(post_wait_runs.load(Ordering::SeqCst), 0);
+
+    // Shutdown must abort the task slot and drop its pending future BEFORE
+    // invoking cancellation wakers so the re-entrant waker cannot resume it.
+    group.shutdown();
+    assert_eq!(post_wait_runs.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        poll_once(&mut handle, &noop_waker()),
+        Poll::Ready(Err(TaskJoinError::Cancelled))
+    );
+    assert!(exec.task.lock().unwrap().is_none());
+}
+
+#[test]
+fn task_group_noop_abort_handle_retires_stalled_tasks_without_cycle() {
+    struct NoopExecState {
+        next_id: u64,
+        tasks: BTreeMap<u64, ExecTask>,
+        ready: VecDeque<u64>,
+    }
+
+    struct NoopAbortExecutor {
+        state: Arc<Mutex<NoopExecState>>,
+    }
+
+    struct NoopExecWake {
+        id: u64,
+        state: Arc<Mutex<NoopExecState>>,
+    }
+
+    impl Wake for NoopExecWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            let mut state = self.state.lock().unwrap();
+            if let Some(task) = state.tasks.get_mut(&self.id) {
+                if !task.queued {
+                    task.queued = true;
+                    state.ready.push_back(self.id);
+                }
+            }
+        }
+    }
+
+    impl NoopAbortExecutor {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Arc::new(Mutex::new(NoopExecState {
+                    next_id: 0,
+                    tasks: BTreeMap::new(),
+                    ready: VecDeque::new(),
+                })),
+            })
+        }
+
+        fn run_until_stalled(&self) {
+            loop {
+                let next = {
+                    let mut state = self.state.lock().unwrap();
+                    let Some(id) = state.ready.pop_front() else {
+                        break;
+                    };
+                    let Some(task) = state.tasks.get_mut(&id) else {
+                        continue;
+                    };
+                    task.queued = false;
+                    let Some(fut) = task.future.take() else {
+                        continue;
+                    };
+                    (id, fut)
+                };
+
+                let (id, mut fut) = next;
+                let waker = Waker::from(Arc::new(NoopExecWake {
+                    id,
+                    state: Arc::clone(&self.state),
+                }));
+                let mut cx = Context::from_waker(&waker);
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(()) => {
+                        let mut state = self.state.lock().unwrap();
+                        state.tasks.remove(&id);
+                    }
+                    Poll::Pending => {
+                        let mut state = self.state.lock().unwrap();
+                        if let Some(task) = state.tasks.get_mut(&id) {
+                            task.future = Some(fut);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn retained_tasks(&self) -> usize {
+            self.state.lock().unwrap().tasks.len()
+        }
+    }
+
+    impl TaskSpawner for NoopAbortExecutor {
+        fn spawn_boxed(
+            &self,
+            future: BoxFuture<'static, ()>,
+        ) -> Result<Box<dyn TaskAbortHandle>, SpawnError> {
+            let mut state = self.state.lock().unwrap();
+            let id = state.next_id;
+            state.next_id += 1;
+            state.tasks.insert(
+                id,
+                ExecTask {
+                    future: Some(future),
+                    queued: true,
+                },
+            );
+            state.ready.push_back(id);
+            Ok(Box::new(NoopAbortHandle))
+        }
+    }
+
+    let exec = NoopAbortExecutor::new();
+    let exec_weak = Arc::downgrade(&exec);
+
+    // 1. Individual TaskHandle::abort retires a stalled task even with NoopAbortHandle.
+    {
+        let group = TaskGroup::new(Arc::clone(&exec) as Arc<dyn TaskSpawner>);
+        let mut handle = group.spawn(std::future::pending::<()>()).unwrap();
+        exec.run_until_stalled();
+        assert_eq!(exec.retained_tasks(), 1);
+
+        handle.abort();
+        assert_eq!(
+            poll_once(&mut handle, &noop_waker()),
+            Poll::Ready(Err(TaskJoinError::Cancelled))
+        );
+        exec.run_until_stalled();
+        assert_eq!(exec.retained_tasks(), 0);
+    }
+
+    // 2. Dropping a TaskGroup breaks any group->spawner reference immediately
+    //    and wakes the parked ManagedTask so the executor retires it cleanly.
+    {
+        let group = TaskGroup::new(Arc::clone(&exec) as Arc<dyn TaskSpawner>);
+        let mut handle = group.spawn(std::future::pending::<()>()).unwrap();
+        exec.run_until_stalled();
+        assert_eq!(exec.retained_tasks(), 1);
+
+        drop(group);
+        // No `Executor -> ManagedTask -> TaskGroupInner -> Executor` cycle exists.
+        assert_eq!(Arc::strong_count(&exec), 1);
+        assert_eq!(
+            poll_once(&mut handle, &noop_waker()),
+            Poll::Ready(Err(TaskJoinError::Cancelled))
+        );
+
+        exec.run_until_stalled();
+        assert_eq!(exec.retained_tasks(), 0);
+    }
+
+    drop(exec);
+    assert!(exec_weak.upgrade().is_none());
 }
