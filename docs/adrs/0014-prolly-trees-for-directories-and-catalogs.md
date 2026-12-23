@@ -144,7 +144,8 @@ boundary rules, validation invariants, and algorithmic complexity contracts of
 directories and large sorted catalogs inside Collective's immutable editions
 across storage, filesystem, versioning, and networking subsystems. Working
 drafts, mutable staging overlays, and local host indexes outside immutable
-editions are excluded. File content chunking (companion ADR), shard
+editions are excluded. File content chunking
+([ADR 0013](./0013-file-splitting-and-bounded-file-merkle-trees.md)), shard
 partitioning and placement (Step 2), mutable commit/merge overlays (Step 3),
 concrete canonical wire-tag assignments under `spec/formats/`, and OS-specific
 mount adapters (`collective-mount`, Step 4) are separate decisions. No runtime
@@ -983,7 +984,8 @@ vector groups:
 
 **Deferred to separate decisions:**
 
-- File content chunking and large-file Merkle trees (companion ADR).
+- File content chunking and large-file Merkle trees (governed separately by
+  [ADR 0013](./0013-file-splitting-and-bounded-file-merkle-trees.md)).
 - Shard partitioning across Prolly-tree and file DAGs (Step 2).
 - Mutable working-draft overlays, staging state, and three-way directory
   merges (Step 3).
