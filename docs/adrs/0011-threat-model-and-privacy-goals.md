@@ -48,9 +48,9 @@ defense**:
    - **Public Commons** (for example, public-domain library archives) allow
      open participation without manual invitations, using public shard
      discovery and resisting Sybils through local resource caps, reciprocal
-     service priority, and randomized **proof-of-storage challenges** (checks
-     proving a peer still holds intact bytes of a claimed shard right now)
-     rather than global ban lists.
+     service priority, randomized **proof-of-storage challenges** (checks
+     proving a peer has recent access to intact bytes of a claimed shard),
+     and replica-independence controls rather than global ban lists.
    - **Private Communities** (for example, sensitive manuscript collections)
      confine discovery, shard announcements, and peer membership to an
      **invitation-only peer pool** admitted by a collection-scoped **network
@@ -66,14 +66,17 @@ defense**:
      Step 3 transport encryption), not reader IP anonymity. Tor-only mode
      hides reader IPs and isolates outbound circuits and ephemeral client
      identities per `(collection_scope, destination_peer, rotation_window)` so
-     reads reuse circuits within a session without linking unrelated
-     collections or exposing a branch's inbound serving identity.
+     reads reuse circuits within a session without reusing circuits,
+     credentials, or inbound serving identities across unrelated collections
+     or rotated sessions (retaining request-pattern, timing, and
+     small-anonymity-set correlation as bounded residual risks).
    - **Holders and pinners:** Never tie all collections to one global
-     persistent `PeerId`. Private collections use distinct, unlinkable
-     per-collection host pseudonyms (`CollectionPeerId`) and (over Tor)
-     dedicated `.onion` endpoints, announcing shards only inside the
-     collection's scoped pool. Hosts never announce whether a retained shard
-     is a user-pinned local preference or donated preservation space.
+     persistent `PeerId`. Private collections use distinct, cryptographically
+     unlinkable per-collection host pseudonyms (`CollectionPeerId`) and (over
+     Tor) dedicated `.onion` endpoints, announcing shards and inviting blind
+     storage helpers strictly inside the collection's scoped pool. Hosts never
+     announce whether a retained shard is a user-pinned local preference or
+     donated preservation space.
    - **Publishers and editors:** Keep content-edition signing keys strictly
      separate from network host identities. In Tor-only mode, publish new
      editions (`R2`, `E2`) over fresh isolated outbound circuits using a
@@ -106,11 +109,13 @@ defense**:
    `TimedOut`, `Overloaded`) with soft, fast-decaying backoff so honest
    lossy-mobile, NAT-restricted, and Tor cohorts are never isolated. Partition
    serving capacity so established contributors earn priority while a bounded
-   best-effort pool serves anonymous readers and newcomers. Feed concrete
-   20% active-attacker mixes, 10% passive-observer tasks, and companion
-   estimators into Stage 3 of
-   [ADR 0008](./0008-scorecard-for-evaluating-changes.md), paired with
-   mandatory independent human security reviews for cryptographic and
+   best-effort pool serves anonymous readers and newcomers, and enforce
+   bounded stream lifetimes / minimum-progress caps alongside open and idle
+   deadlines so trickling tarpits cannot pin slots indefinitely. Feed concrete
+   20% active-attacker mixes, deterministic 100%-emission protocol-hygiene
+   audits, and sampled 10% passive-observer attribution estimators into
+   Stage 3 of [ADR 0008](./0008-scorecard-for-evaluating-changes.md), paired
+   with mandatory independent human security reviews for cryptographic and
    unmodeled side-channel claims.
 
 **Scope and exceptions.** This governs threat assumptions, privacy rules,
@@ -190,7 +195,7 @@ explicitly against six adversary classes:
 | Adversary class | Assumed capability & scale | Primary objectives | Core Collective defenses |
 | --- | --- | --- | --- |
 | **1. Colluding passive peers** | Control a configurable fraction of participating hosts (baseline `f_obs = 10%`; Holdout stress `20%`). Log everything arriving at their own `PeerTransport` and discovery boundaries (caller handles, requested CIDs, timestamps, circuit reuse, announcements, and raw objects they hold). Cannot inspect traffic between two honest peers or honest `LocalStore`s. | Trace which branch reads which titles; map which branches hold or pin sensitive collections; identify who published `R2`/`E2`; link a host across collections. | Local-first offline reads; Tor-only transport with collection-and-window-scoped circuit isolation; unlinked read fetches; per-collection pseudonyms and invitation-scoped private discovery; Tor stem/relay publish handoff. |
-| **2. Active hostile peers** | Control a configurable fraction of peers (baseline `f_adv = 20%`). Run **droppers**, **tarpits** (trickling bytes to pin slots), **flooders**, **Byzantine corrupt-byte peers**, **false-claim hosts** (claiming to hold shards they deleted), and **Sybil clusters** (creating many fake identities). | Cause permanent data loss; stall or fail honest reads; saturate home uplinks; exhaust disk budgets; smuggle corrupt bytes; trigger false bans isolating honest lossy/NAT/Tor peers. | Mandatory raw-byte CID verification (`corrupt_accepted_count == 0`); strict local rate/byte/concurrency/storage caps; `open_timeout` and `idle_chunk_timeout`; randomized proof-of-storage challenges + maturation; fault separation protecting flaky honest cohorts. |
+| **2. Active hostile peers** | Control a configurable fraction of peers (baseline `f_adv = 20%`). Run **droppers**, **tarpits** (both stalling and trickling tiny chunks inside idle deadlines to pin slots), **flooders**, **Byzantine corrupt-byte peers**, **false-claim hosts** (claiming to hold shards they deleted), and **Sybil clusters** (creating many fake identities, including mature colluding identities sharing one storage copy). | Cause permanent data loss; stall or fail honest reads; saturate home uplinks; exhaust disk budgets; smuggle corrupt bytes; trigger false bans isolating honest lossy/NAT/Tor peers. | Mandatory raw-byte CID verification (`corrupt_accepted_count == 0`); strict local rate/byte/concurrency/storage caps; `open_timeout`, `idle_chunk_timeout`, and bounded stream-lifetime / minimum-progress caps; randomized proof-of-storage challenges, maturation, and replica-independence controls; fault separation protecting flaky honest cohorts. |
 | **3. Untrusted storage hosts** | Hold raw shards of private collections (encrypted objects, visible `links`, `payload_codec` headers, and unencrypted `AccessEnvelope` objects `E1`, `E2`) with zero `ObjectKey` or reader private keys. May retain bytes indefinitely and collude with passive peers. | Read private plaintext; tamper with bytes or links undetected; learn reader identities from `E1`/`E2`; falsely claim durable retention while dropping shards. | Bare-`Cid` host boundary ([ADR 0003](./0003-storage-objects-and-application-entities.md)); key-committing **authenticated encryption with associated data (AEAD)** binding envelope + links + codec ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)); recipient-anonymous slots ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)); proof-of-storage checks. |
 | **4. Revoked former members** | Previously held valid read access to `R1` (including `K_R1`, `K_B1`, `K_Q`, `K_A`, and epoch-1 secrets); may keep historical plaintexts/keys, continue operating a storage host receiving raw bytes of `R2`/`E2`, and mount low-entropy guess attacks (`"1890"` -> `"1891"`). | Decrypt post-revocation edits (`P2`, `B2`, `R2`), new manuscripts (`M`), or updated rosters; confirm guessed edits against ciphertexts. | Forward revocation omitting revoked keys from `E2`; fresh random per-object keys on all new/edited paths (or epoch-rotated convergence secrets); optional eager re-encryption of unchanged sensitive subtrees ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)). |
 | **5. Malicious or faulty publishers & editors** | Hold valid write/delegation capability (or publish unauthenticated objects) and emit malformed envelopes, omitted/extra visible `links`, decompression bombs, confidentiality downgrades (`ObjectRef::Keyed` -> `encryption = none`), or equivocating multi-key ciphertexts. | Cause silent data loss on hosts; exhaust reader memory; trick readers into accepting plaintext as encrypted; make one cited CID decrypt to two editions for two readers. | Normative size/link/decompression caps ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)); hard rejection of confidentiality downgrades (`downgrade_accepted_count == 0`); key-committing AEAD; reader link-mismatch reporting ([ADR 0003](./0003-storage-objects-and-application-entities.md)); writer fault attribution (no false peer penalties). |
@@ -272,20 +277,27 @@ another (for example, hiding who holds or reads a collection).
      connection pooling ([ADR 0006](./0006-transport-independent-service-interfaces.md))
      reuses the 6-hop circuit across `R1 -> B1 -> P1` and chunked shard
      transfers. Across *different* collections or separate sessions, Arti
-     opens fresh isolated circuits so colluding peers cannot link a branch's
-     public browsing to its private manuscript reads or build an indefinite
-     longitudinal profile.
+     opens fresh isolated circuits and ephemeral credentials so colluding
+     peers observe no shared circuit, IP address, or client identifier across
+     unrelated collections or rotated sessions.
   2. **Unlinked outbound read fetches:** Fetching immutable objects by CID
      never requires presenting the caller's long-lived inbound serving
      `PeerId` or `.onion` address. A contacted peer sees only an ephemeral
-     session handle on that circuit — preventing colluding peers from
-     correlating what a branch *reads* with what it *serves*.
-  - *Residual exposure accepted in Tor-only mode:* A colluding peer serving
-    multiple requests within a single `(collection_scope, destination_peer,
-    rotation_window)` still observes intra-session linkability (that *some*
-    anonymous reader fetched `[R1, B1, P1]` together). High-sensitivity
-    readers reduce even intra-session visibility by striping reads across
-    multiple peers or pinning whole books/shards locally.
+     session handle on that circuit — eliminating direct identifier reuse
+     between what a branch *reads* and what it *serves*.
+  - *Residual exposure accepted in Tor-only mode:* Separating circuits,
+    credentials, and serving identifiers prevents **direct identifier reuse**,
+    not all statistical correlation. A colluding peer serving multiple
+    requests within a single `(collection_scope, destination_peer,
+    rotation_window)` observes intra-session grouping (that *some* anonymous
+    reader fetched `[R1, B1, P1]` together). Moreover, across separate
+    circuits or rotated sessions, in-scope colluding observers still observe
+    requested CIDs, timestamps, and announcements — so a distinctive rare CID
+    request sequence, repeated polling cadence, or small anonymity set can
+    still support probabilistic attribution without a global observer. Stage
+    3's calibrated passive-observer estimator measures this residual risk
+    directly; high-sensitivity readers reduce exposure further by striping
+    reads across multiple peers or pinning whole books/shards locally.
 
 ### 2. Holders and pinners: per-collection pseudonyms and scoped discovery
 
@@ -298,7 +310,7 @@ Collective rejects global persistent holder identities in favor of
 | --- | --- | --- | --- | --- |
 | **Global persistent `PeerId` + global announcements** | Full map of every branch's shards | Leaks every private collection holder to any public observer | Total (one ID ties all collections together) | **Rejected** |
 | **Global persistent `PeerId` + blinded shard tokens only** | Public shards mapped | Hides collection identity from outsiders until CID/token leaks, but still groups all tokens per node | High (same signing key ties tokens across collections) | **Insufficient alone** |
-| **Per-collection unlinkable `CollectionPeerId` + scoped discovery (chosen)** | Stable public-commons serving ID supports durable public preservation and fairness | Zero leakage to public outsiders; private shards announced only inside the invitation-gated collection pool | None between public commons and private collections, or across distinct private collections | **Chosen** |
+| **Per-collection unlinkable `CollectionPeerId` + scoped discovery (chosen)** | Stable public-commons serving ID supports durable public preservation and fairness | Zero leakage to public outsiders; private shards announced only inside the invitation-gated collection pool | Zero direct identity, key, or endpoint overlap across collections *(residual uptime/timing correlation remains measured in Stage 3)* | **Chosen** |
 
 Three normative rules govern holders and pinners:
 
@@ -310,13 +322,26 @@ Three normative rules govern holders and pinners:
    **`CollectionPeerId`** — and in Tor mode, an independent v3 `.onion`
    service endpoint — sharing zero keys, signatures, or endpoint addresses
    with its public-commons identity or any other private collection.
-2. **Never announce private collections on the public network:** Root CIDs,
-   shard identifiers, access envelopes (`E1`, `E2`), and holder records for
-   a Private Community never enter Public Commons discovery or gossip.
-   (If a private community explicitly opts to place encrypted shards onto
-   untrusted public-commons helpers for extra durability, it uses bilateral
-   placement leases with blinded shard tags and accepts public-commons
-   observer visibility on those specific external shards.)
+   *(Cryptographic and endpoint separation eliminates direct identity overlap;
+   probabilistic cross-collection correlation via correlated online/offline
+   churn or traffic timing remains a residual risk measured in Stage 3.)*
+2. **Never expose Private Community CIDs or shards on the Public Commons:**
+   Root CIDs, shard identifiers, access envelopes (`E1`, `E2`), and holder
+   records for a Private Community never enter Public Commons discovery,
+   gossip, or uninvited public-commons peers. Because
+   [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md) and
+   [ADR 0003](./0003-storage-objects-and-application-entities.md) require
+   every storage host to verify an object's real raw-byte CID and visible
+   child `links`, blinding a lease tag cannot hide private CIDs or DAG
+   structure from an external host. Therefore, any external blind storage
+   helper assisting a Private Community **must** be admitted into the
+   collection's scoped private peer pool using a helper-only network admission
+   credential (zero `ObjectKey` read keys) — keeping uninvited Public Commons
+   observers strictly at zero private-CID exposure (`outsider_private_leak_count
+   == 0`). *(Supporting uninvited Public Commons placement for encrypted
+   collections would require defining a separate explicitly opted-in third
+   disclosure posture, observer boundary, and audit policy in a future
+   amending ADR.)*
 3. **Never advertise why a host keeps a shard:** Local user pins (keeping a
    specific sensitive manuscript offline per
    [ADR 0001](./0001-decentralized-local-first-storage.md)) stay strictly in
@@ -389,12 +414,12 @@ mandatory overhead on 50 TB public-domain archives.
 
 | Security or privacy property | Direct mode (`direct` — Step 3 TLS-authenticated TCP) | Tor-only mode (`tor` — Arti onion services & circuits) |
 | --- | --- | --- |
-| **Content integrity (`IntegrityMismatch` == 0)** | Guaranteed (raw-byte CID hash verified before parsing) | Guaranteed (identical core verification) |
+| **Content integrity (`corrupt_accepted_count == 0`)** | Guaranteed (raw-byte CID hash verified before parsing) | Guaranteed (identical core verification) |
 | **Content confidentiality (private editions)** | Guaranteed via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD + anonymous envelopes | Guaranteed via [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) AEAD + anonymous envelopes |
 | **Local ISP cannot read CIDs or wire payloads** | Guaranteed once Step 3 direct link encryption (TLS) lands *(not on cleartext loopback test links)* | Guaranteed (all peer traffic encrypted through Tor) |
 | **Local ISP cannot see contacted library peer IPs** | **Not protected** (ISP sees peer IPs and timing/volume) | **Protected** (ISP sees Tor guard traffic only) |
 | **Contacted peers cannot see reader/holder IP** | **Not protected** (contacted peers see caller IP / NAT IP) | **Protected** (contacted peers see anonymous Tor circuits / `.onion` endpoints only) |
-| **Cross-collection reader/holder unlinkability** | **Not protected** against colluding peers observing same IP | **Protected** via per-collection pseudonyms, separate `.onion` endpoints, and collection-scoped circuits |
+| **Cross-collection reader/holder identifier separation** | **Not protected** against colluding peers observing same IP | **Direct circuit/credential/identity separation enforced** via per-collection pseudonyms, separate `.onion` endpoints, and collection-scoped circuits *(request-pattern, uptime/timing, and small-anonymity-set correlation remain residual risks measured in Stage 3)* |
 | **Publisher network-origin protection** | **Not protected** against contacted first-seer peers | **Mitigated** via isolated outbound circuits + stem/relay handoff (bounded residual timing risk) |
 | **NAT-restricted inbound serving** | **Not supported** (outbound-only; bucketed separately in ADR 0008) | **Supported** (Arti onion services accept inbound connections behind NAT) |
 | **Structural prevention of clearnet IP leaks** | N/A (direct TCP dialer active) | **Guaranteed** (`TransportRouter` registers no direct TCP dialer per [ADR 0006](./0006-transport-independent-service-interfaces.md)) |
@@ -485,19 +510,35 @@ or starving honest minority cohorts:
      globally and per-circuit) so anonymous readers and newly joined
      branches continue succeeding even during an active flood, while
      flooders cannot starve established peers.
-3. **Make Sybil defense work without IP addresses on Tor:** IP/subnet
-   diversity checks may assist direct-TCP peer tables, but Tor-only
-   connections have **no client IP addresses**. Therefore Sybil resistance
-   for routing, discovery, and replica placement must **never** depend solely
-   on IP filtering. Downstream protocols must combine:
+3. **Make Sybil defense work without IP addresses on Tor — and distinguish
+   observed possession from independent durability:** IP/subnet diversity
+   checks may assist direct-TCP peer tables, but Tor-only connections have
+   **no client IP addresses**. Therefore Sybil resistance for routing,
+   discovery, and replica placement must **never** depend solely on IP
+   filtering. Downstream protocols must combine:
    - active **proof-of-storage challenges** (randomized slice/object
      verification bound to exact held bytes — never trusting unverified
-     "I have shard X" announcements when counting `k_target` copies or
-     deciding to delete a local copy),
+     "I have shard X" announcements),
    - **maturation / tenure weighting** (preferring peers with sustained
      verified uptime and challenge history over newly minted pseudonyms when
-     filling `k_target` durability slots or peer-table buckets), and
-   - admission gating on Private Communities.
+     filling peer-table buckets or durability placement slots),
+   - **replica-independence and anti-correlation controls** before using peer
+     claims to justify local-copy reclamation: randomized challenges and
+     tenure prove **recent access to intact bytes (observed possession)**,
+     *not* that multiple mature pseudonyms occupy independent storage failure
+     domains or honest routing identities. Because one colluding operator can
+     back multiple mature pseudonyms with a single shared disk copy (or proxy
+     challenges to one backend), counting correlated pseudonyms toward
+     `k_target` and reclaiming a local copy can drop real durability below
+     [ADR 0008](./0008-scorecard-for-evaluating-changes.md)'s distinct-honest-
+     host requirement. Downstream placement, proof-of-storage, and
+     reclamation ADRs must address correlated identities explicitly (for
+     example, unique-replica or time-bounded storage proofs, over-replication
+     safety margins above `k_target` on open Public Commons, diversity
+     signals where available, and conservative reclamation rules that do not
+     delete a branch's copy solely on uncorroborated open-pool claims), and
+   - admission gating on Private Communities (bounding Sybil multiplication
+     structurally).
 4. **Keep local observations local — no global ban lists or consensus
    reputation:** Every host scores peers strictly from its own direct
    interactions (verified bytes delivered, passed storage challenges,
@@ -505,23 +546,36 @@ or starving honest minority cohorts:
    Sybil slander attacks and preserves
    [ADR 0001](./0001-decentralized-local-first-storage.md)'s zero-consensus
    autonomy.
-5. **Enforce unconditional local-sovereignty resource caps:** Local storage
-   budgets (`busiest_storage_utilization <= 100%`), pin protection
-   (`pinned_eviction_count == 0`), per-peer and global concurrency
-   semaphores, `max_response_bytes`, `open_timeout`, and `idle_chunk_timeout`
+5. **Enforce unconditional local-sovereignty resource caps and bounded stream
+   progress:** Local storage budgets (`busiest_storage_utilization <= 100%`),
+   pin protection (`pinned_eviction_count == 0`), per-peer and global
+   concurrency semaphores, `max_response_bytes`, `open_timeout`, and
+   `idle_chunk_timeout`
    ([ADR 0006](./0006-transport-independent-service-interfaces.md)) apply
-   unconditionally before expensive hashing or disk writes. Tarpits release
-   slots at timeout; flooders are shed immediately with `Overloaded`.
+   unconditionally before expensive hashing or disk writes. Because a
+   **trickling tarpit** that opens promptly and emits tiny chunks just inside
+   `idle_chunk_timeout` can pin a concurrency slot indefinitely without
+   tripping either `open_timeout` or `idle_chunk_timeout` (and ADR 0006's
+   optional `max_total_bytes` cap does not bound wall/virtual time), hosts
+   must **also** enforce a **bounded stream lifetime (`max_stream_duration`)
+   and/or windowed minimum-progress rate floor (`min_bytes_per_window` after
+   an initial startup grace period)** via `BoxChunkStream` cancellation.
+   Calibrate those lifetime and progress thresholds conservatively for slow
+   honest cohorts (`mobile_lossy`, `tor_only`), treating slow-progress
+   cancellation as soft backoff and peer switching (never a permanent ban) so
+   congested honest peers are not isolated while trickling tarpits release
+   slots within a strict bound. Flooders are shed immediately with
+   `Overloaded`.
 
 ### Requirements contract for downstream Step 2 ADRs
 
 | Downstream Step 2 ADR | Mandatory rules inherited from this threat model |
 | --- | --- |
-| **Joining and membership** | Support both open-join **Public Commons** and invitation-gated **Private Communities**. Separate collection network admission credentials from [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) read keys so blind storage helpers can join private pools without decryption keys. Keep Public Commons Day-1 onboarding free of manual administrator approvals. |
-| **Cryptographic node identity** | Support multiple cryptographically unlinkable identities per physical host: optional public-commons serving identity, distinct per-collection `CollectionPeerId` (and dedicated Tor `.onion`) per Private Community, and unlinked ephemeral outbound reader/publish identities. Never reuse a node's transport `PeerId` key as a content-edition editor signing key. Forbid advertising direct IP and private `.onion` endpoints under one identity. Pair direct TCP identities with authenticated transport encryption (TLS) in Step 3. |
-| **Discovery and routing** | Isolate Private Community announcements strictly inside the collection's peer pool (`outsider_private_holder_exposure_rate == 0%`). Never transmit a protocol flag separating user-pinned objects from donated blind shards. Enforce Sybil-resistant peer-table diversity that operates without client IPs on Tor. Support collection-and-window-scoped Tor circuit isolation and isolated-circuit stem/relay handoff for sensitive publishing. |
-| **Fairness and resource management** | Use strictly local accounting (no global reputation consensus). Split serving bandwidth into an established/reciprocal pool plus a protected bounded newcomer/anonymous-reader pool. Include Tor-enabled NAT hosts as symmetric contributors. Use soft, fast-decaying backoff on `Unreachable`/`TimedOut`/`Overloaded` so lossy mobile, NAT, and Tor cohorts stay within ADR 0008's fairness and isolation floors. |
-| **Abuse resistance and proof of storage** | Distinguish hard provable faults (`IntegrityMismatch`, `MalformedResponse`, failed challenges, flood caps) from soft transport flakiness. Require fresh, randomized proof-of-storage verification plus tenure maturation before counting any peer toward `k_target` durability or reclaiming a local copy, neutralizing false-claim and Sybil **eclipse attacks** (surrounding an honest host's peer connections with hostile identities to isolate it from honest peers). |
+| **Joining and membership** | Support both open-join **Public Commons** and invitation-gated **Private Communities**. Separate collection network admission credentials from [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md) read keys so external blind storage helpers join the scoped private pool without decryption keys. Keep Public Commons Day-1 onboarding free of manual administrator approvals. |
+| **Cryptographic node identity** | Support multiple cryptographically unlinkable identities per physical host: optional public-commons serving identity, distinct per-collection `CollectionPeerId` (and dedicated Tor `.onion`) per Private Community, and unlinked ephemeral outbound reader/publish identities (`identity_or_endpoint_overlap_count == 0`). Never reuse a node's transport `PeerId` key as a content-edition editor signing key. Forbid advertising direct IP and private `.onion` endpoints under one identity. Pair direct TCP identities with authenticated transport encryption (TLS) in Step 3. |
+| **Discovery and routing** | Isolate Private Community announcements strictly inside the collection's peer pool (`outsider_private_leak_count == 0` across 100% of simulated emissions) and require external blind helpers for private collections to join that pool rather than leaking private CIDs onto Public Commons. Never transmit a protocol flag separating user-pinned objects from donated blind shards (`wire_key_or_pin_leak_count == 0`). Enforce Sybil-resistant peer-table diversity that operates without client IPs on Tor. Support collection-and-window-scoped Tor circuit isolation and isolated-circuit stem/relay handoff for sensitive publishing. |
+| **Fairness and resource management** | Use strictly local accounting (no global reputation consensus). Split serving bandwidth into an established/reciprocal pool plus a protected bounded newcomer/anonymous-reader pool. Include Tor-enabled NAT hosts as symmetric contributors. Enforce cohort-aware bounded stream lifetimes / minimum-progress caps alongside `open_timeout` and `idle_chunk_timeout`, and use soft, fast-decaying backoff on `Unreachable`/`TimedOut`/`Overloaded` and slow-progress cancellations so lossy mobile, NAT, and Tor cohorts stay within ADR 0008's fairness and isolation floors. |
+| **Abuse resistance and proof of storage** | Distinguish hard provable faults (`IntegrityMismatch`, `MalformedResponse`, failed challenges, flood caps) from soft transport flakiness. Require bounded stream lifetimes / minimum-progress cancellation so trickling tarpits cannot pin slots inside `idle_chunk_timeout`. Distinguish **observed byte possession** (demonstrated by randomized proof-of-storage challenges and tenure) from **independent durable replicas** on distinct honest hosts ([ADR 0008](./0008-scorecard-for-evaluating-changes.md)): require placement, proof-of-storage, and reclamation designs to address correlated/colluding identities sharing storage before counting claims toward `k_target` or authorizing local-copy reclamation, and verify resistance to false claims, shared-storage Sybils, and **eclipse attacks** (surrounding an honest host's peer connections with hostile identities to isolate it from honest peers) in Stage 3. |
 
 ## Walkthrough: two concrete library deployments
 
@@ -565,15 +619,16 @@ mode** (outbound-only TCP with Step 3 TLS) and **Tor-only mode** (Arti).
    traffic; `O` sees an anonymous circuit requesting atlas CIDs within one
    session, never Pine's IP or Pine's public-commons serving `.onion`.
    Meanwhile, Pine's serving `.onion` lets Pine serve public shards behind
-   NAT symmetrically, while local caps and proof-of-storage checks stop
-   flooders and false-claim Sybils from disrupting durability or isolating
-   honest lossy peers.
+   NAT symmetrically, while local caps, bounded stream-lifetime /
+   minimum-progress cancellation, and proof-of-storage plus replica-
+   independence rules bound flooders, trickling tarpits, and false-claim
+   Sybils without isolating honest lossy peers.
 
 | Adversary in Deployment 1 | What it **can** learn or do (Direct mode) | What it **can** learn or do (Tor-only mode) | What it **cannot** learn or do (both modes unless noted) |
 | --- | --- | --- | --- |
 | **Local ISP / Wi-Fi observer** | Sees contacted peer IPs, connection times, and coarse transfer volumes (and payloads before Step 3 TLS). | Sees that Pine uses Tor and coarse aggregate bandwidth/timing only. | Cannot see offline local-first reads; under Tor-only cannot see which library peers or collections Pine contacts; under Step 3 TLS cannot read CIDs or page bytes. |
-| **Colluding passive peers (`10%`)** | Learn Pine's IP/NAT IP and requested CIDs whenever Pine contacts them; link repeated requests from the same IP; see public shard holdings advertised on Public Commons. | See anonymous circuits requesting CIDs *within one* `(collection, peer, window)` session; see public-commons serving `.onion` shard listings. | In Tor-only mode, cannot learn Pine's IP, cannot link Pine's outbound reads to Pine's serving `.onion`, and cannot link reads across unrelated collections or rotated sessions. Cannot tell pinned books from donated shards. |
-| **Active hostile peers (`20%`: `X`, tarpits, flooders, false claims, Sybils)** | Add bounded retry latency when dialed before local cooldown; consume bounded newcomer-pool bandwidth up to local rate caps. | Same bounded latency/bandwidth impact (slightly higher retry RTT on Tor). | Cannot pass corrupt bytes (`corrupt_accepted_count == 0`), breach storage budgets or evict Pine's pinned `B1`, trick honest hosts into dropping copies via unverified false shard claims, eclipse mature honest peers, or cause honest mobile/Tor branches to be permanently banned. |
+| **Colluding passive peers (`10%`)** | Learn Pine's IP/NAT IP and requested CIDs whenever Pine contacts them; link repeated requests from the same IP; see public shard holdings advertised on Public Commons. | See anonymous circuits requesting CIDs *within one* `(collection, peer, window)` session; see public-commons serving `.onion` shard listings; attempt probabilistic attribution from distinctive repeated request sequences, timing, or small anonymity sets across sessions. | In Tor-only mode, cannot learn Pine's IP, and receives no shared circuit, credential, or serving-identity link tying Pine's outbound reads to Pine's serving `.onion` or tying reads across unrelated collections or rotated sessions *(behavioral/timing correlation remains a bounded residual risk measured in Stage 3)*. Cannot tell pinned books from donated shards. |
+| **Active hostile peers (`20%`: `X`, stall/trickling tarpits, flooders, false claims, Sybils)** | Add bounded retry latency when dialed before local cooldown; occupy a concurrency slot at most up to `open_timeout`, `idle_chunk_timeout`, or bounded stream-lifetime / minimum-progress cancellation; consume bounded newcomer-pool bandwidth up to local rate caps; sustained colluding Sybils sharing one copy remain a residual correlated-replica / eclipse pressure tested in Stage 3. | Same bounded latency, slot-occupancy, and bandwidth impact (with cohort-calibrated Tor deadlines and slightly higher retry RTT). | Cannot pass corrupt bytes (`corrupt_accepted_count == 0`), pin concurrency slots indefinitely via trickling chunks, breach storage budgets or evict Pine's pinned `B1`, win `k_target` credit via unverified self-reported claims alone, or cause honest mobile/Tor branches to be permanently banned *(resisting sustained colluding Sybils sharing storage and preventing premature local-copy reclamation rely on downstream replica-independence and over-replication rules verified in Stage 3)*. |
 | **Global passive adversary (out of scope)** | Correlates traffic end to end across the internet. | Correlates entry/exit timing end to end across Tor. | Explicitly out of scope; cannot forge valid CID hashes or tamper with verified editions. |
 
 ### Deployment 2: private manuscripts under 10% observers and 20% hostile peers
@@ -608,7 +663,7 @@ with recipient-anonymous access envelope `E1`, padded uniform leaf chunks,
    and sorted links, stores shards, and passes randomized proof-of-storage
    challenges without ever seeing manuscript titles, text, or reader names.
    Public-commons outsiders see **zero** announcements or CIDs for the
-   manuscript collection (`outsider_private_holder_exposure_rate == 0%`).
+   manuscript collection (`outsider_private_leak_count == 0`).
 2. **Offline revocation & Tor stem-relayed publish (`R2`, `M`, `E2`):** Oak
    decrypts `E1`'s editor roster offline, removes `PK_V`, encrypts `P2`, `M`,
    `B2`, and `R2` with fresh random per-object keys (reusing unchanged `Q`
@@ -621,10 +676,14 @@ with recipient-anonymous access envelope `E1`, padded uniform leaf chunks,
 3. **Reads and repair under 20% hostile peers & 10% infiltrated observers:**
    Pine fetches `E2`, `R2`, `B2`, `P2`, and `M` over a collection-scoped
    outbound Tor circuit. Flooders are shed at local rate caps (`Overloaded`);
-   tarpits trip `idle_chunk_timeout`; tampered objects hit
-   `IntegrityMismatch`; false-claim hosts claiming to store `M` fail
-   randomized proof-of-storage checks so Oak, Cedar, and Willow retain and
-   repair `M` to `k_target` (`data_loss_fraction == 0%`). Honest branches
+   stalled tarpits trip `idle_chunk_timeout` while trickling slow-drip
+   tarpits are cancelled by the bounded stream-lifetime / minimum-progress
+   cap (with soft backoff so slow honest Tor peers are not banned); tampered
+   objects hit `IntegrityMismatch`; false-claim hosts claiming to store `M`
+   fail randomized proof-of-storage checks while admission gating and
+   replica-independence retention rules keep Oak, Cedar, and Willow from
+   reclaiming copies on uncorroborated or correlated claims, targeting
+   `data_loss_fraction == 0%` across distinct honest hosts. Honest branches
    suffering transient Tor circuit drops receive soft backoff (`Unreachable`),
    never isolation. When the faulty/malicious editor injects an object where
    `ObjectRef::Keyed` references `encryption = none`, Pine hard-rejects it
@@ -634,11 +693,11 @@ with recipient-anonymous access envelope `E1`, padded uniform leaf chunks,
 
 | Adversary in Deployment 2 | What it **can** learn or disrupt | What it **cannot** learn or disrupt |
 | --- | --- | --- |
-| **Outsider `10%` passive observers (on Public Commons)** | Nothing about the manuscript collection (`0%` private CIDs or holder records appear on Public Commons). | Cannot discover the collection exists, cannot list its holders or shards, and cannot link Cedar's or Pine's public-commons identity to their private collection `.onion`s. |
-| **Infiltrated `10%` passive observers (inside the private pool)** | See private-pool shard announcements (`CollectionPeerId` -> shards), raw encrypted DAG structure (`R2` reusing `Q`/`A`), padded ciphertext sizes, bucketed `E2` slot upper bounds, intra-session anonymous Tor circuit CID sequences they serve, and (with `~10%` probability per publish if picked as stem hop) an anonymous Tor circuit introducing `R2` first. | Cannot decrypt plaintext, titles, or editor rosters; cannot learn recipient identities from `E1`/`E2`; cannot learn any branch's IP address, public-commons identity, or other private collections; cannot link Pine's outbound reads to Pine's serving `.onion`; cannot reliably tie `R2` to Oak's serving `.onion`; cannot tell user-pinned manuscripts from blind donated shards. |
-| **Untrusted blind storage host (`Willow`)** | Sees raw encrypted bytes, `payload_codec` headers, sorted visible `links`, padded object sizes, and bucketed slot counts of shards it holds. | Cannot read manuscripts, learn member lists, alter bytes or links undetected (AEAD associated data + CID hash), or fake durable retention past randomized proof-of-storage checks. |
+| **Outsider `10%` passive observers (on Public Commons)** | Nothing about the manuscript collection (`outsider_private_leak_count == 0`: zero private CIDs or holder records appear on Public Commons). | Cannot discover the collection exists via Public Commons, cannot list its holders or shards, and receives zero shared identity or endpoint overlap tying Cedar's or Pine's public-commons identity to their private collection `.onion`s *(with residual cross-scope uptime/timing correlation bounded and measured in Stage 3)*. |
+| **Infiltrated `10%` passive observers (inside the private pool)** | See private-pool shard announcements (`CollectionPeerId` -> shards), raw encrypted DAG structure (`R2` reusing `Q`/`A`), padded ciphertext sizes, bucketed `E2` slot upper bounds, intra-session anonymous Tor circuit CID sequences they serve, and (with `~10%` probability per publish if picked as stem hop) an anonymous Tor circuit introducing `R2` first; can also attempt probabilistic attribution from distinctive repeated CID request sequences, uptime/timing patterns, or small collection size. | Cannot decrypt plaintext, titles, or editor rosters; cannot learn recipient identities from `E1`/`E2`; cannot learn any branch's IP address; receives zero direct key, circuit, credential, or endpoint link tying a branch's private `.onion` to its public-commons identity or other private collections, or tying Pine's outbound reads to Pine's serving `.onion` *(behavioral, uptime/timing, and small-anonymity-set correlation remain bounded Stage 3 risks rather than mathematically eliminated)*; cannot tell user-pinned manuscripts from blind donated shards. |
+| **Untrusted blind storage host (`Willow`)** | Sees raw encrypted bytes, `payload_codec` headers, sorted visible `links`, padded object sizes, and bucketed slot counts of shards it holds. | Cannot read manuscripts, learn member lists, alter bytes or links undetected (AEAD associated data + CID hash), or pass randomized proof-of-storage checks after deleting its local bytes. |
 | **Revoked former volunteer (`V`)** | Retains access to historical `R1` plaintext/keys already saved, plus unchanged `Q` and `A` under lazy revocation if `V` retained `R1` keys (preventable for un-fetched `A` via eager re-encryption + `R1` retirement). Can hash-verify raw `E2`/`R2` bytes if obtained. | Cannot unwrap `E2` or decrypt `P2`, `B2`, `R2`, or `M` (`unauthorized_decrypt_count == 0`); cannot brute-force `"1890"` -> `"1891"` (fresh random key per [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)); cannot re-enter the private peer pool once admission credential is revoked. |
-| **Active hostile peers (`20%`: droppers, tarpits, flooders, corrupt-byte, false-claim, Sybils)** | Cause bounded read/repair latency degradation and consume bounded rate-capped bandwidth. | Cannot forge or sneak tampered objects past CID checks (`corrupt_accepted_count == 0`), cause data loss via false shard claims (`data_loss_fraction == 0%`), enter the private pool at will without admission credentials, exhaust disk budgets or evict pins, or isolate honest lossy/Tor branches. |
+| **Active hostile peers (`20%`: droppers, stall/trickling tarpits, flooders, corrupt-byte, false-claim, Sybils)** | Cause bounded read/repair latency degradation, occupy concurrency slots up to stream-lifetime / minimum-progress caps, and consume bounded rate-capped bandwidth; colluding admitted hosts sharing one backend copy remain a correlated-failure risk bounded by admission scope and downstream replica-independence rules. | Cannot forge or sneak tampered objects past CID checks (`corrupt_accepted_count == 0`), pin slots indefinitely with trickling chunks, enter the private pool at will without admission credentials, pass possession checks without recent access to bytes, exhaust disk budgets or evict pins, or permanently isolate honest lossy/Tor branches *(sustaining `data_loss_fraction == 0%` on distinct honest hosts under correlated hostile peers is verified as a Stage 3 durability check)*. |
 | **Malicious or faulty editor** | Can produce an edition with omitted/extra visible links (creating retention risk until detected) or malformed encrypted payload bytes matching a valid CID. | Cannot force a confidentiality downgrade (`downgrade_accepted_count == 0`), cannot make one cited CID decrypt to two valid plaintexts for two readers (key-committing AEAD), cannot crash readers past normative decompression/size caps, and cannot frame honest serving peers for writer faults ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). |
 
 ## Stage 3 scorecard inputs for ADR 0008
@@ -656,8 +715,13 @@ with hostile peers excluded from all honest denominators:
 
 - **Standard Full ADR hostile mix (`f_adv = 20%` of participating peers):**
   - `4%` **droppers** (accept handshake, silently drop responses/streams);
-  - `4%` **tarpits** (trickle chunks slowly to pin concurrency slots and test
-    `open_timeout` / `idle_chunk_timeout`);
+  - `4%` **tarpits** — split between **stall tarpits** (halting mid-stream to
+    test `open_timeout` / `idle_chunk_timeout`) and **trickling slow-drip
+    tarpits** (opening promptly and delivering tiny chunks just within
+    `idle_chunk_timeout` to verify bounded stream-lifetime / minimum-progress
+    cancellation, bounded concurrency-slot occupancy on honest peers, and
+    cohort-safe non-isolation of slow honest `mobile_lossy` and `tor_only`
+    peers);
   - `4%` **flooders** (burst valid-sized, oversized, and malformed frames to
     test transport-edge caps, backpressure, and `Overloaded` shedding);
   - `4%` **Byzantine corrupt-byte and false-claim peers** (inject bit flips,
@@ -665,38 +729,149 @@ with hostile peers excluded from all honest denominators:
     holdings they drop immediately after claiming);
   - `4%` **Sybil cluster** (physical capacity multiplied into `5x–10x` cheap
     identities on Public Commons attempting discovery-table flooding and
-    `k_target` replica capture; credential-bounded duplicate identities on
-    Private Community scenarios).
+    `k_target` replica capture — explicitly including **sustained colluding
+    identities sharing one underlying storage copy** that pass basic
+    possession checks over time and later drop that single copy
+    simultaneously to test premature local-copy reclamation and distinct-
+    honest-host durability per
+    [ADR 0008](./0008-scorecard-for-evaluating-changes.md); plus
+    credential-bounded colluding identities sharing storage on Private
+    Community scenarios).
 - **Holdout stress mixes (`scenarios/holdout/`, disjoint seeds
   `90,000–99,999`):** Vary attack concentration so defenses cannot overfit
-  one fixed split — including a concentrated `20%` Sybil + false-claim
-  eclipse scenario, a concentrated `20%` tarpit + flood scenario aimed at
-  lossy mobile and Tor cohorts, and a `30%` coordinated burst scenario.
+  one fixed split — including a concentrated `20%` sustained shared-storage
+  Sybil and false-claim eclipse scenario, a concentrated `20%`
+  trickling-tarpit and flood scenario aimed at lossy mobile and Tor cohorts
+  (verifying bounded concurrency-slot occupancy and cohort survival), and a
+  `30%` coordinated burst scenario.
 - **Required honest network cohorts:** Every Stage 3 attack and fairness
   scenario partitions honest hosts into `fiber`, `broadband`, `mobile_lossy`,
   `nat_outbound`, and `tor_only` cohorts to measure
-  `worst_cohort_read_success_delta` and `honest_peer_isolation_rate`.
+  `worst_cohort_read_success_delta`, `honest_peer_isolation_rate`, and peak
+  honest concurrency-slot occupancy under tarpit attack.
 - **Zero-tolerance Stage 3 invariants (100% of seeds, both suites):**
   `corrupt_accepted_count == 0`, `unauthorized_decrypt_count == 0` (covering
   revoked `V` and blind storage helpers), `downgrade_accepted_count == 0`,
   `busiest_storage_utilization <= 100%`, `pinned_eviction_count == 0`, and
   bit-identical duplicate-seed trace fingerprints.
 
-### 2. Simulated privacy observer inputs (Dimension 7 — Privacy)
+### 2. Simulated privacy audits and observer inputs (Dimension 7 — Privacy)
+
+Stage 3 strictly separates **deterministic network-wide protocol-hygiene
+audits** (which inspect 100% of simulated protocol emissions so an unsampled
+peer can never hide a contract violation) from **sampled passive-observer
+attribution estimators** (which inspect *only* transcripts logged at the
+sampled `f_obs` colluding peers' own boundaries and never see simulator ground
+truth or the 100%-emission audit stream).
+
+#### 2a. Deterministic network-wide protocol-hygiene audits
+
+A post-run harness inspector audits **every** simulated `PeerTransport`
+request, response, chunk stream, discovery/gossip message, endpoint
+advertisement, and outbound dial across **all** hosts (honest and hostile)
+against scenario-declared collection boundaries. Every collection is tagged
+with its posture (`public_commons` or `private_community(C)`) and, for
+Private Communities, its authorized peer-pool membership set `Pool(C)`. All
+three audits are hard `== 0` invariants on 100% of seeds:
+
+| Deterministic audit | Inspected emissions & boundary | Forbidden fields / violation rule | Metric & invariant |
+| --- | --- | --- | --- |
+| **1. Outsider private-collection boundary audit** | 100% of simulated discovery/gossip emissions and outbound dials across all hosts | Any `private_community(C)` object CID, shard ID, access-envelope CID (`E1`/`E2`), or `CollectionPeerId` / private `.onion` holder record emitted onto any `public_commons` channel or sent to any peer outside `Pool(C)` | `outsider_private_leak_count == 0` (`count`) |
+| **2. Direct identity & endpoint separation audit** | 100% of simulated endpoint advertisements, handshakes, announcements, and dials across all hosts | Any key, `PeerId`/`CollectionPeerId`, or `.onion`/IP endpoint reused across `(public_commons, private_community(C))`, across distinct private collections `(C1, C2)`, between a host's inbound serving identity and unlinked outbound read/publish handles, or between a direct IP and a private `.onion` on a dual-transport host; plus any direct TCP dial initiated by a `tor_only` host | `identity_or_endpoint_overlap_count == 0` (`count`) |
+| **3. Wire key & local-pin metadata audit** | 100% of simulated `PeerTransport` and discovery payloads across all hosts | Any raw `ObjectKey` bytes, cleartext reader identities or static recipient public keys outside encrypted payloads/rosters, or protocol fields distinguishing local user pins from donated blind preservation shards | `wire_key_or_pin_leak_count == 0` (`count`) *(companion Hosting Cost overhead logged when opt-in padding/decoy writer profiles are enabled)* |
+
+#### 2b. Sampled passive-observer attribution estimators
 
 Colluding passive observers (`f_obs = 10%` standard; `20%` Holdout stress)
 record **only** events visible at their own `PeerTransport` and discovery
-boundaries — never simulator ground truth. Every probabilistic attribution
-estimator must enforce a calibrated false-attribution cap `<= 5%` and report
-`observer_precision` alongside recall:
+boundaries (`PeerContext`, requested CIDs/shards, virtual timestamps,
+connection/circuit reuse, and announcements received by those observers) —
+**never** simulator ground truth or unsampled peer emissions. Each versioned
+deterministic reference estimator runs strictly on those observer transcripts,
+enforces an empirical false-attribution cap of `<= 5%` on calibration seeds,
+and reports both recall and precision:
 
-| Privacy estimator | Observer position | Metric & unit | What it verifies in Stage 3 |
+| Privacy attribution estimator | Observer position | Primary metric & companions | What it measures |
 | --- | --- | --- | --- |
-| **1. Reader network traceability** *(primary metric from [ADR 0008](./0008-scorecard-for-evaluating-changes.md))* | `10%` colluding peers (`direct` and `tor`) | `remote_read_traceability_rate` (`%`), `all_read_traceability_rate` (`%`), `median_anonymity_set` (`count`) | Measures direct-IP exposure baseline vs. Tor collection-and-window-scoped circuit isolation and unlinked read fetches. |
-| **2. Outsider private-holder exposure** *(ratified Stage 3 invariant)* | `10%` colluding peers on Public Commons (outside private pool) | `outsider_private_holder_exposure_rate` (`%`) | Hard invariant `== 0%` on 100% of seeds: zero private collection CIDs, shard IDs, or holder announcements leak onto Public Commons. |
-| **3. Cross-collection holder linkability** *(ratified Stage 3 companion)* | `10%` colluding peers present in Public Commons and infiltrated Private Community (`dual` / `tor`) | `cross_collection_holder_link_rate` (`%`) | Verifies dual-hosting branches keep public-commons identities and private `CollectionPeerId` / `.onion` endpoints unlinkable (`0%` direct identity/endpoint overlap). |
-| **4. Publisher origin traceability** *(ratified Stage 3 companion)* | `10%` colluding peers inside collection (`direct` and `tor`) | `publisher_origin_traceability_rate` (`%`) | Measures how often first-seer timing or announcement patterns link a new edition (`R2`, `E2`) back to the publisher's serving identity, quantifying Tor stem/relay handoff effectiveness. |
-| **5. Wire-transcript metadata audit** *(deterministic check)* | All observer wire transcripts | `key_or_pin_leak_count` (`count`) + padding/decoy overhead on Hosting Cost | Hard invariant `== 0`: zero `ObjectKey` bytes, cleartext recipient names/static keys, or local-pin flags appear on the wire; quantifies optional padding/decoy storage and traffic cost. |
+| **1. Reader network traceability** *(primary metric from [ADR 0008](./0008-scorecard-for-evaluating-changes.md))* | `f_obs` colluding peers (`direct` and `tor`) | `remote_read_traceability_rate` (`%`), `all_read_traceability_rate` (`%`), `median_anonymity_set` (`count`), `observer_precision` (`%`) | Defined in [ADR 0008](./0008-scorecard-for-evaluating-changes.md#7-privacy): measures direct-IP exposure baseline vs. Tor scoped circuits and unlinked read fetches, including residual request-pattern and timing correlation. |
+| **2. Cross-collection holder attribution** *(ratified Stage 3 companion)* | `f_obs` colluding peers present in two monitored scopes — e.g., Public Commons and infiltrated Private Community, or two private communities (`dual` / `tor`) | `cross_collection_holder_link_rate` (`%`), `holder_link_precision` (`%`) | Probabilistic cross-scope same-host attribution from uptime/churn, announcement bursts, latency, and timing overlaps *(separate from the deterministic `identity_or_endpoint_overlap_count == 0` check above)*. |
+| **3. Publisher origin traceability** *(ratified Stage 3 companion)* | `f_obs` colluding peers inside the collection (`direct` and `tor`) | `publisher_origin_traceability_rate` (`%`), `publisher_attribution_precision` (`%`), diagnostic `observed_pub_attribution_rate` (`%`) | Direct-push exposure and probabilistic first-seer / timing attribution linking logical edition publications back to the author's serving identity, quantifying Tor stem/relay handoff effectiveness. |
+
+Exact scoring definitions for the two newly ratified companion estimators
+(matching [ADR 0008](./0008-scorecard-for-evaluating-changes.md#7-privacy)'s
+reader-estimator contract so independent implementations produce identical
+scores):
+
+- **`cross_collection_holder_link_rate` (probabilistic holder attribution):**
+  - *Eligible population (`E_holder_pairs`):* All unordered pairs of distinct
+    collection-scoped honest serving identities `(id_a, id_b)` belonging to
+    the **same physical honest host `h`** across two different
+    observer-monitored collection scopes `(scope_a, scope_b)` where both
+    `id_a` and `id_b` were active (announced shards or served at least one
+    request) during `[t_warm, t_end]`. Hostile and observer hosts are
+    excluded.
+  - *Deterministic reference evidence & calibration:* Using only sampled
+    observer transcripts (online/offline churn windows, announcement
+    timestamps, response-latency profiles, and traffic-timing overlaps), the
+    versioned reference estimator scores candidate cross-scope pairs
+    `(id_a, id_b)` seen by colluding observers and emits a deduplicated set of
+    unordered predicted same-host links `(id_a, id_b)` only when the score
+    clears a calibrated threshold whose empirical false-link rate
+    (`false_positive_links / total_predicted_links`) on calibration seeds is
+    `<= 5%`. Unobserved pairs and below-threshold pairs are **abstentions**
+    (no prediction emitted).
+  - *Ground-truth match & formulas:* A predicted unordered pair `(id_a, id_b)`
+    is a **true positive** iff `(id_a, id_b)` is in `E_holder_pairs`, and a
+    **false positive** otherwise.
+    - `cross_collection_holder_link_rate = true_positive_holder_links / |E_holder_pairs|`
+      (`%`, lower is better; abstentions and unobserved pairs stay in the
+      denominator and contribute `0` to the numerator).
+    - `holder_link_precision = true_positive_holder_links / total_predicted_holder_links`
+      (`%`; `null` when `total_predicted_holder_links == 0`).
+  - *Empty population:* If `|E_holder_pairs| == 0`, report
+    `cross_collection_holder_link_rate = null` (`UNMEASURABLE`, invalid
+    cross-collection holder-privacy scenario).
+- **`publisher_origin_traceability_rate` (publisher origin attribution):**
+  - *Eligible population (`E_pub_events`):* Every distinct **logical edition
+    publication commit** `p` authored by an honest host `h_pub` during
+    `[t_warm, t_end]` that emits at least one outbound `PeerTransport` push
+    or discovery announcement. One logical publication event `p` bundles the
+    new edition root `R2`, all newly authored path/content objects (`P2`,
+    `B2`, `M`), and any co-published access envelope `E2` from that same
+    commit into **one** event; standalone membership-only envelope updates
+    (`E1 -> E1'`) authored without a new edition root count as their own
+    single logical event. Hostile and observer publications are excluded.
+  - *Deterministic reference evidence & calibration:* Using only sampled
+    observer transcripts (first-seer arrival timestamps, inbound peer
+    handles/IPs/circuits, gossip propagation order, visible `links` grouping
+    co-published objects such as `E2 -> R2 -> B2`, and repeated-publication
+    timing patterns), the versioned reference estimator emits at most one
+    attribution `(p, predicted_serving_id)` per logical event `p` when
+    evidence either (a) directly exposes the author's IP or serving identity
+    on an unisolated direct push, or (b) clears a calibrated first-seer /
+    timing threshold whose empirical false-attribution rate
+    (`false_positive_pub_attributions / total_predicted_pub_attributions`) on
+    calibration seeds is `<= 5%`. Unobserved events and below-threshold
+    events are **abstentions**.
+  - *Ground-truth match & formulas:* An attribution
+    `(p, predicted_serving_id)` is a **true positive** iff
+    `predicted_serving_id` equals the ground-truth collection serving
+    identity (`PeerId` on Public Commons, or `CollectionPeerId` in that
+    Private Community) of the honest physical host `h_pub` that authored `p`,
+    and a **false positive** otherwise.
+    - `publisher_origin_traceability_rate = true_positive_pub_attributions / |E_pub_events|`
+      (`%`, lower is better; abstentions and unobserved events stay in the
+      denominator and contribute `0` to the numerator).
+    - `publisher_attribution_precision = true_positive_pub_attributions / total_predicted_pub_attributions`
+      (`%`; `null` when `total_predicted_pub_attributions == 0`).
+    - Diagnostic `observed_pub_attribution_rate`
+      (`true_positive_pub_attributions / |E_pub_observed|`, where
+      `E_pub_observed` is the subset of `E_pub_events` observed by at least
+      one colluding peer; `null` if `|E_pub_observed| == 0`) separates
+      stem-handoff/timing resistance from non-observation.
+  - *Empty population:* If `|E_pub_events| == 0`, report
+    `publisher_origin_traceability_rate = null` (`UNMEASURABLE`, invalid
+    publisher-privacy scenario).
 
 ### 3. Simulated verification versus mandatory independent security review
 
@@ -706,9 +881,9 @@ simulation catches protocol regressions and metadata leaks continuously, but
 
 | Assurance area | Verified mechanically by Stage 3 simulation | Requires independent security review & non-simulated verification |
 | --- | --- | --- |
-| **Protocol identity & metadata hygiene** | Accidental `PeerId` reuse across collections, private CID leaks to public gossip, cleartext key/pin-flag leaks, circuit-isolation regressions. | Subtle side channels not modeled in discrete-event transcripts (clock skew, cache timing, OS metadata leaks, error-timing oracles). |
-| **Traffic analysis & anonymity** | Reference passive-observer recall/precision for reader traceability, holder linkability, and first-seer publish correlation under modeled Tor circuits. | Live Tor/Arti network behavior, packet-capture clearnet/DNS leak audits on real OSes, advanced website-fingerprinting / ML traffic classifiers, and GPA boundary review. |
-| **Active abuse & Sybil defense** | Degradation vectors under scripted `20%` and Holdout `30%` droppers, tarpits, flooders, corrupt-byte peers, false-claim hosts, and Sybils; cohort collateral checks. | Adaptive human red-teaming discovering unscripted multi-round exploits, economic griefing, or protocol state-machine logic bugs. |
+| **Protocol identity & metadata hygiene** | Deterministic 100%-emission audits catching any `PeerId`/endpoint reuse across collections (`identity_or_endpoint_overlap_count`), private CID leaks outside `Pool(C)` (`outsider_private_leak_count`), cleartext key/pin-flag leaks (`wire_key_or_pin_leak_count`), and circuit-isolation regressions. | Subtle side channels not modeled in discrete-event transcripts (clock skew, cache timing, OS metadata leaks, error-timing oracles). |
+| **Traffic analysis & anonymity** | Sampled-observer recall and precision for reader traceability, cross-collection holder attribution, and publisher origin traceability under modeled Tor circuits. | Live Tor/Arti network behavior, packet-capture clearnet/DNS leak audits on real OSes, advanced website-fingerprinting / ML traffic classifiers, and GPA boundary review. |
+| **Active abuse & Sybil defense** | Degradation vectors, concurrency-slot occupancy, distinct-honest-host durability, and cohort collateral under scripted `20%` and Holdout `30%` droppers, stall/trickling tarpits, flooders, corrupt-byte peers, false-claim hosts, and sustained shared-storage Sybils. | Adaptive human red-teaming discovering unscripted multi-round exploits, economic griefing, or protocol state-machine logic bugs. |
 | **Cryptography & implementation safety** | Stand-in tag checks, downgrade rejection, and revocation state transitions across deterministic seeds. | Formal review of Step 3 key-committing AEAD, key-private wrapping, Ed25519/key derivation, proof-of-storage math, constant-time code, zeroization, HTTP/1.1 framing security, and `0700` disk permissions. |
 
 ## Alternatives considered
@@ -729,24 +904,33 @@ simulation catches protocol regressions and metadata leaks continuously, but
   private collections over Tor maintain one `.onion` service and
   `CollectionPeerId` per private collection (adding modest Arti onion-service
   state and memory overhead per active private collection).
-- **Bounded intra-session and first-seer residual leakage:** Within a single
+- **Bounded behavioral, timing, and first-seer residual leakage:**
+  Separating circuits, credentials, and per-collection identities eliminates
+  direct identifier reuse, not all statistical inference. Within a single
   `(collection_scope, destination_peer, rotation_window)`, a colluding peer
-  serving multiple objects still observes intra-session request grouping;
-  similarly, Tor stem/relay publish handoff reduces but cannot mathematically
-  eliminate timing correlation against a large infiltrated observer fraction
-  in a tiny private collection.
+  serving multiple objects observes intra-session request grouping; across
+  sessions or collections, distinctive request sequences, uptime/churn
+  overlap, timing patterns, and small anonymity sets remain residual risks
+  measured in Stage 3. Similarly, Tor stem/relay publish handoff reduces but
+  cannot mathematically eliminate timing correlation against a large
+  infiltrated observer fraction in a tiny private collection.
+- **No uninvited Public Commons durability for Private Communities:**
+  Requiring external blind storage helpers to join a Private Community's
+  scoped pool preserves `outsider_private_leak_count == 0`, at the cost of
+  issuing helper admission credentials rather than spilling private shards
+  onto arbitrary uninvited Public Commons peers.
 - **Slower Tor latency and newcomer rate limits:** Tor circuit isolation and
-  stem handoffs trade extra round trips for unlinkability, while rate-capping
-  the bounded newcomer/anonymous-reader pool means anonymous reads may slow
-  down slightly during heavy active floods rather than starving established
-  contributors.
+  stem handoffs trade extra round trips for identifier separation, while
+  rate-capping the bounded newcomer/anonymous-reader pool means anonymous
+  reads may slow down slightly during heavy active floods rather than
+  starving established contributors.
 - **Opt-in padding cost:** Communities that enable uniform chunk padding,
   `compression = none`, or decoy envelope slots pay higher
   `storage_gb_per_useful_gb` and `traffic_gb_per_useful_gb`.
 - **Governance discipline:** Claiming Privacy targets in
   [ADR 0008](./0008-scorecard-for-evaluating-changes.md) requires maintaining
-  Stage 3 observer estimators *and* conducting independent human security
-  reviews and real-machine leak audits.
+  Stage 3 deterministic audits and observer estimators *and* conducting
+  independent human security reviews and real-machine leak audits.
 
 **Compatibility impact.** This threat model touches no stored immutable
 object format ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
@@ -762,10 +946,16 @@ invalidates stored books or historical citations.
 - Running one `.onion` service per private collection hits practical Arti
   resource limits for branches hosting hundreds of small private collections,
   warranting a blinded single-endpoint multiplexing scheme that preserves
-  cross-collection unlinkability;
-- Stage 3 simulations show that `20%` Sybil or false-claim attacks cannot be
-  contained on open Public Commons without stronger anti-Sybil primitives
-  (such as social vouching graphs or opt-in community admission policies);
+  cross-collection identifier separation;
+- Private communities have a strong operational need to place encrypted
+  shards onto uninvited Public Commons hosts and accept outsider CID/DAG
+  visibility on those shards, warranting an amending ADR that defines an
+  explicit third disclosure posture, observer boundary, and Stage 3 audit
+  policy;
+- Stage 3 simulations show that `20%` Sybil, sustained shared-storage
+  collusion, or false-claim attacks cannot be contained on open Public
+  Commons without stronger anti-Sybil primitives (such as social vouching
+  graphs or opt-in community admission policies);
 - Independent security reviews or live-Tor experiments reveal practical
   traffic-analysis attacks against collection-scoped circuits or stem
   handoffs that require stronger cover traffic or multi-hop relay policies;
