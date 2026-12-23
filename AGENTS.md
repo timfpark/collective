@@ -26,9 +26,10 @@ Leave changes to `merge.require_human_paths` for human review.
 
 1. Locate the pinned Backlog Issue via the `fabrica:backlog` label (currently
    `#14`).
-2. Before queuing a work item, confirm its scope and acceptance criteria are
-   clear and remove the `needs-triage` label. Keep untriaged or follow-up work
-   labeled `needs-triage` and out of the prioritized table.
+2. Before queuing a work item, confirm that a human has approved its scope,
+   acceptance criteria, and priority. Only then remove `needs-triage` and
+   queue it. Keep untriaged or follow-up work labeled `needs-triage` and
+   out of the prioritized table.
 3. Guard **every** Backlog Issue edit with the atomic
    `refs/fabrica/locks/backlog` lease using `fabrica backlog lock`:
    - Acquire with `fabrica backlog lock acquire --purpose groom --issue <n>`
