@@ -1511,3 +1511,139 @@ fn task_group_noop_abort_handle_retires_stalled_tasks_without_cycle() {
     drop(exec);
     assert!(exec_weak.upgrade().is_none());
 }
+
+#[test]
+fn managed_task_old_waker_drop_shutting_down_group_prevents_subsequent_poll() {
+    struct SingleTaskSpawner {
+        task: Mutex<Option<BoxFuture<'static, ()>>>,
+    }
+
+    impl SingleTaskSpawner {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                task: Mutex::new(None),
+            })
+        }
+
+        fn take_task(&self) -> BoxFuture<'static, ()> {
+            self.task
+                .lock()
+                .unwrap()
+                .take()
+                .expect("expected spawned managed task")
+        }
+    }
+
+    impl TaskSpawner for SingleTaskSpawner {
+        fn spawn_boxed(
+            &self,
+            future: BoxFuture<'static, ()>,
+        ) -> Result<Box<dyn TaskAbortHandle>, SpawnError> {
+            *self.task.lock().unwrap() = Some(future);
+            Ok(Box::new(NoopAbortHandle))
+        }
+    }
+
+    struct SelfWakingFuture {
+        polls: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Future for SelfWakingFuture {
+        type Output = u32;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let count = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == 1 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(99)
+            }
+        }
+    }
+
+    impl Drop for SelfWakingFuture {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct GroupOwningWake {
+        group: Mutex<Option<Arc<TaskGroup>>>,
+        wakes: Arc<AtomicUsize>,
+        future_drops: Arc<AtomicUsize>,
+        drops_after_shutdown: Arc<AtomicUsize>,
+    }
+
+    impl Wake for GroupOwningWake {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for GroupOwningWake {
+        fn drop(&mut self) {
+            if let Some(group) = self.group.lock().unwrap().take() {
+                drop(group);
+                self.drops_after_shutdown
+                    .store(self.future_drops.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+        }
+    }
+
+    let spawner = SingleTaskSpawner::new();
+    let group = Arc::new(TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>));
+    let group_handle = group.handle();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let drops_after_shutdown = Arc::new(AtomicUsize::new(0));
+
+    let mut join_handle = group
+        .spawn(SelfWakingFuture {
+            polls: Arc::clone(&polls),
+            drops: Arc::clone(&drops),
+        })
+        .unwrap();
+
+    let mut managed_task = spawner.take_task();
+
+    // First poll stores `first_waker`, which owns the sole remaining
+    // `Arc<TaskGroup>`, inside `ManagedTask`'s slot.
+    let first_waker = Waker::from(Arc::new(GroupOwningWake {
+        group: Mutex::new(Some(group)),
+        wakes: Arc::clone(&wakes),
+        future_drops: Arc::clone(&drops),
+        drops_after_shutdown: Arc::clone(&drops_after_shutdown),
+    }));
+    let mut cx1 = Context::from_waker(&first_waker);
+    assert_eq!(managed_task.as_mut().poll(&mut cx1), Poll::Pending);
+    drop(first_waker);
+
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert!(!group_handle.is_closed());
+
+    // Second poll with a replacement waker destroys `first_waker`, shutting
+    // down the group synchronously before the inner future can be extracted or
+    // polled again.
+    let replacement_waker = noop_waker();
+    let mut cx2 = Context::from_waker(&replacement_waker);
+    assert_eq!(managed_task.as_mut().poll(&mut cx2), Poll::Ready(()));
+
+    assert!(group_handle.is_closed());
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(drops_after_shutdown.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        poll_once(&mut join_handle, &noop_waker()),
+        Poll::Ready(Err(TaskJoinError::Cancelled))
+    );
+}

@@ -512,17 +512,29 @@ impl Future for ManagedTask {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let (taken, old_waker) = {
-            let mut state = this.slot.state.lock().expect("task slot lock poisoned");
-            let old_waker = state.managed_waker.take();
-            if state.aborted || state.finished {
-                let pending = state.future.take();
-                (Err(pending), old_waker)
-            } else {
-                (Ok(state.future.take()), old_waker)
+        // Drop any previous executor waker outside the mutex BEFORE checking
+        // `aborted`/`finished` or extracting the pending future. If releasing
+        // `old_waker` re-entrantly shuts down the task group or aborts this
+        // task, `state.future` remains in the slot so shutdown/abort drops it
+        // synchronously before returning and the next iteration observes
+        // `state.aborted == true`.
+        let taken = loop {
+            let (old_waker, taken) = {
+                let mut state = this.slot.state.lock().expect("task slot lock poisoned");
+                if let Some(old_waker) = state.managed_waker.take() {
+                    (Some(old_waker), None)
+                } else if state.aborted || state.finished {
+                    (None, Some(Err(state.future.take())))
+                } else {
+                    (None, Some(Ok(state.future.take())))
+                }
+            };
+            if let Some(old_waker) = old_waker {
+                drop(old_waker);
+                continue;
             }
+            break taken.expect("future slot must be inspected once managed_waker is cleared");
         };
-        drop(old_waker);
 
         let mut future = match taken {
             Ok(Some(fut)) => fut,
@@ -558,17 +570,18 @@ impl Future for ManagedTask {
                 Poll::Ready(())
             }
             Poll::Pending => {
-                let (drop_future, displaced_waker) = {
+                let new_waker = cx.waker().clone();
+                let (drop_future, drop_wakers) = {
                     let mut state = this.slot.state.lock().expect("task slot lock poisoned");
                     if state.aborted {
                         state.finished = true;
-                        (Some(future), state.managed_waker.take())
+                        (Some(future), (state.managed_waker.take(), Some(new_waker)))
                     } else {
                         state.future = Some(future);
-                        (None, state.managed_waker.replace(cx.waker().clone()))
+                        (None, (state.managed_waker.replace(new_waker), None))
                     }
                 };
-                drop(displaced_waker);
+                drop(drop_wakers);
                 if let Some(aborted_future) = drop_future {
                     // Task was aborted re-entrantly while polling; drop its
                     // future immediately and clear the group entry.
