@@ -23,6 +23,10 @@ backlog:
   label: fabrica:backlog # Used to locate the open central Backlog Issue
   issue: null            # Optional explicit issue number; overrides label lookup
 
+decomposition:
+  mode: auto             # off | manual | auto
+  native_sub_issues: true
+
 models:
 
   default: gemini-4-neon
@@ -64,6 +68,9 @@ polling:
 checks:
   local_command: "tools/check" # Set to your deterministic local verification command (e.g., ./tools/check)
   local_timeout_seconds: 300
+  include_commit_statuses: true
+  github_check_runs:
+    mode: auto                 # off | auto | enforce
 
 review:
   wait_for_ci: true     # Require PR CI checks to pass on headRefOid before Stage 4 claims the PR
