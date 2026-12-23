@@ -203,11 +203,11 @@ impl BoxChunkStream {
         }
 
         // Priority 1: cancellation always wins deterministically.
-        if let Some(cancelled_fut) = self.cancelled_fut.as_mut() {
-            if Pin::new(cancelled_fut).poll(cx).is_ready() {
-                self.abort_and_fuse();
-                return Poll::Ready(Some(Err(TransportError::Cancelled)));
-            }
+        if let Some(cancelled_fut) = self.cancelled_fut.as_mut()
+            && Pin::new(cancelled_fut).poll(cx).is_ready()
+        {
+            self.abort_and_fuse();
+            return Poll::Ready(Some(Err(TransportError::Cancelled)));
         }
 
         let Some(inner) = self.inner.as_mut() else {
@@ -406,10 +406,10 @@ impl ChunkStream for BoundedChunkStream {
                 let Some(new_total) = self.total_bytes.checked_add(chunk_len_u64) else {
                     return Poll::Ready(Some(Err(TransportError::MalformedResponse)));
                 };
-                if let Some(limit) = self.max_total_bytes {
-                    if new_total > limit {
-                        return Poll::Ready(Some(Err(TransportError::MalformedResponse)));
-                    }
+                if let Some(limit) = self.max_total_bytes
+                    && new_total > limit
+                {
+                    return Poll::Ready(Some(Err(TransportError::MalformedResponse)));
                 }
                 self.total_bytes = new_total;
                 Poll::Ready(Some(Ok(chunk)))
