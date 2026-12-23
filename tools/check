@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+
+markdownlint-cli2 "**/*.{md,markdown}"
