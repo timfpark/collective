@@ -720,57 +720,64 @@ function findUnsafeCodeOverridesInRustSource(src) {
 }
 
 function hasUnconditionalNoStdAttribute(src) {
-  const stripped = stripRustCommentsAndLiterals(src);
+  let text = src.startsWith("\uFEFF") ? src.slice(1) : src;
+  // Strip an optional leading Rust shebang line without consuming `#![...]`
+  // or `#! /* comment */ [...]`.
+  if (text.startsWith("#!") && !/^#![ \t\r\n]*(?:\[|\/[/*])/.test(text)) {
+    const nl = text.indexOf("\n");
+    text = nl === -1 ? "" : text.slice(nl + 1);
+  }
+
+  const stripped = stripRustCommentsAndLiterals(text);
   const len = stripped.length;
-  let braceDepth = 0;
   let i = 0;
 
+  // Recognize crate-root inner attributes only in the leading inner-attribute
+  // sequence before any outer attribute, item, or macro invocation.
   while (i < len) {
-    const ch = stripped[i];
-    if (ch === "{") {
-      braceDepth += 1;
+    while (i < len && /\s/.test(stripped[i])) {
       i += 1;
-      continue;
     }
-    if (ch === "}") {
-      if (braceDepth > 0) {
-        braceDepth -= 1;
-      }
-      i += 1;
-      continue;
+    if (i >= len || stripped[i] !== "#") {
+      return false;
     }
-    if (braceDepth === 0 && ch === "#") {
-      let j = i + 1;
-      while (j < len && /\s/.test(stripped[j])) {
-        j += 1;
-      }
-      if (stripped[j] === "!") {
-        j += 1;
-        while (j < len && /\s/.test(stripped[j])) {
-          j += 1;
-        }
-        if (stripped[j] === "[") {
-          const contentStart = j + 1;
-          let depth = 1;
-          j += 1;
-          while (j < len && depth > 0) {
-            if (stripped[j] === "[") {
-              depth += 1;
-            } else if (stripped[j] === "]") {
-              depth -= 1;
-            }
-            j += 1;
-          }
-          const inner = stripped.slice(contentStart, j - 1).trim();
-          if (inner === "no_std") {
-            return true;
-          }
-          i = j;
-          continue;
-        }
-      }
+
+    let j = i + 1;
+    while (j < len && /\s/.test(stripped[j])) {
+      j += 1;
     }
-    i += 1;
+    if (j >= len || stripped[j] !== "!") {
+      return false;
+    }
+
+    j += 1;
+    while (j < len && /\s/.test(stripped[j])) {
+      j += 1;
+    }
+    if (j >= len || stripped[j] !== "[") {
+      return false;
+    }
+
+    const contentStart = j + 1;
+    let depth = 1;
+    j += 1;
+    while (j < len && depth > 0) {
+      if (stripped[j] === "[") {
+        depth += 1;
+      } else if (stripped[j] === "]") {
+        depth -= 1;
+      }
+      j += 1;
+    }
+    if (depth !== 0) {
+      return false;
+    }
+
+    const inner = stripped.slice(contentStart, j - 1).trim();
+    if (inner === "no_std") {
+      return true;
+    }
+    i = j;
   }
 
   return false;
@@ -1126,13 +1133,17 @@ function validateWorkspaceEdge(src, dst, edgeInfo, defaultActivation, errors) {
         errors.push(
           `${edgeLabel}: runtime = "io" binary crate may depend on runtime = "isolated" crate "${dst.name}" only via an optional normal dependency`
         );
-      } else if (
-        edgeInfo.depKey &&
-        defaultActivation.activatedDepKeys.has(edgeInfo.depKey)
-      ) {
-        errors.push(
-          `${edgeLabel}: runtime = "io" binary crate "${src.name}" enables runtime = "isolated" crate "${dst.name}" via default features`
-        );
+      } else {
+        const depKeys = Array.isArray(edgeInfo.depKeys)
+          ? edgeInfo.depKeys
+          : edgeInfo.depKey
+            ? [edgeInfo.depKey]
+            : [];
+        if (depKeys.some((k) => defaultActivation.activatedDepKeys.has(k))) {
+          errors.push(
+            `${edgeLabel}: runtime = "io" binary crate "${src.name}" enables runtime = "isolated" crate "${dst.name}" via default features`
+          );
+        }
       }
     }
   }
@@ -1372,6 +1383,12 @@ function main() {
         ? collectiveMeta.runtime
         : null;
 
+    const libTargetNames = new Set(
+      (pkg.targets || [])
+        .filter((t) => (t.kind || []).some((k) => LIB_TARGET_KINDS.has(k)))
+        .map((t) => normalizeName(t.name))
+    );
+
     const member = {
       id: pkg.id,
       name: pkg.name,
@@ -1385,6 +1402,7 @@ function main() {
       runtime: runtime && VALID_RUNTIMES.has(runtime) ? runtime : null,
       rawRuntime: runtime,
       hasCollectiveMeta: Boolean(collectiveMeta),
+      libTargetNames,
     };
 
     members.push(member);
@@ -1826,20 +1844,39 @@ function main() {
       for (const dk of depKinds) {
         const edgeKind = dk.kind ?? null;
         const edgeTarget = dk.target ?? null;
-        const matchedDeclared = (src.pkg.dependencies || []).filter(
-          (d) =>
-            normalizeName(d.name) === dst.normName &&
-            normalizeName(d.rename || d.name) === normalizeName(edge.name) &&
-            (d.kind ?? null) === edgeKind &&
-            (d.target ?? null) === edgeTarget
-        );
-        const rename =
-          matchedDeclared[0]?.rename ||
-          (normalizeName(edge.name) !== dst.normName ? edge.name : null);
+        const edgeNameNorm = normalizeName(edge.name);
+        const matchedDeclared = (src.pkg.dependencies || []).filter((d) => {
+          if (normalizeName(d.name) !== dst.normName) {
+            return false;
+          }
+          if (d.path) {
+            try {
+              if (fs.realpathSync(d.path) !== dst.pkgDirReal) {
+                return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          if ((d.kind ?? null) !== edgeKind || (d.target ?? null) !== edgeTarget) {
+            return false;
+          }
+          if (d.rename) {
+            return normalizeName(d.rename) === edgeNameNorm;
+          }
+          if (dst.libTargetNames.size > 0) {
+            return dst.libTargetNames.has(edgeNameNorm);
+          }
+          return normalizeName(d.name) === edgeNameNorm;
+        });
+        const rename = matchedDeclared[0]?.rename || null;
         const optional =
           matchedDeclared.length > 0 &&
           matchedDeclared.every((d) => d.optional === true);
-        const depKey = rename || dst.name;
+        const depKeys =
+          matchedDeclared.length > 0
+            ? matchedDeclared.map((d) => d.rename || d.name)
+            : [dst.name];
         const tableDesc = formatDepTable({
           kind: edgeKind,
           target: edgeTarget,
@@ -1853,7 +1890,7 @@ function main() {
             tableDesc,
             kind: edgeKind,
             optional,
-            depKey,
+            depKeys,
           },
           defaultActivation,
           errors

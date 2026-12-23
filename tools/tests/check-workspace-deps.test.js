@@ -872,6 +872,33 @@ describe("tools/check-workspace-deps", () => {
           "",
         ].join("\n"),
       });
+      addCrate("stringify-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "pub const NOTE: &str = stringify!(#![no_std]);",
+          'pub fn leak() -> std::io::Result<Vec<u8>> { std::fs::read("x") }',
+          "",
+        ].join("\n"),
+      });
+      addCrate("doc-stringify-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "#![doc = stringify!(#![no_std])]",
+          'pub fn leak() -> std::io::Result<Vec<u8>> { std::fs::read("x") }',
+          "",
+        ].join("\n"),
+      });
+      addCrate("after-outer-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "#[allow(dead_code)]",
+          "pub const NOTE: &str = stringify!(#![no_std]);",
+          "",
+        ].join("\n"),
+      });
       addCrate("cfg-nostd", {
         kind: "contract",
         runtime: "no_std",
@@ -892,6 +919,9 @@ describe("tools/check-workspace-deps", () => {
       });
       const members = [
         "crates/missing-nostd",
+        "crates/stringify-nostd",
+        "crates/doc-stringify-nostd",
+        "crates/after-outer-nostd",
         "crates/cfg-nostd",
         "crates/custom-lib-nostd",
       ];
@@ -899,10 +929,124 @@ describe("tools/check-workspace-deps", () => {
 
       const res = runChecker();
       assertFailsWith(res, /missing-nostd.*must unconditionally declare #!\[no_std\]/);
+      assertFailsWith(res, /stringify-nostd.*must unconditionally declare #!\[no_std\]/);
+      assertFailsWith(res, /doc-stringify-nostd.*must unconditionally declare #!\[no_std\]/);
+      assertFailsWith(res, /after-outer-nostd.*must unconditionally declare #!\[no_std\]/);
       assertFailsWith(res, /cfg-nostd.*must unconditionally declare #!\[no_std\]/);
       assertFailsWith(
         res,
         /custom-lib-nostd.*custom_lib\.rs.*must unconditionally declare #!\[no_std\]/
+      );
+    });
+
+    // Leading inner attributes and inner doc comments before #![no_std] remain valid.
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("valid-leading-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "//! Crate documentation.",
+          "#![allow(dead_code)]",
+          "#![no_std]",
+          "pub fn ok() -> u32 { 1 }",
+          "",
+        ].join("\n"),
+      });
+      writeRootCargo({
+        members: ["crates/valid-leading-nostd"],
+        defaultMembers: ["crates/valid-leading-nostd"],
+      });
+      generateLockfile();
+      assertPasses(runChecker(), "leading inner doc comment and inner attribute before #![no_std]");
+    });
+  });
+
+  it("allows optional non-default isolated adapter wiring with a custom library target name and preserves manifest keys for default-feature checks", () => {
+    // Passing case 1: custom [lib] name without dependency rename
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("collective-tor", {
+        kind: "implementation",
+        runtime: "isolated",
+        extraToml: '[lib]\nname = "tor_adapter"',
+      });
+      addCrate("collective-cli", {
+        kind: "binary",
+        runtime: "io",
+        extraToml: [
+          "[dependencies]",
+          'collective-tor = { path = "../collective-tor", optional = true }',
+          "",
+          "[features]",
+          "default = []",
+          'tor = ["dep:collective-tor"]',
+        ].join("\n"),
+      });
+      writeRootCargo({
+        members: ["crates/collective-cli", "crates/collective-tor"],
+        defaultMembers: ["crates/collective-cli"],
+      });
+      generateLockfile();
+      assertPasses(runChecker(), "optional isolated adapter with custom [lib] name");
+    });
+
+    // Passing case 2: custom [lib] name combined with explicit dependency rename
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("collective-tor", {
+        kind: "implementation",
+        runtime: "isolated",
+        extraToml: '[lib]\nname = "tor_adapter"',
+      });
+      addCrate("collective-cli", {
+        kind: "binary",
+        runtime: "io",
+        extraToml: [
+          "[dependencies]",
+          'my-tor = { package = "collective-tor", path = "../collective-tor", optional = true }',
+          "",
+          "[features]",
+          "default = []",
+          'tor = ["dep:my-tor"]',
+        ].join("\n"),
+      });
+      writeRootCargo({
+        members: ["crates/collective-cli", "crates/collective-tor"],
+        defaultMembers: ["crates/collective-cli"],
+      });
+      generateLockfile();
+      assertPasses(runChecker(), "optional isolated adapter with custom [lib] name and rename");
+    });
+
+    // Failing case: custom [lib] name activated via default features through [patch.crates-io]
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("collective-tor", {
+        kind: "implementation",
+        runtime: "isolated",
+        extraToml: '[lib]\nname = "tor_adapter"',
+      });
+      addCrate("collective-cli", {
+        kind: "binary",
+        runtime: "io",
+        extraToml: [
+          "[dependencies]",
+          'collective-tor = { version = "0.1.0", optional = true }',
+          "",
+          "[features]",
+          'default = ["dep:collective-tor"]',
+        ].join("\n"),
+      });
+      writeRootCargo({
+        members: ["crates/collective-cli", "crates/collective-tor"],
+        defaultMembers: ["crates/collective-cli"],
+        extraRootToml: [
+          "[patch.crates-io]",
+          'collective-tor = { path = "crates/collective-tor" }',
+        ].join("\n"),
+      });
+      generateLockfile();
+      assertFailsWith(
+        runChecker(),
+        /collective-cli.*enables runtime = "isolated" crate "collective-tor" via default features/,
+        "custom [lib] name enabled via default features"
       );
     });
   });
@@ -1351,12 +1495,15 @@ describe("tools/check-workspace-deps", () => {
       );
       writeFile(rtLibPath, origRtLib);
 
-      // Omitting #![no_std] and calling a std API outside Clippy's denylist must fail tools/check.
+      // Omitting #![no_std] (or hiding it inside stringify!) while calling a std API
+      // outside Clippy's denylist must fail tools/check.
       const objLibPath = path.join(obj.dir, "src", "lib.rs");
       const origObjLib = fs.readFileSync(objLibPath, "utf8");
       writeFile(
         objLibPath,
         [
+          "pub const NOTE: &str = stringify!(#![no_std]);",
+          "",
           "pub fn bytes() -> Vec<u8> {",
           '    std::fs::read("missing").unwrap_or_default()',
           "}",
@@ -1367,7 +1514,7 @@ describe("tools/check-workspace-deps", () => {
       assert.notEqual(
         omittedNoStdFail.status,
         0,
-        "expected tools/check to reject runtime = \"no_std\" crate omitting #![no_std]"
+        "expected tools/check to reject runtime = \"no_std\" crate hiding #![no_std] in stringify!"
       );
       assert.match(
         `${omittedNoStdFail.stdout}\n${omittedNoStdFail.stderr}`,
@@ -1486,6 +1633,188 @@ describe("tools/check-workspace-deps", () => {
         0,
         `expected tools/check to pass after fixing default-members and unit test:\nSTDOUT:\n${passRes.stdout}\nSTDERR:\n${passRes.stderr}`
       );
+    });
+  });
+
+  it("isolates per-package edge Clippy passes when two io crates jointly unify a heavy dependency while retaining optional-feature lint coverage", () => {
+    withTempWorkspace(({ wsDir, addExternalCrate, addCrate, writeRootCargo, generateLockfile }) => {
+      installToolsCheck(wsDir);
+
+      // Two io crates depend on shared-helper with individually safe optional features:
+      // one activates `backend` and the other forwards `backend?/tor`. Together in one
+      // Cargo invocation they would unify features and compile arti-client's compile_error!.
+      const artiDir = addExternalCrate("arti-client", {
+        libRs: 'compile_error!("cross-package feature unification must not build heavy dependency");\n',
+      });
+      const backendDir = addExternalCrate("backend", {
+        dependencies: {
+          "arti-client": `{ path = ${JSON.stringify(artiDir)}, optional = true }`,
+        },
+        features: {
+          default: [],
+          tor: ["dep:arti-client"],
+        },
+      });
+      const sharedHelperDir = addExternalCrate("shared-helper", {
+        dependencies: {
+          backend: `{ path = ${JSON.stringify(backendDir)}, optional = true }`,
+        },
+        features: {
+          default: [],
+          "with-backend": ["dep:backend"],
+          "with-tor-if-backend": ["backend?/tor"],
+        },
+      });
+
+      const http = addCrate("collective-http", {
+        kind: "implementation",
+        runtime: "io",
+        extraToml: [
+          "[dependencies]",
+          `shared-helper = { path = ${JSON.stringify(sharedHelperDir)} }`,
+          "",
+          "[features]",
+          "default = []",
+          'opt-backend = ["shared-helper/with-backend"]',
+        ].join("\n"),
+        libRs: [
+          "pub fn marker() {",
+          "    shared_helper::marker();",
+          "}",
+          "",
+          '#[cfg(feature = "opt-backend")]',
+          "pub fn backend_helper() -> bool {",
+          "    true",
+          "}",
+          "",
+        ].join("\n"),
+      });
+
+      const storageFs = addCrate("collective-storage-fs", {
+        kind: "implementation",
+        runtime: "io",
+        extraToml: [
+          "[dependencies]",
+          `shared-helper = { path = ${JSON.stringify(sharedHelperDir)} }`,
+          "",
+          "[features]",
+          "default = []",
+          'opt-weak-tor = ["shared-helper/with-tor-if-backend"]',
+        ].join("\n"),
+        libRs: [
+          "pub fn marker() {",
+          "    shared_helper::marker();",
+          "}",
+          "",
+          '#[cfg(feature = "opt-weak-tor")]',
+          "pub fn tor_hook_helper() -> bool {",
+          "    true",
+          "}",
+          "",
+        ].join("\n"),
+      });
+
+      const members = [
+        "crates/collective-http",
+        "crates/collective-storage-fs",
+      ];
+      writeRootCargo({ members, defaultMembers: members });
+      generateLockfile();
+
+      // Prove that combining both io packages in one --all-features Cargo invocation
+      // genuinely unifies features and triggers arti-client's compile_error!.
+      const combinedRes = spawnSync(
+        "cargo",
+        [
+          "check",
+          "--locked",
+          "--all-features",
+          "-p",
+          "collective-http",
+          "-p",
+          "collective-storage-fs",
+        ],
+        { cwd: wsDir, encoding: "utf8" }
+      );
+      assert.notEqual(
+        combinedRes.status,
+        0,
+        "expected combined --all-features Cargo invocation to trigger compile_error! via feature unification"
+      );
+      assert.match(
+        `${combinedRes.stdout}\n${combinedRes.stderr}`,
+        /cross-package feature unification must not build heavy dependency/
+      );
+
+      const runToolsCheck = () =>
+        spawnSync(path.join(wsDir, "tools", "check"), [], {
+          cwd: wsDir,
+          encoding: "utf8",
+        });
+
+      const passRes = runToolsCheck();
+      assert.equal(
+        passRes.status,
+        0,
+        `expected tools/check to pass without unifying features across io crates:\nSTDOUT:\n${passRes.stdout}\nSTDERR:\n${passRes.stderr}`
+      );
+
+      // Retain optional-feature Clippy coverage on both io crates.
+      const httpLibPath = path.join(http.dir, "src", "lib.rs");
+      const origHttpLib = fs.readFileSync(httpLibPath, "utf8");
+      writeFile(
+        httpLibPath,
+        [
+          "pub fn marker() {",
+          "    shared_helper::marker();",
+          "}",
+          "",
+          '#[cfg(feature = "opt-backend")]',
+          "pub fn backend_helper(x: u32) -> bool {",
+          "    x == x",
+          "}",
+          "",
+        ].join("\n")
+      );
+      const httpLintFail = runToolsCheck();
+      assert.notEqual(
+        httpLintFail.status,
+        0,
+        "expected edge Clippy to catch clippy::eq_op inside collective-http optional feature"
+      );
+      assert.match(
+        `${httpLintFail.stdout}\n${httpLintFail.stderr}`,
+        /clippy::eq_op|equal expressions/
+      );
+      writeFile(httpLibPath, origHttpLib);
+
+      const fsLibPath = path.join(storageFs.dir, "src", "lib.rs");
+      const origFsLib = fs.readFileSync(fsLibPath, "utf8");
+      writeFile(
+        fsLibPath,
+        [
+          "pub fn marker() {",
+          "    shared_helper::marker();",
+          "}",
+          "",
+          '#[cfg(feature = "opt-weak-tor")]',
+          "pub fn tor_hook_helper(x: u32) -> bool {",
+          "    x == x",
+          "}",
+          "",
+        ].join("\n")
+      );
+      const fsLintFail = runToolsCheck();
+      assert.notEqual(
+        fsLintFail.status,
+        0,
+        "expected edge Clippy to catch clippy::eq_op inside collective-storage-fs optional feature"
+      );
+      assert.match(
+        `${fsLintFail.stdout}\n${fsLintFail.stderr}`,
+        /clippy::eq_op|equal expressions/
+      );
+      writeFile(fsLibPath, origFsLib);
     });
   });
 });

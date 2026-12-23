@@ -65,26 +65,22 @@ plan_query() {
 
 run_no_std_check() {
     crates="$1"
-    set --
     for crate in $crates; do
-        set -- "$@" -p "$crate"
+        cargo check --locked -p "$crate" --no-default-features
     done
-    cargo check --locked "$@" --no-default-features
 }
 
 run_clippy_pass() {
     conf_dir="$1"
     extra_flag="$2"
     crates="$3"
-    set --
     for crate in $crates; do
-        set -- "$@" -p "$crate"
+        if [ -n "$extra_flag" ]; then
+            CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets "$extra_flag" -p "$crate" -- -D warnings
+        else
+            CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets -p "$crate" -- -D warnings
+        fi
     done
-    if [ -n "$extra_flag" ]; then
-        CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets "$extra_flag" "$@" -- -D warnings
-    else
-        CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets "$@" -- -D warnings
-    fi
 }
 
 has_members="$(plan_query has_members)"
