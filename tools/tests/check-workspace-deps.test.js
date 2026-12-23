@@ -160,6 +160,9 @@ function withTempWorkspace(fn) {
         ""
       );
     }
+    if (opts.extraRootToml) {
+      lines.push(opts.extraRootToml, "");
+    }
     writeFile(path.join(wsDir, "Cargo.toml"), lines.join("\n"));
   }
 
@@ -722,7 +725,7 @@ describe("tools/check-workspace-deps", () => {
     });
   });
 
-  it("rejects runtime tier violations, non-optional/default isolated wiring, and isolated crates in default-members", () => {
+  it("rejects runtime tier violations, non-optional/default isolated wiring, non-cli isolated wiring, and isolated crates in default-members", () => {
     withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
       addCrate("det-dep", { kind: "kit", runtime: "deterministic" });
       addCrate("bad-nostd", {
@@ -737,6 +740,7 @@ describe("tools/check-workspace-deps", () => {
         extraToml: "[dependencies]\nio-contract = { path = '../io-contract' }",
       });
       addCrate("iso-contract", { kind: "contract", runtime: "isolated" });
+      addCrate("iso-other", { kind: "contract", runtime: "isolated" });
       addCrate("bad-io-impl", {
         kind: "implementation",
         runtime: "io",
@@ -748,16 +752,24 @@ describe("tools/check-workspace-deps", () => {
         extraToml: [
           "[dependencies]",
           "iso-contract = { path = '../iso-contract', optional = true }",
+          "iso-other = { path = '../iso-other' }",
           "[features]",
           'default = ["indirect"]',
           'indirect = ["tor"]',
           'tor = ["dep:iso-contract"]',
         ].join("\n"),
       });
-      addCrate("non-opt-bin", {
+      addCrate("collective-parity", {
         kind: "binary",
         runtime: "io",
-        extraToml: "[dependencies]\niso-contract = { path = '../iso-contract' }",
+        publish: false,
+        extraToml: [
+          "[dependencies]",
+          "iso-contract = { path = '../iso-contract', optional = true }",
+          "[features]",
+          "default = []",
+          'tor = ["dep:iso-contract"]',
+        ].join("\n"),
       });
 
       const allMembers = [
@@ -766,9 +778,10 @@ describe("tools/check-workspace-deps", () => {
         "crates/io-contract",
         "crates/bad-det",
         "crates/iso-contract",
+        "crates/iso-other",
         "crates/bad-io-impl",
         "crates/collective-cli",
-        "crates/non-opt-bin",
+        "crates/collective-parity",
       ];
       // Omitting defaultMembers leaves iso-contract in workspace_default_members!
       writeRootCargo({ members: allMembers });
@@ -779,8 +792,118 @@ describe("tools/check-workspace-deps", () => {
       assertFailsWith(res, /bad-io-impl.*non-binary runtime = "io" crate may not depend on runtime = "isolated"/);
       assertFailsWith(res, /collective-cli.*"tor" feature must not be enabled by default/);
       assertFailsWith(res, /collective-cli.*enables runtime = "isolated" crate "iso-contract" via default features/);
-      assertFailsWith(res, /non-opt-bin.*only via an optional normal dependency/);
+      assertFailsWith(res, /collective-cli.*iso-other.*only via an optional normal dependency/);
+      assertFailsWith(res, /collective-parity.*only collective-cli may wire runtime = "isolated"/);
       assertFailsWith(res, /iso-contract.*runtime = "isolated" crate must be excluded from workspace\.default-members/);
+    });
+  });
+
+  it("rejects [patch.crates-io] version-only workspace edges (including optional) while allowing genuinely external same-named crates", () => {
+    // Failing case: version-only dependencies redirected to workspace members via [patch.crates-io]
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("impl-a", { kind: "implementation", runtime: "deterministic" });
+      addCrate("io-contract", { kind: "contract", runtime: "io" });
+      addCrate("impl-b", {
+        kind: "implementation",
+        runtime: "deterministic",
+        extraToml: [
+          "[dependencies]",
+          'impl-a = { version = "0.1.0", optional = true }',
+          'io-contract = "0.1.0"',
+          "",
+          "[features]",
+          "default = []",
+          'opt = ["dep:impl-a"]',
+        ].join("\n"),
+      });
+
+      const members = [
+        "crates/impl-a",
+        "crates/io-contract",
+        "crates/impl-b",
+      ];
+      writeRootCargo({
+        members,
+        defaultMembers: members,
+        extraRootToml: [
+          "[patch.crates-io]",
+          'impl-a = { path = "crates/impl-a" }',
+          'io-contract = { path = "crates/io-contract" }',
+        ].join("\n"),
+      });
+      generateLockfile();
+
+      const res = runChecker();
+      assertFailsWith(res, /impl-b.*impl-a.*sibling implementation/);
+      assertFailsWith(
+        res,
+        /impl-b.*io-contract.*runtime = "deterministic" crate may depend only on no_std and deterministic/
+      );
+    });
+
+    // Passing case: genuinely external crate with the same name as a workspace member
+    withTempWorkspace(
+      ({ addExternalCrate, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+        const extSameNameDir = addExternalCrate("impl-a", { version: "0.2.0" });
+        addCrate("impl-a", { kind: "implementation", runtime: "deterministic" });
+        addCrate("impl-b", {
+          kind: "implementation",
+          runtime: "deterministic",
+          extraToml: `[dependencies]\nimpl-a = { path = ${JSON.stringify(extSameNameDir)} }`,
+        });
+
+        const members = ["crates/impl-a", "crates/impl-b"];
+        writeRootCargo({ members, defaultMembers: members });
+        generateLockfile();
+        assertPasses(runChecker(), "external same-named crate is not a workspace member");
+      }
+    );
+  });
+
+  it("enforces unconditional #![no_std] on runtime = \"no_std\" library targets from Cargo metadata", () => {
+    withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
+      addCrate("missing-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "// #![no_std]",
+          'pub const FAKE: &str = "#![no_std]";',
+          'pub fn leak() -> std::io::Result<Vec<u8>> { std::fs::read("x") }',
+          "",
+        ].join("\n"),
+      });
+      addCrate("cfg-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        libRs: [
+          "#![cfg_attr(not(test), no_std)]",
+          "pub fn ok() -> u32 { 1 }",
+          "",
+        ].join("\n"),
+      });
+      addCrate("custom-lib-nostd", {
+        kind: "contract",
+        runtime: "no_std",
+        hasLib: false,
+        extraToml: '[lib]\npath = "src/custom_lib.rs"',
+        extraFiles: {
+          "src/custom_lib.rs": "pub fn ok() -> u32 { 1 }\n",
+        },
+      });
+      const members = [
+        "crates/missing-nostd",
+        "crates/cfg-nostd",
+        "crates/custom-lib-nostd",
+      ];
+      writeRootCargo({ members, defaultMembers: members });
+
+      const res = runChecker();
+      assertFailsWith(res, /missing-nostd.*must unconditionally declare #!\[no_std\]/);
+      assertFailsWith(res, /cfg-nostd.*must unconditionally declare #!\[no_std\]/);
+      assertFailsWith(
+        res,
+        /custom-lib-nostd.*custom_lib\.rs.*must unconditionally declare #!\[no_std\]/
+      );
     });
   });
 
@@ -898,12 +1021,22 @@ describe("tools/check-workspace-deps", () => {
     });
   });
 
-  it("rejects arti-*/tor-* and OS mount crates outside isolated crates and non-default binary features", () => {
+  it("rejects arti-*/tor-* and OS mount crates outside their owning isolated adapters and non-default collective-cli features", () => {
     withTempWorkspace(
       ({ addExternalCrate, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
         const artiDir = addExternalCrate("arti-client");
         const torDir = addExternalCrate("tor-proto");
         const fuserDir = addExternalCrate("fuser");
+        const helperTorDir = addExternalCrate("helper-tor", {
+          dependencies: {
+            "tor-proto": `{ path = ${JSON.stringify(torDir)} }`,
+          },
+        });
+        const helperMountDir = addExternalCrate("helper-mount", {
+          dependencies: {
+            fuser: `{ path = ${JSON.stringify(fuserDir)} }`,
+          },
+        });
 
         addCrate("collective-http", {
           kind: "implementation",
@@ -919,6 +1052,18 @@ describe("tools/check-workspace-deps", () => {
           kind: "binary",
           runtime: "io",
           extraToml: `[dev-dependencies]\narti-client = { path = ${JSON.stringify(artiDir)} }`,
+        });
+        addCrate("collective-parity", {
+          kind: "binary",
+          runtime: "io",
+          publish: false,
+          extraToml: [
+            "[dependencies]",
+            `arti-client = { path = ${JSON.stringify(artiDir)}, optional = true }`,
+            "[features]",
+            "default = []",
+            'tor = ["dep:arti-client"]',
+          ].join("\n"),
         });
         addCrate("collective-sim-cli", {
           kind: "binary",
@@ -941,11 +1086,23 @@ describe("tools/check-workspace-deps", () => {
           runtime: "isolated",
           extraToml: `[dependencies]\narti-client = { path = ${JSON.stringify(artiDir)} }`,
         });
+        // A third isolated crate may import neither Tor/Arti nor OS-mount families (direct or transitive).
+        addCrate("collective-third-isolated", {
+          kind: "implementation",
+          runtime: "isolated",
+          extraToml: [
+            "[dependencies]",
+            `arti-client = { path = ${JSON.stringify(artiDir)} }`,
+            `helper-tor = { path = ${JSON.stringify(helperTorDir)} }`,
+            `helper-mount = { path = ${JSON.stringify(helperMountDir)} }`,
+          ].join("\n"),
+        });
 
         const defaultMembers = [
           "crates/collective-http",
           "crates/collective-storage-fs",
           "crates/collective-cli",
+          "crates/collective-parity",
           "crates/collective-sim-cli",
         ];
         writeRootCargo({
@@ -953,6 +1110,7 @@ describe("tools/check-workspace-deps", () => {
             ...defaultMembers,
             "crates/collective-tor",
             "crates/collective-mount",
+            "crates/collective-third-isolated",
           ],
           defaultMembers,
         });
@@ -962,34 +1120,59 @@ describe("tools/check-workspace-deps", () => {
         assertFailsWith(res, /collective-http.*external crate "arti-client" is forbidden/);
         assertFailsWith(res, /collective-storage-fs.*external crate "fuser" is forbidden/);
         assertFailsWith(res, /collective-cli.*external crate "arti-client" must not be enabled/);
+        assertFailsWith(res, /collective-parity.*external crate "arti-client" may be wired behind non-default features only in collective-cli/);
         assertFailsWith(res, /collective-sim-cli.*external crate "tor-proto" is forbidden/);
         assertFailsWith(res, /collective-tor.*OS mount crate "fuser" is forbidden/);
         assertFailsWith(res, /collective-mount.*Tor\/Arti crate "arti-client" is forbidden/);
+        assertFailsWith(res, /collective-third-isolated.*Tor\/Arti crate "arti-client" is forbidden/);
+        assertFailsWith(res, /collective-third-isolated.*Tor\/Arti crate "tor-proto" is forbidden[\s\S]*helper-tor/);
+        assertFailsWith(res, /collective-third-isolated.*OS mount crate "fuser" is forbidden[\s\S]*helper-mount/);
       }
     );
   });
 
-  it("runs tools/check end-to-end on a populated workspace with no_std, dual-pass Clippy, and isolated crate exclusion", () => {
-    withTempWorkspace(({ wsDir, addCrate, writeRootCargo, generateLockfile }) => {
-      // Copy tools/check, tools/check-workspace-deps, Clippy configs, and markdownlint config
-      // (without tools/tests to avoid recursive invocation).
-      fs.copyFileSync(
-        path.join(REPO_ROOT, ".markdownlint-cli2.jsonc"),
-        path.join(wsDir, ".markdownlint-cli2.jsonc")
-      );
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "clippy.toml"),
-        path.join(wsDir, "clippy.toml")
-      );
-      fs.mkdirSync(path.join(wsDir, "tools", "lints", "edge"), { recursive: true });
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "tools", "lints", "edge", "clippy.toml"),
-        path.join(wsDir, "tools", "lints", "edge", "clippy.toml")
-      );
-      fs.copyFileSync(CHECK_SCRIPT, path.join(wsDir, "tools", "check"));
-      fs.chmodSync(path.join(wsDir, "tools", "check"), 0o755);
-      fs.copyFileSync(CHECKER_BIN, path.join(wsDir, "tools", "check-workspace-deps"));
-      fs.chmodSync(path.join(wsDir, "tools", "check-workspace-deps"), 0o755);
+  function installToolsCheck(wsDir) {
+    // Copy tools/check, tools/check-workspace-deps, Clippy configs, and markdownlint config
+    // (without tools/tests to avoid recursive invocation).
+    fs.copyFileSync(
+      path.join(REPO_ROOT, ".markdownlint-cli2.jsonc"),
+      path.join(wsDir, ".markdownlint-cli2.jsonc")
+    );
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "clippy.toml"),
+      path.join(wsDir, "clippy.toml")
+    );
+    fs.mkdirSync(path.join(wsDir, "tools", "lints", "edge"), { recursive: true });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "tools", "lints", "edge", "clippy.toml"),
+      path.join(wsDir, "tools", "lints", "edge", "clippy.toml")
+    );
+    fs.copyFileSync(CHECK_SCRIPT, path.join(wsDir, "tools", "check"));
+    fs.chmodSync(path.join(wsDir, "tools", "check"), 0o755);
+    fs.copyFileSync(CHECKER_BIN, path.join(wsDir, "tools", "check-workspace-deps"));
+    fs.chmodSync(path.join(wsDir, "tools", "check-workspace-deps"), 0o755);
+  }
+
+  it("runs tools/check end-to-end on a populated workspace with no_std, dual-pass Clippy, and safe optional feature selection", () => {
+    withTempWorkspace(({ wsDir, addExternalCrate, addCrate, writeRootCargo, generateLockfile }) => {
+      installToolsCheck(wsDir);
+
+      // External transitive heavy dependency containing compile_error! proves
+      // tools/check detects transitive optional heavy deps via resolved metadata/tree.
+      const artiDir = addExternalCrate("arti-client", {
+        libRs: 'compile_error!("transitive heavy dependency must not be built by default ./tools/check");\n',
+      });
+      const helperTorDir = addExternalCrate("helper-tor", {
+        dependencies: {
+          "arti-client": `{ path = ${JSON.stringify(artiDir)} }`,
+        },
+        libRs: [
+          "pub fn use_tor() {",
+          "    arti_client::marker();",
+          "}",
+          "",
+        ].join("\n"),
+      });
 
       const obj = addCrate("collective-object", {
         kind: "contract",
@@ -1056,7 +1239,7 @@ describe("tools/check-workspace-deps", () => {
         libRs: 'compile_error!("isolated crate must not be built by default ./tools/check");\n',
       });
 
-      addCrate("collective-cli", {
+      const cli = addCrate("collective-cli", {
         kind: "binary",
         runtime: "io",
         extraToml: [
@@ -1064,15 +1247,25 @@ describe("tools/check-workspace-deps", () => {
           "collective-object = { path = '../collective-object' }",
           "collective-http = { path = '../collective-http' }",
           "collective-tor = { path = '../collective-tor', optional = true }",
+          `helper-tor = { path = ${JSON.stringify(helperTorDir)}, optional = true }`,
           "",
           "[features]",
           "default = []",
           'tor = ["dep:collective-tor"]',
+          'tor-helper = ["dep:helper-tor"]',
+          "extra = []",
         ].join("\n"),
         mainRs: [
+          "#[cfg(feature = \"extra\")]",
+          "fn extra_helper() -> bool {",
+          "    true",
+          "}",
+          "",
           "fn main() {",
           "    let _ = collective_object::bytes();",
           "    let _ = collective_http::edge_map();",
+          "    #[cfg(feature = \"extra\")]",
+          "    let _ = extra_helper();",
           "}",
           "",
         ].join("\n"),
@@ -1103,6 +1296,39 @@ describe("tools/check-workspace-deps", () => {
         `expected tools/check to pass on valid workspace:\nSTDOUT:\n${passRes.stdout}\nSTDERR:\n${passRes.stderr}`
       );
 
+      // Edge Clippy must still lint unrelated optional features (`extra`) even when
+      // collective-cli also has direct and transitive optional heavy dependencies.
+      const cliMainPath = path.join(cli.dir, "src", "main.rs");
+      const origCliMain = fs.readFileSync(cliMainPath, "utf8");
+      writeFile(
+        cliMainPath,
+        [
+          "#[cfg(feature = \"extra\")]",
+          "fn extra_helper(x: u32) -> bool {",
+          "    x == x",
+          "}",
+          "",
+          "fn main() {",
+          "    let _ = collective_object::bytes();",
+          "    let _ = collective_http::edge_map();",
+          "    #[cfg(feature = \"extra\")]",
+          "    let _ = extra_helper(1);",
+          "}",
+          "",
+        ].join("\n")
+      );
+      const extraFeatureClippyFail = runToolsCheck();
+      assert.notEqual(
+        extraFeatureClippyFail.status,
+        0,
+        "expected edge Clippy to catch clippy::eq_op inside optional feature `extra`"
+      );
+      assert.match(
+        `${extraFeatureClippyFail.stdout}\n${extraFeatureClippyFail.stderr}`,
+        /clippy::eq_op|equal expressions/
+      );
+      writeFile(cliMainPath, origCliMain);
+
       // Strict Clippy pass must reject HashMap in runtime = "deterministic".
       const rtLibPath = path.join(rt.dir, "src", "lib.rs");
       const origRtLib = fs.readFileSync(rtLibPath, "utf8");
@@ -1125,8 +1351,30 @@ describe("tools/check-workspace-deps", () => {
       );
       writeFile(rtLibPath, origRtLib);
 
-      // #![no_std] check must reject std usage in runtime = "no_std".
+      // Omitting #![no_std] and calling a std API outside Clippy's denylist must fail tools/check.
       const objLibPath = path.join(obj.dir, "src", "lib.rs");
+      const origObjLib = fs.readFileSync(objLibPath, "utf8");
+      writeFile(
+        objLibPath,
+        [
+          "pub fn bytes() -> Vec<u8> {",
+          '    std::fs::read("missing").unwrap_or_default()',
+          "}",
+          "",
+        ].join("\n")
+      );
+      const omittedNoStdFail = runToolsCheck();
+      assert.notEqual(
+        omittedNoStdFail.status,
+        0,
+        "expected tools/check to reject runtime = \"no_std\" crate omitting #![no_std]"
+      );
+      assert.match(
+        `${omittedNoStdFail.stdout}\n${omittedNoStdFail.stderr}`,
+        /must unconditionally declare #!\[no_std\]/
+      );
+
+      // #![no_std] compilation check must also reject std usage when #![no_std] is declared.
       writeFile(
         objLibPath,
         [
@@ -1145,6 +1393,98 @@ describe("tools/check-workspace-deps", () => {
       assert.match(
         `${noStdFail.stdout}\n${noStdFail.stderr}`,
         /failed to resolve: use of (unresolved|undeclared) crate or module `std`|cannot find/
+      );
+      writeFile(objLibPath, origObjLib);
+    });
+  });
+
+  it("fails tools/check when a populated workspace retains empty default-members = []", () => {
+    withTempWorkspace(({ wsDir, addCrate, writeRootCargo, generateLockfile }) => {
+      installToolsCheck(wsDir);
+
+      const rt = addCrate("collective-runtime", {
+        kind: "kit",
+        runtime: "deterministic",
+        libRs: [
+          "pub fn ok() -> u32 {",
+          "    1",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "mod tests {",
+          "    #[test]",
+          "    fn failing_unit_test() {",
+          "        assert_eq!(1, 2);",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+      });
+
+      // Mirror current root Cargo.toml where default-members = [] is left empty
+      // while a non-isolated workspace member is added.
+      writeRootCargo({
+        members: ["crates/collective-runtime"],
+        defaultMembers: [],
+      });
+      generateLockfile();
+
+      const runToolsCheck = () =>
+        spawnSync(path.join(wsDir, "tools", "check"), [], {
+          cwd: wsDir,
+          encoding: "utf8",
+        });
+
+      const emptyDefaultFail = runToolsCheck();
+      assert.notEqual(
+        emptyDefaultFail.status,
+        0,
+        "expected tools/check to fail when non-isolated members are omitted from default-members"
+      );
+      assert.match(
+        `${emptyDefaultFail.stdout}\n${emptyDefaultFail.stderr}`,
+        /collective-runtime.*must be included in workspace\.default-members/
+      );
+
+      // Once added to default-members, tools/check runs cargo test and catches the failing test.
+      writeRootCargo({
+        members: ["crates/collective-runtime"],
+        defaultMembers: ["crates/collective-runtime"],
+      });
+      const testFail = runToolsCheck();
+      assert.notEqual(
+        testFail.status,
+        0,
+        "expected tools/check to fail on failing Rust unit test once default-members is populated"
+      );
+      assert.match(
+        `${testFail.stdout}\n${testFail.stderr}`,
+        /failing_unit_test/
+      );
+
+      // Fixing the unit test makes tools/check pass cleanly.
+      writeFile(
+        path.join(rt.dir, "src", "lib.rs"),
+        [
+          "pub fn ok() -> u32 {",
+          "    1",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "mod tests {",
+          "    #[test]",
+          "    fn passing_unit_test() {",
+          "        assert_eq!(super::ok(), 1);",
+          "    }",
+          "}",
+          "",
+        ].join("\n")
+      );
+      const passRes = runToolsCheck();
+      assert.equal(
+        passRes.status,
+        0,
+        `expected tools/check to pass after fixing default-members and unit test:\nSTDOUT:\n${passRes.stdout}\nSTDERR:\n${passRes.stderr}`
       );
     });
   });

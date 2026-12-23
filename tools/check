@@ -24,117 +24,40 @@ if [ -d tools/tests ]; then
     node --test tools/tests/*.test.js
 fi
 
-./tools/check-workspace-deps
+check_plan="$(./tools/check-workspace-deps --print-check-plan)"
 
-workspace_metadata="$(cargo metadata --no-deps --format-version 1)"
-
-workspace_query() {
-    printf '%s' "$workspace_metadata" | node -e '
+plan_query() {
+    printf '%s' "$check_plan" | node -e '
         const fs = require("node:fs");
-        const path = require("node:path");
         const mode = process.argv[1];
-        const meta = JSON.parse(fs.readFileSync(0, "utf8"));
-        if (!Array.isArray(meta.workspace_members)) {
-            console.error("error: unexpected cargo metadata output");
-            process.exit(1);
-        }
-        const memberIds = new Set(meta.workspace_members);
-        const defaultIds = new Set(meta.workspace_default_members || []);
-        const members = (meta.packages || []).filter((p) => memberIds.has(p.id));
-        const byRealpath = new Map();
-        for (const pkg of members) {
-            byRealpath.set(fs.realpathSync(path.dirname(pkg.manifest_path)), pkg);
-        }
-        const runtimeOf = (pkg) =>
-            pkg.metadata && pkg.metadata.collective && pkg.metadata.collective.runtime;
-        const osMountCrates = new Set([
-            "fuser",
-            "fuse",
-            "fuse3",
-            "fuse-backend-rs",
-            "polyfuse",
-            "winfsp",
-            "winfsp-sys",
-            "projfs",
-            "windows-projfs",
-        ]);
-        const hasOptionalIsolatedDep = (pkg) =>
-            (pkg.dependencies || []).some((dep) => {
-                if (dep.path) {
-                    try {
-                        const dst = byRealpath.get(fs.realpathSync(dep.path));
-                        if (dst && runtimeOf(dst) === "isolated") {
-                            return true;
-                        }
-                    } catch {
-                        // Fall through to external check.
-                    }
-                }
-                const depNorm = (dep.name || "").replace(/_/g, "-");
-                return Boolean(
-                    dep.optional &&
-                        (depNorm === "arti" ||
-                            depNorm.startsWith("arti-") ||
-                            depNorm === "tor" ||
-                            depNorm.startsWith("tor-") ||
-                            osMountCrates.has(depNorm))
-                );
-            });
-
+        const plan = JSON.parse(fs.readFileSync(0, "utf8"));
         switch (mode) {
             case "has_members":
-                process.stdout.write(members.length > 0 ? "yes" : "no");
+                process.stdout.write(plan.has_members ? "yes" : "no");
+                break;
+            case "has_non_isolated_members":
+                process.stdout.write(plan.has_non_isolated_members ? "yes" : "no");
                 break;
             case "has_default_members":
-                process.stdout.write(defaultIds.size > 0 ? "yes" : "no");
+                process.stdout.write(plan.has_default_members ? "yes" : "no");
                 break;
             case "no_std":
-                process.stdout.write(
-                    members
-                        .filter((p) => runtimeOf(p) === "no_std")
-                        .map((p) => p.name)
-                        .join(" ")
-                );
+                process.stdout.write((plan.no_std || []).join(" "));
                 break;
             case "strict_clippy":
-                process.stdout.write(
-                    members
-                        .filter((p) => {
-                            const rt = runtimeOf(p);
-                            return rt === "no_std" || rt === "deterministic";
-                        })
-                        .map((p) => p.name)
-                        .join(" ")
-                );
+                process.stdout.write((plan.strict_clippy || []).join(" "));
                 break;
             case "edge_clippy_all_features":
-                process.stdout.write(
-                    members
-                        .filter(
-                            (p) =>
-                                defaultIds.has(p.id) &&
-                                runtimeOf(p) === "io" &&
-                                !hasOptionalIsolatedDep(p)
-                        )
-                        .map((p) => p.name)
-                        .join(" ")
-                );
+                process.stdout.write((plan.edge_clippy_all_features || []).join(" "));
                 break;
-            case "edge_clippy_default_features":
-                process.stdout.write(
-                    members
-                        .filter(
-                            (p) =>
-                                defaultIds.has(p.id) &&
-                                runtimeOf(p) === "io" &&
-                                hasOptionalIsolatedDep(p)
-                        )
-                        .map((p) => p.name)
-                        .join(" ")
-                );
+            case "edge_clippy_custom":
+                for (const entry of plan.edge_clippy_custom || []) {
+                    const features = (entry.features || []).join(",");
+                    process.stdout.write(`${entry.crate}\t${features}\n`);
+                }
                 break;
             default:
-                console.error(`error: unknown workspace_query mode: ${mode}`);
+                console.error(`error: unknown plan_query mode: ${mode}`);
                 process.exit(1);
         }
     ' "$1"
@@ -164,35 +87,51 @@ run_clippy_pass() {
     fi
 }
 
-has_members="$(workspace_query has_members)"
+has_members="$(plan_query has_members)"
 
 if [ "$has_members" = "yes" ]; then
     cargo fmt --all -- --check
 
-    no_std_crates="$(workspace_query no_std)"
+    no_std_crates="$(plan_query no_std)"
     if [ -n "$no_std_crates" ]; then
         run_no_std_check "$no_std_crates"
     fi
 
-    strict_clippy_crates="$(workspace_query strict_clippy)"
+    strict_clippy_crates="$(plan_query strict_clippy)"
     if [ -n "$strict_clippy_crates" ]; then
         run_clippy_pass "$repo_root" "--all-features" "$strict_clippy_crates"
     fi
 
-    edge_clippy_all_features_crates="$(workspace_query edge_clippy_all_features)"
+    edge_clippy_all_features_crates="$(plan_query edge_clippy_all_features)"
     if [ -n "$edge_clippy_all_features_crates" ]; then
         run_clippy_pass "$repo_root/tools/lints/edge" "--all-features" "$edge_clippy_all_features_crates"
     fi
 
-    # Default io binaries with optional isolated deps (such as collective-cli's
-    # non-default tor feature) omit --all-features so everyday ./tools/check
-    # never compiles isolated crates like Arti (ADR 0007).
-    edge_clippy_default_features_crates="$(workspace_query edge_clippy_default_features)"
-    if [ -n "$edge_clippy_default_features_crates" ]; then
-        run_clippy_pass "$repo_root/tools/lints/edge" "" "$edge_clippy_default_features_crates"
+    # Default io crates with optional isolated or heavy dependencies (for
+    # example, collective-cli's non-default tor feature) lint only their
+    # resolved safe non-default features so everyday ./tools/check preserves
+    # optional-feature coverage without compiling isolated integrations.
+    edge_clippy_custom="$(plan_query edge_clippy_custom)"
+    if [ -n "$edge_clippy_custom" ]; then
+        tab="$(printf '\t')"
+        while IFS="$tab" read -r crate features; do
+            [ -n "$crate" ] || continue
+            if [ -n "$features" ]; then
+                CLIPPY_CONF_DIR="$repo_root/tools/lints/edge" cargo clippy --locked --all-targets --features "$features" -p "$crate" -- -D warnings
+            else
+                CLIPPY_CONF_DIR="$repo_root/tools/lints/edge" cargo clippy --locked --all-targets -p "$crate" -- -D warnings
+            fi
+        done <<EOF
+$edge_clippy_custom
+EOF
     fi
 
-    has_default_members="$(workspace_query has_default_members)"
+    has_non_isolated_members="$(plan_query has_non_isolated_members)"
+    has_default_members="$(plan_query has_default_members)"
+    if [ "$has_non_isolated_members" = "yes" ] && [ "$has_default_members" != "yes" ]; then
+        printf 'error: workspace has non-isolated members but workspace.default-members is empty\n' >&2
+        exit 1
+    fi
     if [ "$has_default_members" = "yes" ]; then
         cargo test --locked
     fi

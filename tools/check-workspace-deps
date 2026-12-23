@@ -84,15 +84,20 @@ function formatDepTable(dep) {
 
 function parseArgs(argv) {
   let manifestPath = null;
+  let printCheckPlan = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       process.stdout.write(
-        "Usage: check-workspace-deps [--manifest-path <path>]\n\n" +
+        "Usage: check-workspace-deps [--manifest-path <path>] [--print-check-plan]\n\n" +
           "Enforce ADR 0007 Cargo workspace kind, runtime, target, lint, feature,\n" +
           "and transitive external-dependency policies.\n"
       );
       process.exit(0);
+    }
+    if (arg === "--print-check-plan") {
+      printCheckPlan = true;
+      continue;
     }
     if (arg === "--manifest-path") {
       if (i + 1 >= argv.length) {
@@ -111,7 +116,7 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  return { manifestPath };
+  return { manifestPath, printCheckPlan };
 }
 
 function runCargo(args) {
@@ -714,6 +719,63 @@ function findUnsafeCodeOverridesInRustSource(src) {
   return hits;
 }
 
+function hasUnconditionalNoStdAttribute(src) {
+  const stripped = stripRustCommentsAndLiterals(src);
+  const len = stripped.length;
+  let braceDepth = 0;
+  let i = 0;
+
+  while (i < len) {
+    const ch = stripped[i];
+    if (ch === "{") {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) {
+        braceDepth -= 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (braceDepth === 0 && ch === "#") {
+      let j = i + 1;
+      while (j < len && /\s/.test(stripped[j])) {
+        j += 1;
+      }
+      if (stripped[j] === "!") {
+        j += 1;
+        while (j < len && /\s/.test(stripped[j])) {
+          j += 1;
+        }
+        if (stripped[j] === "[") {
+          const contentStart = j + 1;
+          let depth = 1;
+          j += 1;
+          while (j < len && depth > 0) {
+            if (stripped[j] === "[") {
+              depth += 1;
+            } else if (stripped[j] === "]") {
+              depth -= 1;
+            }
+            j += 1;
+          }
+          const inner = stripped.slice(contentStart, j - 1).trim();
+          if (inner === "no_std") {
+            return true;
+          }
+          i = j;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+
+  return false;
+}
+
 function walkFiles(dir, visitor) {
   let entries;
   try {
@@ -927,10 +989,13 @@ function getExternalBanReason(member, depNormName, edgeScope, defaultFeaturesOnl
       return null;
     }
     if (kind !== "binary") {
-      return `external crate "${depNormName}" is forbidden outside runtime = "isolated" crates and non-default binary features`;
+      return `external crate "${depNormName}" is forbidden outside runtime = "isolated" crates and non-default collective-cli features`;
     }
     if (crateNorm === "collective-sim-cli") {
       return `external crate "${depNormName}" is forbidden in collective-sim-cli`;
+    }
+    if (crateNorm !== "collective-cli") {
+      return `external crate "${depNormName}" may be wired behind non-default features only in collective-cli (forbidden in binary crate "${member.name}")`;
     }
     if (defaultFeaturesOnly) {
       return `external crate "${depNormName}" must not be enabled by default features or dev/build dependencies of binary crate "${member.name}"`;
@@ -939,11 +1004,11 @@ function getExternalBanReason(member, depNormName, edgeScope, defaultFeaturesOnl
   }
 
   if (runtime === "isolated") {
-    if (crateNorm === "collective-tor" && isOsMountExternalCrate(depNormName)) {
-      return `OS mount crate "${depNormName}" is forbidden in collective-tor (confined to collective-mount)`;
+    if (isTorExternalCrate(depNormName) && crateNorm !== "collective-tor") {
+      return `Tor/Arti crate "${depNormName}" is forbidden in runtime = "isolated" crate "${member.name}" (confined to collective-tor)`;
     }
-    if (crateNorm === "collective-mount" && isTorExternalCrate(depNormName)) {
-      return `Tor/Arti crate "${depNormName}" is forbidden in collective-mount (confined to collective-tor)`;
+    if (isOsMountExternalCrate(depNormName) && crateNorm !== "collective-mount") {
+      return `OS mount crate "${depNormName}" is forbidden in runtime = "isolated" crate "${member.name}" (confined to collective-mount)`;
     }
     return null;
   }
@@ -951,8 +1016,293 @@ function getExternalBanReason(member, depNormName, edgeScope, defaultFeaturesOnl
   return null;
 }
 
+function hasHeavyOrIsolatedDep(resolvedDeps, selfId) {
+  return resolvedDeps.some((dep) => {
+    if (dep.workspaceMember) {
+      return (
+        dep.workspaceMember.id !== selfId &&
+        dep.workspaceMember.runtime === "isolated"
+      );
+    }
+    return (
+      isTorExternalCrate(dep.normName) ||
+      isOsMountExternalCrate(dep.normName)
+    );
+  });
+}
+
+function validateWorkspaceEdge(src, dst, edgeInfo, defaultActivation, errors) {
+  const beforeCount = errors.length;
+  const edgeLabel = `crate "${src.name}" -> "${dst.name}" in ${edgeInfo.tableDesc}`;
+
+  // Kind rules (only if both crates declared valid kinds)
+  if (src.kind && dst.kind) {
+    if (dst.kind === "binary") {
+      errors.push(
+        `${edgeLabel}: no crate may depend on kind = "binary" crate "${dst.name}"`
+      );
+    } else if (src.kind === "kit") {
+      errors.push(
+        `${edgeLabel}: kind = "kit" crate "${src.name}" must have zero workspace dependencies`
+      );
+    } else if (
+      src.kind === "contract" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      errors.push(
+        `${edgeLabel}: kind = "contract" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
+      );
+    } else if (src.kind === "implementation" && dst.kind === "implementation") {
+      errors.push(
+        `${edgeLabel}: sibling implementation -> implementation edges are forbidden by ADR 0007 (communicate via a contract crate wired in a binary)`
+      );
+    } else if (
+      src.kind === "implementation" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      errors.push(
+        `${edgeLabel}: kind = "implementation" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
+      );
+    }
+  }
+
+  // Specific contract & binary isolation rules
+  if (
+    (src.normName === "collective-storage" &&
+      dst.normName === "collective-transport") ||
+    (src.normName === "collective-transport" &&
+      dst.normName === "collective-storage")
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-storage and collective-transport must remain mutually independent`
+    );
+  }
+
+  if (
+    src.normName === "collective-cli" &&
+    dst.normName === "collective-sim"
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-cli may never depend on collective-sim`
+    );
+  }
+
+  if (
+    src.normName === "collective-sim-cli" &&
+    dst.kind === "implementation" &&
+    (dst.runtime === "io" || dst.runtime === "isolated")
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crate "${dst.name}"`
+    );
+  }
+
+  // Runtime rules (only if both crates declared valid runtimes)
+  if (src.runtime && dst.runtime) {
+    if (src.runtime === "no_std" && dst.runtime !== "no_std") {
+      errors.push(
+        `${edgeLabel}: runtime = "no_std" crate may depend only on runtime = "no_std" workspace crates (found runtime = "${dst.runtime}")`
+      );
+    } else if (
+      src.runtime === "deterministic" &&
+      dst.runtime !== "no_std" &&
+      dst.runtime !== "deterministic"
+    ) {
+      errors.push(
+        `${edgeLabel}: runtime = "deterministic" crate may depend only on no_std and deterministic workspace crates (found runtime = "${dst.runtime}")`
+      );
+    } else if (src.runtime === "io" && dst.runtime === "isolated") {
+      if (src.kind !== "binary") {
+        errors.push(
+          `${edgeLabel}: non-binary runtime = "io" crate may not depend on runtime = "isolated" crate "${dst.name}"`
+        );
+      } else if (src.normName !== "collective-cli") {
+        errors.push(
+          `${edgeLabel}: only collective-cli may wire runtime = "isolated" crate "${dst.name}" behind a non-default feature (forbidden in binary crate "${src.name}")`
+        );
+      } else if (edgeInfo.kind !== null || edgeInfo.optional !== true) {
+        errors.push(
+          `${edgeLabel}: runtime = "io" binary crate may depend on runtime = "isolated" crate "${dst.name}" only via an optional normal dependency`
+        );
+      } else if (
+        edgeInfo.depKey &&
+        defaultActivation.activatedDepKeys.has(edgeInfo.depKey)
+      ) {
+        errors.push(
+          `${edgeLabel}: runtime = "io" binary crate "${src.name}" enables runtime = "isolated" crate "${dst.name}" via default features`
+        );
+      }
+    }
+  }
+
+  return errors.length > beforeCount;
+}
+
+function getTransitiveWorkspaceBanReason(src, dst, defaultFeaturesOnly) {
+  if (src.id === dst.id) {
+    return null;
+  }
+
+  if (src.kind && dst.kind) {
+    if (dst.kind === "binary") {
+      return `no crate may depend on kind = "binary" crate "${dst.name}"`;
+    }
+    if (src.kind === "kit") {
+      return `kind = "kit" crate "${src.name}" must have zero workspace dependencies (resolved workspace crate "${dst.name}")`;
+    }
+    if (src.kind === "contract" && dst.kind !== "contract" && dst.kind !== "kit") {
+      return `kind = "contract" crate may depend only on contract and kit crates (resolved kind = "${dst.kind}" crate "${dst.name}")`;
+    }
+    if (src.kind === "implementation" && dst.kind === "implementation") {
+      return `sibling implementation -> implementation dependency on "${dst.name}" is forbidden by ADR 0007`;
+    }
+    if (
+      src.kind === "implementation" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      return `kind = "implementation" crate may depend only on contract and kit crates (resolved kind = "${dst.kind}" crate "${dst.name}")`;
+    }
+  }
+
+  if (
+    (src.normName === "collective-storage" &&
+      dst.normName === "collective-transport") ||
+    (src.normName === "collective-transport" &&
+      dst.normName === "collective-storage")
+  ) {
+    return `collective-storage and collective-transport must remain mutually independent (resolved "${dst.name}")`;
+  }
+
+  if (src.normName === "collective-cli" && dst.normName === "collective-sim") {
+    return `collective-cli may never depend on collective-sim`;
+  }
+
+  if (
+    src.normName === "collective-sim-cli" &&
+    dst.kind === "implementation" &&
+    (dst.runtime === "io" || dst.runtime === "isolated")
+  ) {
+    return `collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crate "${dst.name}"`;
+  }
+
+  if (src.runtime && dst.runtime) {
+    if (src.runtime === "no_std" && dst.runtime !== "no_std") {
+      return `runtime = "no_std" crate may depend only on runtime = "no_std" workspace crates (resolved runtime = "${dst.runtime}" crate "${dst.name}")`;
+    }
+    if (
+      src.runtime === "deterministic" &&
+      dst.runtime !== "no_std" &&
+      dst.runtime !== "deterministic"
+    ) {
+      return `runtime = "deterministic" crate may depend only on no_std and deterministic workspace crates (resolved runtime = "${dst.runtime}" crate "${dst.name}")`;
+    }
+    if (src.runtime === "io" && dst.runtime === "isolated") {
+      if (src.kind !== "binary") {
+        return `non-binary runtime = "io" crate may not depend on runtime = "isolated" crate "${dst.name}"`;
+      }
+      if (src.normName !== "collective-cli") {
+        return `only collective-cli may wire runtime = "isolated" crate "${dst.name}" behind a non-default feature (forbidden in binary crate "${src.name}")`;
+      }
+      if (defaultFeaturesOnly) {
+        return `runtime = "isolated" workspace crate "${dst.name}" is enabled under default features or dev/build dependencies`;
+      }
+    }
+  }
+
+  return null;
+}
+
+function computeEdgeClippyPlan(
+  members,
+  defaultMemberIds,
+  allFeaturesResolvedByMemberId,
+  manifestArgs,
+  memberByRealpath
+) {
+  const edgeClippyAllFeatures = [];
+  const edgeClippyCustom = [];
+
+  for (const member of members) {
+    if (!defaultMemberIds.has(member.id) || member.runtime !== "io") {
+      continue;
+    }
+
+    const allResolved = allFeaturesResolvedByMemberId.get(member.id) || [];
+    if (!hasHeavyOrIsolatedDep(allResolved, member.id)) {
+      edgeClippyAllFeatures.push(member.name);
+      continue;
+    }
+
+    const isFeatureComboSafe = (featuresList) => {
+      const featureArgs =
+        featuresList.length > 0 ? ["--features", featuresList.join(",")] : [];
+      const res = runCargo([
+        "tree",
+        "--locked",
+        ...manifestArgs,
+        "-p",
+        member.name,
+        ...featureArgs,
+        "--edges",
+        "normal,build,dev",
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+      ]);
+      if (!res.ok) {
+        throw new Error(
+          `cargo tree failed while computing edge Clippy feature plan for "${member.name}" (${featuresList.join(",")}):\n${res.stderr.trim()}`
+        );
+      }
+      const deps = parseCargoTreePackages(res.stdout, memberByRealpath);
+      return !hasHeavyOrIsolatedDep(deps, member.id);
+    };
+
+    const nonDefaultFeatures = Object.keys(member.pkg.features || {})
+      .filter((f) => f !== "default")
+      .sort();
+    const safeFeatures = nonDefaultFeatures.filter((feat) =>
+      isFeatureComboSafe([feat])
+    );
+
+    if (safeFeatures.length <= 1) {
+      edgeClippyCustom.push({ crate: member.name, features: safeFeatures });
+    } else if (isFeatureComboSafe(safeFeatures)) {
+      edgeClippyCustom.push({ crate: member.name, features: safeFeatures });
+    } else {
+      // Weak-dependency interaction between individually safe features:
+      // partition into maximal safe feature sets so every safe feature is linted.
+      const groups = [];
+      for (const feat of safeFeatures) {
+        let placed = false;
+        for (const group of groups) {
+          if (isFeatureComboSafe([...group, feat])) {
+            group.push(feat);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          groups.push([feat]);
+        }
+      }
+      for (const group of groups) {
+        edgeClippyCustom.push({ crate: member.name, features: group });
+      }
+    }
+  }
+
+  return { edgeClippyAllFeatures, edgeClippyCustom };
+}
+
 function main() {
-  const { manifestPath } = parseArgs(process.argv.slice(2));
+  const { manifestPath, printCheckPlan } = parseArgs(process.argv.slice(2));
   const manifestArgs = manifestPath ? ["--manifest-path", manifestPath] : [];
 
   // Pass 1: fast workspace graph via cargo metadata --no-deps
@@ -974,6 +1324,19 @@ function main() {
   const workspaceMemberIds = new Set(noDepsMeta.workspace_members || []);
 
   if (workspaceMemberIds.size === 0) {
+    if (printCheckPlan) {
+      process.stdout.write(
+        `${JSON.stringify({
+          has_members: false,
+          has_non_isolated_members: false,
+          has_default_members: false,
+          no_std: [],
+          strict_clippy: [],
+          edge_clippy_all_features: [],
+          edge_clippy_custom: [],
+        })}\n`
+      );
+    }
     process.exit(0);
   }
 
@@ -1125,9 +1488,10 @@ function main() {
 
     // 4. Target separation: binary -> bin only; kit/contract/implementation -> lib only
     const targets = pkg.targets || [];
-    const hasLib = targets.some((t) =>
+    const libTargets = targets.filter((t) =>
       (t.kind || []).some((k) => LIB_TARGET_KINDS.has(k))
     );
+    const hasLib = libTargets.length > 0;
     const hasBin = targets.some((t) => (t.kind || []).includes("bin"));
 
     if (member.kind === "binary") {
@@ -1151,6 +1515,30 @@ function main() {
         errors.push(
           `crate "${name}" (${relDir}): kind = "${member.kind}" crate must expose a lib target`
         );
+      }
+    }
+
+    // 4b. Unconditional #![no_std] requirement on runtime = "no_std" library targets
+    if (member.runtime === "no_std") {
+      for (const libTarget of libTargets) {
+        const srcPath = libTarget.src_path;
+        const relSrc = srcPath
+          ? path.relative(workspaceRootReal, srcPath)
+          : path.join(relDir, "src", "lib.rs");
+        let srcText = null;
+        try {
+          srcText = fs.readFileSync(srcPath, "utf8");
+        } catch {
+          errors.push(
+            `crate "${name}" (${relDir}): failed to read runtime = "no_std" library target "${relSrc}"`
+          );
+          continue;
+        }
+        if (!hasUnconditionalNoStdAttribute(srcText)) {
+          errors.push(
+            `crate "${name}" (${relDir}): runtime = "no_std" library target "${relSrc}" must unconditionally declare #![no_std]`
+          );
+        }
       }
     }
 
@@ -1219,10 +1607,21 @@ function main() {
       }
     }
 
-    // 8. Isolated crates must be excluded from workspace.default-members
+    // 8. workspace.default-members policy:
+    //    - isolated crates must be excluded
+    //    - non-isolated crates (no_std, deterministic, io) must be included so
+    //      everyday `cargo test` and `./tools/check` never silently skip them
     if (member.runtime === "isolated" && defaultMemberIds.has(member.id)) {
       errors.push(
         `crate "${name}" (${relDir}): runtime = "isolated" crate must be excluded from workspace.default-members`
+      );
+    } else if (
+      member.runtime &&
+      member.runtime !== "isolated" &&
+      !defaultMemberIds.has(member.id)
+    ) {
+      errors.push(
+        `crate "${name}" (${relDir}): runtime = "${member.runtime}" crate must be included in workspace.default-members (only runtime = "isolated" crates may be excluded)`
       );
     }
 
@@ -1264,106 +1663,18 @@ function main() {
       neighbors.add(dst.id);
       directPairs.add(`${src.id}->${dst.id}`);
 
-      const tableDesc = formatDepTable(dep);
-      const edgeLabel = `crate "${src.name}" -> "${dst.name}" in ${tableDesc}`;
-
-      // Kind rules (only if both crates declared valid kinds)
-      if (src.kind && dst.kind) {
-        if (dst.kind === "binary") {
-          errors.push(
-            `${edgeLabel}: no crate may depend on kind = "binary" crate "${dst.name}"`
-          );
-        } else if (src.kind === "kit") {
-          errors.push(
-            `${edgeLabel}: kind = "kit" crate "${src.name}" must have zero workspace dependencies`
-          );
-        } else if (
-          src.kind === "contract" &&
-          dst.kind !== "contract" &&
-          dst.kind !== "kit"
-        ) {
-          errors.push(
-            `${edgeLabel}: kind = "contract" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
-          );
-        } else if (src.kind === "implementation" && dst.kind === "implementation") {
-          errors.push(
-            `${edgeLabel}: sibling implementation -> implementation edges are forbidden by ADR 0007 (communicate via a contract crate wired in a binary)`
-          );
-        } else if (
-          src.kind === "implementation" &&
-          dst.kind !== "contract" &&
-          dst.kind !== "kit"
-        ) {
-          errors.push(
-            `${edgeLabel}: kind = "implementation" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
-          );
-        }
-      }
-
-      // Specific contract & binary isolation rules
-      if (
-        (src.normName === "collective-storage" &&
-          dst.normName === "collective-transport") ||
-        (src.normName === "collective-transport" &&
-          dst.normName === "collective-storage")
-      ) {
-        errors.push(
-          `${edgeLabel}: collective-storage and collective-transport must remain mutually independent`
-        );
-      }
-
-      if (
-        src.normName === "collective-cli" &&
-        dst.normName === "collective-sim"
-      ) {
-        errors.push(
-          `${edgeLabel}: collective-cli may never depend on collective-sim`
-        );
-      }
-
-      if (
-        src.normName === "collective-sim-cli" &&
-        dst.kind === "implementation" &&
-        (dst.runtime === "io" || dst.runtime === "isolated")
-      ) {
-        errors.push(
-          `${edgeLabel}: collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crate "${dst.name}"`
-        );
-      }
-
-      // Runtime rules (only if both crates declared valid runtimes)
-      if (src.runtime && dst.runtime) {
-        if (src.runtime === "no_std" && dst.runtime !== "no_std") {
-          errors.push(
-            `${edgeLabel}: runtime = "no_std" crate may depend only on runtime = "no_std" workspace crates (found runtime = "${dst.runtime}")`
-          );
-        } else if (
-          src.runtime === "deterministic" &&
-          dst.runtime !== "no_std" &&
-          dst.runtime !== "deterministic"
-        ) {
-          errors.push(
-            `${edgeLabel}: runtime = "deterministic" crate may depend only on no_std and deterministic workspace crates (found runtime = "${dst.runtime}")`
-          );
-        } else if (src.runtime === "io" && dst.runtime === "isolated") {
-          if (src.kind !== "binary") {
-            errors.push(
-              `${edgeLabel}: non-binary runtime = "io" crate may not depend on runtime = "isolated" crate "${dst.name}"`
-            );
-          } else {
-            const depKey = dep.rename || dep.name;
-            if (dep.kind !== null || dep.optional !== true) {
-              errors.push(
-                `${edgeLabel}: runtime = "io" binary crate may depend on runtime = "isolated" crate "${dst.name}" only via an optional normal dependency`
-              );
-            } else if (defaultActivation.activatedDepKeys.has(depKey)) {
-              errors.push(
-                `${edgeLabel}: runtime = "io" binary crate "${src.name}" enables runtime = "isolated" crate "${dst.name}" via default features`
-              );
-            }
-          }
-        }
-      }
+      validateWorkspaceEdge(
+        src,
+        dst,
+        {
+          tableDesc: formatDepTable(dep),
+          kind: dep.kind ?? null,
+          optional: dep.optional === true,
+          depKey: dep.rename || dep.name,
+        },
+        defaultActivation,
+        errors
+      );
     }
   }
 
@@ -1437,12 +1748,14 @@ function main() {
     process.exit(1);
   }
 
-  // Pass 2: resolved external crates & feature hygiene (cargo metadata --locked + per-crate cargo tree)
+  // Pass 2: resolved workspace edges, external crates & feature hygiene
+  // (cargo metadata --locked --all-features + per-crate cargo tree)
   const lockedMetaRes = runCargo([
     "metadata",
     "--format-version",
     "1",
     "--locked",
+    "--all-features",
     ...manifestArgs,
   ]);
   if (!lockedMetaRes.ok) {
@@ -1459,16 +1772,108 @@ function main() {
       errors.push(
         `crate "${member.name}" (${member.relDir}): runtime = "isolated" crate must be excluded from workspace.default-members`
       );
+    } else if (
+      member.runtime &&
+      member.runtime !== "isolated" &&
+      !lockedDefaultIds.has(member.id)
+    ) {
+      errors.push(
+        `crate "${member.name}" (${member.relDir}): runtime = "${member.runtime}" crate must be included in workspace.default-members (only runtime = "isolated" crates may be excluded)`
+      );
     }
   }
+
+  // Map every resolved package ID to its workspace member (if any) using
+  // Cargo package IDs and canonical manifest directory realpaths so version-only
+  // dependencies redirected via [patch.crates-io] are caught while genuinely
+  // external same-named packages remain unaffected.
+  const lockedMemberByPkgId = new Map();
+  for (const pkg of lockedMeta.packages || []) {
+    let member = memberById.get(pkg.id) || null;
+    if (!member && pkg.manifest_path) {
+      try {
+        const pkgDirReal = fs.realpathSync(path.dirname(pkg.manifest_path));
+        member = memberByRealpath.get(pkgDirReal) || null;
+      } catch {
+        member = null;
+      }
+    }
+    if (member) {
+      lockedMemberByPkgId.set(pkg.id, member);
+    }
+  }
+
+  const directResolvedErrorPairs = new Set();
+  const resolveNodes = lockedMeta.resolve?.nodes || [];
+  for (const node of resolveNodes) {
+    const src = lockedMemberByPkgId.get(node.id);
+    if (!src) {
+      continue;
+    }
+    const defaultActivation = computeDefaultActivatedDepsAndFeatures(src.pkg);
+
+    for (const edge of node.deps || []) {
+      const dst = lockedMemberByPkgId.get(edge.pkg);
+      if (!dst) {
+        continue;
+      }
+
+      const depKinds =
+        Array.isArray(edge.dep_kinds) && edge.dep_kinds.length > 0
+          ? edge.dep_kinds
+          : [{ kind: null, target: null }];
+
+      for (const dk of depKinds) {
+        const edgeKind = dk.kind ?? null;
+        const edgeTarget = dk.target ?? null;
+        const matchedDeclared = (src.pkg.dependencies || []).filter(
+          (d) =>
+            normalizeName(d.name) === dst.normName &&
+            normalizeName(d.rename || d.name) === normalizeName(edge.name) &&
+            (d.kind ?? null) === edgeKind &&
+            (d.target ?? null) === edgeTarget
+        );
+        const rename =
+          matchedDeclared[0]?.rename ||
+          (normalizeName(edge.name) !== dst.normName ? edge.name : null);
+        const optional =
+          matchedDeclared.length > 0 &&
+          matchedDeclared.every((d) => d.optional === true);
+        const depKey = rename || dst.name;
+        const tableDesc = formatDepTable({
+          kind: edgeKind,
+          target: edgeTarget,
+          rename,
+        });
+
+        const failed = validateWorkspaceEdge(
+          src,
+          dst,
+          {
+            tableDesc,
+            kind: edgeKind,
+            optional,
+            depKey,
+          },
+          defaultActivation,
+          errors
+        );
+        if (failed) {
+          directResolvedErrorPairs.add(`${src.id}->${dst.id}`);
+        }
+      }
+    }
+  }
+
+  const allFeaturesResolvedByMemberId = new Map();
 
   for (const member of members) {
     // Define per-crate cargo tree passes:
     // - Always inspect `--all-features --edges normal,build` (ADR 0007 primary pass)
     // - Also inspect `--all-features --edges normal,build,dev` to catch dev-dependency leaks
-    // - For `binary` `io` crates (except collective-sim-cli), inspect default features
-    //   (`--edges normal,build,dev` without `--all-features`) to prove no isolated/Tor/OS-mount
-    //   crates are pulled by default features or dev/build dependencies.
+    // - For `collective-cli`, inspect default features (`--edges normal,build,dev` without
+    //   `--all-features`) to prove no isolated/Tor/OS-mount crates are pulled by default
+    //   features or dev/build dependencies.
     const passes = [
       {
         featureFlags: ["--all-features"],
@@ -1485,7 +1890,7 @@ function main() {
     if (
       member.runtime === "io" &&
       member.kind === "binary" &&
-      member.normName !== "collective-sim-cli"
+      member.normName === "collective-cli"
     ) {
       passes.push({
         featureFlags: [],
@@ -1526,16 +1931,28 @@ function main() {
         memberByRealpath
       );
 
+      if (!pass.defaultFeaturesOnly && pass.edges === "normal,build,dev") {
+        allFeaturesResolvedByMemberId.set(member.id, resolvedDeps);
+      }
+
       for (const dep of resolvedDeps) {
         if (dep.workspaceMember) {
-          // Defense in depth: under default features on an io binary, no isolated
-          // workspace crate may appear in the resolved tree.
+          const dst = dep.workspaceMember;
           if (
-            pass.defaultFeaturesOnly &&
-            dep.workspaceMember.runtime === "isolated" &&
-            !reportedForMember.has(`ws:${dep.workspaceMember.id}`)
+            dst.id === member.id ||
+            reportedForMember.has(`ws:${dst.id}`) ||
+            directResolvedErrorPairs.has(`${member.id}->${dst.id}`)
           ) {
-            reportedForMember.add(`ws:${dep.workspaceMember.id}`);
+            continue;
+          }
+
+          const wsReason = getTransitiveWorkspaceBanReason(
+            member,
+            dst,
+            pass.defaultFeaturesOnly
+          );
+          if (wsReason) {
+            reportedForMember.add(`ws:${dst.id}`);
             const invert = runCargoTreeInvert(
               manifestArgs,
               member.name,
@@ -1544,7 +1961,7 @@ function main() {
               dep
             );
             errors.push(
-              `crate "${member.name}" (${member.relDir}): runtime = "isolated" workspace crate "${dep.workspaceMember.name}" is enabled under default features or dev/build dependencies\n` +
+              `crate "${member.name}" (${member.relDir}): ${wsReason}\n` +
                 `    ${invert.cmdDisplay}\n` +
                 invert.output
                   .split("\n")
@@ -1597,6 +2014,34 @@ function main() {
       process.stderr.write(`  - ${err}\n`);
     }
     process.exit(1);
+  }
+
+  if (printCheckPlan) {
+    const { edgeClippyAllFeatures, edgeClippyCustom } = computeEdgeClippyPlan(
+      members,
+      lockedDefaultIds,
+      allFeaturesResolvedByMemberId,
+      manifestArgs,
+      memberByRealpath
+    );
+    const plan = {
+      has_members: members.length > 0,
+      has_non_isolated_members: members.some(
+        (m) => m.runtime && m.runtime !== "isolated"
+      ),
+      has_default_members: lockedDefaultIds.size > 0,
+      no_std: members
+        .filter((m) => m.runtime === "no_std")
+        .map((m) => m.name),
+      strict_clippy: members
+        .filter(
+          (m) => m.runtime === "no_std" || m.runtime === "deterministic"
+        )
+        .map((m) => m.name),
+      edge_clippy_all_features: edgeClippyAllFeatures,
+      edge_clippy_custom: edgeClippyCustom,
+    };
+    process.stdout.write(`${JSON.stringify(plan)}\n`);
   }
 }
 
