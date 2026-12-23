@@ -1,15 +1,16 @@
 [workspace]
-members = ["crates/collective-object"]
-default-members = ["crates/collective-object"]
+members = ["crates/collective-object", "crates/collective-runtime"]
+default-members = ["crates/collective-object", "crates/collective-runtime"]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/timfpark/collective"
 
 [workspace.dependencies]
+rand_core = { version = "0.9", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 subtle = { version = "2.6", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
