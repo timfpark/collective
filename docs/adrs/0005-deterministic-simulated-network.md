@@ -38,15 +38,16 @@ receives five runtime-neutral capabilities from outside:
 5. **Local storage** (immutable object storage and mutable local state with an
    explicit `flush` barrier separating volatile memory from durable storage).
 
-Replace the network at a **layered hybrid seam** coordinated with
-[issue #7](https://github.com/timfpark/collective/issues/7)
+Replace the network at a **layered hybrid seam** aligned with
+[ADR 0006](./0006-transport-independent-service-interfaces.md)
 (transport-independent service interfaces): the large-scale simulator
-implements the peer transport contract directly while passing **real
-wire-encoded bytes** (including unverified raw object bytes) so hosts run real
-hash checks, decoding, and corrupt-byte rejection without running an HTTP stack
-per host. Direct HTTP and HTTP-over-Tor share one HTTP framing layer over
-generic async byte streams underneath, verified continuously via in-memory
-duplex-stream framing tests and multi-process parity runs.
+implements the peer transport contract (`PeerTransport` / `PeerHandler`)
+directly while passing **real wire-encoded bytes** (including unverified raw
+object bytes) so hosts run real hash checks, decoding, and corrupt-byte
+rejection without running an HTTP stack per host. Direct HTTP and HTTP-over-Tor
+share one HTTP/1.1 client and server framing layer over generic async byte
+streams underneath, verified continuously via in-memory duplex-stream framing
+tests and multi-process parity runs.
 
 **Scope and exceptions.** This governs every core host crate that executes
 inside simulated hosts (storage, networking, discovery, placement, replication,
@@ -56,12 +57,7 @@ runtime (such as Tokio), disks, and real HTTP or Tor transports at the process
 edge. Real-machine benchmarks remain mandatory for CPU cost, disk I/O cost,
 live Tor dynamics, and calibration.
 
-**Coordination hold.** This record remains **Proposed** until
-[issue #7](https://github.com/timfpark/collective/issues/7) defines the
-matching transport-independent service contract and both agree on the peer
-transport seam. Accept neither record until both are aligned.
-
-Status: Proposed
+Status: Accepted
 
 ## Why Collective simulates first
 
@@ -104,7 +100,7 @@ fake network layer.
 | Clock & timers | Monotonic `now`, `sleep`, `sleep_until`, `timeout`; optional injected display wall time | Discrete-event queue; jumps directly to next event | OS monotonic clock and runtime timers |
 | Seeded randomness | Protocol pseudorandom stream + `CryptoRng`-compatible stream | Pinned portable ChaCha20 derived from `(seed, host_id, tag)` | OS entropy (`OsRng`) or OS-seeded generator |
 | Tasks & concurrency | Per-host `spawn`, cancellation tokens, bounded channels/semaphores, deterministic `select` | Single-threaded executor with per-host task groups and FIFO waiters | Thin Tokio adapter with structured cancellation |
-| Peer network | Outbound request-response and chunked byte streams to logical peers; inbound handler | Discrete-event network (reachability, Tor circuits, bandwidth, faults, adversaries) | Shared HTTP framing over TCP or Tor ([issue #7](https://github.com/timfpark/collective/issues/7)) |
+| Peer network | Outbound request-response and chunked byte streams to logical peers; inbound handler | Discrete-event network (reachability, Tor circuits, bandwidth, faults, adversaries) | Shared HTTP/1.1 framing over TCP or Tor ([ADR 0006](./0006-transport-independent-service-interfaces.md)) |
 | Local storage | Immutable raw-byte object store (with capacity budget) and mutable state with `flush` | In-memory durable (flushed) vs. volatile (unflushed) state per host | Local filesystem object store and durable local DB |
 
 ### Boundary rules
@@ -130,9 +126,10 @@ fake network layer.
   out a request releases its permit and cancels queued network delivery
   immediately. Multi-future waits must use ordered (biased) `select` or
   explicitly seeded-PRNG selection, never ambient-randomized `tokio::select!`.
-- **Peer network.** Core logic uses logical peer identities or transport-neutral
-  handles — never IP addresses, ports, or `.onion` strings — and registers its
-  inbound handler with whichever transport drives it.
+- **Peer network.** Core logic uses logical peer identifiers (`PeerId`) and
+  opaque endpoint descriptors — never IP addresses, ports, URLs, or `.onion`
+  strings — and registers one inbound handler (`PeerHandler`) with whichever
+  transport(s) accept connections.
 - **Local storage and crash consistency.** Separating verified immutable
   objects from mutable local records enforces capacity limits
   ([ADR 0001](./0001-decentralized-local-first-storage.md)) and models crashes
@@ -161,8 +158,8 @@ Three structural rules stop host code from detecting simulation:
 ## Where the simulator replaces the network
 
 This seam is jointly owned with
-[issue #7](https://github.com/timfpark/collective/issues/7). We compared three
-placements:
+[ADR 0006](./0006-transport-independent-service-interfaces.md). We compared
+three placements:
 
 | Seam option | Runs in primary simulator | Strengths | Weaknesses |
 | --- | --- | --- | --- |
@@ -180,18 +177,18 @@ placements:
                [ In-memory / Disk storage ]
 
 +--------------------------+----------------------------------------+
-| Peer transport seam (coordinated with issue #7)                   |
+| Peer transport seam (defined in ADR 0006)                         |
 |  - Request-response + chunked/streaming byte transfers            |
 |  - Real wire-encoded payloads & raw unverified object bytes       |
-|  - Logical peer addressing + transport-neutral error categories   |
+|  - Logical PeerId addressing + unified TransportError categories  |
 +-------------+------------------------------------+----------------+
               |                                    |
               v                                    v
 +-----------------------------+     +-------------------------------+
 | Deterministic simulator     |     | Real transports (production)  |
-|  - Discrete-event network   |     |  - Shared HTTP/1.1 framing    |
-|  - Links, circuits, queues  |     |    over generic async streams |
-|  - Faults, churn, attackers |     |    (TCP sockets or Tor/Arti)  |
+|  - Discrete-event network   |     |  - Shared HTTP/1.1 client &   |
+|  - Links, circuits, queues  |     |    server framing over generic|
+|  - Faults, churn, attackers |     |    streams (TCP or Tor/Arti)  |
 +-----------------------------+     +---------------+---------------+
                                                     |
                                                     v
@@ -214,9 +211,9 @@ without locking into one-object-per-request round trips.
 `hyper`/`axum`/`reqwest` across 2,000 simulated hosts adds large allocation
 overhead, pulls Tokio into the simulator, and exposes determinism to
 third-party internals (such as randomized hashing in `http::HeaderMap`).
-Instead, real HTTP and HTTP-over-Tor share one HTTP framing layer over generic
-async byte streams (serving TCP sockets and streams from Arti — Collective's
-embedded Tor library from
+Instead, real HTTP and HTTP-over-Tor share one HTTP/1.1 client and server
+framing layer over generic async byte streams (dialing and serving TCP sockets
+and streams from Arti — Collective's embedded Tor library from
 [ADR 0004](./0004-implementation-language-and-stored-formats.md) — identically).
 A conformance suite runs the real HTTP client and server over **in-memory
 duplex streams** (paired memory buffers emulating a bidirectional byte stream
@@ -224,24 +221,30 @@ without OS sockets) to test status-to-error mapping, streaming backpressure,
 mid-stream resets, cancellation, and malformed HTTP deterministically, backed
 by the multi-process parity harness.
 
-### Alignment checklist with issue #7
+### Alignment with ADR 0006
 
-Accept neither this ADR nor
-[issue #7](https://github.com/timfpark/collective/issues/7) until both confirm:
+This record and [ADR 0006](./0006-transport-independent-service-interfaces.md)
+agree on five contract invariants at the host-network boundary:
 
-1. Local storage and control stay separate from peer transport traits (no
-   no-op local network services).
-2. The peer contract supports both request-response calls and chunked/streaming
-   byte transfers with backpressure and cancellation.
-3. Real wire-encoded messages and unverified raw object bytes cross the seam so
-   verification and decoding run identically across all transports.
-4. Peer addressing uses transport-neutral logical handles representing public,
-   **network address translation (NAT)**-restricted (outbound-only), and
-   Tor-enabled peers without raw IPs, ports, or `.onion` strings in core logic.
-5. Simulated, direct HTTP, and HTTP-over-Tor transports share one error
-   taxonomy (at minimum: locally unavailable, remote not found, peer
-   unreachable, timed out, cancelled, rejected/overloaded, and
-   malformed/corrupt response).
+1. Local storage (`LocalStore`) and local control stay separate from peer
+   transport traits (`PeerTransport` / `PeerHandler`), with no no-op local
+   network services.
+2. `PeerTransport` supports both bounded request-response calls and pull-based
+   chunked byte streams with explicit byte caps, timeouts, backpressure, and
+   cancellation.
+3. Real wire-encoded payloads and unverified raw object bytes cross the seam so
+   CID verification and wire decoding run identically across all transports.
+4. Peer addressing uses logical `PeerId` handles and opaque endpoint
+   descriptors supporting public, **network address translation
+   (NAT)**-restricted (outbound-only), Tor-enabled, and dual-transport hosts
+   without raw IPs, ports, URLs, or `.onion` strings in core logic.
+5. Failure semantics stay uniform across layers: `LocalStore` reports
+   `UnavailableLocally` (preserving
+   [ADR 0001](./0001-decentralized-local-first-storage.md)); simulated, direct
+   HTTP, and HTTP-over-Tor transports preserve the same seven `TransportError`
+   categories (`NotFound`, `Unreachable`, `TimedOut`, `Cancelled`,
+   `Overloaded`, `Rejected`, and `MalformedResponse`); and core verification
+   detects `IntegrityMismatch` identically above every transport.
 
 ## Deterministic execution: build vs. adopt
 
@@ -396,8 +399,9 @@ Under `seed = 42`, four participants exercise the
      7 at `P1`.
    - Pine requests `P1` from hostile peer `M`, which returns tampered bytes
      changing `"1890"` to `"1899"`. Because real raw bytes cross the seam,
-     Pine's unchanged verification code catches the CID mismatch, discards the
-     bytes, penalizes `M`, and retries against Cedar.
+     Pine's unchanged verification code catches the CID mismatch
+     (`IntegrityMismatch`), discards the bytes, penalizes `M`, and retries
+     against Cedar.
    - Cedar serves genuine raw bytes for `P1` over Pine's open Tor circuit. Pine
      verifies the hash, confirms zero links, stores `P1`, and returns `"1890"`
      even though Oak is permanently gone.
@@ -443,7 +447,7 @@ when timing models change.
   scales to thousands of hosts with portable cross-platform seed repeatability
   without forcing Tokio into core crates.
 
-Scorecard metric definitions, targets, and floors, workspace crate layout,
-concrete peer service trait signatures and HTTP/Tor wire mappings
-([issue #7](https://github.com/timfpark/collective/issues/7)), and discovery,
-routing, replication, and abuse-defense algorithms are separate decisions.
+Scorecard metric definitions, targets, and floors, workspace crate layout, node
+identity and authentication formats, concrete wire encodings and shard-transfer
+protocols, and discovery, routing, replication, and abuse-defense algorithms
+are separate decisions.
