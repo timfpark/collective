@@ -46,8 +46,12 @@ prefix-tree identifiers, placement records, and daemon ports:
        reader's public **Reader Card** (`collective-id:...`): references an
        [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)
        access envelope (`E1`, `E2`) whose slots are encrypted to each member's
-       public key — keeping **zero secrets** in copy-pasteable links so an
-       accidental paste into a public chat reveals nothing.
+       public key — keeping **zero decryption secrets** in copy-pasteable links
+       so an accidental paste grants no read access. Because link metadata
+       (envelope CID, optional label, transport flag, and bootstrap peer hints)
+       remains visible, share private envelope links over a private channel
+       whenever collection existence, endpoints, or member associations are
+       sensitive.
      - **Scoped bearer grant file** (`*.collective-grant`, mode `0600`,
        passphrase-protected by default): for one-off subtree delegation
        (`B1` without `A`) or pre-install onboarding when a recipient has no
@@ -87,13 +91,19 @@ prefix-tree identifiers, placement records, and daemon ports:
      subtree `checkout` modifies only a local working draft. `collective
      commit` works 100% offline and explicitly reports `SAVED LOCALLY ONLY —
      0 other branches confirmed`; `collective publish` reports external
-     durability only after other branches return durable-flush confirmations
-     ([ADR 0001](./0001-decentralized-local-first-storage.md)).
+     durability only after other branches return durable-flush confirmations,
+     scoping confirmation to the newly written correction objects unless every
+     reachable object of the edition is verified and flushed
+     ([ADR 0001](./0001-decentralized-local-first-storage.md),
+     [ADR 0003](./0003-storage-objects-and-application-entities.md)).
    - **Delegation & forward revocation:** Scoped delegation (`B1` without `A`)
      and offline member revocation (`E1 -> E2`) follow
      [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md),
-     explaining lazy forward revocation versus optional eager re-encryption
-     openly and warning before removing the last steward or recovery backup.
+     disclosing openly that lazy forward revocation leaves unchanged objects
+     readable to anyone retaining prior keys while their ciphertext remains
+     available (unless optional eager re-encryption and old-edition retirement
+     are used), and warning before removing the last steward or recovery
+     backup.
    - **Citation verification & error clarity:** `collective verify` checks
      cited editions offline or online and preserves every distinction across
      [ADRs 0001](./0001-decentralized-local-first-storage.md),
@@ -208,15 +218,16 @@ Peer hints are purely advisory for discovery — every fetched byte is still
 hash-verified against its trusted CID before parsing
 ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)).
 
-| Artifact | Surface form | Secret material inside? | Safe if pasted in public chat? | Primary use |
+| Artifact | Surface form | Secret material inside? | Exposure if pasted publicly? | Primary use |
 | --- | --- | --- | --- | --- |
-| **Public collection link** | `collective://public/<R1>?name=...&peer=...` | **None** | **Yes** | Public-domain libraries, research citations, library websites |
-| **Private envelope link** (+ **Reader Card**) | `collective://envelope/<E1>?name=...&peer=...&net=tor` (and `collective-id:pub:...`) | **None** (slots encrypted to each reader's public key per [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)) | **Yes** (only enrolled private keys can unwrap `(R1, K_R1)`) | Ongoing private branch membership, automatic `E1 -> E2` updates, forward revocation |
-| **Scoped bearer grant file** | `*.collective-grant` (file mode `0600`, passphrase-protected by default) | **Yes** (wraps `ObjectRef::Keyed(B1, K_B1)`) | **No** (file + separate passphrase required) | One-off subtree delegation (`B1` without `A`) or onboarding a recipient who has not installed Collective yet |
+| **Public collection link** | `collective://public/<R1>?name=...&peer=...` | **None** | **None** (intended for public sharing) | Public-domain libraries, research citations, library websites |
+| **Private envelope link** (+ **Reader Card**) | `collective://envelope/<E1>?name=...&peer=...&net=tor` (and `collective-id:pub:...`) | **None** (slots encrypted to each reader's public key per [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)) | **No decryption access, but exposes link metadata** (envelope CID, optional label, transport flag, peer hints, and channel context; share privately when sensitive) | Ongoing private branch membership, automatic `E1 -> E2` updates, forward revocation |
+| **Scoped bearer grant file** | `*.collective-grant` (file mode `0600`, passphrase-protected by default) | **Yes** (wraps `ObjectRef::Keyed(B1, K_B1)`) | **Requires both file and separate passphrase** (treat file as sensitive; never post both) | One-off subtree delegation (`B1` without `A`) or onboarding a recipient who has not installed Collective yet |
 
-### Preventing accidental capability and clearnet leaks
+### Preventing accidental capability, metadata, and clearnet leaks
 
-Four mechanical rules guard every shareable artifact and command:
+Five mechanical and operational rules guard every shareable artifact and
+command:
 
 1. **No raw `<cid>:<key>` URLs or CLI-argument secrets:** Collective never
    prints an unmarked bearer capability URL by default and never accepts a raw
@@ -227,16 +238,27 @@ Four mechanical rules guard every shareable artifact and command:
    automation). An explicit escape hatch for already-encrypted pipelines
    (`--raw-file`, still writing a `0600` file, never stdout) requires explicit
    opt-in and prints a warning.
-2. **Untrusted display labels:** The `?name=` query hint in a link suggests a
+2. **Distinguish absence of secrets from metadata confidentiality:** Although a
+   private envelope link (`collective://envelope/<E1>...`) carries zero
+   decryption keys and `E1`'s slots are recipient-anonymous
+   ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)),
+   the link still exposes visible metadata: the envelope CID (`E1`), optional
+   `?name=` label, `net=tor` flag, and bootstrap peer hints. Sharing it in an
+   identifiable or public channel — especially alongside a reader's public
+   Reader Card — can also reveal collection existence, participating endpoints,
+   or reader-to-collection associations. Share private envelope links over a
+   private channel whenever that metadata is sensitive; stewards can omit
+   `?name=` and use `.onion`-only peer hints to minimize link metadata.
+3. **Untrusted display labels:** The `?name=` query hint in a link suggests a
    friendly local alias (`county-archive`), sanitized to safe path characters
    and disambiguated on collision (`county-archive-2`). Security decisions and
    verification always bind to cryptographic CIDs, never display names.
-3. **Reader-mode default (`0 B` donated):** First-run initialization never
+4. **Reader-mode default (`0 B` donated):** First-run initialization never
    commits disk space to preserving other branches' shards. A newly installed
    machine starts with `0 B` donated preservation capacity and a bounded local
    verification cache (default `1 GB`, evictable anytime) until the user
    explicitly sets a storage budget.
-4. **No silent downgrade from Tor to direct IP:**
+5. **No silent downgrade from Tor to direct IP:**
    - Default mode for public links is `direct` (for low latency on ordinary
      public library networks), always displaying
      `Network: Direct (IP visible to peers; pass --tor-only for Tor)`.
@@ -326,14 +348,18 @@ receives a pre-issued scoped grant file (for one-off visiting researchers).
 1. **Install `collective`** (1 step).
 2. **Display public Reader Card:** Run `collective id` (1 step). Auto-creates
    local device keypair and prints `collective-id:pub:...` (strictly public key
-   material, safe to share in email or staff directories).
+   material, safe to share in email or staff directories; share via a private
+   channel when membership in a specific collection is sensitive).
 3. **Share Reader Card** out of band with a collection steward (1 step).
    *(Steward runs `collective access grant restricted-archive --reader <card>`,
    writing `E1'` linking `R1` without changing `R1`'s CID per
    [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md).)*
 4. **Receive single envelope link:**
    `collective://envelope/<E1'>?name=restricted-archive&peer=<hint>&net=tor`
-   (1 step; contains **zero secrets**, safe even if posted accidentally).
+   (1 step; contains **zero decryption secrets** so an accidental paste grants
+   no read access, though it still exposes the envelope CID, optional label,
+   transport flag, and peer hints — share over a private channel when that
+   metadata is sensitive).
 5. **Join collection:** Run `collective join 'collective://envelope/<E1'>...'`
    (1 step). Automatically locks to **Tor-only** per `net=tor` (no clearnet
    sockets), fetches and verifies `E1'`, unwraps `(R1, K_R1)` locally using the
@@ -474,9 +500,18 @@ $ collective publish county-archive
 Publishing edition R2 (cid:...) for county-archive
 Network: Direct (IP visible to peers)
   Transferred: 3 objects (4.2 KB)
-  Durability:  CONFIRMED ON 2 OTHER BRANCHES (3 verified copies including here)
+  Durability:  CORRECTION CONFIRMED ON 2 OTHER BRANCHES
+               (P2, B2, R2 flushed on all 3; complete edition not verified)
   Link:        collective://public/<R2>?name=county-archive&peer=<hint>
 ```
+
+Per [ADR 0003](./0003-storage-objects-and-application-entities.md), a complete
+copy of an edition requires every object reachable from `R2` — including
+unchanged `atlas/` (`A`) — to be verified and flushed. Because this branch
+never fetched `A` and peers acknowledged only `P2`, `B2`, and `R2`,
+`collective publish` scopes its durability confirmation to the newly written
+correction objects and reserves whole-edition copy counts for branches that
+have confirmed the entire reachable graph.
 
 If `collective publish` runs while still offline — or if reachable peers fail
 to acknowledge a durable flush — it exits non-zero and prints
@@ -503,8 +538,9 @@ collective access delegate restricted-archive/town-history \
 ```
 
 - The `--to` flow publishes scoped envelope `E_B1` (visible `links = [B1]`,
-  one anonymous slot wrapping `(B1, K_B1)` to `PK_U`) and outputs a non-secret
-  `collective://envelope/<E_B1>?...` link.
+  one anonymous slot wrapping `(B1, K_B1)` to `PK_U`) and outputs a keyless
+  `collective://envelope/<E_B1>?...` link (share over a private channel if
+  collection or peer metadata is sensitive).
 - The `--grant-file` flow prompts for a passphrase (never via CLI args), writes
   a `0600` encrypted file wrapping `ObjectRef::Keyed(B1, K_B1)`, and prints
   zero key bytes to the terminal.
@@ -535,11 +571,14 @@ Staged revocation: volunteer-v (pk:...)
   Forward revocation (default lazy mode):
     - Excluded from next access envelope (E2); cannot decrypt P2, B2, R2, or
       any newly added files even if volunteer-v hosts their raw bytes.
-    - Copies already downloaded by volunteer-v from R1 cannot be erased.
-    - Unchanged files (page 8, atlas/) stay reused to avoid re-encrypting
-      gigabytes and to preserve R1 citations.
-    - To re-encrypt an unchanged sensitive folder under fresh keys (requiring
-      cooperating branches to retire R1), run:
+    - Copies and keys already obtained by volunteer-v cannot be erased.
+    - Unchanged files (page 8, atlas/) retain their old keys (preserving R1
+      citations and avoiding re-encrypting gigabytes). A volunteer who kept
+      the R1 capability can still fetch and read them while their ciphertext
+      remains available, even if not previously downloaded.
+    - To cut off future reads of an unchanged sensitive folder under fresh
+      keys (requiring cooperating branches to retire R1 and old ciphertext),
+      run:
         collective access re-encrypt restricted-archive/atlas
   Next: commit and publish to emit E2.
 ```
@@ -638,17 +677,26 @@ automated CI walkthrough checks and milestone human usability trials.
 Walkthrough manifests live as versioned canonical JSON files under
 `scenarios/walkthrough/` (alongside `scenarios/{profiles,smoke,full,holdout}/`
 from [ADR 0007](./0007-workspace-layout-and-dependency-rules.md)), covering
-six required workflows:
+the required Day-1 and Day-2 manifests:
 
 1. `day1-public.json` (both `direct` and `tor` profiles)
 2. `day1-private-envelope.json` (and `day1-private-grant.json`, `tor` profile)
 3. `day2-storage-pin.json` (`direct` and `tor`)
-4. `day2-edit-publish.json` (offline commit -> online publish, `direct` and
-   `tor`)
-5. `day2-delegate-revoke.json` (`B1` without `A`, `E1 -> E2`, `tor`)
-6. `day2-verify-offline.json` (verified `R1` + injected `UnavailableLocally`,
-   `IntegrityMismatch`, unsupported codec, `PermissionRequired`, and downgrade
+4. `day2-edit-publish.json` (online setup joining and pinning `town-history/`
+   while leaving `atlas/` unretained -> disconnected offline `checkout`, edit,
+   `status`, and `commit` -> reconnected online `publish`, `direct` and `tor`)
+5. `day2-delegate-revoke.json` (scoped `B1` delegation without `A`; online
+   setup -> disconnected offline `access list`, `access revoke`, and `commit`
+   -> reconnected online `publish` of `R2`/`E2`, `tor`)
+6. `day2-verify-offline.json` (online setup pinning `town-history/` while
+   leaving `atlas/` unretained and staging local fault fixtures -> disconnected
+   offline verification of `R1` plus `UnavailableLocally`, `CorruptLocalData`,
+   unsupported codec, `PermissionRequired`, and `ObjectRef::Keyed` downgrade
    rejection)
+7. `day2-verify-online-faults.json` (separate online peer-fault manifest
+   exercising `IntegrityMismatch` corrupt peer bytes discarded without storing,
+   fallback to a healthy peer, and unreachable/timed-out peer reporting,
+   `direct` and `tor`)
 
 Illustrative canonical JSON manifest structure (`day1-public.json`):
 
@@ -728,8 +776,8 @@ Illustrative canonical JSON manifest structure (`day1-public.json`):
 ### Anti-gaming CI rules
 
 The Stage 4 CI walkthrough runner executes every manifest against the real
-`collective` binary inside a clean container or VM and enforces five mechanical
-guards so step counts stay trustworthy:
+`collective` binary inside a clean container or VM and enforces six mechanical
+guards so step counts and offline guarantees stay trustworthy:
 
 1. **Truly clean newcomer environment:** The test machine starts with zero
    `collective` binaries, zero config files, zero pre-generated keys, and an
@@ -739,14 +787,33 @@ guards so step counts stay trustworthy:
    invoke a single command argument list (`collective <subcommand> ...`)
    without shell chaining (`&&`, `;`, subshells, or helper scripts hiding
    multiple commands).
-3. **Strict artifact counting:** Every `out_of_band_transfer` step must declare
-   `step_count == transferred_artifacts.length`, and total newcomer `step_count`
-   must stay `<= step_budget.max_steps` (checked against
-   `scorecard/thresholds.json`).
-4. **Secret-hygiene and transport-mode verification:** CI asserts zero raw key
-   material in command-line arguments (`argv`) or unmarked stdout, and verifies
-   `direct_tcp_dials == 0` for all `tor` and `offline` manifests.
-5. **CI runtime never substitutes for human time:** The runner logs
+3. **Runner-derived step counting:** The runner derives the expected count of
+   every executed newcomer step directly from its `rubric_category` rather than
+   trusting manifest-declared numbers: `1` per `install`, `cli_command`,
+   `config_edit`, `setup_or_mount`, or file-open step (`open_and_verify` /
+   `open_file`), and `transferred_artifacts.length` (minimum `1`) per
+   `out_of_band_transfer` step. Any unrecognized category, missing count, or
+   step whose declared `step_count` disagrees with the runner-derived count
+   fails validation, and the summed derived newcomer total must stay
+   `<= step_budget.max_steps` (checked against `scorecard/thresholds.json`).
+   Non-newcomer fixture steps (such as a steward enrolling a Reader Card on a
+   remote peer) may never execute on the newcomer machine.
+4. **Secret-hygiene and Tor-only transport verification:** CI asserts zero raw
+   key material in command-line arguments (`argv`) or unmarked stdout, and
+   verifies `direct_tcp_dials == 0` for every `tor`-profile manifest and
+   Tor-locked collection.
+5. **Strict offline-phase isolation across all transports:** Manifests with
+   offline verification (`day2-verify-offline.json`) or offline editing and
+   revocation phases (`day2-edit-publish.json`, `day2-delegate-revoke.json`)
+   first establish retained local state in an explicit online setup phase, then
+   instruct the runner to sever all network transports and close any active
+   peer connections before entering the offline phase. Throughout every offline
+   phase, the runner enforces `peer_requests_total == 0` across every transport
+   (direct TCP, Tor, and reused connections), independently of the Tor-only
+   `direct_tcp_dials == 0` guard. Online peer-fault cases (such as corrupt peer
+   bytes triggering `IntegrityMismatch`) run separately in
+   `day2-verify-online-faults.json` so offline assertions stay unmixed.
+6. **CI runtime never substitutes for human time:** The runner logs
    `ci_scripted_duration_ms` strictly as CI hygiene (catching hangs or slow
    startup) and writes `"human_ttfp_p50_s": null` unless paired with a human
    trial record.
