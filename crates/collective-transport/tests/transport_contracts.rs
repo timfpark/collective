@@ -52,11 +52,11 @@ impl Wake for ExecTaskWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(task) = state.tasks.get_mut(&self.id) {
-            if !task.queued {
-                task.queued = true;
-                state.ready.push_back(self.id);
-            }
+        if let Some(task) = state.tasks.get_mut(&self.id)
+            && !task.queued
+        {
+            task.queued = true;
+            state.ready.push_back(self.id);
         }
     }
 }
