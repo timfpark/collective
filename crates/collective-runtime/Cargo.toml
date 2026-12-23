@@ -1,0 +1,18 @@
+[package]
+name = "collective-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runtime-neutral deterministic execution primitives for Collective."
+
+[package.metadata.collective]
+kind = "kit"
+runtime = "deterministic"
+
+[dependencies]
+rand_core = { workspace = true }
+
+[lints]
+workspace = true
