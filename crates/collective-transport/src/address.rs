@@ -450,6 +450,25 @@ impl ReachabilityMode {
             Self::NatRestricted => false,
         }
     }
+
+    /// Return `true` if a host in this reachability mode may advertise a local
+    /// inbound endpoint of `kind` (ADR 0006).
+    ///
+    /// - [`Self::NatRestricted`] accepts no inbound connections and advertises
+    ///   no local endpoints.
+    /// - [`Self::PublicDirect`] advertises direct/non-Tor inbound endpoints
+    ///   (never [`TransportKind::Tor`], which requires [`Self::TorEnabled`]).
+    /// - [`Self::TorEnabled`] may advertise [`TransportKind::Tor`] and, when
+    ///   also permitted by routing policy in dual-transport mode, direct
+    ///   inbound endpoints.
+    #[must_use]
+    pub const fn allows_local_endpoint(self, kind: TransportKind) -> bool {
+        match self {
+            Self::NatRestricted => false,
+            Self::PublicDirect => !matches!(kind, TransportKind::Tor),
+            Self::TorEnabled => true,
+        }
+    }
 }
 
 impl fmt::Display for ReachabilityMode {

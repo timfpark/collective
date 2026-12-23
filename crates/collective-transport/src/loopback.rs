@@ -17,7 +17,7 @@ use collective_runtime::{BoxFuture, Clock, Either, select_biased, timeout};
 use crate::address::{OperationId, PeerContext, PeerId, TransportKind};
 use crate::contract::{PeerHandler, PeerTransport};
 use crate::error::TransportError;
-use crate::options::{CallOptions, StreamOptions};
+use crate::options::{CallOptions, DEFAULT_MAX_REQUEST_BYTES, StreamOptions};
 use crate::stream::BoxChunkStream;
 
 /// Fault action injected by [`LoopbackPeerTransport`] for deterministic unit
@@ -76,18 +76,14 @@ struct LoopbackState {
 
 /// Lightweight in-memory [`PeerTransport`] contract test double supporting
 /// registered [`PeerHandler`]s, deterministic timeout/cap/cancellation
-/// enforcement, call recording, and configurable fault/byte injection.
+/// enforcement via an injected [`Clock`], receiver-side request payload limits,
+/// call recording, and configurable fault/byte injection.
 pub struct LoopbackPeerTransport {
     local_peer: Option<PeerId>,
     transport_kind: TransportKind,
-    clock: Option<Arc<dyn Clock>>,
+    clock: Arc<dyn Clock>,
+    max_request_bytes: usize,
     state: Mutex<LoopbackState>,
-}
-
-impl Default for LoopbackPeerTransport {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl fmt::Debug for LoopbackPeerTransport {
@@ -96,7 +92,7 @@ impl fmt::Debug for LoopbackPeerTransport {
         f.debug_struct("LoopbackPeerTransport")
             .field("local_peer", &self.local_peer)
             .field("transport_kind", &self.transport_kind)
-            .field("has_clock", &self.clock.is_some())
+            .field("max_request_bytes", &self.max_request_bytes)
             .field("registered_peers", &state.handlers.len())
             .field("queued_faults", &state.queued_faults.len())
             .field("persistent_faults", &state.persistent_faults.len())
@@ -106,13 +102,20 @@ impl fmt::Debug for LoopbackPeerTransport {
 }
 
 impl LoopbackPeerTransport {
-    /// Construct a new in-memory [`LoopbackPeerTransport`] without a clock.
+    /// Construct a new in-memory [`LoopbackPeerTransport`] wired to an injected
+    /// [`Clock`] so `CallOptions::timeout`, `StreamOptions::open_timeout`, and
+    /// `StreamOptions::idle_chunk_timeout` are always enforced
+    /// deterministically.
+    ///
+    /// Inbound request payloads default to [`DEFAULT_MAX_REQUEST_BYTES`] and
+    /// can be customized with [`Self::with_max_request_bytes`].
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             local_peer: None,
             transport_kind: TransportKind::Sim,
-            clock: None,
+            clock,
+            max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
             state: Mutex::new(LoopbackState {
                 handlers: BTreeMap::new(),
                 queued_faults: VecDeque::new(),
@@ -122,15 +125,10 @@ impl LoopbackPeerTransport {
         }
     }
 
-    /// Construct a [`LoopbackPeerTransport`] wired to an injected [`Clock`] so
-    /// `CallOptions::timeout`, `StreamOptions::open_timeout`, and
-    /// `StreamOptions::idle_chunk_timeout` are enforced deterministically.
+    /// Return the injected monotonic [`Clock`] used for timeout enforcement.
     #[must_use]
-    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
-        Self {
-            clock: Some(clock),
-            ..Self::new()
-        }
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// Attach an authenticated local caller [`PeerId`] populated into inbound
@@ -146,6 +144,25 @@ impl LoopbackPeerTransport {
     pub const fn with_transport_kind(mut self, transport_kind: TransportKind) -> Self {
         self.transport_kind = transport_kind;
         self
+    }
+
+    /// Configure the receiver-side maximum inbound request payload length in
+    /// bytes enforced before dispatching to [`PeerHandler::handle_request`] or
+    /// [`PeerHandler::handle_stream`].
+    ///
+    /// Payloads exceeding this cap fail with [`TransportError::Rejected`]
+    /// without invoking the peer handler.
+    #[must_use]
+    pub const fn with_max_request_bytes(mut self, max_request_bytes: usize) -> Self {
+        self.max_request_bytes = max_request_bytes;
+        self
+    }
+
+    /// Return the configured receiver-side maximum inbound request payload
+    /// length in bytes.
+    #[must_use]
+    pub const fn max_request_bytes(&self) -> usize {
+        self.max_request_bytes
     }
 
     /// Register (or replace) the inbound [`PeerHandler`] for `peer`.
@@ -314,25 +331,21 @@ impl PeerTransport for LoopbackPeerTransport {
                 return Err(TransportError::Unreachable);
             };
 
+            if payload.len() > self.max_request_bytes {
+                return Err(TransportError::Rejected);
+            }
+
             let call_cancel = opts.cancel.child_token();
             let cancel_guard = call_cancel.drop_guard();
             let ctx = PeerContext::new(self.transport_kind, call_cancel.clone())
                 .with_peer_id(self.local_peer.clone());
 
             let handler_fut = handler.handle_request(&ctx, op, payload);
-            let result = match &self.clock {
-                Some(clock) => {
-                    let timed = pin!(timeout(clock.as_ref(), opts.timeout, handler_fut));
-                    match select_biased(call_cancel.cancelled(), timed).await {
-                        Either::First(()) => Err(TransportError::Cancelled),
-                        Either::Second(Ok(res)) => res,
-                        Either::Second(Err(_timeout_err)) => Err(TransportError::TimedOut),
-                    }
-                }
-                None => match select_biased(call_cancel.cancelled(), handler_fut).await {
-                    Either::First(()) => Err(TransportError::Cancelled),
-                    Either::Second(res) => res,
-                },
+            let timed = pin!(timeout(self.clock.as_ref(), opts.timeout, handler_fut));
+            let result = match select_biased(call_cancel.cancelled(), timed).await {
+                Either::First(()) => Err(TransportError::Cancelled),
+                Either::Second(Ok(res)) => res,
+                Either::Second(Err(_timeout_err)) => Err(TransportError::TimedOut),
             };
 
             let bytes = result?;
@@ -369,24 +382,20 @@ impl PeerTransport for LoopbackPeerTransport {
                     return Err(TransportError::Unreachable);
                 };
 
+                if payload.len() > self.max_request_bytes {
+                    return Err(TransportError::Rejected);
+                }
+
                 let open_guard = stream_cancel.drop_guard();
                 let ctx = PeerContext::new(self.transport_kind, stream_cancel.clone())
                     .with_peer_id(self.local_peer.clone());
 
                 let open_fut = handler.handle_stream(&ctx, op, payload);
-                let opened = match &self.clock {
-                    Some(clock) => {
-                        let timed = pin!(timeout(clock.as_ref(), opts.open_timeout, open_fut));
-                        match select_biased(stream_cancel.cancelled(), timed).await {
-                            Either::First(()) => Err(TransportError::Cancelled),
-                            Either::Second(Ok(res)) => res,
-                            Either::Second(Err(_timeout_err)) => Err(TransportError::TimedOut),
-                        }
-                    }
-                    None => match select_biased(stream_cancel.cancelled(), open_fut).await {
-                        Either::First(()) => Err(TransportError::Cancelled),
-                        Either::Second(res) => res,
-                    },
+                let timed = pin!(timeout(self.clock.as_ref(), opts.open_timeout, open_fut));
+                let opened = match select_biased(stream_cancel.cancelled(), timed).await {
+                    Either::First(()) => Err(TransportError::Cancelled),
+                    Either::Second(Ok(res)) => res,
+                    Either::Second(Err(_timeout_err)) => Err(TransportError::TimedOut),
                 };
 
                 let stream = opened?;
@@ -401,12 +410,8 @@ impl PeerTransport for LoopbackPeerTransport {
                 opts.max_total_bytes,
                 stream_cancel,
             );
-            let stream = match &self.clock {
-                Some(clock) => {
-                    bounded.with_idle_timeout(Arc::clone(clock), opts.idle_chunk_timeout)
-                }
-                None => bounded,
-            };
+            let stream =
+                bounded.with_idle_timeout(Arc::clone(&self.clock), opts.idle_chunk_timeout);
             Ok(stream)
         })
     }

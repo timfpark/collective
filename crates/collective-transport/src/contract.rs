@@ -25,8 +25,11 @@ pub trait PeerTransport: Send + Sync {
     ///
     /// Implementations must enforce `opts.timeout`, `opts.max_response_bytes`
     /// (incrementally while reading), and `opts.cancel`, mapping transport
-    /// failures into [`TransportError`]. Returned bytes are unverified raw wire
-    /// or object bytes; callers verify CID integrity above this seam.
+    /// failures into [`TransportError`]. Receiving transport edges also enforce
+    /// a receiver-side maximum request payload size (defaulting to
+    /// [`crate::DEFAULT_MAX_REQUEST_BYTES`]) and reject oversized requests with
+    /// [`TransportError::Rejected`]. Returned bytes are unverified raw wire or
+    /// object bytes; callers verify CID integrity above this seam.
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -40,9 +43,11 @@ pub trait PeerTransport: Send + Sync {
     ///
     /// Implementations must enforce `opts.open_timeout`,
     /// `opts.idle_chunk_timeout`, `opts.max_chunk_bytes`,
-    /// `opts.max_total_bytes`, and `opts.cancel`. Dropping the returned
-    /// [`BoxChunkStream`] cancels the transfer immediately and releases
-    /// permits on both sides.
+    /// `opts.max_total_bytes`, and `opts.cancel`. Receiving transport edges
+    /// enforce a receiver-side maximum request payload size on `payload` and
+    /// reject oversized opens with [`TransportError::Rejected`]. Dropping the
+    /// returned [`BoxChunkStream`] cancels the transfer immediately and
+    /// releases permits on both sides.
     fn open_stream<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -124,8 +129,22 @@ impl<T: PeerTransport + ?Sized> PeerTransport for Arc<T> {
 ///
 /// A dual-transport host registers the exact same `PeerHandler` instance with
 /// both its direct TCP listener and its Tor onion-service listener.
+///
+/// # Transport-edge obligation
+///
+/// Every inbound transport server (the deterministic simulator, shared HTTP/1.1
+/// `serve_connection`, Tor onion-service listener, and
+/// [`crate::LoopbackPeerTransport`]) **must** enforce a receiver-side maximum
+/// request payload byte cap (defaulting to
+/// [`crate::DEFAULT_MAX_REQUEST_BYTES`]) **before** invoking
+/// [`Self::handle_request`] or [`Self::handle_stream`], rejecting oversized
+/// payloads with [`TransportError::Rejected`] without delivering them to the
+/// handler.
 pub trait PeerHandler: Send + Sync {
     /// Handle an inbound bounded request from a remote peer.
+    ///
+    /// `payload` has already been bounded by the receiving transport edge's
+    /// maximum request payload limit.
     fn handle_request<'a>(
         &'a self,
         ctx: &'a PeerContext,
@@ -134,6 +153,9 @@ pub trait PeerHandler: Send + Sync {
     ) -> BoxFuture<'a, Result<Bytes, TransportError>>;
 
     /// Handle an inbound request to open a pull-based response byte stream.
+    ///
+    /// `payload` has already been bounded by the receiving transport edge's
+    /// maximum request payload limit.
     fn handle_stream<'a>(
         &'a self,
         ctx: &'a PeerContext,

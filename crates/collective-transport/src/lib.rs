@@ -29,8 +29,9 @@ pub use dialer::{
 pub use error::TransportError;
 pub use loopback::{CallKind, FaultAction, LoopbackPeerTransport, RecordedCall};
 pub use options::{
-    CallOptions, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_CHUNK_BYTES, DEFAULT_MAX_RESPONSE_BYTES,
-    DEFAULT_STREAM_IDLE_CHUNK_TIMEOUT, DEFAULT_STREAM_OPEN_TIMEOUT, StreamOptions,
+    CallOptions, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_CHUNK_BYTES, DEFAULT_MAX_REQUEST_BYTES,
+    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_STREAM_IDLE_CHUNK_TIMEOUT, DEFAULT_STREAM_OPEN_TIMEOUT,
+    StreamOptions,
 };
 pub use router::{
     EndpointTransport, PeerTransportBackend, RouterConfigError, RoutingPolicy, TransportRouter,

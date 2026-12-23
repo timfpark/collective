@@ -6,6 +6,15 @@ use collective_runtime::{CancellationToken, DurationNs};
 /// Default request timeout (`30s`).
 pub const DEFAULT_CALL_TIMEOUT: DurationNs = DurationNs::from_secs(30);
 
+/// Default hard cap on bounded inbound request payloads (`64 KiB`).
+///
+/// Transport-edge inbound servers (deterministic simulator, shared HTTP/1.1
+/// `serve_connection`, Tor onion-service listener, and
+/// [`crate::LoopbackPeerTransport`]) must enforce an explicit receiver-side
+/// request payload limit before dispatching to [`crate::PeerHandler`],
+/// rejecting oversized payloads with [`crate::TransportError::Rejected`].
+pub const DEFAULT_MAX_REQUEST_BYTES: usize = 64 * 1024;
+
 /// Default hard cap on bounded request-response payloads (`4 MiB`).
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 

@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::pin;
 use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
-use collective_runtime::BoxFuture;
+use collective_runtime::{BoxFuture, Clock, Either, select_biased, timeout_at};
 
 use crate::address::{EndpointDescriptor, OperationId, PeerId, ReachabilityMode, TransportKind};
 use crate::contract::PeerTransport;
@@ -21,15 +22,26 @@ use crate::options::{CallOptions, StreamOptions};
 use crate::stream::BoxChunkStream;
 
 /// Error returned when configuring a [`TransportRouter`] with an invalid or
-/// policy-forbidden backend.
+/// policy-forbidden backend or local endpoint descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouterConfigError {
-    /// Attempted to register a backend whose [`TransportKind`] is forbidden by
-    /// the router's [`RoutingPolicy`] (for example, registering `DirectTcp` on
-    /// a Tor-only router).
+    /// Attempted to register a backend or advertise a local endpoint whose
+    /// [`TransportKind`] is forbidden by the router's [`RoutingPolicy`] (for
+    /// example, `DirectTcp` on a Tor-only router).
     DisallowedTransport(TransportKind),
     /// A backend is already registered for this [`TransportKind`].
     DuplicateBackend(TransportKind),
+    /// Attempted to advertise a local endpoint whose [`TransportKind`] is
+    /// incompatible with the router's [`ReachabilityMode`] (for example, any
+    /// inbound endpoint on a [`ReachabilityMode::NatRestricted`] host or a
+    /// [`TransportKind::Tor`] endpoint on a [`ReachabilityMode::PublicDirect`]
+    /// host).
+    IncompatibleLocalEndpoint {
+        /// The router's configured reachability mode.
+        reachability: ReachabilityMode,
+        /// The incompatible local endpoint transport kind.
+        kind: TransportKind,
+    },
 }
 
 impl fmt::Display for RouterConfigError {
@@ -42,6 +54,12 @@ impl fmt::Display for RouterConfigError {
                 write!(
                     f,
                     "a backend is already registered for transport kind `{kind}`"
+                )
+            }
+            Self::IncompatibleLocalEndpoint { reachability, kind } => {
+                write!(
+                    f,
+                    "local endpoint transport kind `{kind}` is incompatible with reachability mode `{reachability}`"
                 )
             }
         }
@@ -302,10 +320,12 @@ struct RouterState {
 
 /// Process-edge [`PeerTransport`] router resolving logical [`PeerId`]s to
 /// registered opaque [`EndpointDescriptor`]s and dispatching to policy-allowed
-/// [`EndpointTransport`] backends (ADR 0006).
+/// [`EndpointTransport`] backends within a single end-to-end deadline enforced
+/// via an injected [`Clock`] (ADR 0006).
 pub struct TransportRouter {
     policy: RoutingPolicy,
     reachability: ReachabilityMode,
+    clock: Arc<dyn Clock>,
     state: RwLock<RouterState>,
 }
 
@@ -324,13 +344,19 @@ impl fmt::Debug for TransportRouter {
 }
 
 impl TransportRouter {
-    /// Construct a new [`TransportRouter`] governed by `policy` and
-    /// `reachability`.
+    /// Construct a new [`TransportRouter`] governed by `policy`,
+    /// `reachability`, and an injected monotonic `clock` used to enforce one
+    /// end-to-end deadline across fallback attempts.
     #[must_use]
-    pub fn new(policy: RoutingPolicy, reachability: ReachabilityMode) -> Self {
+    pub fn new(
+        policy: RoutingPolicy,
+        reachability: ReachabilityMode,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             policy,
             reachability,
+            clock,
             state: RwLock::new(RouterState {
                 backends: BTreeMap::new(),
                 peer_endpoints: BTreeMap::new(),
@@ -340,10 +366,21 @@ impl TransportRouter {
     }
 
     /// Construct a Tor-only [`TransportRouter`] (`RoutingPolicy::tor_only()`,
-    /// `ReachabilityMode::TorEnabled`).
+    /// `ReachabilityMode::TorEnabled`) backed by `clock`.
     #[must_use]
-    pub fn tor_only() -> Self {
-        Self::new(RoutingPolicy::tor_only(), ReachabilityMode::TorEnabled)
+    pub fn tor_only(clock: Arc<dyn Clock>) -> Self {
+        Self::new(
+            RoutingPolicy::tor_only(),
+            ReachabilityMode::TorEnabled,
+            clock,
+        )
+    }
+
+    /// Return the injected monotonic [`Clock`] governing end-to-end routing
+    /// deadlines.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// Return the active [`RoutingPolicy`].
@@ -362,6 +399,13 @@ impl TransportRouter {
     #[must_use]
     pub const fn accepts_inbound(&self) -> bool {
         self.reachability.accepts_inbound()
+    }
+
+    /// Return `true` if a local endpoint of `kind` is permitted for
+    /// advertisement under both [`Self::reachability`] and [`Self::policy`].
+    #[must_use]
+    pub fn allows_local_endpoint(&self, kind: TransportKind) -> bool {
+        self.reachability.allows_local_endpoint(kind) && self.policy.allows(kind)
     }
 
     /// Register an [`EndpointTransport`] backend for its [`TransportKind`].
@@ -401,12 +445,43 @@ impl TransportRouter {
     }
 
     /// Set this host's advertised opaque local endpoint descriptors.
-    pub fn set_local_endpoints(&self, endpoints: Vec<EndpointDescriptor>) {
+    ///
+    /// Every descriptor is validated atomically against both
+    /// [`Self::reachability`] and [`Self::policy`] before updating state:
+    /// - Returns [`RouterConfigError::IncompatibleLocalEndpoint`] if
+    ///   [`Self::reachability`] forbids advertising that endpoint kind (for
+    ///   example, any endpoint on a [`ReachabilityMode::NatRestricted`] host
+    ///   or a [`TransportKind::Tor`] endpoint on a
+    ///   [`ReachabilityMode::PublicDirect`] host).
+    /// - Returns [`RouterConfigError::DisallowedTransport`] if [`Self::policy`]
+    ///   forbids that transport kind (for example, [`TransportKind::DirectTcp`]
+    ///   on a Tor-only router).
+    pub fn set_local_endpoints(
+        &self,
+        endpoints: Vec<EndpointDescriptor>,
+    ) -> Result<(), RouterConfigError> {
+        for endpoint in &endpoints {
+            if !self.reachability.allows_local_endpoint(endpoint.kind) {
+                return Err(RouterConfigError::IncompatibleLocalEndpoint {
+                    reachability: self.reachability,
+                    kind: endpoint.kind,
+                });
+            }
+            if !self.policy.allows(endpoint.kind) {
+                return Err(RouterConfigError::DisallowedTransport(endpoint.kind));
+            }
+        }
+        let deduped = dedup_endpoints(endpoints);
         let mut state = self.state.write().expect("transport router lock poisoned");
-        state.local_endpoints = dedup_endpoints(endpoints);
+        state.local_endpoints = deduped;
+        Ok(())
     }
 
     /// Return this host's advertised opaque local endpoint descriptors.
+    ///
+    /// Guaranteed to contain only descriptors permitted by both
+    /// [`Self::reachability`] and [`Self::policy`] (always empty for
+    /// [`ReachabilityMode::NatRestricted`]).
     #[must_use]
     pub fn local_endpoints(&self) -> Vec<EndpointDescriptor> {
         let state = self.state.read().expect("transport router lock poisoned");
@@ -502,6 +577,7 @@ impl PeerTransport for TransportRouter {
                 return Err(TransportError::Unreachable);
             }
 
+            let deadline = self.clock.now().saturating_add(opts.timeout);
             let mut last_err = TransportError::Unreachable;
             for (idx, (backend, endpoint)) in candidates.into_iter().enumerate() {
                 if opts.cancel.is_cancelled() {
@@ -514,10 +590,32 @@ impl PeerTransport for TransportRouter {
                     break;
                 }
 
-                match backend
-                    .request_endpoint(peer, &endpoint, op.clone(), payload.clone(), opts.clone())
-                    .await
-                {
+                let remaining = deadline.saturating_duration_since(self.clock.now());
+                if idx > 0 && remaining.is_zero() {
+                    return Err(TransportError::TimedOut);
+                }
+
+                let mut attempt_opts = opts.clone();
+                attempt_opts.timeout = remaining;
+
+                let attempt = pin!(timeout_at(
+                    self.clock.as_ref(),
+                    deadline,
+                    backend.request_endpoint(
+                        peer,
+                        &endpoint,
+                        op.clone(),
+                        payload.clone(),
+                        attempt_opts,
+                    ),
+                ));
+                let outcome = match select_biased(opts.cancel.cancelled(), attempt).await {
+                    Either::First(()) => return Err(TransportError::Cancelled),
+                    Either::Second(Ok(res)) => res,
+                    Either::Second(Err(_timeout_err)) => return Err(TransportError::TimedOut),
+                };
+
+                match outcome {
                     Ok(response) => return Ok(response),
                     Err(TransportError::Unreachable) => {
                         last_err = TransportError::Unreachable;
@@ -549,22 +647,39 @@ impl PeerTransport for TransportRouter {
                 return Err(TransportError::Unreachable);
             }
 
+            let deadline = self.clock.now().saturating_add(opts.open_timeout);
             let mut last_err = TransportError::Unreachable;
-            for (backend, endpoint) in candidates {
+            for (idx, (backend, endpoint)) in candidates.into_iter().enumerate() {
                 if opts.cancel.is_cancelled() {
                     return Err(TransportError::Cancelled);
                 }
 
-                match backend
-                    .open_stream_endpoint(
+                let remaining = deadline.saturating_duration_since(self.clock.now());
+                if idx > 0 && remaining.is_zero() {
+                    return Err(TransportError::TimedOut);
+                }
+
+                let mut attempt_opts = opts.clone();
+                attempt_opts.open_timeout = remaining;
+
+                let attempt = pin!(timeout_at(
+                    self.clock.as_ref(),
+                    deadline,
+                    backend.open_stream_endpoint(
                         peer,
                         &endpoint,
                         op.clone(),
                         payload.clone(),
-                        opts.clone(),
-                    )
-                    .await
-                {
+                        attempt_opts,
+                    ),
+                ));
+                let outcome = match select_biased(opts.cancel.cancelled(), attempt).await {
+                    Either::First(()) => return Err(TransportError::Cancelled),
+                    Either::Second(Ok(res)) => res,
+                    Either::Second(Err(_timeout_err)) => return Err(TransportError::TimedOut),
+                };
+
+                match outcome {
                     Ok(stream) => return Ok(stream),
                     Err(TransportError::Unreachable) => {
                         last_err = TransportError::Unreachable;

@@ -12,11 +12,12 @@ use collective_runtime::{
 };
 use collective_transport::{
     AcceptedStream, AsyncRead, AsyncWrite, BoxAsyncStream, BoxChunkStream, CallKind, CallOptions,
-    EndpointDescriptor, EndpointTransport, FaultAction, InvalidOperationId, InvalidPeerId,
-    LoopbackPeerTransport, MAX_OPERATION_ID_BYTES, MAX_PEER_ID_BYTES, OperationId, PeerContext,
-    PeerHandler, PeerId, PeerTransport, PeerTransportBackend, ReachabilityMode, RecordedCall,
-    RouterConfigError, RoutingPolicy, StreamDialer, StreamListener, StreamOptions, TransportError,
-    TransportKind, TransportRouter, box_async_stream,
+    DEFAULT_MAX_REQUEST_BYTES, EndpointDescriptor, EndpointTransport, FaultAction,
+    InvalidOperationId, InvalidPeerId, LoopbackPeerTransport, MAX_OPERATION_ID_BYTES,
+    MAX_PEER_ID_BYTES, OperationId, PeerContext, PeerHandler, PeerId, PeerTransport,
+    PeerTransportBackend, ReachabilityMode, RecordedCall, RouterConfigError, RoutingPolicy,
+    StreamDialer, StreamListener, StreamOptions, TransportError, TransportKind, TransportRouter,
+    box_async_stream,
 };
 use futures_core::Stream;
 
@@ -417,12 +418,14 @@ fn transport_error_seven_variant_retry_failover_and_penalty_semantics() {
 #[test]
 fn router_tor_only_structurally_blocks_direct_backends_and_endpoints() {
     let exec = TestExecutor::new();
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
     let cedar = PeerId::from_static(b"cedar");
     let direct_only_peer = PeerId::from_static(b"oak");
     let unknown_peer = PeerId::from_static(b"ghost");
 
-    let tor_loopback =
-        Arc::new(LoopbackPeerTransport::new().with_transport_kind(TransportKind::Tor));
+    let tor_loopback = Arc::new(
+        LoopbackPeerTransport::new(Arc::clone(&clock)).with_transport_kind(TransportKind::Tor),
+    );
     tor_loopback.register_peer(
         cedar.clone(),
         Arc::new(EchoHandler::new(
@@ -430,10 +433,12 @@ fn router_tor_only_structurally_blocks_direct_backends_and_endpoints() {
             vec![collective_transport::Bytes::from_static(b"tor-chunk")],
         )),
     );
-    let direct_loopback =
-        Arc::new(LoopbackPeerTransport::new().with_transport_kind(TransportKind::DirectTcp));
+    let direct_loopback = Arc::new(
+        LoopbackPeerTransport::new(Arc::clone(&clock))
+            .with_transport_kind(TransportKind::DirectTcp),
+    );
 
-    let router = TransportRouter::tor_only();
+    let router = TransportRouter::tor_only(Arc::clone(&clock));
     assert_eq!(router.reachability(), ReachabilityMode::TorEnabled);
     assert!(router.accepts_inbound());
 
@@ -562,12 +567,16 @@ fn router_tor_only_structurally_blocks_direct_backends_and_endpoints() {
 #[test]
 fn router_dual_transport_preference_and_idempotency_gated_fallback() {
     let exec = TestExecutor::new();
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
     let cedar = PeerId::from_static(b"cedar");
 
-    let direct_loopback =
-        Arc::new(LoopbackPeerTransport::new().with_transport_kind(TransportKind::DirectTcp));
-    let tor_loopback =
-        Arc::new(LoopbackPeerTransport::new().with_transport_kind(TransportKind::Tor));
+    let direct_loopback = Arc::new(
+        LoopbackPeerTransport::new(Arc::clone(&clock))
+            .with_transport_kind(TransportKind::DirectTcp),
+    );
+    let tor_loopback = Arc::new(
+        LoopbackPeerTransport::new(Arc::clone(&clock)).with_transport_kind(TransportKind::Tor),
+    );
     direct_loopback.register_peer(
         cedar.clone(),
         Arc::new(EchoHandler::new(
@@ -586,6 +595,7 @@ fn router_dual_transport_preference_and_idempotency_gated_fallback() {
     let router = TransportRouter::new(
         RoutingPolicy::dual_prefer_direct(),
         ReachabilityMode::NatRestricted,
+        clock,
     );
     assert!(!router.accepts_inbound());
     router
@@ -741,11 +751,12 @@ fn router_dual_transport_preference_and_idempotency_gated_fallback() {
 #[test]
 fn loopback_round_trips_byte_caps_and_fault_injection() {
     let exec = TestExecutor::new();
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
     let pine = PeerId::from_static(b"pine");
     let cedar = PeerId::from_static(b"cedar");
     let hostile = PeerId::from_static(b"hostile");
 
-    let loopback = LoopbackPeerTransport::new()
+    let loopback = LoopbackPeerTransport::new(clock)
         .with_local_peer(pine.clone())
         .with_transport_kind(TransportKind::Sim);
 
@@ -1146,7 +1157,7 @@ fn stream_pull_based_backpressure_drop_cancellation_and_clean_eof() {
 #[test]
 fn loopback_deterministic_timeouts_idle_chunk_tarpit_and_cancellation() {
     let clock = Arc::new(ManualClock::new());
-    let loopback = LoopbackPeerTransport::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    let loopback = LoopbackPeerTransport::new(Arc::clone(&clock) as Arc<dyn Clock>);
     let maple = PeerId::from_static(b"maple");
     let tarpit = PeerId::from_static(b"tarpit");
 
@@ -1592,5 +1603,716 @@ fn stream_dialer_and_listener_object_safe_round_trip() {
             listener.accept(cancel).await.unwrap_err(),
             TransportError::Cancelled
         );
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 8. Router end-to-end deadline accounting across fallback attempts
+// ---------------------------------------------------------------------------
+
+struct DelayedOutcomeBackend {
+    kind: TransportKind,
+    clock: Arc<ManualClock>,
+    delay: DurationNs,
+    request_result: Mutex<Result<collective_transport::Bytes, TransportError>>,
+    stream_result: Mutex<Result<Vec<collective_transport::Bytes>, TransportError>>,
+    observed_request_timeouts: Mutex<Vec<DurationNs>>,
+    observed_stream_open_timeouts: Mutex<Vec<DurationNs>>,
+    observed_stream_idle_timeouts: Mutex<Vec<DurationNs>>,
+}
+
+impl DelayedOutcomeBackend {
+    fn new(
+        kind: TransportKind,
+        clock: Arc<ManualClock>,
+        delay: DurationNs,
+        request_result: Result<collective_transport::Bytes, TransportError>,
+        stream_result: Result<Vec<collective_transport::Bytes>, TransportError>,
+    ) -> Self {
+        Self {
+            kind,
+            clock,
+            delay,
+            request_result: Mutex::new(request_result),
+            stream_result: Mutex::new(stream_result),
+            observed_request_timeouts: Mutex::new(Vec::new()),
+            observed_stream_open_timeouts: Mutex::new(Vec::new()),
+            observed_stream_idle_timeouts: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl EndpointTransport for DelayedOutcomeBackend {
+    fn kind(&self) -> TransportKind {
+        self.kind
+    }
+
+    fn request_endpoint<'a>(
+        &'a self,
+        _peer: &'a PeerId,
+        _endpoint: &'a EndpointDescriptor,
+        _op: OperationId,
+        _payload: collective_transport::Bytes,
+        opts: CallOptions,
+    ) -> BoxFuture<'a, Result<collective_transport::Bytes, TransportError>> {
+        self.observed_request_timeouts
+            .lock()
+            .unwrap()
+            .push(opts.timeout);
+        let clock = Arc::clone(&self.clock);
+        let delay = self.delay;
+        let outcome = self.request_result.lock().unwrap().clone();
+        Box::pin(async move {
+            clock.sleep(delay).await;
+            outcome
+        })
+    }
+
+    fn open_stream_endpoint<'a>(
+        &'a self,
+        _peer: &'a PeerId,
+        _endpoint: &'a EndpointDescriptor,
+        _op: OperationId,
+        _payload: collective_transport::Bytes,
+        opts: StreamOptions,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.observed_stream_open_timeouts
+            .lock()
+            .unwrap()
+            .push(opts.open_timeout);
+        self.observed_stream_idle_timeouts
+            .lock()
+            .unwrap()
+            .push(opts.idle_chunk_timeout);
+        let clock = Arc::clone(&self.clock);
+        let delay = self.delay;
+        let outcome = self.stream_result.lock().unwrap().clone();
+        Box::pin(async move {
+            clock.sleep(delay).await;
+            outcome.map(|chunks| BoxChunkStream::from_chunks(chunks.into_iter().map(Ok)))
+        })
+    }
+}
+
+#[test]
+fn router_fallback_enforces_single_end_to_end_deadline_for_requests_and_streams() {
+    let clock = Arc::new(ManualClock::new());
+    let cedar = PeerId::from_static(b"cedar");
+
+    // Case A: Direct consumes 29s of a 30s budget before returning Unreachable;
+    // Tor receives only the remaining 1s budget and succeeds in 500ms.
+    let direct_slow_fail = Arc::new(DelayedOutcomeBackend::new(
+        TransportKind::DirectTcp,
+        Arc::clone(&clock),
+        DurationNs::from_secs(29),
+        Err(TransportError::Unreachable),
+        Err(TransportError::Unreachable),
+    ));
+    let tor_fast = Arc::new(DelayedOutcomeBackend::new(
+        TransportKind::Tor,
+        Arc::clone(&clock),
+        DurationNs::from_millis(500),
+        Ok(collective_transport::Bytes::from_static(b"tor-ok")),
+        Ok(vec![collective_transport::Bytes::from_static(
+            b"tor-stream-ok",
+        )]),
+    ));
+
+    let router = TransportRouter::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ReachabilityMode::TorEnabled,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    router
+        .register_backend(Arc::clone(&direct_slow_fail) as Arc<dyn EndpointTransport>)
+        .unwrap();
+    router
+        .register_backend(Arc::clone(&tor_fast) as Arc<dyn EndpointTransport>)
+        .unwrap();
+    router.set_peer_endpoints(
+        cedar.clone(),
+        vec![
+            EndpointDescriptor::from_static(TransportKind::DirectTcp, b"198.51.100.10:9000"),
+            EndpointDescriptor::from_static(TransportKind::Tor, b"cedar.onion:9000"),
+        ],
+    );
+
+    // 1. Request succeeds within remaining 1s budget and passes exact remaining timeout.
+    let mut req = router.request(
+        &cedar,
+        OP_GET_OBJECT,
+        collective_transport::Bytes::from_static(b"p1"),
+        CallOptions::default()
+            .with_timeout(DurationNs::from_secs(30))
+            .with_idempotent(true),
+    );
+    assert_eq!(poll_once(&mut req), Poll::Pending);
+    clock.advance(DurationNs::from_secs(29));
+    // Direct completes as Unreachable and router immediately starts Tor with 1s remaining.
+    assert_eq!(poll_once(&mut req), Poll::Pending);
+    assert_eq!(
+        *direct_slow_fail.observed_request_timeouts.lock().unwrap(),
+        vec![DurationNs::from_secs(30)]
+    );
+    assert_eq!(
+        *tor_fast.observed_request_timeouts.lock().unwrap(),
+        vec![DurationNs::from_secs(1)]
+    );
+    clock.advance(DurationNs::from_millis(500));
+    assert_eq!(
+        poll_once(&mut req),
+        Poll::Ready(Ok(collective_transport::Bytes::from_static(b"tor-ok")))
+    );
+
+    // 2. Stream open passes remaining 1s open_timeout while preserving idle_chunk_timeout.
+    let mut open = router.open_stream(
+        &cedar,
+        OP_STREAM_SHARD,
+        collective_transport::Bytes::from_static(b"s1"),
+        StreamOptions::default()
+            .with_open_timeout(DurationNs::from_secs(30))
+            .with_idle_chunk_timeout(DurationNs::from_secs(15)),
+    );
+    assert!(poll_once(&mut open).is_pending());
+    clock.advance(DurationNs::from_secs(29));
+    assert!(poll_once(&mut open).is_pending());
+    assert_eq!(
+        *direct_slow_fail
+            .observed_stream_open_timeouts
+            .lock()
+            .unwrap(),
+        vec![DurationNs::from_secs(30)]
+    );
+    assert_eq!(
+        *tor_fast.observed_stream_open_timeouts.lock().unwrap(),
+        vec![DurationNs::from_secs(1)]
+    );
+    assert_eq!(
+        *tor_fast.observed_stream_idle_timeouts.lock().unwrap(),
+        vec![DurationNs::from_secs(15)]
+    );
+    clock.advance(DurationNs::from_millis(500));
+    let Poll::Ready(Ok(mut stream)) = poll_once(&mut open) else {
+        panic!("expected fallback stream open to succeed within remaining budget");
+    };
+    let mut next = stream.next_chunk();
+    assert_eq!(
+        poll_once(&mut next),
+        Poll::Ready(Some(Ok(collective_transport::Bytes::from_static(
+            b"tor-stream-ok"
+        ))))
+    );
+
+    // Case B: Direct consumes 29s and Tor needs 5s (exceeding the remaining 1s budget) ->
+    // router stops at the original 30s deadline with TimedOut for both request and open_stream.
+    let tor_slow = Arc::new(DelayedOutcomeBackend::new(
+        TransportKind::Tor,
+        Arc::clone(&clock),
+        DurationNs::from_secs(5),
+        Ok(collective_transport::Bytes::from_static(b"too-late")),
+        Ok(vec![collective_transport::Bytes::from_static(b"too-late")]),
+    ));
+    router.unregister_backend(TransportKind::Tor);
+    router
+        .register_backend(Arc::clone(&tor_slow) as Arc<dyn EndpointTransport>)
+        .unwrap();
+
+    let mut req_timeout = router.request(
+        &cedar,
+        OP_GET_OBJECT,
+        collective_transport::Bytes::from_static(b"p2"),
+        CallOptions::default()
+            .with_timeout(DurationNs::from_secs(30))
+            .with_idempotent(true),
+    );
+    assert_eq!(poll_once(&mut req_timeout), Poll::Pending);
+    clock.advance(DurationNs::from_secs(29));
+    assert_eq!(poll_once(&mut req_timeout), Poll::Pending);
+    clock.advance(DurationNs::from_millis(999));
+    assert_eq!(poll_once(&mut req_timeout), Poll::Pending);
+    clock.advance(DurationNs::from_millis(1));
+    assert_eq!(
+        poll_once(&mut req_timeout),
+        Poll::Ready(Err(TransportError::TimedOut))
+    );
+
+    let mut open_timeout = router.open_stream(
+        &cedar,
+        OP_STREAM_SHARD,
+        collective_transport::Bytes::from_static(b"s2"),
+        StreamOptions::default().with_open_timeout(DurationNs::from_secs(30)),
+    );
+    assert!(poll_once(&mut open_timeout).is_pending());
+    clock.advance(DurationNs::from_secs(29));
+    assert!(poll_once(&mut open_timeout).is_pending());
+    clock.advance(DurationNs::from_secs(1));
+    assert_eq!(
+        poll_once(&mut open_timeout).map(|r| r.unwrap_err()),
+        Poll::Ready(TransportError::TimedOut)
+    );
+
+    // Case C: First attempt consumes the entire 30s budget before returning Unreachable ->
+    // router stops immediately with TimedOut without invoking the fallback backend at all.
+    let direct_full_budget = Arc::new(DelayedOutcomeBackend::new(
+        TransportKind::DirectTcp,
+        Arc::clone(&clock),
+        DurationNs::from_secs(30),
+        Err(TransportError::Unreachable),
+        Err(TransportError::Unreachable),
+    ));
+    let tor_uninvoked = Arc::new(DelayedOutcomeBackend::new(
+        TransportKind::Tor,
+        Arc::clone(&clock),
+        DurationNs::ZERO,
+        Ok(collective_transport::Bytes::from_static(b"must-not-run")),
+        Ok(vec![collective_transport::Bytes::from_static(
+            b"must-not-run",
+        )]),
+    ));
+    router.unregister_backend(TransportKind::DirectTcp);
+    router.unregister_backend(TransportKind::Tor);
+    router
+        .register_backend(Arc::clone(&direct_full_budget) as Arc<dyn EndpointTransport>)
+        .unwrap();
+    router
+        .register_backend(Arc::clone(&tor_uninvoked) as Arc<dyn EndpointTransport>)
+        .unwrap();
+
+    let mut req_exhausted = router.request(
+        &cedar,
+        OP_GET_OBJECT,
+        collective_transport::Bytes::from_static(b"p3"),
+        CallOptions::default()
+            .with_timeout(DurationNs::from_secs(30))
+            .with_idempotent(true),
+    );
+    assert_eq!(poll_once(&mut req_exhausted), Poll::Pending);
+    clock.advance(DurationNs::from_secs(30));
+    assert_eq!(
+        poll_once(&mut req_exhausted),
+        Poll::Ready(Err(TransportError::TimedOut))
+    );
+    assert!(
+        tor_uninvoked
+            .observed_request_timeouts
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut open_exhausted = router.open_stream(
+        &cedar,
+        OP_STREAM_SHARD,
+        collective_transport::Bytes::from_static(b"s3"),
+        StreamOptions::default().with_open_timeout(DurationNs::from_secs(30)),
+    );
+    assert!(poll_once(&mut open_exhausted).is_pending());
+    clock.advance(DurationNs::from_secs(30));
+    assert_eq!(
+        poll_once(&mut open_exhausted).map(|r| r.unwrap_err()),
+        Poll::Ready(TransportError::TimedOut)
+    );
+    assert!(
+        tor_uninvoked
+            .observed_stream_open_timeouts
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Router local endpoint advertisement reachability & policy enforcement
+// ---------------------------------------------------------------------------
+
+#[test]
+fn router_local_endpoints_enforces_reachability_and_routing_policy() {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let ep_direct = EndpointDescriptor::from_static(TransportKind::DirectTcp, b"198.51.100.1:9000");
+    let ep_tor = EndpointDescriptor::from_static(TransportKind::Tor, b"local.onion:9000");
+    let ep_sim = EndpointDescriptor::from_static(TransportKind::Sim, b"sim-slot-1");
+
+    // 1. NAT-restricted router advertises NO inbound endpoints regardless of outbound policy.
+    let nat_router = TransportRouter::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ReachabilityMode::NatRestricted,
+        Arc::clone(&clock),
+    );
+    assert!(!nat_router.accepts_inbound());
+    assert!(!nat_router.allows_local_endpoint(TransportKind::DirectTcp));
+    assert!(!nat_router.allows_local_endpoint(TransportKind::Tor));
+    assert_eq!(nat_router.set_local_endpoints(Vec::new()), Ok(()));
+    assert_eq!(
+        nat_router.set_local_endpoints(vec![ep_direct.clone()]),
+        Err(RouterConfigError::IncompatibleLocalEndpoint {
+            reachability: ReachabilityMode::NatRestricted,
+            kind: TransportKind::DirectTcp,
+        })
+    );
+    assert_eq!(
+        nat_router.set_local_endpoints(vec![ep_tor.clone()]),
+        Err(RouterConfigError::IncompatibleLocalEndpoint {
+            reachability: ReachabilityMode::NatRestricted,
+            kind: TransportKind::Tor,
+        })
+    );
+    assert!(nat_router.local_endpoints().is_empty());
+
+    // 2. Tor-only router advertises Tor endpoints and rejects any direct descriptor atomically.
+    let tor_router = TransportRouter::tor_only(Arc::clone(&clock));
+    assert!(tor_router.allows_local_endpoint(TransportKind::Tor));
+    assert!(!tor_router.allows_local_endpoint(TransportKind::DirectTcp));
+    assert_eq!(
+        tor_router.set_local_endpoints(vec![ep_tor.clone(), ep_tor.clone()]),
+        Ok(())
+    );
+    assert_eq!(tor_router.local_endpoints(), vec![ep_tor.clone()]);
+    assert_eq!(
+        tor_router.set_local_endpoints(vec![ep_direct.clone()]),
+        Err(RouterConfigError::DisallowedTransport(
+            TransportKind::DirectTcp
+        ))
+    );
+    // Mixed batch containing a disallowed direct endpoint is rejected without mutating state.
+    assert_eq!(
+        tor_router.set_local_endpoints(vec![ep_tor.clone(), ep_direct.clone()]),
+        Err(RouterConfigError::DisallowedTransport(
+            TransportKind::DirectTcp
+        ))
+    );
+    assert_eq!(tor_router.local_endpoints(), vec![ep_tor.clone()]);
+
+    // 3. PublicDirect router advertises direct endpoints and rejects Tor endpoints.
+    let public_router = TransportRouter::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ReachabilityMode::PublicDirect,
+        Arc::clone(&clock),
+    );
+    assert!(public_router.allows_local_endpoint(TransportKind::DirectTcp));
+    assert!(!public_router.allows_local_endpoint(TransportKind::Tor));
+    assert!(!public_router.allows_local_endpoint(TransportKind::Sim));
+    assert_eq!(
+        public_router.set_local_endpoints(vec![ep_direct.clone(), ep_direct.clone()]),
+        Ok(())
+    );
+    assert_eq!(public_router.local_endpoints(), vec![ep_direct.clone()]);
+    assert_eq!(
+        public_router.set_local_endpoints(vec![ep_tor.clone()]),
+        Err(RouterConfigError::IncompatibleLocalEndpoint {
+            reachability: ReachabilityMode::PublicDirect,
+            kind: TransportKind::Tor,
+        })
+    );
+    assert_eq!(
+        public_router.set_local_endpoints(vec![ep_sim.clone()]),
+        Err(RouterConfigError::DisallowedTransport(TransportKind::Sim))
+    );
+    assert_eq!(public_router.local_endpoints(), vec![ep_direct.clone()]);
+
+    // 4. Dual-transport TorEnabled router advertises both direct and Tor descriptors.
+    let dual_tor_router = TransportRouter::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ReachabilityMode::TorEnabled,
+        clock,
+    );
+    assert!(dual_tor_router.allows_local_endpoint(TransportKind::DirectTcp));
+    assert!(dual_tor_router.allows_local_endpoint(TransportKind::Tor));
+    assert!(!dual_tor_router.allows_local_endpoint(TransportKind::Sim));
+    assert_eq!(
+        dual_tor_router.set_local_endpoints(vec![
+            ep_direct.clone(),
+            ep_tor.clone(),
+            ep_direct.clone()
+        ]),
+        Ok(())
+    );
+    assert_eq!(dual_tor_router.local_endpoints(), vec![ep_direct, ep_tor]);
+    assert_eq!(
+        dual_tor_router.set_local_endpoints(vec![ep_sim]),
+        Err(RouterConfigError::DisallowedTransport(TransportKind::Sim))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Loopback zero-timeout enforcement and receiver-side request payload cap
+// ---------------------------------------------------------------------------
+
+#[test]
+fn loopback_zero_timeout_fires_immediately_for_pending_request_open_and_chunk() {
+    let clock = Arc::new(ManualClock::new());
+    let loopback = LoopbackPeerTransport::new(Arc::clone(&clock) as Arc<dyn Clock>);
+    let stalled = PeerId::from_static(b"stalled");
+    let pending = Arc::new(PendingHandler::new());
+    loopback.register_peer(
+        stalled.clone(),
+        Arc::clone(&pending) as Arc<dyn PeerHandler>,
+    );
+
+    // Zero timeout on pending request fails immediately with TimedOut.
+    let mut req = loopback.request(
+        &stalled,
+        OP_GET_OBJECT,
+        collective_transport::Bytes::from_static(b"p1"),
+        CallOptions::default().with_timeout(DurationNs::ZERO),
+    );
+    assert_eq!(
+        poll_once(&mut req),
+        Poll::Ready(Err(TransportError::TimedOut))
+    );
+    drop(req);
+    assert!(
+        pending
+            .observed_cancel
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_cancelled()
+    );
+
+    // Zero open_timeout on pending stream open fails immediately with TimedOut.
+    let mut open = loopback.open_stream(
+        &stalled,
+        OP_STREAM_SHARD,
+        collective_transport::Bytes::new(),
+        StreamOptions::default().with_open_timeout(DurationNs::ZERO),
+    );
+    assert_eq!(
+        poll_once(&mut open).map(|r| r.unwrap_err()),
+        Poll::Ready(TransportError::TimedOut)
+    );
+    drop(open);
+    assert!(
+        pending
+            .observed_cancel
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_cancelled()
+    );
+
+    // Zero idle_chunk_timeout on pending chunk read fails immediately with TimedOut.
+    struct PendingStreamHandler;
+    impl PeerHandler for PendingStreamHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: collective_transport::Bytes,
+        ) -> BoxFuture<'a, Result<collective_transport::Bytes, TransportError>> {
+            Box::pin(async { Err(TransportError::Rejected) })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: collective_transport::Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            struct NeverChunkStream;
+            impl collective_transport::ChunkStream for NeverChunkStream {
+                fn poll_next_chunk(
+                    self: Pin<&mut Self>,
+                    _cx: &mut Context<'_>,
+                ) -> Poll<Option<Result<collective_transport::Bytes, TransportError>>>
+                {
+                    Poll::Pending
+                }
+            }
+            Box::pin(async move {
+                Ok(BoxChunkStream::with_cancel_token(
+                    NeverChunkStream,
+                    ctx.cancel().child_token(),
+                ))
+            })
+        }
+    }
+
+    let silent = PeerId::from_static(b"silent");
+    loopback.register_peer(silent.clone(), Arc::new(PendingStreamHandler));
+    let mut open_silent = loopback.open_stream(
+        &silent,
+        OP_STREAM_SHARD,
+        collective_transport::Bytes::new(),
+        StreamOptions::default().with_idle_chunk_timeout(DurationNs::ZERO),
+    );
+    let Poll::Ready(Ok(mut stream)) = poll_once(&mut open_silent) else {
+        panic!("expected silent stream open to succeed immediately");
+    };
+    let mut next = stream.next_chunk();
+    assert_eq!(
+        poll_once(&mut next),
+        Poll::Ready(Some(Err(TransportError::TimedOut)))
+    );
+}
+
+#[test]
+fn loopback_enforces_receiver_side_request_payload_limits_before_handler() {
+    struct CountingHandler {
+        request_calls: AtomicUsize,
+        stream_calls: AtomicUsize,
+    }
+
+    impl PeerHandler for CountingHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            payload: collective_transport::Bytes,
+        ) -> BoxFuture<'a, Result<collective_transport::Bytes, TransportError>> {
+            self.request_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(payload) })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            payload: collective_transport::Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            self.stream_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(BoxChunkStream::from_chunks([Ok(payload)])) })
+        }
+    }
+
+    let exec = TestExecutor::new();
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let cedar = PeerId::from_static(b"cedar");
+
+    // 1. Default limit (`DEFAULT_MAX_REQUEST_BYTES`): exact boundary succeeds, +1 byte is Rejected
+    //    without invoking the handler.
+    let default_loopback = LoopbackPeerTransport::new(Arc::clone(&clock));
+    assert_eq!(
+        default_loopback.max_request_bytes(),
+        DEFAULT_MAX_REQUEST_BYTES
+    );
+    let default_handler = Arc::new(CountingHandler {
+        request_calls: AtomicUsize::new(0),
+        stream_calls: AtomicUsize::new(0),
+    });
+    default_loopback.register_peer(
+        cedar.clone(),
+        Arc::clone(&default_handler) as Arc<dyn PeerHandler>,
+    );
+
+    exec.block_on(async {
+        let oversized =
+            collective_transport::Bytes::from(vec![0xaa; DEFAULT_MAX_REQUEST_BYTES + 1]);
+        assert_eq!(
+            default_loopback
+                .request(
+                    &cedar,
+                    OP_GET_OBJECT,
+                    oversized.clone(),
+                    CallOptions::default(),
+                )
+                .await,
+            Err(TransportError::Rejected)
+        );
+        assert_eq!(
+            default_loopback
+                .open_stream(&cedar, OP_STREAM_SHARD, oversized, StreamOptions::default())
+                .await
+                .unwrap_err(),
+            TransportError::Rejected
+        );
+        assert_eq!(default_handler.request_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(default_handler.stream_calls.load(Ordering::SeqCst), 0);
+
+        let exact = collective_transport::Bytes::from(vec![0xbb; DEFAULT_MAX_REQUEST_BYTES]);
+        let resp = default_loopback
+            .request(&cedar, OP_GET_OBJECT, exact.clone(), CallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(resp.len(), DEFAULT_MAX_REQUEST_BYTES);
+
+        let stream = default_loopback
+            .open_stream(
+                &cedar,
+                OP_STREAM_SHARD,
+                exact,
+                StreamOptions::default().with_max_chunk_bytes(DEFAULT_MAX_REQUEST_BYTES),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stream
+                .collect_bounded(DEFAULT_MAX_REQUEST_BYTES)
+                .await
+                .unwrap()
+                .len(),
+            DEFAULT_MAX_REQUEST_BYTES
+        );
+        assert_eq!(default_handler.request_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(default_handler.stream_calls.load(Ordering::SeqCst), 1);
+    });
+
+    // 2. Custom zero-byte request limit allows empty payloads and rejects 1-byte payloads
+    //    before handler dispatch.
+    let zero_cap_loopback = LoopbackPeerTransport::new(clock).with_max_request_bytes(0);
+    assert_eq!(zero_cap_loopback.max_request_bytes(), 0);
+    let zero_handler = Arc::new(CountingHandler {
+        request_calls: AtomicUsize::new(0),
+        stream_calls: AtomicUsize::new(0),
+    });
+    zero_cap_loopback.register_peer(
+        cedar.clone(),
+        Arc::clone(&zero_handler) as Arc<dyn PeerHandler>,
+    );
+
+    exec.block_on(async {
+        assert_eq!(
+            zero_cap_loopback
+                .request(
+                    &cedar,
+                    OP_GET_OBJECT,
+                    collective_transport::Bytes::from_static(b"x"),
+                    CallOptions::default(),
+                )
+                .await,
+            Err(TransportError::Rejected)
+        );
+        assert_eq!(
+            zero_cap_loopback
+                .open_stream(
+                    &cedar,
+                    OP_STREAM_SHARD,
+                    collective_transport::Bytes::from_static(b"x"),
+                    StreamOptions::default(),
+                )
+                .await
+                .unwrap_err(),
+            TransportError::Rejected
+        );
+        assert_eq!(zero_handler.request_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(zero_handler.stream_calls.load(Ordering::SeqCst), 0);
+
+        assert_eq!(
+            zero_cap_loopback
+                .request(
+                    &cedar,
+                    OP_GET_OBJECT,
+                    collective_transport::Bytes::new(),
+                    CallOptions::default(),
+                )
+                .await,
+            Ok(collective_transport::Bytes::new())
+        );
+        let stream = zero_cap_loopback
+            .open_stream(
+                &cedar,
+                OP_STREAM_SHARD,
+                collective_transport::Bytes::new(),
+                StreamOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stream.collect_bounded(0).await.unwrap(),
+            collective_transport::Bytes::new()
+        );
+        assert_eq!(zero_handler.request_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(zero_handler.stream_calls.load(Ordering::SeqCst), 1);
     });
 }
