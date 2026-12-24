@@ -89,30 +89,63 @@ identically inside the deterministic simulator and production binaries.
     consistency checks, pre-cache Step 6 writer-fault rejection, and single
     durable cache flushes intact across the entire traversal.
 
-- **Peer wire codec (`wire`):** Canonical Stage 1 peer `OperationId` constants
-  (`OP_GET_OBJECT`), draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`),
-  `GetObjectRequest`, explicit request/response wire encoders and decoders
-  (`encode_get_object_request`, `decode_get_object_request`,
-  `encode_get_object_response`, `encode_get_object_response_from_arc`), and
-  `PeerWireError`. `GetObject` responses carry raw unverified object bytes
-  directly with zero redundant outer framing.
+- **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
+  control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw
+  unverified object-payload retrieval with zero outer framing; distinct
+  control-plane operations `OP_HAS_OBJECT`, `OP_LIST_ROOTS`, and
+  `OP_ANNOUNCE_ROOT` classified by `is_control_operation` so
+  `collective-sim-cli` can compute ADR 0008 `control_traffic_fraction`), draft
+  wire version (`PEER_WIRE_VERSION_DRAFT_V1`), explicit request/response types
+  (`GetObjectRequest`, `HasObjectRequest`, `HasObjectResponse`,
+  `ListRootsRequest`, `ListRootsResponse`, `AnnounceRootRequest`,
+  `AnnounceRootResponse`), explicit canonical encoders/decoders, and
+  `PeerWireError`.
 - **Typed peer facade (`peer`):**
   - `PeerClient`: wraps `PeerTransport`, enforces `CallOptions` (`timeout`,
-    normative `ObjectBounds::max_raw_object_bytes`, `idempotent = true`,
-    `cancel`), rejects unverifiable CIDs and sub-normative response byte caps
+    normative response byte caps, `idempotent = true`, `cancel`), rejects
+    unverifiable CIDs and sub-normative response byte caps
     (`PeerClientError::IncompatibleResponseCap`) locally before dialing so
     transport caps never penalize honest peers, performs mandatory raw-byte CID
     verification (`PeerClientError::IntegrityMismatch`) followed by
     host-visible envelope validation (distinguishing
     `PeerClientError::UnknownEnvelopeVersion` from post-CID writer fault
     `PeerClientError::InvalidEnvelope` without penalizing the serving peer,
-    while keeping payload codecs opaque), and provides `get_object_into_store`
+    while keeping payload codecs opaque), provides `get_object_into_store`
     helpers that never write unverified or invalid-envelope objects to
-    `LocalStore`.
-  - `HostPeerHandler`: implements `PeerHandler` strictly read-only over
-    `LocalStore`, serving `OP_GET_OBJECT` from `LocalStore::get_object`,
-    mapping `LocalStoreError::UnavailableLocally` (and corrupt local objects)
-    to `TransportError::NotFound`, mapping transient local I/O failures to
-    `TransportError::Overloaded`, rejecting malformed, oversized, unknown,
-    mutating, or streaming peer requests with `TransportError::Rejected`, and
-    never allowing remote peers to mutate or delete local storage.
+    `LocalStore`, and exposes typed Stage 2 control-plane methods
+    (`has_object`, `list_roots`, `announce_root` and `_with_options` variants).
+  - `HostPeerHandler`: implements `PeerHandler` over `LocalStore` without ever
+    allowing remote peers to mutate, delete, pin, unpin, or flush local
+    storage. Serves `OP_GET_OBJECT` from `LocalStore::get_object`,
+    `OP_HAS_OBJECT` from verified crash-durable (flushed) local completeness
+    (refusing to claim `complete_copy` on `UnknownEnvelopeVersion` per ADR 0003
+    and reporting absent on unflushed or locally corrupted objects),
+    `OP_LIST_ROOTS` from the host's canonically sorted tracked roots, and
+    advisory `OP_ANNOUNCE_ROOT` into a bounded in-memory tracked-root hint set
+    when enabled on a replicating `Host` (rejected on standalone handlers or
+    when disabled). Maps `LocalStoreError::UnavailableLocally` and local
+    bit-rot (`LocalStoreError::CorruptLocalData`) to `TransportError::NotFound`
+    (or `absent` on `OP_HAS_OBJECT`), maps transient local I/O failures to
+    `TransportError::Overloaded`, and rejects malformed, oversized, unknown,
+    mutating, or streaming peer requests with `TransportError::Rejected`.
+- **Stage 2 naive Merkle DAG replication & repair baseline (`replication`):**
+  - `ReplicationConfig`, `HostProtocolStateDiagnostics`, `ReplicationStats`,
+    `ReconciliationReport`, `RootReconciliationReport`, `AnnounceRootOutcome`,
+    `ReplicationError`, and `Host` methods (`track_root`, `untrack_root`,
+    `tracked_roots`, `volunteer_root`, `unvolunteer_root`, `volunteered_roots`,
+    `announce_root`, `announce_root_with_cancel`, `reconcile_once`,
+    `reconcile_once_with_cancel`, `root_completeness`,
+    `protocol_state_diagnostics`, `replication_stats`): spawns a periodic
+    background reconciliation task inside `Host`'s `TaskGroup` (cancelled
+    cleanly on sleep, crash, or shutdown with zero ghost wakeups), walks
+    visible `links` of tracked bare root `Cid`s blindly without decryption keys
+    or entity schemas (handling `UnknownEnvelopeVersion` per ADR 0003 by
+    refusing to claim a complete copy), maintains `k_target` (default `3`)
+    durable flushed copies via single-object `PeerClient::get_object` pulls
+    with mandatory raw-byte CID verification and per-pass corrupt-peer
+    quarantine, discovers and propagates new roots (`R2`) pulling only missing
+    delta objects (`|Objects(R2) \ Objects(R1)|`), stops gracefully on
+    `LocalStoreError::CapacityExceeded` without evicting pinned data, calls
+    `LocalStore::flush()` for crash-durable replicas, and reports exact
+    canonical per-host protocol state diagnostics (`state_bytes`,
+    `index_entries`) for ADR 0008 Hosting Cost reporting.

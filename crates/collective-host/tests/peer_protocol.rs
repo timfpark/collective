@@ -5,11 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
-    FetchAndStoreError, GetObjectRequest, HostPeerHandler, MAX_GET_OBJECT_REQUEST_BYTES,
-    MIN_GET_OBJECT_REQUEST_BYTES, OP_GET_OBJECT, PEER_WIRE_VERSION_DRAFT_V1, PeerClient,
-    PeerClientError, PeerWireError, decode_get_object_request,
-    decode_get_object_request_with_policy, encode_get_object_request,
-    encode_get_object_request_with_policy, encode_get_object_response,
+    ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, FetchAndStoreError,
+    GetObjectRequest, HAS_OBJECT_RESPONSE_BYTES, HasObjectRequest, HasObjectResponse,
+    HostPeerHandler, LIST_ROOTS_REQUEST_BYTES, ListRootsRequest, ListRootsResponse,
+    MAX_GET_OBJECT_REQUEST_BYTES, MAX_HAS_OBJECT_REQUEST_BYTES, MAX_LIST_ROOTS_ENTRIES,
+    MIN_GET_OBJECT_REQUEST_BYTES, OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS,
+    PEER_WIRE_VERSION_DRAFT_V1, PeerClient, PeerClientError, PeerWireError,
+    decode_announce_root_request, decode_announce_root_response, decode_get_object_request,
+    decode_get_object_request_with_policy, decode_has_object_request, decode_has_object_response,
+    decode_has_object_response_with_policy, decode_list_roots_request, decode_list_roots_response,
+    encode_announce_root_request, encode_announce_root_response, encode_get_object_request,
+    encode_get_object_request_with_policy, encode_get_object_response, encode_has_object_request,
+    encode_has_object_response, encode_list_roots_request, encode_list_roots_response,
+    is_control_operation,
 };
 use collective_object::{
     BoundKind, Cid, CidVersion, CompressionCodec, EncodedObject, EnvelopeVersion, FormatPolicy,
@@ -987,4 +995,235 @@ fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_pe
             .unwrap();
     assert_eq!(stored.as_ref(), opaque_codec_raw.as_slice());
     assert!(block_on_ready(pine_store.contains_object(&opaque_codec_cid)).unwrap());
+}
+
+#[test]
+fn stage2_control_wire_codecs_canonicality_bounds_and_op_distinctness() {
+    // Control-plane OperationIds are cleanly distinct from OP_GET_OBJECT for
+    // ADR 0008 control_traffic_fraction telemetry.
+    assert!(!is_control_operation(&OP_GET_OBJECT));
+    assert!(is_control_operation(&OP_HAS_OBJECT));
+    assert!(is_control_operation(&OP_LIST_ROOTS));
+    assert!(is_control_operation(&OP_ANNOUNCE_ROOT));
+    assert_ne!(OP_GET_OBJECT, OP_HAS_OBJECT);
+    assert_ne!(OP_GET_OBJECT, OP_LIST_ROOTS);
+    assert_ne!(OP_GET_OBJECT, OP_ANNOUNCE_ROOT);
+    assert_ne!(OP_HAS_OBJECT, OP_LIST_ROOTS);
+    assert_ne!(OP_HAS_OBJECT, OP_ANNOUNCE_ROOT);
+    assert_ne!(OP_LIST_ROOTS, OP_ANNOUNCE_ROOT);
+
+    let cid_a = Cid::from_draft_sha256(b"root-alpha");
+    let cid_b = Cid::from_draft_sha256(b"root-beta");
+
+    // HasObject request & response canonical round-trip.
+    let has_req = HasObjectRequest::new(cid_a.clone());
+    let has_req_bytes = encode_has_object_request(&has_req);
+    assert_eq!(decode_has_object_request(&has_req_bytes).unwrap(), has_req);
+    assert_eq!(
+        decode_has_object_request(&vec![
+            PEER_WIRE_VERSION_DRAFT_V1;
+            MAX_HAS_OBJECT_REQUEST_BYTES + 1
+        ]),
+        Err(PeerWireError::TooLarge {
+            actual: MAX_HAS_OBJECT_REQUEST_BYTES + 1,
+            limit: MAX_HAS_OBJECT_REQUEST_BYTES,
+        })
+    );
+
+    for resp in [
+        HasObjectResponse::absent(),
+        HasObjectResponse::present_partial(),
+        HasObjectResponse::present_complete(),
+    ] {
+        let enc = encode_has_object_response(resp);
+        assert_eq!(enc.len(), HAS_OBJECT_RESPONSE_BYTES);
+        assert_eq!(decode_has_object_response(&enc).unwrap(), resp);
+        assert_eq!(
+            decode_has_object_response_with_policy(&enc, FormatPolicy::DurableOnly),
+            Err(PeerWireError::DraftNotAllowed {
+                version: PEER_WIRE_VERSION_DRAFT_V1,
+            })
+        );
+    }
+    // Invalid status flags (complete without present 0x02, or reserved bits) rejected.
+    assert!(HasObjectResponse::try_new(false, true).is_err());
+    for bad_status in [0x02u8, 0x04, 0xFF] {
+        assert!(matches!(
+            decode_has_object_response(&[PEER_WIRE_VERSION_DRAFT_V1, bad_status]),
+            Err(PeerWireError::MalformedEncoding { .. })
+        ));
+    }
+
+    // ListRoots request & response canonical round-trip and sort/dup checks.
+    let list_req_bytes = encode_list_roots_request();
+    assert_eq!(list_req_bytes.len(), LIST_ROOTS_REQUEST_BYTES);
+    assert_eq!(
+        decode_list_roots_request(&list_req_bytes).unwrap(),
+        ListRootsRequest::new()
+    );
+    assert!(matches!(
+        decode_list_roots_request(&[PEER_WIRE_VERSION_DRAFT_V1, 0x00]),
+        Err(PeerWireError::TooLarge { .. })
+    ));
+
+    let canonical_resp =
+        ListRootsResponse::canonicalize([cid_b.clone(), cid_a.clone(), cid_a.clone()])
+            .expect("canonicalize roots");
+    assert_eq!(canonical_resp.roots().len(), 2);
+    let enc_list = encode_list_roots_response(&canonical_resp);
+    assert_eq!(
+        decode_list_roots_response(&enc_list).unwrap(),
+        canonical_resp
+    );
+
+    // Unsorted and duplicate ListRootsResponse wire frames must be rejected.
+    let sorted = canonical_resp.roots();
+    let mut unsorted_wire = vec![PEER_WIRE_VERSION_DRAFT_V1];
+    encode_uvarint(2, &mut unsorted_wire);
+    unsorted_wire.extend_from_slice(sorted[1].as_canonical_bytes());
+    unsorted_wire.extend_from_slice(sorted[0].as_canonical_bytes());
+    assert!(matches!(
+        decode_list_roots_response(&unsorted_wire),
+        Err(PeerWireError::MalformedEncoding { .. })
+    ));
+
+    let mut dup_wire = vec![PEER_WIRE_VERSION_DRAFT_V1];
+    encode_uvarint(2, &mut dup_wire);
+    dup_wire.extend_from_slice(sorted[0].as_canonical_bytes());
+    dup_wire.extend_from_slice(sorted[0].as_canonical_bytes());
+    assert!(matches!(
+        decode_list_roots_response(&dup_wire),
+        Err(PeerWireError::MalformedEncoding { .. })
+    ));
+
+    let mut over_count_wire = vec![PEER_WIRE_VERSION_DRAFT_V1];
+    encode_uvarint((MAX_LIST_ROOTS_ENTRIES + 1) as u64, &mut over_count_wire);
+    assert!(matches!(
+        decode_list_roots_response(&over_count_wire),
+        Err(PeerWireError::MalformedEncoding { .. })
+    ));
+
+    // AnnounceRoot request & response canonical round-trip.
+    let ann_req = AnnounceRootRequest::new(cid_b);
+    let ann_req_bytes = encode_announce_root_request(&ann_req);
+    assert_eq!(
+        decode_announce_root_request(&ann_req_bytes).unwrap(),
+        ann_req
+    );
+    for accepted in [false, true] {
+        let ann_resp = AnnounceRootResponse::new(accepted);
+        let enc = encode_announce_root_response(ann_resp);
+        assert_eq!(enc.len(), ANNOUNCE_ROOT_RESPONSE_BYTES);
+        assert_eq!(decode_announce_root_response(&enc).unwrap(), ann_resp);
+    }
+    assert!(matches!(
+        decode_announce_root_response(&[PEER_WIRE_VERSION_DRAFT_V1, 0x02]),
+        Err(PeerWireError::MalformedEncoding { .. })
+    ));
+}
+
+#[test]
+fn stage2_has_object_list_roots_and_announce_root_handler_semantics() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock));
+    let cedar = PeerId::from_static(b"cedar");
+    let cedar_store = Arc::new(MemoryLocalStore::unlimited());
+
+    let handler = Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store)));
+    transport.register_peer(cedar.clone(), Arc::clone(&handler) as Arc<dyn PeerHandler>);
+
+    let client = PeerClient::new(Arc::clone(&transport));
+
+    let leaf = encode_leaf_object(b"leaf-bytes", WriteEncryption::None);
+    let parent = encode_object(
+        &[leaf.cid().clone()],
+        b"parent-bytes",
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+
+    // 1. Absent object -> absent.
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, leaf.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+
+    // 2. Unflushed (volatile) object -> absent (ADR 0005: only flushed copies count as durable).
+    block_on_ready(cedar_store.put_object(leaf.cid(), Arc::from(leaf.raw_bytes()))).unwrap();
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, leaf.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+
+    // 3. Flushed parent without child -> present_partial; flushed leaf -> present_complete.
+    block_on_ready(cedar_store.delete_object(leaf.cid())).unwrap();
+    store_raw(&cedar_store, parent.cid(), parent.raw_bytes());
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, parent.cid())).unwrap(),
+        HasObjectResponse::present_partial()
+    );
+
+    store_raw(&cedar_store, leaf.cid(), leaf.raw_bytes());
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, leaf.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, parent.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+
+    // 4. Intact object with UnknownEnvelopeVersion refuses to claim complete_copy (ADR 0003).
+    let future_raw = vec![0x82, 0x00, 0xAA, 0xBB];
+    let future_cid = Cid::from_draft_sha256(&future_raw);
+    let parent_to_future = encode_object(
+        std::slice::from_ref(&future_cid),
+        b"links-to-unknown-ver",
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    store_raw(&cedar_store, &future_cid, &future_raw);
+    store_raw(
+        &cedar_store,
+        parent_to_future.cid(),
+        parent_to_future.raw_bytes(),
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, &future_cid)).unwrap(),
+        HasObjectResponse::present_partial()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, parent_to_future.cid())).unwrap(),
+        HasObjectResponse::present_partial()
+    );
+
+    // 5. Local bit-rot reports absent (never claims a corrupt copy is a valid replica).
+    assert!(cedar_store.corrupt_stored_object(leaf.cid()));
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, leaf.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, parent.cid())).unwrap(),
+        HasObjectResponse::present_partial()
+    );
+
+    // 6. Standalone HostPeerHandler returns empty ListRoots and rejects AnnounceRoot
+    //    without ever mutating LocalStore.
+    let usage_before = block_on_ready(cedar_store.storage_usage()).unwrap();
+    assert_eq!(block_on_ready(client.list_roots(&cedar)).unwrap(), vec![]);
+    assert_eq!(
+        block_on_ready(client.announce_root(&cedar, parent.cid())),
+        Err(PeerClientError::Transport(TransportError::Rejected))
+    );
+    assert_eq!(
+        block_on_ready(cedar_store.storage_usage()).unwrap(),
+        usage_before
+    );
 }

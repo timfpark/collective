@@ -1,0 +1,2052 @@
+//! Naive Stage 2 schema-agnostic Merkle DAG replication and repair baseline
+//! (ADRs 0001, 0002, 0003, 0005, 0006, 0008, 0009, and 0010).
+//!
+//! Deliberately implements the simplest working bare-[`Cid`] replication and
+//! repair loop (full configured peer list, single-object `GetObject` fetches,
+//! distinct control-plane operations `HasObject` / `ListRoots` /
+//! `AnnounceRoot`, no sharding/Bloom filters/scarcity routing/abuse defenses)
+//! so Step 2 protocol ADRs have honest, un-tuned baselines to hill-climb
+//! against.
+//!
+//! Security and durability invariants:
+//! - Operates strictly on bare [`Cid`]s and visible [`ObjectEnvelope::links`]
+//!   — zero decryption keys and zero application entity schemas.
+//! - Refuses to claim a complete copy on [`ObjectError::UnknownEnvelopeVersion`]
+//!   (ADR 0003).
+//! - Rejects corrupt bytes via mandatory raw-byte CID verification before
+//!   writing to [`LocalStore`] (ADR 0002, ADR 0006).
+//! - Respects [`LocalStore`] capacity budgets and never evicts pinned objects
+//!   (ADR 0001, ADR 0008).
+//! - Calls [`LocalStore::flush`] before reporting replicas as durable
+//!   (ADR 0003, ADR 0005, ADR 0008).
+//! - Runs strictly inside [`Host`]'s structured [`TaskGroup`] and cancels
+//!   cleanly on sleep, crash, or shutdown with zero ghost wakeups (ADR 0005).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+
+use collective_object::{
+    Cid, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError, decode_envelope,
+    verify_and_decode_envelope,
+};
+use collective_runtime::{
+    CancellationToken, Clock, DeterministicRng, DeterministicRngExt, DurationNs, Either, Receiver,
+    RngStream, Semaphore, Sender, select_biased, timeout,
+};
+use collective_storage::{CompletenessStatus, LocalStore, LocalStoreError};
+use collective_transport::{Bytes, CallOptions, PeerId, PeerTransport, TransportError};
+
+use crate::host::PeerOrder;
+use crate::peer::{PeerClient, PeerClientError, validate_cid_verifiable};
+use crate::wire::{
+    ANNOUNCE_ROOT_RESPONSE_BYTES, HAS_OBJECT_RESPONSE_BYTES, HasObjectResponse,
+    MAX_LIST_ROOTS_ENTRIES, MAX_LIST_ROOTS_RESPONSE_BYTES,
+};
+
+/// Default target number of durable flushed copies on distinct honest hosts
+/// per ADR 0008 Stage 2.
+pub const DEFAULT_REPLICATION_K_TARGET: usize = 3;
+
+/// Default periodic background reconciliation interval (`30s`).
+pub const DEFAULT_RECONCILE_INTERVAL: DurationNs = DurationNs::from_secs(30);
+
+/// Default maximum deterministic stagger applied after an early wakeup
+/// (e.g. `AnnounceRoot` or `track_root`) so multiple online hosts do not probe
+/// and pull in lockstep (`500ms`).
+pub const DEFAULT_REPLICATION_WAKE_JITTER_MAX: DurationNs = DurationNs::from_millis(500);
+
+/// Default hard cap on the number of bare root [`Cid`]s tracked in protocol
+/// state.
+pub const DEFAULT_MAX_TRACKED_ROOTS: usize = MAX_LIST_ROOTS_ENTRIES;
+
+/// Fixed per-root bookkeeping bytes charged in
+/// [`HostProtocolStateDiagnostics::state_bytes`] (1-byte volunteer flag).
+const TRACKED_ROOT_FLAG_BYTES: u64 = 1;
+
+/// Configuration for the naive Stage 2 background Merkle DAG replication and
+/// repair loop (ADR 0008).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplicationConfig {
+    /// Target number of durable flushed copies across distinct reachable peers
+    /// (default: [`DEFAULT_REPLICATION_K_TARGET`] = `3`).
+    pub k_target: usize,
+    /// Interval between periodic background reconciliation passes. Setting this
+    /// to [`DurationNs::ZERO`] disables periodic timer ticks and runs
+    /// event-driven passes on wakeups (or manual [`crate::Host::reconcile_once`]
+    /// calls) without busy-looping.
+    pub reconcile_interval: DurationNs,
+    /// Maximum deterministic startup stagger drawn from the host's injected
+    /// replication RNG substream before the first background reconciliation
+    /// pass (default: [`DEFAULT_RECONCILE_INTERVAL`]). Set to
+    /// [`DurationNs::ZERO`] for an immediate first pass.
+    pub initial_jitter_max: DurationNs,
+    /// Maximum deterministic stagger drawn after an early wakeup (such as an
+    /// inbound `AnnounceRoot` or `Host::track_root`) to prevent lockstep
+    /// pulls across online peers (default:
+    /// [`DEFAULT_REPLICATION_WAKE_JITTER_MAX`]).
+    pub wake_jitter_max: DurationNs,
+    /// Initial bare root [`Cid`]s tracked for replication and repair.
+    pub tracked_roots: Vec<Cid>,
+    /// Initial bare root [`Cid`]s for which this host explicitly volunteers
+    /// spare local storage capacity (always attempts to pull and flush a
+    /// complete durable copy within budget, even if `>= k_target` peers
+    /// already hold copies). Every volunteered root is automatically tracked.
+    pub volunteered_roots: Vec<Cid>,
+    /// When `true`, this host volunteers spare capacity for every tracked root
+    /// (default: `false`).
+    pub volunteer_all_tracked_roots: bool,
+    /// When `true`, each reconciliation pass polls `OP_LIST_ROOTS` on known
+    /// peers to discover newly published roots (default: `true`).
+    pub discover_roots_from_peers: bool,
+    /// When `true`, inbound `OP_ANNOUNCE_ROOT` control requests are accepted
+    /// into the host's bounded in-memory tracked-root table and wake the
+    /// background reconciliation loop (never touching [`LocalStore`];
+    /// default: `true`).
+    pub accept_announced_roots: bool,
+    /// When `true`, [`crate::Host::publish_dag`] and
+    /// [`crate::Host::publish_access_envelope`] automatically add the
+    /// published root (or outer `AccessEnvelope` root, which visibly links to
+    /// the edition root) to `tracked_roots` after `LocalStore::flush()`
+    /// succeeds (default: `true`).
+    pub auto_track_published_roots: bool,
+    /// Hard ceiling on tracked roots held in protocol state (default:
+    /// [`DEFAULT_MAX_TRACKED_ROOTS`] = `256`).
+    pub max_tracked_roots: usize,
+}
+
+impl Default for ReplicationConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReplicationConfig {
+    /// Construct a default Stage 2 [`ReplicationConfig`] (`k_target = 3`,
+    /// `reconcile_interval = 30s`, `initial_jitter_max = 30s`,
+    /// `wake_jitter_max = 500ms`, discovery and announcements enabled).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            k_target: DEFAULT_REPLICATION_K_TARGET,
+            reconcile_interval: DEFAULT_RECONCILE_INTERVAL,
+            initial_jitter_max: DEFAULT_RECONCILE_INTERVAL,
+            wake_jitter_max: DEFAULT_REPLICATION_WAKE_JITTER_MAX,
+            tracked_roots: Vec::new(),
+            volunteered_roots: Vec::new(),
+            volunteer_all_tracked_roots: false,
+            discover_roots_from_peers: true,
+            accept_announced_roots: true,
+            auto_track_published_roots: true,
+            max_tracked_roots: DEFAULT_MAX_TRACKED_ROOTS,
+        }
+    }
+
+    /// Set the target durable replica count `k_target`.
+    #[must_use]
+    pub const fn with_k_target(mut self, k_target: usize) -> Self {
+        self.k_target = k_target;
+        self
+    }
+
+    /// Set the periodic background reconciliation interval.
+    #[must_use]
+    pub const fn with_reconcile_interval(mut self, interval: DurationNs) -> Self {
+        self.reconcile_interval = interval;
+        self
+    }
+
+    /// Set the maximum seeded startup stagger before the first background pass.
+    #[must_use]
+    pub const fn with_initial_jitter_max(mut self, max_jitter: DurationNs) -> Self {
+        self.initial_jitter_max = max_jitter;
+        self
+    }
+
+    /// Set the maximum seeded stagger applied after early wakeups.
+    #[must_use]
+    pub const fn with_wake_jitter_max(mut self, max_jitter: DurationNs) -> Self {
+        self.wake_jitter_max = max_jitter;
+        self
+    }
+
+    /// Set initial tracked bare root [`Cid`]s.
+    #[must_use]
+    pub fn with_tracked_roots(mut self, roots: impl IntoIterator<Item = Cid>) -> Self {
+        self.tracked_roots = roots.into_iter().collect();
+        self
+    }
+
+    /// Set initial volunteered bare root [`Cid`]s.
+    #[must_use]
+    pub fn with_volunteered_roots(mut self, roots: impl IntoIterator<Item = Cid>) -> Self {
+        self.volunteered_roots = roots.into_iter().collect();
+        self
+    }
+
+    /// Configure whether this host volunteers spare capacity for all tracked
+    /// roots.
+    #[must_use]
+    pub const fn with_volunteer_all_tracked_roots(mut self, volunteer_all: bool) -> Self {
+        self.volunteer_all_tracked_roots = volunteer_all;
+        self
+    }
+
+    /// Configure whether reconciliation polls `OP_LIST_ROOTS` on known peers.
+    #[must_use]
+    pub const fn with_discover_roots_from_peers(mut self, discover: bool) -> Self {
+        self.discover_roots_from_peers = discover;
+        self
+    }
+
+    /// Configure whether inbound `OP_ANNOUNCE_ROOT` hints are accepted.
+    #[must_use]
+    pub const fn with_accept_announced_roots(mut self, accept: bool) -> Self {
+        self.accept_announced_roots = accept;
+        self
+    }
+
+    /// Configure whether locally published roots are automatically tracked.
+    #[must_use]
+    pub const fn with_auto_track_published_roots(mut self, auto_track: bool) -> Self {
+        self.auto_track_published_roots = auto_track;
+        self
+    }
+
+    /// Configure the hard ceiling on tracked root [`Cid`]s in protocol state.
+    #[must_use]
+    pub const fn with_max_tracked_roots(mut self, max_roots: usize) -> Self {
+        self.max_tracked_roots = max_roots;
+        self
+    }
+}
+
+/// Exact deterministic snapshot of per-host in-memory protocol state for
+/// ADR 0008 Hosting Cost diagnostics (`state_bytes_per_host` and
+/// `index_entries_per_host`).
+///
+/// Byte totals sum exact canonical wire lengths (`PeerId::as_bytes().len()`,
+/// `Cid::as_canonical_bytes().len()`, and fixed-width bookkeeping bytes) so
+/// diagnostics remain portable and bit-identical across architectures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostProtocolStateDiagnostics {
+    /// Total canonical byte size of this host's in-memory protocol state
+    /// across its known-peer table, tracked/volunteered root table,
+    /// unflushed-object durability set, and verified root-holder snapshots.
+    pub state_bytes: u64,
+    /// Total number of in-memory protocol index entries
+    /// (`known_peers_count + tracked_roots_count + unflushed_objects_count +
+    /// verified_holder_entries`).
+    pub index_entries: u64,
+    /// Number of remote peers currently in this host's known-peer table.
+    pub known_peers_count: u64,
+    /// Number of bare root [`Cid`]s currently tracked by this host.
+    pub tracked_roots_count: u64,
+    /// Number of tracked root [`Cid`]s for which this host volunteered spare
+    /// capacity.
+    pub volunteered_roots_count: u64,
+    /// Number of locally written objects currently tracked as unflushed
+    /// (volatile until [`LocalStore::flush`]).
+    pub unflushed_objects_count: u64,
+    /// Number of peer entries cached across healthy split-replica root
+    /// verification snapshots.
+    pub verified_holder_entries: u64,
+}
+
+/// Cumulative replication and repair telemetry recorded across passes on one
+/// [`crate::Host`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplicationStats {
+    /// Completed reconciliation passes.
+    pub passes_completed: u64,
+    /// New verifiable bare root [`Cid`]s discovered via `OP_LIST_ROOTS`.
+    pub roots_discovered: u64,
+    /// Verified objects pulled from remote peers and written to [`LocalStore`].
+    pub objects_pulled: u64,
+    /// Verified raw object bytes pulled from remote peers and written to
+    /// [`LocalStore`].
+    pub bytes_pulled: u64,
+    /// Corrupt peer responses discarded on [`PeerClientError::IntegrityMismatch`]
+    /// during repair.
+    pub corrupt_rejections: u64,
+    /// Successful [`LocalStore::flush`] barriers completed after replication
+    /// pulls.
+    pub flushes_completed: u64,
+    /// Passes in which [`LocalStoreError::CapacityExceeded`] (or zero
+    /// remaining headroom) halted further replication pulls without evicting
+    /// pinned data.
+    pub budget_exhaustions: u64,
+    /// Reachable objects encountered with an unfamiliar [`EnvelopeVersion`]
+    /// (ADR 0003: refused to claim a complete copy).
+    pub unknown_envelope_encounters: u64,
+}
+
+/// Per-root outcome recorded by a single reconciliation pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootReconciliationReport {
+    /// Tracked bare root [`Cid`].
+    pub root_cid: Cid,
+    /// Local durable link-graph completeness evaluated after this pass.
+    pub local_status: CompletenessStatus,
+    /// Number of reachable remote peers that reported holding a complete
+    /// durable copy of `root_cid` during this pass (`0` if skipped because
+    /// self already held a complete durable copy).
+    pub peer_complete_copies: usize,
+    /// Total durable complete copies observed (peers plus self if
+    /// `local_status.is_complete_copy()`).
+    pub total_complete_copies: usize,
+    /// Verified objects pulled and written into [`LocalStore`] for this root.
+    pub objects_pulled: u64,
+    /// Verified raw bytes pulled and written into [`LocalStore`] for this root.
+    pub bytes_pulled: u64,
+    /// Corrupt peer responses rejected while repairing this root.
+    pub corrupt_rejections: u64,
+    /// `true` if [`LocalStore::flush`] succeeded after pulling/committing
+    /// objects for this root.
+    pub flushed: bool,
+    /// `true` if local storage capacity budget prevented storing additional
+    /// objects for this root (zero pinned objects evicted).
+    pub budget_exhausted: bool,
+    /// Reachable CIDs encountered with an unfamiliar envelope version
+    /// (ADR 0003: host refused to claim a complete copy).
+    pub unknown_envelope_cids: Vec<Cid>,
+    /// `true` if this root was already healthy (`>= k_target` complete copies,
+    /// locally complete, or verified healthy across reachable holders) so zero
+    /// objects were pulled.
+    pub skipped_healthy: bool,
+}
+
+/// Summary returned by [`crate::Host::reconcile_once`] and
+/// [`crate::Host::reconcile_once_with_cancel`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReconciliationReport {
+    /// Number of newly discovered verifiable roots learned from peers via
+    /// `OP_LIST_ROOTS` during this pass.
+    pub roots_discovered: usize,
+    /// Per-root reconciliation summaries in canonical sorted [`Cid`] order.
+    pub roots: Vec<RootReconciliationReport>,
+    /// Aggregate verified objects pulled and written across all tracked roots.
+    pub total_objects_pulled: u64,
+    /// Aggregate verified raw bytes pulled and written across all tracked
+    /// roots.
+    pub total_bytes_pulled: u64,
+    /// Aggregate corrupt peer responses rejected across this pass.
+    pub total_corrupt_rejections: u64,
+    /// Number of [`LocalStore::flush`] barriers completed during this pass.
+    pub flushes_completed: u64,
+    /// `true` if any root encountered local storage budget exhaustion.
+    pub budget_exhausted: bool,
+}
+
+/// Summary returned by [`crate::Host::announce_root`] and
+/// [`crate::Host::announce_root_with_cancel`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnounceRootOutcome {
+    /// Announced bare root [`Cid`].
+    pub root_cid: Cid,
+    /// Total configured remote peers contacted.
+    pub peers_contacted: usize,
+    /// Remote peers that replied with `AnnounceRootResponse { accepted: true }`.
+    pub peers_accepted: usize,
+    /// Remote peers that returned an error or `accepted: false`.
+    pub peers_failed: usize,
+}
+
+/// Typed error returned by Stage 2 replication control operations
+/// ([`crate::Host::reconcile_once`], [`crate::Host::announce_root`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplicationError {
+    /// The host has been shut down.
+    ShutDown,
+    /// The operation was cancelled by the caller or by [`crate::Host::shutdown`].
+    Cancelled,
+    /// A supplied bare [`Cid`] failed format-policy verifiability checks.
+    Object(ObjectError),
+    /// [`LocalStore`] returned an unrecoverable local I/O error.
+    LocalStore(LocalStoreError),
+}
+
+impl From<ObjectError> for ReplicationError {
+    fn from(err: ObjectError) -> Self {
+        Self::Object(err)
+    }
+}
+
+impl From<LocalStoreError> for ReplicationError {
+    fn from(err: LocalStoreError) -> Self {
+        Self::LocalStore(err)
+    }
+}
+
+impl fmt::Display for ReplicationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ShutDown => f.write_str("replication operation aborted: host is shut down"),
+            Self::Cancelled => f.write_str("replication operation cancelled"),
+            Self::Object(err) => write!(f, "unverifiable root CID: {err}"),
+            Self::LocalStore(err) => write!(f, "local storage error during replication: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ReplicationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ShutDown | Self::Cancelled => None,
+            Self::Object(err) => Some(err),
+            Self::LocalStore(err) => Some(err),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared internal host control state (Host <-> HostPeerHandler <-> Engine)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+struct ControlStateInner {
+    tracked_roots: BTreeSet<Cid>,
+    volunteered_roots: BTreeSet<Cid>,
+    unflushed_objects: BTreeSet<Cid>,
+    verified_root_holders: BTreeMap<Cid, BTreeSet<PeerId>>,
+    stats: ReplicationStats,
+}
+
+/// Thread-safe protocol control state shared between [`crate::Host`],
+/// [`crate::HostPeerHandler`], and [`ReplicationEngine`].
+///
+/// Lock discipline: never held across `.await` points.
+pub(crate) struct HostControlState {
+    inner: Mutex<ControlStateInner>,
+    max_tracked_roots: usize,
+    accept_announced_roots: bool,
+    policy: FormatPolicy,
+    wake_tx: Option<Sender<()>>,
+}
+
+impl fmt::Debug for HostControlState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        f.debug_struct("HostControlState")
+            .field("tracked_roots", &inner.tracked_roots.len())
+            .field("volunteered_roots", &inner.volunteered_roots.len())
+            .field("unflushed_objects", &inner.unflushed_objects.len())
+            .field("max_tracked_roots", &self.max_tracked_roots)
+            .field("accept_announced_roots", &self.accept_announced_roots)
+            .finish()
+    }
+}
+
+impl HostControlState {
+    pub(crate) fn new(
+        policy: FormatPolicy,
+        replication: Option<&ReplicationConfig>,
+        wake_tx: Option<Sender<()>>,
+    ) -> Self {
+        let mut inner = ControlStateInner::default();
+        let (max_tracked_roots, accept_announced_roots) = match replication {
+            Some(cfg) => {
+                let cap = cfg.max_tracked_roots;
+                for root in &cfg.tracked_roots {
+                    if inner.tracked_roots.len() < cap
+                        && validate_cid_verifiable(root, policy).is_ok()
+                    {
+                        inner.tracked_roots.insert(root.clone());
+                    }
+                }
+                for root in &cfg.volunteered_roots {
+                    if validate_cid_verifiable(root, policy).is_ok()
+                        && (inner.tracked_roots.contains(root) || inner.tracked_roots.len() < cap)
+                    {
+                        inner.tracked_roots.insert(root.clone());
+                        inner.volunteered_roots.insert(root.clone());
+                    }
+                }
+                (cap, cfg.accept_announced_roots)
+            }
+            None => (DEFAULT_MAX_TRACKED_ROOTS, false),
+        };
+
+        Self {
+            inner: Mutex::new(inner),
+            max_tracked_roots,
+            accept_announced_roots,
+            policy,
+            wake_tx,
+        }
+    }
+
+    pub(crate) fn accepts_announced_roots(&self) -> bool {
+        self.accept_announced_roots
+    }
+
+    pub(crate) fn mark_unflushed(&self, cid: Cid) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.unflushed_objects.insert(cid);
+    }
+
+    pub(crate) fn unmark_unflushed(&self, cid: &Cid) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.unflushed_objects.remove(cid);
+    }
+
+    pub(crate) fn clear_unflushed(&self) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.unflushed_objects.clear();
+    }
+
+    pub(crate) fn is_unflushed(&self, cid: &Cid) -> bool {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.unflushed_objects.contains(cid)
+    }
+
+    pub(crate) fn has_unflushed_objects(&self) -> bool {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        !inner.unflushed_objects.is_empty()
+    }
+
+    pub(crate) fn track_root(&self, root_cid: Cid, notify: bool) -> bool {
+        if validate_cid_verifiable(&root_cid, self.policy).is_err() {
+            return false;
+        }
+        let (accepted, newly_inserted) = {
+            let mut inner = self.inner.lock().expect("host control state lock poisoned");
+            if inner.tracked_roots.contains(&root_cid) {
+                (true, false)
+            } else if inner.tracked_roots.len() < self.max_tracked_roots {
+                inner.tracked_roots.insert(root_cid);
+                (true, true)
+            } else {
+                (false, false)
+            }
+        };
+        if notify && newly_inserted {
+            self.wake_replication();
+        }
+        accepted
+    }
+
+    pub(crate) fn untrack_root(&self, root_cid: &Cid) -> bool {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.volunteered_roots.remove(root_cid);
+        inner.verified_root_holders.remove(root_cid);
+        inner.tracked_roots.remove(root_cid)
+    }
+
+    pub(crate) fn volunteer_root(&self, root_cid: Cid, notify: bool) -> bool {
+        if validate_cid_verifiable(&root_cid, self.policy).is_err() {
+            return false;
+        }
+        let (accepted, changed) = {
+            let mut inner = self.inner.lock().expect("host control state lock poisoned");
+            let can_track = inner.tracked_roots.contains(&root_cid)
+                || inner.tracked_roots.len() < self.max_tracked_roots;
+            if !can_track {
+                (false, false)
+            } else {
+                let t = inner.tracked_roots.insert(root_cid.clone());
+                let v = inner.volunteered_roots.insert(root_cid.clone());
+                inner.verified_root_holders.remove(&root_cid);
+                (true, t || v)
+            }
+        };
+        if notify && changed {
+            self.wake_replication();
+        }
+        accepted
+    }
+
+    pub(crate) fn unvolunteer_root(&self, root_cid: &Cid) -> bool {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.volunteered_roots.remove(root_cid)
+    }
+
+    pub(crate) fn tracked_roots_snapshot(&self) -> Vec<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.tracked_roots.iter().cloned().collect()
+    }
+
+    pub(crate) fn advertised_roots_for_wire(&self) -> Vec<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner
+            .tracked_roots
+            .iter()
+            .take(MAX_LIST_ROOTS_ENTRIES)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn volunteered_roots_snapshot(&self) -> Vec<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.volunteered_roots.iter().cloned().collect()
+    }
+
+    pub(crate) fn is_volunteered(&self, root_cid: &Cid) -> bool {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.volunteered_roots.contains(root_cid)
+    }
+
+    pub(crate) fn receive_remote_announcement(&self, root_cid: Cid) -> bool {
+        if !self.accept_announced_roots {
+            return false;
+        }
+        self.track_root(root_cid, true)
+    }
+
+    pub(crate) fn verified_holders_for(&self, root_cid: &Cid) -> Option<BTreeSet<PeerId>> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.verified_root_holders.get(root_cid).cloned()
+    }
+
+    pub(crate) fn set_verified_holders(&self, root_cid: Cid, holders: BTreeSet<PeerId>) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        if inner.tracked_roots.contains(&root_cid) {
+            inner.verified_root_holders.insert(root_cid, holders);
+        }
+    }
+
+    pub(crate) fn clear_verified_holders(&self, root_cid: &Cid) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.verified_root_holders.remove(root_cid);
+    }
+
+    pub(crate) fn record_pass_stats(&self, report: &ReconciliationReport) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.stats.passes_completed = inner.stats.passes_completed.saturating_add(1);
+        inner.stats.roots_discovered = inner
+            .stats
+            .roots_discovered
+            .saturating_add(report.roots_discovered as u64);
+        inner.stats.objects_pulled = inner
+            .stats
+            .objects_pulled
+            .saturating_add(report.total_objects_pulled);
+        inner.stats.bytes_pulled = inner
+            .stats
+            .bytes_pulled
+            .saturating_add(report.total_bytes_pulled);
+        inner.stats.corrupt_rejections = inner
+            .stats
+            .corrupt_rejections
+            .saturating_add(report.total_corrupt_rejections);
+        inner.stats.flushes_completed = inner
+            .stats
+            .flushes_completed
+            .saturating_add(report.flushes_completed);
+        if report.budget_exhausted {
+            inner.stats.budget_exhaustions = inner.stats.budget_exhaustions.saturating_add(1);
+        }
+        let unknown_count: u64 = report.roots.iter().fold(0u64, |acc, r| {
+            acc.saturating_add(r.unknown_envelope_cids.len() as u64)
+        });
+        inner.stats.unknown_envelope_encounters = inner
+            .stats
+            .unknown_envelope_encounters
+            .saturating_add(unknown_count);
+    }
+
+    pub(crate) fn stats_snapshot(&self) -> ReplicationStats {
+        self.inner
+            .lock()
+            .expect("host control state lock poisoned")
+            .stats
+    }
+
+    pub(crate) fn diagnostics(&self, known_peers: &[PeerId]) -> HostProtocolStateDiagnostics {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+
+        let known_peers_count = known_peers.len() as u64;
+        let peer_bytes: u64 = known_peers.iter().fold(0u64, |acc, peer| {
+            acc.saturating_add(peer.as_bytes().len() as u64)
+        });
+
+        let tracked_roots_count = inner.tracked_roots.len() as u64;
+        let volunteered_roots_count = inner.volunteered_roots.len() as u64;
+        let root_bytes: u64 = inner.tracked_roots.iter().fold(0u64, |acc, cid| {
+            acc.saturating_add(cid.as_canonical_bytes().len() as u64)
+                .saturating_add(TRACKED_ROOT_FLAG_BYTES)
+        });
+
+        let unflushed_objects_count = inner.unflushed_objects.len() as u64;
+        let unflushed_bytes: u64 = inner.unflushed_objects.iter().fold(0u64, |acc, cid| {
+            acc.saturating_add(cid.as_canonical_bytes().len() as u64)
+        });
+
+        let mut verified_holder_entries: u64 = 0;
+        let mut verified_holder_bytes: u64 = 0;
+        for (root_cid, holders) in &inner.verified_root_holders {
+            if !holders.is_empty() {
+                verified_holder_bytes = verified_holder_bytes
+                    .saturating_add(root_cid.as_canonical_bytes().len() as u64);
+                for peer in holders {
+                    verified_holder_entries = verified_holder_entries.saturating_add(1);
+                    verified_holder_bytes =
+                        verified_holder_bytes.saturating_add(peer.as_bytes().len() as u64);
+                }
+            }
+        }
+
+        let state_bytes = peer_bytes
+            .saturating_add(root_bytes)
+            .saturating_add(unflushed_bytes)
+            .saturating_add(verified_holder_bytes);
+
+        let index_entries = known_peers_count
+            .saturating_add(tracked_roots_count)
+            .saturating_add(unflushed_objects_count)
+            .saturating_add(verified_holder_entries);
+
+        HostProtocolStateDiagnostics {
+            state_bytes,
+            index_entries,
+            known_peers_count,
+            tracked_roots_count,
+            volunteered_roots_count,
+            unflushed_objects_count,
+            verified_holder_entries,
+        }
+    }
+
+    pub(crate) fn wake_replication(&self) {
+        if let Some(tx) = &self.wake_tx {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared durable blind link-graph completeness evaluator (ADR 0003, ADR 0005)
+// ---------------------------------------------------------------------------
+
+pub(crate) enum CompletenessCheckError {
+    LocalStore(LocalStoreError),
+    Cancelled,
+}
+
+/// Evaluate whether `store` holds a verified, **crash-durable (flushed)**
+/// complete copy of the Merkle DAG rooted at bare `root_cid`, walking strictly
+/// visible [`ObjectEnvelope::links`] without decryption keys (ADR 0003,
+/// ADR 0005, ADR 0009).
+///
+/// - Any unflushed object (tracked in `control_state` or when
+///   `durable_object_bytes == 0`), missing object, locally corrupted object,
+///   or unverifiable child CID prevents claiming [`CompletenessStatus::CompleteCopy`].
+/// - Any intact object with [`ObjectError::UnknownEnvelopeVersion`] yields
+///   [`CompletenessStatus::UnknownChildren`] — never assumed to have zero links.
+pub(crate) async fn evaluate_durable_completeness<S: LocalStore + ?Sized>(
+    store: &S,
+    root: &Cid,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+    control_state: Option<&HostControlState>,
+    cancel: Option<&CancellationToken>,
+) -> Result<CompletenessStatus, CompletenessCheckError> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(CompletenessCheckError::Cancelled);
+    }
+
+    let usage = store
+        .storage_usage()
+        .await
+        .map_err(CompletenessCheckError::LocalStore)?;
+    if usage.durable_object_bytes == 0 {
+        return Ok(CompletenessStatus::Incomplete {
+            missing: vec![root.clone()],
+        });
+    }
+
+    let mut queue = VecDeque::new();
+    let mut visited = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    let mut first_unknown: Option<Cid> = None;
+
+    visited.insert(root.clone());
+    queue.push_back(root.clone());
+
+    while let Some(cid) = queue.pop_front() {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(CompletenessCheckError::Cancelled);
+        }
+
+        if validate_cid_verifiable(&cid, policy).is_err() {
+            missing.insert(cid);
+            continue;
+        }
+
+        if control_state.is_some_and(|ctrl| ctrl.is_unflushed(&cid)) {
+            missing.insert(cid);
+            continue;
+        }
+
+        match store.get_object(&cid).await {
+            Ok(raw_bytes) => match verify_and_decode_envelope(&cid, &raw_bytes, bounds, policy) {
+                Ok(envelope) => {
+                    for child in envelope.links() {
+                        if visited.insert(child.clone()) {
+                            queue.push_back(child.clone());
+                        }
+                    }
+                }
+                Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                    if first_unknown.is_none() {
+                        first_unknown = Some(cid);
+                    }
+                }
+                Err(_) => {
+                    missing.insert(cid);
+                }
+            },
+            Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)) => {
+                missing.insert(cid);
+            }
+            Err(err) => return Err(CompletenessCheckError::LocalStore(err)),
+        }
+    }
+
+    if let Some(at) = first_unknown {
+        Ok(CompletenessStatus::UnknownChildren { at })
+    } else if !missing.is_empty() {
+        Ok(CompletenessStatus::Incomplete {
+            missing: missing.into_iter().collect(),
+        })
+    } else {
+        Ok(CompletenessStatus::CompleteCopy)
+    }
+}
+
+/// Evaluate durable presence and complete-copy status for a single queried
+/// bare `cid` in response to `OP_HAS_OBJECT` (ADR 0003, ADR 0005).
+pub(crate) async fn evaluate_has_object_durable<S: LocalStore + ?Sized>(
+    store: &S,
+    cid: &Cid,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+    control_state: Option<&HostControlState>,
+    cancel: &CancellationToken,
+) -> Result<HasObjectResponse, CompletenessCheckError> {
+    if cancel.is_cancelled() {
+        return Err(CompletenessCheckError::Cancelled);
+    }
+
+    if control_state.is_some_and(|ctrl| ctrl.is_unflushed(cid)) {
+        return Ok(HasObjectResponse::absent());
+    }
+
+    let raw_bytes = match store.get_object(cid).await {
+        Ok(bytes) => bytes,
+        Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)) => {
+            return Ok(HasObjectResponse::absent());
+        }
+        Err(err) => return Err(CompletenessCheckError::LocalStore(err)),
+    };
+
+    if cancel.is_cancelled() {
+        return Err(CompletenessCheckError::Cancelled);
+    }
+
+    let usage = store
+        .storage_usage()
+        .await
+        .map_err(CompletenessCheckError::LocalStore)?;
+    if usage.durable_object_bytes == 0 {
+        return Ok(HasObjectResponse::absent());
+    }
+
+    // Object itself is durably present and verified. Fast-path leaf objects
+    // without starting a full BFS, and refuse to claim complete_copy on
+    // unfamiliar or invalid envelopes (ADR 0003).
+    let envelope = match verify_and_decode_envelope(cid, &raw_bytes, bounds, policy) {
+        Ok(env) => env,
+        Err(_) => return Ok(HasObjectResponse::present_partial()),
+    };
+
+    if envelope.links().is_empty() {
+        return Ok(HasObjectResponse::present_complete());
+    }
+
+    let status =
+        evaluate_durable_completeness(store, cid, bounds, policy, control_state, Some(cancel))
+            .await?;
+
+    if status.is_complete_copy() {
+        Ok(HasObjectResponse::present_complete())
+    } else {
+        Ok(HasObjectResponse::present_partial())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Naive Stage 2 Replication & Repair Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub(crate) struct ReplicationCancel {
+    host: CancellationToken,
+    caller: Option<CancellationToken>,
+}
+
+impl ReplicationCancel {
+    pub(crate) fn host_only(host: CancellationToken) -> Self {
+        Self { host, caller: None }
+    }
+
+    pub(crate) fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
+        Self {
+            host,
+            caller: Some(caller),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.host.is_cancelled()
+            || self
+                .caller
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    async fn cancelled(&self) {
+        match &self.caller {
+            Some(caller) => {
+                let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
+            }
+            None => self.host.cancelled().await,
+        }
+    }
+
+    fn call_token(&self) -> CancellationToken {
+        match &self.caller {
+            Some(caller) => caller.child_token(),
+            None => self.host.child_token(),
+        }
+    }
+}
+
+struct ObjectProbeSummary {
+    present_holders: Vec<PeerId>,
+    reachable_peers: BTreeSet<PeerId>,
+    present_count: usize,
+    complete_copy_count: usize,
+}
+
+enum PulledObject {
+    Valid {
+        raw_bytes: Bytes,
+        envelope: ObjectEnvelope,
+    },
+    UnknownEnvelope,
+    Unavailable,
+}
+
+enum StorePullOutcome {
+    Stored,
+    AlreadyDurable,
+    BudgetExhausted,
+    LocalIoError,
+}
+
+pub(crate) struct ReplicationEngine {
+    config: ReplicationConfig,
+    request_timeout: DurationNs,
+    max_retries_per_peer: u32,
+    retry_backoff_base: DurationNs,
+    retry_backoff_max: DurationNs,
+    peer_order: PeerOrder,
+    bounds: ObjectBounds,
+    policy: FormatPolicy,
+    clock: Arc<dyn Clock>,
+    rng: Mutex<RngStream>,
+    store: Arc<dyn LocalStore>,
+    storage_write_gate: Arc<Semaphore>,
+    reconcile_gate: Arc<Semaphore>,
+    peer_client: PeerClient<Arc<dyn PeerTransport>>,
+    known_peers: Arc<Mutex<Vec<PeerId>>>,
+    control_state: Arc<HostControlState>,
+}
+
+impl ReplicationEngine {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        config: ReplicationConfig,
+        request_timeout: DurationNs,
+        max_retries_per_peer: u32,
+        retry_backoff_base: DurationNs,
+        retry_backoff_max: DurationNs,
+        peer_order: PeerOrder,
+        bounds: ObjectBounds,
+        policy: FormatPolicy,
+        clock: Arc<dyn Clock>,
+        rng: RngStream,
+        store: Arc<dyn LocalStore>,
+        storage_write_gate: Arc<Semaphore>,
+        reconcile_gate: Arc<Semaphore>,
+        peer_client: PeerClient<Arc<dyn PeerTransport>>,
+        known_peers: Arc<Mutex<Vec<PeerId>>>,
+        control_state: Arc<HostControlState>,
+    ) -> Self {
+        Self {
+            config,
+            request_timeout,
+            max_retries_per_peer,
+            retry_backoff_base,
+            retry_backoff_max,
+            peer_order,
+            bounds,
+            policy,
+            clock,
+            rng: Mutex::new(rng),
+            store,
+            storage_write_gate,
+            reconcile_gate,
+            peer_client,
+            known_peers,
+            control_state,
+        }
+    }
+
+    pub(crate) async fn run_loop(
+        self: Arc<Self>,
+        token: CancellationToken,
+        mut wake_rx: Receiver<()>,
+    ) {
+        if token.is_cancelled() {
+            return;
+        }
+
+        let initial_delay = self.draw_jitter(self.config.initial_jitter_max);
+        if !initial_delay.is_zero() {
+            match select_biased(
+                pin!(token.cancelled()),
+                pin!(select_biased(
+                    pin!(wake_rx.recv()),
+                    pin!(self.clock.sleep(initial_delay)),
+                )),
+            )
+            .await
+            {
+                Either::First(()) | Either::Second(Either::First(None)) => return,
+                Either::Second(Either::First(Some(()))) => {
+                    if !self.sleep_wake_jitter(&token).await {
+                        return;
+                    }
+                }
+                Either::Second(Either::Second(())) => {}
+            }
+        }
+
+        loop {
+            if token.is_cancelled() {
+                return;
+            }
+
+            while wake_rx.try_recv().is_ok() {}
+
+            let cancel = ReplicationCancel::host_only(token.child_token());
+            let _ = self.reconcile_once(&cancel).await;
+
+            if token.is_cancelled() {
+                return;
+            }
+
+            if self.config.reconcile_interval.is_zero() {
+                match select_biased(pin!(token.cancelled()), pin!(wake_rx.recv())).await {
+                    Either::First(()) | Either::Second(None) => return,
+                    Either::Second(Some(())) => {
+                        if !self.sleep_wake_jitter(&token).await {
+                            return;
+                        }
+                    }
+                }
+            } else {
+                match select_biased(
+                    pin!(token.cancelled()),
+                    pin!(select_biased(
+                        pin!(wake_rx.recv()),
+                        pin!(self.clock.sleep(self.config.reconcile_interval)),
+                    )),
+                )
+                .await
+                {
+                    Either::First(()) | Either::Second(Either::First(None)) => return,
+                    Either::Second(Either::First(Some(()))) => {
+                        if !self.sleep_wake_jitter(&token).await {
+                            return;
+                        }
+                    }
+                    Either::Second(Either::Second(())) => {}
+                }
+            }
+        }
+    }
+
+    async fn sleep_wake_jitter(&self, token: &CancellationToken) -> bool {
+        let delay = self.draw_jitter(self.config.wake_jitter_max);
+        if delay.is_zero() {
+            return !token.is_cancelled();
+        }
+        matches!(
+            select_biased(pin!(token.cancelled()), pin!(self.clock.sleep(delay))).await,
+            Either::Second(())
+        )
+    }
+
+    pub(crate) async fn announce_root(
+        &self,
+        root_cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<AnnounceRootOutcome, ReplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+        validate_cid_verifiable(root_cid, self.policy)?;
+
+        // Track locally so peers polling OP_LIST_ROOTS also discover this root.
+        let _ = self.control_state.track_root(root_cid.clone(), false);
+
+        let peers = self.order_known_peers(&BTreeSet::new());
+        let mut peers_contacted = 0usize;
+        let mut peers_accepted = 0usize;
+        let mut peers_failed = 0usize;
+
+        for peer in peers {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+            peers_contacted = peers_contacted.saturating_add(1);
+
+            let call_token = cancel.call_token();
+            let _guard = call_token.drop_guard();
+            let opts = CallOptions::new(self.request_timeout, ANNOUNCE_ROOT_RESPONSE_BYTES)
+                .with_idempotent(true)
+                .with_cancel(call_token);
+
+            let fut = self
+                .peer_client
+                .announce_root_with_options(&peer, root_cid, opts);
+            match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(timeout(&*self.clock, self.request_timeout, fut)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(Ok(true))) => {
+                    peers_accepted = peers_accepted.saturating_add(1);
+                }
+                Either::Second(Ok(Err(PeerClientError::Transport(TransportError::Cancelled)))) => {
+                    return Err(ReplicationError::Cancelled);
+                }
+                Either::Second(Ok(Ok(false)))
+                | Either::Second(Ok(Err(_)))
+                | Either::Second(Err(_)) => {
+                    peers_failed = peers_failed.saturating_add(1);
+                }
+            }
+        }
+
+        Ok(AnnounceRootOutcome {
+            root_cid: root_cid.clone(),
+            peers_contacted,
+            peers_accepted,
+            peers_failed,
+        })
+    }
+
+    pub(crate) async fn reconcile_once(
+        &self,
+        cancel: &ReplicationCancel,
+    ) -> Result<ReconciliationReport, ReplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        let _pass_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.reconcile_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Err(_)) => return Err(ReplicationError::ShutDown),
+            Either::Second(Ok(permit)) => permit,
+        };
+
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        let mut tainted_peers: BTreeSet<PeerId> = BTreeSet::new();
+        let ordered_peers = self.order_known_peers(&tainted_peers);
+
+        let mut roots_discovered = 0usize;
+        if self.config.discover_roots_from_peers && !ordered_peers.is_empty() {
+            roots_discovered = self
+                .discover_roots_from_peers(&ordered_peers, &mut tainted_peers, cancel)
+                .await?;
+        }
+
+        let tracked_roots = self.control_state.tracked_roots_snapshot();
+        let mut report = ReconciliationReport {
+            roots_discovered,
+            roots: Vec::with_capacity(tracked_roots.len()),
+            ..ReconciliationReport::default()
+        };
+
+        for root_cid in tracked_roots {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+            let root_report = self
+                .reconcile_single_root(&root_cid, &ordered_peers, &mut tainted_peers, cancel)
+                .await?;
+            report.total_objects_pulled = report
+                .total_objects_pulled
+                .saturating_add(root_report.objects_pulled);
+            report.total_bytes_pulled = report
+                .total_bytes_pulled
+                .saturating_add(root_report.bytes_pulled);
+            report.total_corrupt_rejections = report
+                .total_corrupt_rejections
+                .saturating_add(root_report.corrupt_rejections);
+            if root_report.flushed {
+                report.flushes_completed = report.flushes_completed.saturating_add(1);
+            }
+            if root_report.budget_exhausted {
+                report.budget_exhausted = true;
+            }
+            report.roots.push(root_report);
+        }
+
+        self.control_state.record_pass_stats(&report);
+        Ok(report)
+    }
+
+    async fn discover_roots_from_peers(
+        &self,
+        ordered_peers: &[PeerId],
+        tainted_peers: &mut BTreeSet<PeerId>,
+        cancel: &ReplicationCancel,
+    ) -> Result<usize, ReplicationError> {
+        let before: BTreeSet<Cid> = self
+            .control_state
+            .tracked_roots_snapshot()
+            .into_iter()
+            .collect();
+        let mut newly_discovered: BTreeSet<Cid> = BTreeSet::new();
+
+        for peer in ordered_peers {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+            if tainted_peers.contains(peer) {
+                continue;
+            }
+
+            let call_token = cancel.call_token();
+            let _guard = call_token.drop_guard();
+            let opts = CallOptions::new(self.request_timeout, MAX_LIST_ROOTS_RESPONSE_BYTES)
+                .with_idempotent(true)
+                .with_cancel(call_token);
+
+            let fut = self.peer_client.list_roots_with_options(peer, opts);
+            let res = match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(timeout(&*self.clock, self.request_timeout, fut)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(r)) => r,
+                Either::Second(Err(_)) => Err(PeerClientError::Transport(TransportError::TimedOut)),
+            };
+
+            match res {
+                Ok(peer_roots) => {
+                    for cid in peer_roots {
+                        if !before.contains(&cid)
+                            && !newly_discovered.contains(&cid)
+                            && self.control_state.track_root(cid.clone(), false)
+                        {
+                            newly_discovered.insert(cid);
+                        }
+                    }
+                }
+                Err(PeerClientError::Transport(TransportError::Cancelled)) => {
+                    return Err(ReplicationError::Cancelled);
+                }
+                Err(PeerClientError::Transport(TransportError::MalformedResponse)) => {
+                    tainted_peers.insert(peer.clone());
+                }
+                Err(_) => {}
+            }
+        }
+
+        Ok(newly_discovered.len())
+    }
+
+    async fn reconcile_single_root(
+        &self,
+        root_cid: &Cid,
+        ordered_peers: &[PeerId],
+        tainted_peers: &mut BTreeSet<PeerId>,
+        cancel: &ReplicationCancel,
+    ) -> Result<RootReconciliationReport, ReplicationError> {
+        let initial_local_status = self.eval_local_completeness(root_cid, cancel).await?;
+
+        // If this host already holds a complete durable copy of root_cid, it
+        // has nothing left to pull or repair for this root.
+        if initial_local_status.is_complete_copy() {
+            return Ok(RootReconciliationReport {
+                root_cid: root_cid.clone(),
+                local_status: initial_local_status,
+                peer_complete_copies: 0,
+                total_complete_copies: 1,
+                objects_pulled: 0,
+                bytes_pulled: 0,
+                corrupt_rejections: 0,
+                flushed: false,
+                budget_exhausted: false,
+                unknown_envelope_cids: Vec::new(),
+                skipped_healthy: true,
+            });
+        }
+
+        let volunteered =
+            self.config.volunteer_all_tracked_roots || self.control_state.is_volunteered(root_cid);
+
+        if !volunteered && self.config.k_target == 0 {
+            return Ok(RootReconciliationReport {
+                root_cid: root_cid.clone(),
+                local_status: initial_local_status,
+                peer_complete_copies: 0,
+                total_complete_copies: 0,
+                objects_pulled: 0,
+                bytes_pulled: 0,
+                corrupt_rejections: 0,
+                flushed: false,
+                budget_exhausted: false,
+                unknown_envelope_cids: Vec::new(),
+                skipped_healthy: true,
+            });
+        }
+
+        // No remote peers configured and no unflushed local objects to commit.
+        if ordered_peers.is_empty() && !self.control_state.has_unflushed_objects() {
+            let unknown_envelope_cids = match &initial_local_status {
+                CompletenessStatus::UnknownChildren { at } => vec![at.clone()],
+                _ => Vec::new(),
+            };
+            return Ok(RootReconciliationReport {
+                root_cid: root_cid.clone(),
+                local_status: initial_local_status,
+                peer_complete_copies: 0,
+                total_complete_copies: 0,
+                objects_pulled: 0,
+                bytes_pulled: 0,
+                corrupt_rejections: 0,
+                flushed: false,
+                budget_exhausted: false,
+                unknown_envelope_cids,
+                skipped_healthy: false,
+            });
+        }
+
+        // Fast-path root probe: check how many reachable peers hold a complete
+        // durable copy of root_cid.
+        let root_probe = self
+            .probe_peers_for_object(root_cid, ordered_peers, tainted_peers, cancel)
+            .await?;
+
+        if !volunteered && root_probe.complete_copy_count >= self.config.k_target {
+            self.control_state.clear_verified_holders(root_cid);
+            return Ok(RootReconciliationReport {
+                root_cid: root_cid.clone(),
+                local_status: initial_local_status,
+                peer_complete_copies: root_probe.complete_copy_count,
+                total_complete_copies: root_probe.complete_copy_count,
+                objects_pulled: 0,
+                bytes_pulled: 0,
+                corrupt_rejections: 0,
+                flushed: false,
+                budget_exhausted: false,
+                unknown_envelope_cids: Vec::new(),
+                skipped_healthy: true,
+            });
+        }
+
+        // If a previous pass verified that every reachable object of root_cid
+        // had >= k_target durable copies across a split set of holders, and
+        // every one of those holders is still reachable, skip redundant
+        // in-memory link walks. If ANY holder disappeared/became unreachable,
+        // invalidate and perform full BFS repair immediately.
+        let initial_usage = self.read_storage_usage(cancel).await?;
+        let self_holds_root_durably = initial_usage.durable_object_bytes > 0
+            && !self.control_state.is_unflushed(root_cid)
+            && self.read_local_object(root_cid, cancel).await?.is_ok();
+        let effective_root_present_count = root_probe
+            .present_count
+            .saturating_add(usize::from(self_holds_root_durably));
+
+        if !volunteered
+            && effective_root_present_count >= self.config.k_target
+            && let Some(prev_holders) = self.control_state.verified_holders_for(root_cid)
+            && !prev_holders.is_empty()
+            && prev_holders.is_subset(&root_probe.reachable_peers)
+        {
+            return Ok(RootReconciliationReport {
+                root_cid: root_cid.clone(),
+                local_status: initial_local_status,
+                peer_complete_copies: root_probe.complete_copy_count,
+                total_complete_copies: root_probe.complete_copy_count,
+                objects_pulled: 0,
+                bytes_pulled: 0,
+                corrupt_rejections: 0,
+                flushed: false,
+                budget_exhausted: false,
+                unknown_envelope_cids: Vec::new(),
+                skipped_healthy: true,
+            });
+        }
+        self.control_state.clear_verified_holders(root_cid);
+
+        // If local store has zero available headroom and no unflushed local
+        // objects to commit, avoid wasting bandwidth pulling objects that
+        // cannot fit (still allowing in-place repair if root is already local).
+        if initial_usage.available_bytes() == 0 && !self.control_state.has_unflushed_objects() {
+            let root_locally_missing = matches!(
+                self.read_local_object(root_cid, cancel).await?,
+                Err(LocalStoreError::UnavailableLocally)
+            );
+            if root_locally_missing {
+                return Ok(RootReconciliationReport {
+                    root_cid: root_cid.clone(),
+                    local_status: initial_local_status,
+                    peer_complete_copies: root_probe.complete_copy_count,
+                    total_complete_copies: root_probe.complete_copy_count,
+                    objects_pulled: 0,
+                    bytes_pulled: 0,
+                    corrupt_rejections: 0,
+                    flushed: false,
+                    budget_exhausted: true,
+                    unknown_envelope_cids: Vec::new(),
+                    skipped_healthy: false,
+                });
+            }
+        }
+
+        // Blind BFS traversal over bare CIDs and visible ObjectEnvelope::links.
+        let mut queue = VecDeque::new();
+        let mut visited = BTreeSet::new();
+        visited.insert(root_cid.clone());
+        queue.push_back(root_cid.clone());
+
+        let mut cached_root_probe = Some(root_probe);
+        let mut objects_pulled: u64 = 0;
+        let mut bytes_pulled: u64 = 0;
+        let mut corrupt_rejections: u64 = 0;
+        let mut needs_flush = false;
+        let mut budget_exhausted = false;
+        let mut unknown_envelope_cids: Vec<Cid> = Vec::new();
+        let mut observed_holders: BTreeSet<PeerId> = BTreeSet::new();
+        let mut all_reachable_objects_at_target = true;
+        let mut peer_complete_copies_for_root: usize = 0;
+
+        while let Some(cid) = queue.pop_front() {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+
+            if validate_cid_verifiable(&cid, self.policy).is_err() {
+                all_reachable_objects_at_target = false;
+                continue;
+            }
+
+            let is_root = &cid == root_cid;
+            let root_probe_opt = if is_root {
+                cached_root_probe.take()
+            } else {
+                None
+            };
+            if let Some(ref probe) = root_probe_opt {
+                peer_complete_copies_for_root = probe.complete_copy_count;
+            }
+
+            // 1. Check LocalStore live view first (handles already-durable
+            //    copies, volatile cached copies needing flush, and local
+            //    bit-rot self-repair).
+            let (local_present_and_valid, was_locally_corrupt) = match self
+                .read_local_object(&cid, cancel)
+                .await?
+            {
+                Ok(raw_bytes) => {
+                    match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
+                        Ok(envelope) => {
+                            if self.control_state.is_unflushed(&cid) {
+                                needs_flush = true;
+                            }
+                            for child in envelope.links() {
+                                if visited.insert(child.clone()) {
+                                    queue.push_back(child.clone());
+                                }
+                            }
+                            (true, false)
+                        }
+                        Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                            // ADR 0003: intact bytes with unfamiliar
+                            // envelope version — never assume zero links,
+                            // never claim complete copy.
+                            unknown_envelope_cids.push(cid.clone());
+                            all_reachable_objects_at_target = false;
+                            (true, false)
+                        }
+                        Err(_) => {
+                            // Writer-fault/malformed local envelope.
+                            all_reachable_objects_at_target = false;
+                            (true, false)
+                        }
+                    }
+                }
+                Err(LocalStoreError::UnavailableLocally) => (false, false),
+                Err(LocalStoreError::CorruptLocalData(_)) => (false, true),
+                Err(err) => return Err(ReplicationError::LocalStore(err)),
+            };
+
+            if local_present_and_valid {
+                continue;
+            }
+
+            // 2. Object is missing locally (or locally corrupted and needs
+            //    repair). Determine whether to pull & store, inspect links in
+            //    memory, or skip an already-healthy subtree.
+            let (should_store, preferred_holders, remote_present_count) =
+                if volunteered || was_locally_corrupt {
+                    let (holders, count) = match root_probe_opt {
+                        Some(probe) => (probe.present_holders, probe.present_count),
+                        None => (Vec::new(), 0),
+                    };
+                    (true, holders, count)
+                } else {
+                    let probe = match root_probe_opt {
+                        Some(p) => p,
+                        None => {
+                            self.probe_peers_for_object(&cid, ordered_peers, tainted_peers, cancel)
+                                .await?
+                        }
+                    };
+                    for h in &probe.present_holders {
+                        observed_holders.insert(h.clone());
+                    }
+
+                    if probe.complete_copy_count >= self.config.k_target {
+                        // Entire subtree rooted at `cid` already has >= k_target
+                        // complete durable copies on distinct peers!
+                        continue;
+                    }
+
+                    if probe.present_count < self.config.k_target {
+                        (true, probe.present_holders, probe.present_count)
+                    } else {
+                        // `cid` itself has >= k_target copies, but fewer than
+                        // k_target peers hold a complete subtree under `cid`.
+                        // Fetch `cid` into memory to inspect its visible links and
+                        // discover any under-replicated descendants without
+                        // over-replicating `cid` itself.
+                        (false, probe.present_holders, probe.present_count)
+                    }
+                };
+
+            if should_store && !was_locally_corrupt {
+                let usage = self.read_storage_usage(cancel).await?;
+                if usage.available_bytes() == 0 {
+                    budget_exhausted = true;
+                    all_reachable_objects_at_target = false;
+                    break;
+                }
+            }
+
+            let pulled = self
+                .fetch_verified_object_for_replication(
+                    &cid,
+                    &preferred_holders,
+                    ordered_peers,
+                    tainted_peers,
+                    &mut corrupt_rejections,
+                    cancel,
+                )
+                .await?;
+
+            match pulled {
+                PulledObject::Valid {
+                    raw_bytes,
+                    envelope,
+                } => {
+                    if should_store {
+                        let raw_len = raw_bytes.len() as u64;
+                        match self
+                            .store_pulled_object(&cid, raw_bytes, was_locally_corrupt, cancel)
+                            .await?
+                        {
+                            StorePullOutcome::Stored => {
+                                objects_pulled = objects_pulled.saturating_add(1);
+                                bytes_pulled = bytes_pulled.saturating_add(raw_len);
+                                needs_flush = true;
+                                if remote_present_count.saturating_add(1) < self.config.k_target {
+                                    all_reachable_objects_at_target = false;
+                                }
+                            }
+                            StorePullOutcome::AlreadyDurable => {}
+                            StorePullOutcome::BudgetExhausted => {
+                                budget_exhausted = true;
+                                all_reachable_objects_at_target = false;
+                                break;
+                            }
+                            StorePullOutcome::LocalIoError => {
+                                all_reachable_objects_at_target = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    for child in envelope.links() {
+                        if visited.insert(child.clone()) {
+                            queue.push_back(child.clone());
+                        }
+                    }
+                }
+                PulledObject::UnknownEnvelope => {
+                    // ADR 0003: refuse to claim complete copy; do not assume
+                    // empty links and do not penalize the serving peer.
+                    unknown_envelope_cids.push(cid);
+                    all_reachable_objects_at_target = false;
+                }
+                PulledObject::Unavailable => {
+                    all_reachable_objects_at_target = false;
+                }
+            }
+        }
+
+        // Flush verified objects stored during this root pass so replicas
+        // become crash-durable before peers count them (ADR 0003, ADR 0005).
+        let flushed = if needs_flush {
+            self.flush_local_store(cancel).await?
+        } else {
+            false
+        };
+
+        let final_local_status = self.eval_local_completeness(root_cid, cancel).await?;
+        if let CompletenessStatus::UnknownChildren { at } = &final_local_status
+            && !unknown_envelope_cids.contains(at)
+        {
+            unknown_envelope_cids.push(at.clone());
+        }
+
+        // Cache verified split-holder set only when the entire BFS completed
+        // cleanly, any local writes flushed durably, and every reachable object
+        // is now at >= k_target durable copies across observed holders + self.
+        if !volunteered
+            && (!needs_flush || flushed)
+            && !budget_exhausted
+            && unknown_envelope_cids.is_empty()
+            && all_reachable_objects_at_target
+            && !observed_holders.is_empty()
+            && !final_local_status.is_complete_copy()
+        {
+            self.control_state
+                .set_verified_holders(root_cid.clone(), observed_holders);
+        }
+
+        let self_complete = usize::from(final_local_status.is_complete_copy());
+        let total_complete_copies = peer_complete_copies_for_root.saturating_add(self_complete);
+
+        Ok(RootReconciliationReport {
+            root_cid: root_cid.clone(),
+            local_status: final_local_status,
+            peer_complete_copies: peer_complete_copies_for_root,
+            total_complete_copies,
+            objects_pulled,
+            bytes_pulled,
+            corrupt_rejections,
+            flushed,
+            budget_exhausted,
+            unknown_envelope_cids,
+            skipped_healthy: false,
+        })
+    }
+
+    async fn probe_peers_for_object(
+        &self,
+        cid: &Cid,
+        ordered_peers: &[PeerId],
+        tainted_peers: &mut BTreeSet<PeerId>,
+        cancel: &ReplicationCancel,
+    ) -> Result<ObjectProbeSummary, ReplicationError> {
+        let mut present_holders = Vec::new();
+        let mut reachable_peers = BTreeSet::new();
+        let mut complete_copy_count = 0usize;
+
+        for peer in ordered_peers {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+            if tainted_peers.contains(peer) {
+                continue;
+            }
+
+            let call_token = cancel.call_token();
+            let _guard = call_token.drop_guard();
+            let opts = CallOptions::new(self.request_timeout, HAS_OBJECT_RESPONSE_BYTES)
+                .with_idempotent(true)
+                .with_cancel(call_token);
+
+            let fut = self.peer_client.has_object_with_options(peer, cid, opts);
+            let res = match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(timeout(&*self.clock, self.request_timeout, fut)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(r)) => r,
+                Either::Second(Err(_)) => Err(PeerClientError::Transport(TransportError::TimedOut)),
+            };
+
+            match res {
+                Ok(resp) => {
+                    reachable_peers.insert(peer.clone());
+                    if resp.is_present() {
+                        present_holders.push(peer.clone());
+                    }
+                    if resp.is_complete_copy() {
+                        complete_copy_count = complete_copy_count.saturating_add(1);
+                    }
+                }
+                Err(PeerClientError::Transport(TransportError::Cancelled)) => {
+                    return Err(ReplicationError::Cancelled);
+                }
+                Err(PeerClientError::Transport(TransportError::MalformedResponse)) => {
+                    tainted_peers.insert(peer.clone());
+                }
+                Err(PeerClientError::UnverifiableCid(err)) => {
+                    return Err(ReplicationError::Object(err));
+                }
+                Err(_) => {}
+            }
+        }
+
+        let present_count = present_holders.len();
+        Ok(ObjectProbeSummary {
+            present_holders,
+            reachable_peers,
+            present_count,
+            complete_copy_count,
+        })
+    }
+
+    async fn fetch_verified_object_for_replication(
+        &self,
+        cid: &Cid,
+        preferred_holders: &[PeerId],
+        ordered_peers: &[PeerId],
+        tainted_peers: &mut BTreeSet<PeerId>,
+        corrupt_rejections: &mut u64,
+        cancel: &ReplicationCancel,
+    ) -> Result<PulledObject, ReplicationError> {
+        // Try peers that reported holding `cid` first, then fall back to any
+        // remaining untainted peers in deterministic order.
+        let mut candidates = Vec::with_capacity(ordered_peers.len());
+        let mut seen = BTreeSet::new();
+        for peer in preferred_holders.iter().chain(ordered_peers.iter()) {
+            if !tainted_peers.contains(peer) && seen.insert(peer.clone()) {
+                candidates.push(peer.clone());
+            }
+        }
+
+        for peer in candidates {
+            for attempt in 0..=self.max_retries_per_peer {
+                if cancel.is_cancelled() {
+                    return Err(ReplicationError::Cancelled);
+                }
+
+                let call_token = cancel.call_token();
+                let _guard = call_token.drop_guard();
+                let opts = CallOptions::new(self.request_timeout, self.bounds.max_raw_object_bytes)
+                    .with_idempotent(true)
+                    .with_cancel(call_token);
+
+                let fut = self.peer_client.get_object_with_options(&peer, cid, opts);
+                let res = match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(timeout(&*self.clock, self.request_timeout, fut)),
+                )
+                .await
+                {
+                    Either::First(()) => return Err(ReplicationError::Cancelled),
+                    Either::Second(Ok(r)) => r,
+                    Either::Second(Err(_)) => {
+                        Err(PeerClientError::Transport(TransportError::TimedOut))
+                    }
+                };
+
+                match res {
+                    Ok(raw_bytes) => {
+                        // PeerClient already verified CID and envelope; decode
+                        // visible links cleanly while keeping payload opaque.
+                        match decode_envelope(&raw_bytes, &self.bounds, self.policy) {
+                            Ok(envelope) => {
+                                return Ok(PulledObject::Valid {
+                                    raw_bytes,
+                                    envelope,
+                                });
+                            }
+                            Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                                return Ok(PulledObject::UnknownEnvelope);
+                            }
+                            Err(_) => return Ok(PulledObject::Unavailable),
+                        }
+                    }
+                    Err(PeerClientError::Transport(TransportError::Cancelled)) => {
+                        return Err(ReplicationError::Cancelled);
+                    }
+                    Err(PeerClientError::IntegrityMismatch { .. }) => {
+                        *corrupt_rejections = corrupt_rejections.saturating_add(1);
+                        tainted_peers.insert(peer.clone());
+                        break;
+                    }
+                    Err(PeerClientError::Transport(TransportError::MalformedResponse)) => {
+                        tainted_peers.insert(peer.clone());
+                        break;
+                    }
+                    Err(PeerClientError::UnknownEnvelopeVersion { .. }) => {
+                        // Intact CID-verified bytes with unfamiliar envelope
+                        // version — never penalize serving peer or fail over.
+                        return Ok(PulledObject::UnknownEnvelope);
+                    }
+                    Err(
+                        PeerClientError::InvalidEnvelope(_)
+                        | PeerClientError::UnverifiableCid(_)
+                        | PeerClientError::IncompatibleResponseCap { .. },
+                    ) => {
+                        return Ok(PulledObject::Unavailable);
+                    }
+                    Err(PeerClientError::Transport(
+                        TransportError::TimedOut | TransportError::Overloaded,
+                    )) => {
+                        if attempt < self.max_retries_per_peer {
+                            let delay = self.next_retry_backoff(attempt);
+                            if !delay.is_zero() {
+                                match select_biased(
+                                    pin!(cancel.cancelled()),
+                                    pin!(self.clock.sleep(delay)),
+                                )
+                                .await
+                                {
+                                    Either::First(()) => return Err(ReplicationError::Cancelled),
+                                    Either::Second(()) => {}
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    Err(PeerClientError::Transport(
+                        TransportError::NotFound
+                        | TransportError::Unreachable
+                        | TransportError::Rejected,
+                    )) => {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(PulledObject::Unavailable)
+    }
+
+    async fn store_pulled_object(
+        &self,
+        cid: &Cid,
+        raw_bytes: Bytes,
+        was_locally_corrupt: bool,
+        cancel: &ReplicationCancel,
+    ) -> Result<StorePullOutcome, ReplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Err(_)) => return Err(ReplicationError::ShutDown),
+            Either::Second(Ok(permit)) => permit,
+        };
+
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        if !was_locally_corrupt && !self.control_state.is_unflushed(cid) {
+            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(_)) => return Ok(StorePullOutcome::AlreadyDurable),
+                Either::Second(Err(
+                    LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_),
+                )) => {}
+                Either::Second(Err(_)) => return Ok(StorePullOutcome::LocalIoError),
+            }
+        }
+
+        // Mark unflushed BEFORE put_object so concurrent OP_HAS_OBJECT probes
+        // never claim durability before LocalStore::flush() succeeds.
+        self.control_state.mark_unflushed(cid.clone());
+        let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+        let put_result = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.store.put_object(cid, raw_arc)),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(res) => res,
+        };
+
+        match put_result {
+            Ok(()) => Ok(StorePullOutcome::Stored),
+            Err(LocalStoreError::CapacityExceeded { .. }) => {
+                self.control_state.unmark_unflushed(cid);
+                Ok(StorePullOutcome::BudgetExhausted)
+            }
+            Err(_) => {
+                self.control_state.unmark_unflushed(cid);
+                Ok(StorePullOutcome::LocalIoError)
+            }
+        }
+    }
+
+    async fn flush_local_store(
+        &self,
+        cancel: &ReplicationCancel,
+    ) -> Result<bool, ReplicationError> {
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Err(_)) => return Err(ReplicationError::ShutDown),
+            Either::Second(Ok(permit)) => permit,
+        };
+
+        if cancel.is_cancelled() {
+            return Err(ReplicationError::Cancelled);
+        }
+
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(Ok(())) => {
+                self.control_state.clear_unflushed();
+                Ok(true)
+            }
+            Either::Second(Err(_)) => Ok(false),
+        }
+    }
+
+    async fn eval_local_completeness(
+        &self,
+        root_cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<CompletenessStatus, ReplicationError> {
+        let token = cancel.call_token();
+        let _guard = token.drop_guard();
+        let fut = evaluate_durable_completeness(
+            &*self.store,
+            root_cid,
+            &self.bounds,
+            self.policy,
+            Some(&self.control_state),
+            Some(&token),
+        );
+        match select_biased(pin!(cancel.cancelled()), pin!(fut)).await {
+            Either::First(()) | Either::Second(Err(CompletenessCheckError::Cancelled)) => {
+                Err(ReplicationError::Cancelled)
+            }
+            Either::Second(Ok(status)) => Ok(status),
+            Either::Second(Err(CompletenessCheckError::LocalStore(err))) => {
+                Err(ReplicationError::LocalStore(err))
+            }
+        }
+    }
+
+    async fn read_local_object(
+        &self,
+        cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<Result<Arc<[u8]>, LocalStoreError>, ReplicationError> {
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(res) => Ok(res),
+        }
+    }
+
+    async fn read_storage_usage(
+        &self,
+        cancel: &ReplicationCancel,
+    ) -> Result<collective_storage::StorageUsage, ReplicationError> {
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.storage_usage())).await {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(Ok(usage)) => Ok(usage),
+            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
+        }
+    }
+
+    fn order_known_peers(&self, tainted_peers: &BTreeSet<PeerId>) -> Vec<PeerId> {
+        let known = self
+            .known_peers
+            .lock()
+            .expect("host known_peers lock poisoned")
+            .clone();
+        let mut candidates: Vec<PeerId> = known
+            .into_iter()
+            .filter(|peer| !tainted_peers.contains(peer))
+            .collect();
+
+        match self.peer_order {
+            PeerOrder::SeededShuffle => {
+                candidates.sort();
+                let mut rng = self.rng.lock().expect("replication rng lock poisoned");
+                rng.shuffle(&mut candidates);
+            }
+            PeerOrder::Configured => {}
+        }
+        candidates
+    }
+
+    fn draw_jitter(&self, max_jitter: DurationNs) -> DurationNs {
+        if max_jitter.is_zero() {
+            return DurationNs::ZERO;
+        }
+        let mut rng = self.rng.lock().expect("replication rng lock poisoned");
+        rng.gen_duration_ns(DurationNs::ZERO, max_jitter)
+    }
+
+    fn next_retry_backoff(&self, attempt: u32) -> DurationNs {
+        let shift = attempt.min(31);
+        let exp = self.retry_backoff_base.saturating_mul(1u64 << shift);
+        let upper = exp.min(self.retry_backoff_max);
+        if upper.is_zero() {
+            return DurationNs::ZERO;
+        }
+        let lower = DurationNs::from_nanos(upper.as_nanos() / 2);
+        let mut rng = self.rng.lock().expect("replication rng lock poisoned");
+        rng.gen_duration_ns(lower, upper)
+    }
+}
