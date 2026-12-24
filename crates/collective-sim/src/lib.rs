@@ -22,6 +22,13 @@
 //! - [`SimLocalStore`]: crash-consistent [`collective_storage::LocalStore`]
 //!   with separate volatile and durable snapshots, exact capacity-budget
 //!   accounting, and pinned-object protection.
+//! - [`SimPeerTransport`], [`LinkProfile`], [`TorCircuitProfile`],
+//!   [`NetworkProfile`], [`SimFaultAction`], [`NetworkFaultHook`], and
+//!   [`HostNetworkTelemetry`]: discrete-event simulated
+//!   [`collective_transport::PeerTransport`] carrying real wire-encoded bytes
+//!   over directional uplink/downlink queues, NAT reachability modes, 6-hop
+//!   Tor circuits with reuse/expiry/rotation, partitions, fault hooks, and
+//!   exact integer `tx_bytes`/`rx_bytes` telemetry.
 //! - [`TraceLog`], [`TraceEvent`], [`TraceEventKind`], [`TraceMode`], and
 //!   [`TraceFingerprint`]: ordered structured trace log and canonical SHA-256
 //!   fingerprinting.
@@ -29,6 +36,7 @@
 pub mod error;
 pub mod executor;
 pub mod host;
+pub mod network;
 pub mod simulator;
 pub mod store;
 pub mod trace;
@@ -38,6 +46,11 @@ pub use executor::{EventId, SimClock, SimScheduler, TieBreakingMode};
 pub use host::{
     DEFAULT_SCENARIO_EPOCH, DEFAULT_SCENARIO_EPOCH_UNIX_SECS, HostConfig, HostContext, HostId,
     HostState,
+};
+pub use network::{
+    DEFAULT_JITTER_QUANTUM, DropRate, FaultCallContext, FaultDecision, HostNetworkTelemetry,
+    LinkProfile, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot, SimFaultAction,
+    SimPeerTransport, TorCircuitProfile, bytes_per_sec, gbps, mbps, serialization_delay_ns,
 };
 pub use simulator::{SimConfig, Simulator};
 pub use store::SimLocalStore;

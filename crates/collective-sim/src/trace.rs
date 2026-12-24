@@ -80,6 +80,32 @@ pub enum TraceEventKind {
     StoreUnpinObject,
     /// Volatile storage mutations committed to crash-durable snapshot.
     StoreFlush,
+    /// Inbound `PeerHandler` registered for a host's active boot generation.
+    NetHandlerRegistered,
+    /// Inbound `PeerHandler` cleared for a host.
+    NetHandlerCleared,
+    /// Outbound `PeerTransport::request` initiated onto the simulated network.
+    NetRequestSent,
+    /// Outbound `PeerTransport::request` finished (succeeded or failed).
+    NetRequestCompleted,
+    /// Outbound `PeerTransport::open_stream` initiated onto the simulated network.
+    NetStreamOpened,
+    /// Single chunk delivered to the consumer on an open simulated stream.
+    NetStreamChunkDelivered,
+    /// Simulated chunk stream terminated (clean EOF, error, or early drop).
+    NetStreamCompleted,
+    /// Fresh 6-hop simulated Tor circuit established for a host pair.
+    NetTorCircuitOpened,
+    /// Existing simulated Tor circuit reused for an outbound call or stream.
+    NetTorCircuitReused,
+    /// Simulated Tor circuit closed (idle expiry, rotation, collapse, or offline).
+    NetTorCircuitClosed,
+    /// Symmetric or one-way simulated network partition installed.
+    NetPartitionInstalled,
+    /// Simulated network partition healed.
+    NetPartitionHealed,
+    /// Pluggable fault or adversary action triggered at the transport seam.
+    NetFaultInjected,
     /// Custom scenario, transport, or test-defined structured event kind.
     Custom(String),
 }
@@ -112,6 +138,19 @@ impl TraceEventKind {
             Self::StorePinObject => "store_pin_object",
             Self::StoreUnpinObject => "store_unpin_object",
             Self::StoreFlush => "store_flush",
+            Self::NetHandlerRegistered => "net_handler_registered",
+            Self::NetHandlerCleared => "net_handler_cleared",
+            Self::NetRequestSent => "net_request_sent",
+            Self::NetRequestCompleted => "net_request_completed",
+            Self::NetStreamOpened => "net_stream_opened",
+            Self::NetStreamChunkDelivered => "net_stream_chunk_delivered",
+            Self::NetStreamCompleted => "net_stream_completed",
+            Self::NetTorCircuitOpened => "net_tor_circuit_opened",
+            Self::NetTorCircuitReused => "net_tor_circuit_reused",
+            Self::NetTorCircuitClosed => "net_tor_circuit_closed",
+            Self::NetPartitionInstalled => "net_partition_installed",
+            Self::NetPartitionHealed => "net_partition_healed",
+            Self::NetFaultInjected => "net_fault_injected",
             Self::Custom(name) => name.as_str(),
         }
     }

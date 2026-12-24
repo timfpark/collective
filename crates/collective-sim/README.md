@@ -10,10 +10,14 @@
 `collective-sim` owns Collective's single-threaded deterministic simulation
 engine, integer-nanosecond discrete-event executor, virtual clock, isolated
 per-host ChaCha20 randomness wiring, per-host structured task lifecycle
-management, crash-consistent simulated `LocalStore`, and canonical trace
-fingerprinting, as specified in
-[ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md) and
-[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md).
+management, crash-consistent simulated `LocalStore`, discrete-event simulated
+`PeerTransport` (directional bandwidth queues, NAT, 6-hop Tor circuits,
+partitions, pluggable fault/adversary hooks, and wire telemetry), and
+canonical trace fingerprinting, as specified in
+[ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md),
+[ADR 0006](../../docs/adrs/0006-transport-independent-service-interfaces.md),
+[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md), and
+[ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md).
 
 Under ADR 0007's zero-sibling-`implementation` rule, `collective-sim` depends
 only on `contract` and `kit` crates — never on `collective-host` or Tokio — so
@@ -33,8 +37,21 @@ simulator and host code compile independently and are wired together inside
 - **Host identity, configuration, and capabilities (`host`):** Strongly typed
   `HostId`, `HostConfig`, `HostState` (`Running`, `Sleeping`, `Stopped`,
   `Departed`), `HostContext` bundling a host's injected `SimClock`, isolated
-  per-host `ChaCha20RngSource`, `TaskGroupHandle`, and crash-consistent
-  `SimLocalStore`, plus `DEFAULT_SCENARIO_EPOCH`.
+  per-host `ChaCha20RngSource`, `TaskGroupHandle`, simulated
+  `SimPeerTransport`, and crash-consistent `SimLocalStore`, plus
+  `DEFAULT_SCENARIO_EPOCH`.
+- **Simulated peer network (`network`):** `SimPeerTransport` implementing
+  `collective_transport::PeerTransport` (`request` and pull-based backpressured
+  `open_stream`) passing real wire-encoded bytes between registered
+  `PeerHandler`s with full ADR 0006 `TransportError` mapping, receiver-side
+  request caps, bounded concurrency permits, exact integer-nanosecond
+  directional uplink/downlink queues, direct link profiles (`home_broadband`,
+  `institutional_fiber`, `mobile_cellular`, `ideal`) and NAT reachability,
+  6-hop `TorCircuitProfile` setup/reuse/idle-expiry/rotation and simulated
+  onion services across NAT, symmetric and one-way partitions, pluggable
+  fault/adversary hooks (`SimFaultAction`, `NetworkFaultHook`), and exact
+  per-host `tx_bytes`/`rx_bytes` telemetry (`HostNetworkTelemetry`,
+  `NetworkTelemetrySnapshot`).
 - **Crash-consistent simulated storage (`store`):** `SimLocalStore`
   implementing `collective_storage::LocalStore` with separate volatile
   (unflushed) and crash-durable (flushed) snapshots, exact `CapacityBudget`
