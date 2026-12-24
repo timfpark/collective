@@ -39,8 +39,8 @@ use crate::config::{
 };
 use crate::scorecard::{
     DuplicateSeedTraceCheck, HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance,
-    ScorecardReport, SeedOpeningSpeed, SeedRunResult, SeedSafetyInvariants, SuiteProfileEntry,
-    SuiteScorecardReport,
+    ScorecardReport, SeedDuplicateTraceCheck, SeedOpeningSpeed, SeedRunResult,
+    SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
 };
 
 /// Error returned while constructing or running a deterministic simulation.
@@ -117,7 +117,7 @@ pub const DEFAULT_PR_SMOKE_SEED_SET_ID: &str = "pr-smoke-v1";
 
 /// Discover and run all active PR smoke scenarios under `scenarios_dir` across
 /// both `direct.json` and `tor.json` under `profiles_dir`, verifying
-/// duplicate-seed trace repeatability on `seeds[0]` for every
+/// duplicate-seed trace repeatability on every declared seed for every
 /// `(scenario, profile)` pair (ADR 0008).
 pub fn run_smoke_suite(
     scenarios_dir: &Path,
@@ -190,20 +190,21 @@ pub fn run_smoke_suite(
         let mut profile_entries = BTreeMap::new();
         for profile in profiles {
             let report = run_scenario(scenario, profile, &seeds, Some(&seed_set_id))?;
-            let first = report
-                .seed_results
-                .first()
-                .expect("smoke suite has at least one seed");
-            let dup = run_single_seed(&scenario.manifest, &profile.config, first.seed)?;
-            let dup_passed = dup.trace_fingerprint == first.trace_fingerprint
-                && dup.opening_speed == first.opening_speed
-                && dup.safety == first.safety;
-            let duplicate_seed_trace_check = DuplicateSeedTraceCheck {
-                seed: first.seed,
-                passed: dup_passed,
-                first_fingerprint: first.trace_fingerprint.clone(),
-                second_fingerprint: dup.trace_fingerprint,
-            };
+            let mut per_seed_checks = Vec::with_capacity(report.seed_results.len());
+            for first in &report.seed_results {
+                let dup = run_single_seed(&scenario.manifest, &profile.config, first.seed)?;
+                let dup_passed = dup.trace_fingerprint == first.trace_fingerprint
+                    && dup.opening_speed == first.opening_speed
+                    && dup.safety == first.safety;
+                per_seed_checks.push(SeedDuplicateTraceCheck {
+                    seed: first.seed,
+                    passed: dup_passed,
+                    first_fingerprint: first.trace_fingerprint.clone(),
+                    second_fingerprint: dup.trace_fingerprint,
+                });
+            }
+            let duplicate_seed_trace_check =
+                DuplicateSeedTraceCheck::from_per_seed(per_seed_checks);
             profile_entries.insert(
                 profile.config.name.clone(),
                 SuiteProfileEntry {

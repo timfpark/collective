@@ -232,21 +232,48 @@ pub struct SeedRunResult {
     pub total_honest_requests_sent: u64,
 }
 
-/// Duplicate same-seed trace-fingerprint repeatability check (ADRs 0005, 0008).
+/// Duplicate same-seed trace-fingerprint repeatability result for a single seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DuplicateSeedTraceCheck {
+pub struct SeedDuplicateTraceCheck {
     pub seed: u64,
     pub passed: bool,
     pub first_fingerprint: String,
     pub second_fingerprint: String,
 }
 
+/// Complete per-seed duplicate same-seed trace-fingerprint repeatability check
+/// for one `(scenario, profile)` run (ADRs 0005, 0008).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateSeedTraceCheck {
+    pub all_passed: bool,
+    pub per_seed: Vec<SeedDuplicateTraceCheck>,
+}
+
 impl DuplicateSeedTraceCheck {
+    /// Assemble a complete per-seed duplicate-check record.
+    #[must_use]
+    pub fn from_per_seed(per_seed: Vec<SeedDuplicateTraceCheck>) -> Self {
+        let all_passed = !per_seed.is_empty() && per_seed.iter().all(|c| c.passed);
+        Self {
+            all_passed,
+            per_seed,
+        }
+    }
+
+    #[must_use]
+    pub fn passed_count(&self) -> usize {
+        self.per_seed.iter().filter(|c| c.passed).count()
+    }
+
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
+        let mut per_seed_map = BTreeMap::new();
+        for check in &self.per_seed {
+            per_seed_map.insert(check.seed.to_string(), JsonValue::Bool(check.passed));
+        }
         let mut obj = BTreeMap::new();
-        obj.insert("passed".to_owned(), JsonValue::Bool(self.passed));
-        obj.insert("seed".to_owned(), JsonValue::uint(self.seed));
+        obj.insert("all_passed".to_owned(), JsonValue::Bool(self.all_passed));
+        obj.insert("per_seed".to_owned(), JsonValue::Object(per_seed_map));
         JsonValue::Object(obj)
     }
 }
@@ -297,7 +324,7 @@ pub struct SuiteProfileEntry {
 impl SuiteProfileEntry {
     #[must_use]
     pub const fn all_safety_invariants_passed(&self) -> bool {
-        self.report.all_safety_invariants_passed && self.duplicate_seed_trace_check.passed
+        self.report.all_safety_invariants_passed && self.duplicate_seed_trace_check.all_passed
     }
 }
 
@@ -459,9 +486,10 @@ impl SuiteScorecardReport {
                 let _ = writeln!(out);
                 let _ = writeln!(
                     out,
-                    "--- Scenario: {scenario_name} | Profile: {profile_name} | Duplicate-Seed Trace Check (seed={}): {} ---",
-                    entry.duplicate_seed_trace_check.seed,
-                    if entry.duplicate_seed_trace_check.passed {
+                    "--- Scenario: {scenario_name} | Profile: {profile_name} | Duplicate-Seed Trace Check ({}/{} seeds): {} ---",
+                    entry.duplicate_seed_trace_check.passed_count(),
+                    entry.duplicate_seed_trace_check.per_seed.len(),
+                    if entry.duplicate_seed_trace_check.all_passed {
                         "PASS"
                     } else {
                         "FAIL"
@@ -1175,7 +1203,7 @@ fn build_safety_invariants_json(
     };
 
     let all_passed = seed_results.iter().all(|r| r.safety.all_passed())
-        && duplicate_seed_check.is_none_or(|c| c.passed);
+        && duplicate_seed_check.is_none_or(|c| c.all_passed);
     let mut obj = BTreeMap::new();
     obj.insert("all_passed".to_owned(), JsonValue::Bool(all_passed));
     obj.insert(

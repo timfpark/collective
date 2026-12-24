@@ -70,8 +70,8 @@ collective-sim-cli smoke \
 Discovers all `*.json` manifests under `--scenarios-dir`, executes each across
 both `direct.json` and `tor.json` from `--profiles-dir` on paired seeds
 (defaulting to the manifest's declared `seeds` or `1000..=1004`), verifies
-duplicate-seed trace repeatability on the first seed, and emits one canonical
-sorted-key JSON report with Stage 2–4 dimensions tagged
+duplicate-seed trace repeatability on every declared seed, and emits one
+canonical sorted-key JSON report with Stage 2–4 dimensions tagged
 `status: "not_yet_active"`.
 
 ### Compare a candidate scorecard against a baseline

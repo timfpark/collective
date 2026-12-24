@@ -1332,40 +1332,87 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
     }
 
     let dir = TempTestDir::new("stage1-smoke-committed");
-    let candidate_path = dir.path("candidate.json");
+    let candidate_1_path = dir.path("candidate-1.json");
+    let candidate_2_path = dir.path("candidate-2.json");
     let markdown_path = dir.path("comparison.md");
     let json_cmp_path = dir.path("comparison.json");
 
-    let smoke_out = run_cli(&[
+    let smoke_out_1 = run_cli(&[
         "smoke",
         "--scenarios-dir",
         root.join("scenarios/smoke").to_str().unwrap(),
         "--profiles-dir",
         root.join("scenarios/profiles").to_str().unwrap(),
         "--output",
-        candidate_path.to_str().unwrap(),
+        candidate_1_path.to_str().unwrap(),
     ]);
     assert!(
-        smoke_out.status.success(),
-        "collective-sim-cli smoke failed:\nstderr={}",
-        String::from_utf8_lossy(&smoke_out.stderr)
+        smoke_out_1.status.success(),
+        "first collective-sim-cli smoke run failed:\nstderr={}",
+        String::from_utf8_lossy(&smoke_out_1.stderr)
     );
 
-    // Fresh smoke run on the untouched Stage 1 implementation must match the
-    // committed canonical baseline bit-for-bit.
-    let baseline_raw = fs::read_to_string(&baseline_path).expect("read baseline");
-    let candidate_raw = fs::read_to_string(&candidate_path).expect("read candidate");
-    assert_eq!(
-        candidate_raw, baseline_raw,
-        "fresh smoke output drifted from committed scorecard/baselines/smoke-stage1.json"
+    let smoke_out_2 = run_cli(&[
+        "smoke",
+        "--scenarios-dir",
+        root.join("scenarios/smoke").to_str().unwrap(),
+        "--profiles-dir",
+        root.join("scenarios/profiles").to_str().unwrap(),
+        "--output",
+        candidate_2_path.to_str().unwrap(),
+    ]);
+    assert!(
+        smoke_out_2.status.success(),
+        "second collective-sim-cli smoke run failed:\nstderr={}",
+        String::from_utf8_lossy(&smoke_out_2.stderr)
     );
+
+    // Verify determinism by comparing two fresh runs of the candidate (never
+    // freezing future protocol PRs to the historical baseline's bytes).
+    let candidate_1_raw = fs::read_to_string(&candidate_1_path).expect("read candidate 1");
+    let candidate_2_raw = fs::read_to_string(&candidate_2_path).expect("read candidate 2");
+    assert_eq!(
+        candidate_1_raw, candidate_2_raw,
+        "two fresh smoke runs produced different canonical outputs"
+    );
+
+    let baseline_parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&baseline_path).expect("read baseline"),
+    );
+    let candidate_parsed = TestJson::parse_and_assert_canonical_key_order(&candidate_1_raw);
+
+    // Verify provenance alignment and complete per-seed duplicate-check coverage
+    // across both direct and tor profiles.
+    assert_eq!(
+        candidate_parsed.obj()["provenance"].obj()["scenario_manifest_sha256"].as_str(),
+        baseline_parsed.obj()["provenance"].obj()["scenario_manifest_sha256"].as_str()
+    );
+    assert_eq!(
+        candidate_parsed.obj()["provenance"].obj()["link_profile_sha256"].as_str(),
+        baseline_parsed.obj()["provenance"].obj()["link_profile_sha256"].as_str()
+    );
+    let stage1_profiles = candidate_parsed.obj()["scenarios"].obj()["stage1-opening-speed"].obj();
+    for profile_name in ["direct", "tor"] {
+        let dup_check = stage1_profiles[profile_name].obj()["safety_invariants"].obj()
+            ["duplicate_seed_trace_check"]
+            .obj();
+        assert!(dup_check["all_passed"].as_bool());
+        let per_seed = dup_check["per_seed"].obj();
+        assert_eq!(per_seed.len(), 5);
+        for seed in 1000..=1004u64 {
+            assert!(
+                per_seed[&seed.to_string()].as_bool(),
+                "expected duplicate-seed trace check to pass for {profile_name} seed {seed}"
+            );
+        }
+    }
 
     let cmp_out = run_cli(&[
         "compare",
         "--baseline",
         baseline_path.to_str().unwrap(),
         "--candidate",
-        candidate_path.to_str().unwrap(),
+        candidate_1_path.to_str().unwrap(),
         "--thresholds",
         thresholds_path.to_str().unwrap(),
         "--markdown-out",
@@ -1643,5 +1690,183 @@ fn compare_enforces_provenance_floors_worst_seed_and_corrupt_accepted_invariant(
         String::from_utf8_lossy(&rsr_res.stderr).contains("worst_seed_floor"),
         "expected worst_seed_floor failure on stderr:\n{}",
         String::from_utf8_lossy(&rsr_res.stderr)
+    );
+
+    // 6. A legitimately changed candidate within floors (improved p95 latency
+    //    and altered trace fingerprint) passes compare and reports a nonzero delta.
+    let direct_p95_obj = baseline_parsed.obj()["scenarios"].obj()["mini-smoke"].obj()["direct"]
+        .obj()["dimensions"]
+        .obj()["opening_speed"]
+        .obj()["metrics"]
+        .obj()["ttfp_p95_ms"]
+        .obj();
+    let orig_p95_ns: Vec<u64> = direct_p95_obj["per_seed_ns"]
+        .arr()
+        .iter()
+        .map(TestJson::as_u64)
+        .collect();
+    let improved_p95_ns: Vec<u64> = orig_p95_ns
+        .iter()
+        .map(|ns| ns.saturating_sub(5_000_000))
+        .collect();
+    let mut improved_sorted = improved_p95_ns.clone();
+    improved_sorted.sort_unstable();
+    let orig_p95_block = format!(
+        "\"ttfp_p95_ms\": {{\n                \"censored\": false,\n                \"median\": {},\n                \"median_ns\": {},\n                \"p25\": {},\n                \"p25_ns\": {},\n                \"p75\": {},\n                \"p75_ns\": {},\n                \"per_seed_censored\": [false, false, false, false, false],\n                \"per_seed_ns\": [{}, {}, {}, {}, {}],\n                \"unmeasurable\": false,\n                \"worst\": {},\n                \"worst_ns\": {}\n              }}",
+        direct_p95_obj["median"].as_f64(),
+        direct_p95_obj["median_ns"].as_u64(),
+        direct_p95_obj["p25"].as_f64(),
+        direct_p95_obj["p25_ns"].as_u64(),
+        direct_p95_obj["p75"].as_f64(),
+        direct_p95_obj["p75_ns"].as_u64(),
+        orig_p95_ns[0],
+        orig_p95_ns[1],
+        orig_p95_ns[2],
+        orig_p95_ns[3],
+        orig_p95_ns[4],
+        direct_p95_obj["worst"].as_f64(),
+        direct_p95_obj["worst_ns"].as_u64(),
+    );
+    let improved_p95_block = format!(
+        "\"ttfp_p95_ms\": {{\n                \"censored\": false,\n                \"median\": {},\n                \"median_ns\": {},\n                \"p25\": {},\n                \"p25_ns\": {},\n                \"p75\": {},\n                \"p75_ns\": {},\n                \"per_seed_censored\": [false, false, false, false, false],\n                \"per_seed_ns\": [{}, {}, {}, {}, {}],\n                \"unmeasurable\": false,\n                \"worst\": {},\n                \"worst_ns\": {}\n              }}",
+        (improved_sorted[2] as f64) / 1_000_000.0,
+        improved_sorted[2],
+        (improved_sorted[1] as f64) / 1_000_000.0,
+        improved_sorted[1],
+        (improved_sorted[3] as f64) / 1_000_000.0,
+        improved_sorted[3],
+        improved_p95_ns[0],
+        improved_p95_ns[1],
+        improved_p95_ns[2],
+        improved_p95_ns[3],
+        improved_p95_ns[4],
+        (improved_sorted[4] as f64) / 1_000_000.0,
+        improved_sorted[4],
+    );
+    let orig_fp_1000 = baseline_parsed.obj()["scenarios"].obj()["mini-smoke"].obj()["direct"].obj()
+        ["trace_fingerprints"]
+        .obj()["1000"]
+        .as_str();
+    let changed_fp_1000 = if let Some(rest) = orig_fp_1000.strip_prefix('0') {
+        format!("f{rest}")
+    } else {
+        format!("0{}", &orig_fp_1000[1..])
+    };
+    let changed_raw = baseline_raw
+        .replacen(&orig_p95_block, &improved_p95_block, 1)
+        .replacen(orig_fp_1000, &changed_fp_1000, 1);
+    assert_ne!(
+        changed_raw, baseline_raw,
+        "changed candidate mutation must apply"
+    );
+    let changed_path = dir.write_file("changed-within-floors.json", &changed_raw);
+    let changed_json_out = dir.path("changed-cmp.json");
+    let changed_res = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        changed_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+        "--json-out",
+        changed_json_out.to_str().unwrap(),
+    ]);
+    assert!(
+        changed_res.status.success(),
+        "changed candidate within floors must pass:\nstderr={}",
+        String::from_utf8_lossy(&changed_res.stderr)
+    );
+    let changed_cmp = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&changed_json_out).unwrap(),
+    );
+    assert!(changed_cmp.obj()["passed"].as_bool());
+    let direct_p95_row = changed_cmp.obj()["metric_rows"]
+        .arr()
+        .iter()
+        .find(|row| {
+            row.obj()["profile"].as_str() == "direct"
+                && row.obj()["metric"].as_str() == "ttfp_p95_ms"
+        })
+        .expect("direct ttfp_p95_ms row");
+    assert!(
+        direct_p95_row.obj()["paired_delta"].obj()["median"].as_f64() < 0.0,
+        "expected nonzero negative paired delta for improved latency"
+    );
+    assert!(
+        String::from_utf8_lossy(&changed_res.stdout).contains("changed (1/5)"),
+        "expected changed trace fingerprint note in Markdown:\n{}",
+        String::from_utf8_lossy(&changed_res.stdout)
+    );
+
+    // 7. Duplicate-seed failure and missing check on non-first seeds fail compare.
+    let dup_fail_raw = baseline_raw.replacen("\"1003\": true", "\"1003\": false", 1);
+    assert_ne!(dup_fail_raw, baseline_raw, "dup fail mutation must apply");
+    let dup_fail_path = dir.write_file("dup-fail-1003.json", &dup_fail_raw);
+    let dup_fail_res = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        dup_fail_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+    ]);
+    assert!(!dup_fail_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&dup_fail_res.stderr).contains("seed 1003"),
+        "expected seed 1003 failure on stderr:\n{}",
+        String::from_utf8_lossy(&dup_fail_res.stderr)
+    );
+
+    let dup_missing_raw = baseline_raw.replacen(",\n              \"1004\": true", "", 1);
+    assert_ne!(
+        dup_missing_raw, baseline_raw,
+        "dup missing mutation must apply"
+    );
+    let dup_missing_path = dir.write_file("dup-missing-1004.json", &dup_missing_raw);
+    let dup_missing_res = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        dup_missing_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+    ]);
+    assert!(!dup_missing_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&dup_missing_res.stderr).contains("seed 1004"),
+        "expected missing seed 1004 error on stderr:\n{}",
+        String::from_utf8_lossy(&dup_missing_res.stderr)
+    );
+
+    // 8. Incomplete thresholds (missing Tor profile) fail compare non-zero.
+    let tor_idx = thresholds_json
+        .find(",\n      \"tor\":")
+        .expect("tor block");
+    let end_tor_idx = thresholds_json[tor_idx..]
+        .find("\n    }\n  },")
+        .expect("end of scenario");
+    let no_tor_thresholds = format!(
+        "{}{}",
+        &thresholds_json[..tor_idx],
+        &thresholds_json[tor_idx + end_tor_idx..]
+    );
+    let no_tor_path = dir.write_file("thresholds-no-tor.json", &no_tor_thresholds);
+    let no_tor_res = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        baseline_path.to_str().unwrap(),
+        "--thresholds",
+        no_tor_path.to_str().unwrap(),
+    ]);
+    assert!(!no_tor_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&no_tor_res.stderr).contains("tor"),
+        "expected missing tor error on stderr:\n{}",
+        String::from_utf8_lossy(&no_tor_res.stderr)
     );
 }

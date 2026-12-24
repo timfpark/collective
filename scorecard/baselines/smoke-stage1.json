@@ -146,8 +146,14 @@
             "total": 0
           },
           "duplicate_seed_trace_check": {
-            "passed": true,
-            "seed": 1000
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
           },
           "max_honest_durable_bytes_per_seed": [130091, 130091, 130091, 130091, 130091],
           "pinned_eviction_count": {
@@ -298,8 +304,14 @@
             "total": 0
           },
           "duplicate_seed_trace_check": {
-            "passed": true,
-            "seed": 1000
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
           },
           "max_honest_durable_bytes_per_seed": [130091, 130091, 130091, 130091, 130091],
           "pinned_eviction_count": {
