@@ -342,6 +342,23 @@ describe("tools/check-markdown-links", () => {
           "  [ignored-unclosed-list-fence](./missing-unclosed-list.md)",
           "- [real-after-unclosed-list-fence](./missing-after-unclosed-list.md)",
           "",
+          "> 10. Example",
+          ">",
+          ">     ~~~markdown",
+          ">     [ignored-quoted-ordered-continuation](./missing-quoted-ordered-cont.md)",
+          ">     ~~~",
+          ">",
+          "> [real-after-quoted-ordered-continuation](./missing-after-quoted-ordered-cont.md)",
+          "",
+          "> 10. Nested list with extra fence indent",
+          ">     - Inner item",
+          ">",
+          ">          ~~~md",
+          ">          [ignored-quoted-nested-cont](./missing-quoted-nested-cont.md)",
+          ">          ~~~",
+          ">",
+          "> [real-after-quoted-nested-cont](./missing-after-quoted-nested-cont.md)",
+          "",
         ].join("\n")
       );
 
@@ -359,6 +376,8 @@ describe("tools/check-markdown-links", () => {
         "missing-ordered-paren.md",
         "missing-quoted-list.md",
         "missing-unclosed-list.md",
+        "missing-quoted-ordered-cont.md",
+        "missing-quoted-nested-cont.md",
       ]) {
         assert.doesNotMatch(
           combined,
@@ -403,7 +422,17 @@ describe("tools/check-markdown-links", () => {
         /docs\/list-fences\.md:39: broken link '\.\/missing-after-unclosed-list\.md'/,
         "link after unclosed list fence exiting container"
       );
-      assert.match(combined, /7 broken links/);
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:47: broken link '\.\/missing-after-quoted-ordered-cont\.md'/,
+        "link after quoted ordered-list continuation tilde fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:56: broken link '\.\/missing-after-quoted-nested-cont\.md'/,
+        "link after quoted nested list continuation tilde fence"
+      );
+      assert.match(combined, /9 broken links/);
     });
   });
 
@@ -438,6 +467,19 @@ describe("tools/check-markdown-links", () => {
           "",
           "<!--> [real-after-short-comment](./missing-after-short-comment.md)",
           "",
+          "   <!--",
+          "[ignored-three-space-comment](./missing-three-space-comment.md)",
+          "-->",
+          "[real-after-three-space-comment](./missing-after-three-space-comment.md)",
+          "",
+          "> 10. Quoted list comment",
+          ">",
+          ">     <!--",
+          ">     [ignored-quoted-list-comment](./missing-quoted-list-comment.md)",
+          ">     -->",
+          ">",
+          "> [real-after-quoted-list-comment](./missing-after-quoted-list-comment.md)",
+          "",
         ].join("\n")
       );
 
@@ -450,6 +492,8 @@ describe("tools/check-markdown-links", () => {
         "missing-multiline-comment.md",
         "missing-ref-comment.md",
         "missing-backtick-comment.md",
+        "missing-three-space-comment.md",
+        "missing-quoted-list-comment.md",
       ]) {
         assert.doesNotMatch(
           combined,
@@ -488,7 +532,126 @@ describe("tools/check-markdown-links", () => {
         /docs\/comments\.md:25: broken link '\.\/missing-after-short-comment\.md'/,
         "link after self-closing <!-->"
       );
-      assert.match(combined, /6 broken links/);
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:30: broken link '\.\/missing-after-three-space-comment\.md'/,
+        "link after 3-space indented HTML comment"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:38: broken link '\.\/missing-after-quoted-list-comment\.md'/,
+        "link after quoted ordered-list continuation HTML comment"
+      );
+      assert.match(combined, /8 broken links/);
+    });
+  });
+
+  it("distinguishes indented code containing literal comment or fence openers from real blocks", () => {
+    withTempRepo(({ repoDir, runChecker }) => {
+      writeFile(path.join(repoDir, "docs", "real.md"), "# Real\n");
+      writeFile(
+        path.join(repoDir, "docs", "indented-code.md"),
+        [
+          "# Example",
+          "",
+          "    <!--",
+          "",
+          "[real-after-top-level-indented-comment](./missing-after-top-level.md)",
+          "",
+          "    <!--",
+          "[real-before-later-close](./missing-before-later-close.md)",
+          "-->",
+          "",
+          "    ```markdown",
+          "    [ignored-in-indented-code](./missing-in-indented-code.md)",
+          "",
+          "[real-after-indented-fence](./missing-after-indented-fence.md)",
+          "",
+          "> # Quoted example",
+          ">",
+          ">     <!--",
+          ">",
+          "> [real-after-quoted-indented-comment](./missing-after-quoted-indented.md)",
+          "",
+          "- List example",
+          "",
+          "      <!--",
+          "      [ignored-in-list-indented-code](./missing-in-list-indented.md)",
+          "",
+          "  [real-after-list-indented-comment](./missing-after-list-indented.md)",
+          "",
+          "Paragraph continuation",
+          "    <!--",
+          "",
+          "[real-after-paragraph-indented-comment](./missing-after-paragraph-indented.md)",
+          "",
+          "[valid-ref]: ./real.md",
+          "    <!--",
+          "[real-after-ref-indented-comment](./missing-after-ref-indented.md)",
+          "-->",
+          "",
+          "[indented-ref]:",
+          "    ./missing-indented-ref-dest.md",
+          "",
+        ].join("\n")
+      );
+
+      const res = runChecker();
+      assert.notEqual(res.status, 0);
+      const combined = `${res.stdout}\n${res.stderr}`;
+
+      for (const ignored of [
+        "missing-in-indented-code.md",
+        "missing-in-list-indented.md",
+      ]) {
+        assert.doesNotMatch(
+          combined,
+          new RegExp(ignored.replace(/\./g, "\\.")),
+          `expected ${ignored} inside indented code block to be ignored`
+        );
+      }
+
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:5: broken link '\.\/missing-after-top-level\.md'/,
+        "visible link after top-level 4-space indented <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:8: broken link '\.\/missing-before-later-close\.md'/,
+        "visible link between 4-space indented <!-- and later -->"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:14: broken link '\.\/missing-after-indented-fence\.md'/,
+        "visible link after top-level 4-space indented ```"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:20: broken link '\.\/missing-after-quoted-indented\.md'/,
+        "visible link after blockquote 4-space indented <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:27: broken link '\.\/missing-after-list-indented\.md'/,
+        "visible link after list-item indented code <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:32: broken link '\.\/missing-after-paragraph-indented\.md'/,
+        "visible link after paragraph-indented literal <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:36: broken link '\.\/missing-after-ref-indented\.md'/,
+        "visible link after single-line ref def followed by 4-space indented <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:40: broken link '\.\/missing-indented-ref-dest\.md'/,
+        "4-space indented destination on next line of reference definition"
+      );
+      assert.match(combined, /8 broken links/);
     });
   });
 
