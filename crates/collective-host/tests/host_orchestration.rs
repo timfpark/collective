@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
-    AccessGrantResolver, Book, BookDraft, CachePolicy, CollectionDraft, DraftAccessGrantResolver,
-    Host, HostCapabilities, HostConfig, OP_GET_OBJECT, Page, PeerClientError, PeerOrder,
-    PublishAccessEnvelope, PublishError, PublishOptions, ReadPageError, ReadStage, ReadTelemetry,
-    RollbackFailure, RollbackOperation,
+    AccessGrantResolver, CachePolicy, DagPathOutcome, DagPathStep, DagTraversalError,
+    DraftAccessGrantResolver, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, ObjectEncryption,
+    PeerClientError, PeerOrder, PublishAccessEnvelope, PublishError, PublishOptions, PublishedDag,
+    ReadError, ReadTelemetry, RollbackFailure, RollbackOperation, StepError,
 };
 use collective_object::{
-    AccessEnvelope, AccessSlot, Cid, CompressionCodec, FormatPolicy, ObjectBounds, ObjectError,
-    ObjectKey, ObjectRef, WriteEncryption, decode_access_envelope_object, encode_object,
+    AccessEnvelope, AccessSlot, Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy,
+    ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption, canonical_links_from_refs,
+    decode_access_envelope_object, decode_object_ref_prefix, decode_uvarint, encode_object,
+    encode_object_ref_into, encode_uvarint,
 };
 use collective_runtime::{
     BoxFuture, CancellationToken, ChaCha20RngSource, Clock, DurationNs, ManualClock, RngSource,
@@ -225,17 +227,238 @@ impl Drop for DropCounter {
 
 fn assert_send_sync<T: Send + Sync>() {}
 
-fn sample_library_draft() -> CollectionDraft {
-    let mention = Cid::from_draft_sha256(b"non-required-historical-citation");
-    let town_history = BookDraft::new("Town History")
-        .with_page_text(7, "Founded in 1890 beside the cedar river.")
-        .with_page_text(8, "The public library opened its oak reading room in 1894.")
-        .with_mention(mention);
-    let atlas =
-        BookDraft::new("Atlas of Streams").with_page_text(1, "Plate I: Cedar and Pine watershed.");
-    CollectionDraft::new()
-        .with_book(town_history)
-        .with_book(atlas)
+// ---------------------------------------------------------------------------
+// Generic schema-agnostic test DAG fixture (opaque leaves + labeled branches)
+// ---------------------------------------------------------------------------
+
+const TEST_NODE_LEAF: u8 = 0x01;
+const TEST_NODE_BRANCH: u8 = 0x02;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TestNode {
+    Leaf(Vec<u8>),
+    Branch(BTreeMap<String, ObjectRef>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TestNavError {
+    MissingChild(String),
+    UnexpectedLeaf,
+    UnexpectedBranch,
+}
+
+fn encode_test_node_payload(node: &TestNode) -> Vec<u8> {
+    let mut out = Vec::new();
+    match node {
+        TestNode::Leaf(data) => {
+            out.push(TEST_NODE_LEAF);
+            encode_uvarint(data.len() as u64, &mut out);
+            out.extend_from_slice(data);
+        }
+        TestNode::Branch(children) => {
+            out.push(TEST_NODE_BRANCH);
+            encode_uvarint(children.len() as u64, &mut out);
+            for (label, child_ref) in children {
+                encode_uvarint(label.len() as u64, &mut out);
+                out.extend_from_slice(label.as_bytes());
+                encode_object_ref_into(child_ref, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn decode_test_node(decoded: &DecodedObject) -> Result<TestNode, ObjectError> {
+    let bytes = decoded.entity_bytes();
+    let (&tag, rest) = bytes.split_first().ok_or(ObjectError::MalformedEncoding {
+        detail: "empty test node payload",
+    })?;
+    match tag {
+        TEST_NODE_LEAF => {
+            let (len, tail) = decode_uvarint(rest)?;
+            if len as usize != tail.len() {
+                return Err(ObjectError::MalformedEncoding {
+                    detail: "leaf payload length mismatch",
+                });
+            }
+            decoded.verify_required_links(std::iter::empty::<&Cid>())?;
+            Ok(TestNode::Leaf(tail.to_vec()))
+        }
+        TEST_NODE_BRANCH => {
+            let (count, mut rem) = decode_uvarint(rest)?;
+            let mut children = BTreeMap::new();
+            for _ in 0..count {
+                let (label_len, after_len) = decode_uvarint(rem)?;
+                let label_len = label_len as usize;
+                if after_len.len() < label_len {
+                    return Err(ObjectError::MalformedEncoding {
+                        detail: "truncated branch label",
+                    });
+                }
+                let label = std::str::from_utf8(&after_len[..label_len])
+                    .map_err(|_| ObjectError::MalformedEncoding {
+                        detail: "invalid UTF-8 branch label",
+                    })?
+                    .to_owned();
+                let (child_ref, after_ref) = decode_object_ref_prefix(&after_len[label_len..])?;
+                children.insert(label, child_ref);
+                rem = after_ref;
+            }
+            if !rem.is_empty() {
+                return Err(ObjectError::MalformedEncoding {
+                    detail: "trailing bytes in test branch payload",
+                });
+            }
+            decoded.verify_required_refs(children.values())?;
+            Ok(TestNode::Branch(children))
+        }
+        _ => Err(ObjectError::MalformedEncoding {
+            detail: "unknown test node tag",
+        }),
+    }
+}
+
+fn encode_leaf_object(payload: &[u8]) -> EncodedObject {
+    encode_object(
+        &[],
+        &encode_test_node_payload(&TestNode::Leaf(payload.to_vec())),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode test leaf")
+}
+
+struct SampleDag {
+    published: PublishedDag,
+    branch_refs: BTreeMap<String, ObjectRef>,
+    leaf_refs: BTreeMap<String, BTreeMap<String, ObjectRef>>,
+}
+
+struct BuiltSampleDag {
+    objects: Vec<EncodedObject>,
+    root_ref: ObjectRef,
+    branch_refs: BTreeMap<String, ObjectRef>,
+    leaf_refs: BTreeMap<String, BTreeMap<String, ObjectRef>>,
+}
+
+type BranchSpec<'a> = (&'a str, &'a [(&'a str, &'a [u8])]);
+
+fn build_sample_dag_objects(
+    host: &Host,
+    encryption: ObjectEncryption,
+    leaf_compression: CompressionCodec,
+) -> BuiltSampleDag {
+    let mut objects = Vec::new();
+    let mut branch_refs = BTreeMap::new();
+    let mut leaf_refs = BTreeMap::new();
+
+    let spec: [BranchSpec<'_>; 2] = [
+        (
+            "branch-a",
+            &[
+                ("slot-0", b"payload-alpha-zero-1890"),
+                ("slot-1", b"payload-alpha-one-1894"),
+            ],
+        ),
+        ("branch-b", &[("slot-0", b"payload-beta-zero-watershed")]),
+    ];
+
+    for (branch_name, leaves) in spec {
+        let mut this_leaves = BTreeMap::new();
+        for &(leaf_name, data) in leaves {
+            let payload = encode_test_node_payload(&TestNode::Leaf(data.to_vec()));
+            let (enc, obj_ref) = host
+                .encode_object(&[], &payload, leaf_compression, encryption)
+                .unwrap();
+            objects.push(enc);
+            this_leaves.insert(leaf_name.to_owned(), obj_ref);
+        }
+        let branch_links = canonical_links_from_refs(this_leaves.values());
+        let branch_payload = encode_test_node_payload(&TestNode::Branch(this_leaves.clone()));
+        let (enc_branch, branch_ref) = host
+            .encode_object(
+                &branch_links,
+                &branch_payload,
+                CompressionCodec::NONE,
+                encryption,
+            )
+            .unwrap();
+        objects.push(enc_branch);
+        branch_refs.insert(branch_name.to_owned(), branch_ref);
+        leaf_refs.insert(branch_name.to_owned(), this_leaves);
+    }
+
+    let root_links = canonical_links_from_refs(branch_refs.values());
+    let root_payload = encode_test_node_payload(&TestNode::Branch(branch_refs.clone()));
+    let (enc_root, root_ref) = host
+        .encode_object(
+            &root_links,
+            &root_payload,
+            CompressionCodec::NONE,
+            encryption,
+        )
+        .unwrap();
+    objects.push(enc_root);
+
+    BuiltSampleDag {
+        objects,
+        root_ref,
+        branch_refs,
+        leaf_refs,
+    }
+}
+
+fn path_step<'a>(
+    labels: &'a [&'a str],
+) -> impl FnMut(
+    usize,
+    &ObjectRef,
+    DecodedObject,
+) -> Result<DagPathStep<Vec<u8>>, StepError<TestNavError>>
++ 'a {
+    move |depth, _obj_ref, decoded| {
+        let node = decode_test_node(&decoded).map_err(StepError::InvalidObject)?;
+        if depth < labels.len() {
+            match node {
+                TestNode::Branch(children) => {
+                    let wanted = labels[depth];
+                    let child = children
+                        .get(wanted)
+                        .ok_or_else(|| {
+                            StepError::Application(TestNavError::MissingChild(wanted.to_owned()))
+                        })?
+                        .clone();
+                    Ok(DagPathStep::Next(child))
+                }
+                TestNode::Leaf(_) => Err(StepError::Application(TestNavError::UnexpectedLeaf)),
+            }
+        } else {
+            match node {
+                TestNode::Leaf(data) => Ok(DagPathStep::Done(data)),
+                TestNode::Branch(_) => Err(StepError::Application(TestNavError::UnexpectedBranch)),
+            }
+        }
+    }
+}
+
+async fn resolve_labels(
+    host: &Host,
+    root: &ObjectRef,
+    labels: &[&str],
+) -> Result<DagPathOutcome<Vec<u8>>, DagTraversalError<TestNavError>> {
+    host.resolve_dag_path(root, path_step(labels)).await
+}
+
+async fn resolve_labels_with_cancel(
+    host: &Host,
+    root: &ObjectRef,
+    labels: &[&str],
+    cancel: CancellationToken,
+) -> Result<DagPathOutcome<Vec<u8>>, DagTraversalError<TestNavError>> {
+    host.resolve_dag_path_with_cancel(root, cancel, path_step(labels))
+        .await
 }
 
 struct TestNet {
@@ -297,20 +520,27 @@ impl TestNet {
         peer_id: PeerId,
         seed: u64,
         register: bool,
-    ) -> (
-        Host,
-        Arc<MemoryLocalStore>,
-        collective_host::PublishedCollection,
-    ) {
+    ) -> (Host, Arc<MemoryLocalStore>, SampleDag) {
         let store = Arc::new(MemoryLocalStore::unlimited());
         let host = if register {
             self.register_host(HostConfig::new(peer_id), seed, Arc::clone(&store))
         } else {
             self.host(HostConfig::new(peer_id), seed, Arc::clone(&store))
         };
+        let built =
+            build_sample_dag_objects(&host, ObjectEncryption::Public, CompressionCodec::NONE);
         let published =
-            block_on_ready(host.publish_public_collection(&sample_library_draft())).unwrap();
-        (host, store, published)
+            block_on_ready(host.publish_dag(built.objects, built.root_ref, &PublishOptions::new()))
+                .unwrap();
+        (
+            host,
+            store,
+            SampleDag {
+                published,
+                branch_refs: built.branch_refs,
+                leaf_refs: built.leaf_refs,
+            },
+        )
     }
 
     fn calls_for(&self, peer: &PeerId) -> usize {
@@ -354,10 +584,10 @@ fn host_is_send_sync_normalizes_peers_and_exposes_peer_handler() {
 fn offline_retained_read_issues_zero_peer_requests_and_offline_unretained_returns_unavailable_locally()
  {
     let net = TestNet::new();
-    let (oak, oak_store, published) =
-        net.publish_sample_public(PeerId::from_static(b"oak"), 7, false);
+    let (oak, oak_store, dag) = net.publish_sample_public(PeerId::from_static(b"oak"), 7, false);
+    let published = &dag.published;
 
-    // Publish wrote 3 pages + 2 books + 1 root = 6 distinct objects, pinned R1, and flushed durably.
+    // Publish wrote 3 leaves + 2 branches + 1 root = 6 distinct objects, pinned root, and flushed durably.
     assert_eq!(published.objects_written, 6);
     assert!(published.root_ref.is_public());
     assert!(published.access_envelope.is_none());
@@ -366,22 +596,38 @@ fn offline_retained_read_issues_zero_peer_requests_and_offline_unretained_return
     assert_eq!(usage.durable_object_bytes, published.bytes_written);
     assert!(block_on_ready(oak_store.is_pinned(published.root_ref.cid())).unwrap());
 
-    // Retained local read succeeds completely offline (and even when peers are configured) with 0 peer requests.
+    // Direct local fetch_object_bytes and read_object succeed offline with 0 peer requests.
+    let fetched_root = block_on_ready(oak.fetch_object_bytes(published.root_ref.cid())).unwrap();
+    assert_eq!(fetched_root.cid, *published.root_ref.cid());
+    assert_eq!(fetched_root.links().len(), 2);
+    assert_eq!(fetched_root.telemetry.local_hits, 1);
+    assert_eq!(fetched_root.telemetry.remote_fetches, 0);
+
+    let read_root = block_on_ready(oak.read_object(&published.root_ref)).unwrap();
+    assert_eq!(read_root.cid, *published.root_ref.cid());
+    assert_eq!(read_root.links().len(), 2);
+    assert_eq!(read_root.telemetry.local_hits, 1);
+    assert_eq!(read_root.telemetry.remote_fetches, 0);
+
+    // Retained local DAG path read succeeds completely offline (and even when peers are configured) with 0 peer requests.
     for peers in [vec![], vec![PeerId::from_static(b"remote-peer")]] {
         oak.set_known_peers(peers);
-        let outcome =
-            block_on_ready(oak.read_public_page(published.root_ref.cid(), "Town History", 7))
-                .unwrap();
+        let outcome = block_on_ready(resolve_labels(
+            &oak,
+            &published.root_ref,
+            &["branch-a", "slot-0"],
+        ))
+        .unwrap();
+        assert_eq!(outcome.value, b"payload-alpha-zero-1890");
         assert_eq!(
-            outcome.as_utf8().unwrap(),
-            "Founded in 1890 beside the cedar river."
+            outcome.path_cids,
+            vec![
+                published.root_ref.cid().clone(),
+                dag.branch_refs["branch-a"].cid().clone(),
+                dag.leaf_refs["branch-a"]["slot-0"].cid().clone(),
+            ]
         );
-        assert_eq!(outcome.root_cid, *published.root_ref.cid());
-        assert_eq!(outcome.book_cid, *published.book_refs["Town History"].cid());
-        assert_eq!(
-            outcome.page_cid,
-            *published.page_refs["Town History"][&7].cid()
-        );
+        assert_eq!(outcome.envelope_cid, None);
         assert_eq!(
             outcome.telemetry,
             ReadTelemetry {
@@ -401,40 +647,66 @@ fn offline_retained_read_issues_zero_peer_requests_and_offline_unretained_return
         9,
         Arc::clone(&pine_store),
     );
-    let err = block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 7))
-        .unwrap_err();
+    let err = block_on_ready(resolve_labels(
+        &pine,
+        &published.root_ref,
+        &["branch-a", "slot-0"],
+    ))
+    .unwrap_err();
     assert!(err.is_unavailable_locally());
     assert_eq!(
         err,
-        ReadPageError::UnavailableLocally {
-            stage: ReadStage::CollectionRoot,
+        DagTraversalError::Read {
+            depth: 0,
+            source: ReadError::UnavailableLocally {
+                cid: published.root_ref.cid().clone(),
+                telemetry: ReadTelemetry::default(),
+            },
+        }
+    );
+    assert_eq!(
+        block_on_ready(pine.fetch_object_bytes(published.root_ref.cid())).unwrap_err(),
+        ReadError::UnavailableLocally {
+            cid: published.root_ref.cid().clone(),
+            telemetry: ReadTelemetry::default(),
+        }
+    );
+    assert_eq!(
+        block_on_ready(pine.read_object(&published.root_ref)).unwrap_err(),
+        ReadError::UnavailableLocally {
             cid: published.root_ref.cid().clone(),
             telemetry: ReadTelemetry::default(),
         }
     );
     assert!(net.transport.recorded_calls().is_empty());
 
-    // Partial local retention offline (R1 + B1 held locally, P1 absent): still UnavailableLocally.
+    // Partial local retention offline (root + branch-a held locally, leaf absent): still UnavailableLocally.
     let r1_raw = block_on_ready(oak_store.get_object(published.root_ref.cid())).unwrap();
-    let b1_cid = published.book_refs["Town History"].cid();
+    let b1_cid = dag.branch_refs["branch-a"].cid();
     let b1_raw = block_on_ready(oak_store.get_object(b1_cid)).unwrap();
-    let p1_cid = published.page_refs["Town History"][&7].cid();
+    let p1_cid = dag.leaf_refs["branch-a"]["slot-0"].cid();
     block_on_ready(pine_store.put_object(published.root_ref.cid(), r1_raw)).unwrap();
     block_on_ready(pine_store.put_object(b1_cid, b1_raw)).unwrap();
 
-    let expected_partial = ReadPageError::UnavailableLocally {
-        stage: ReadStage::Page,
-        cid: p1_cid.clone(),
-        telemetry: ReadTelemetry {
-            local_hits: 2,
-            remote_fetches: 0,
-            corrupt_rejections: 0,
-            bytes_fetched: 0,
+    let expected_partial = DagTraversalError::Read {
+        depth: 2,
+        source: ReadError::UnavailableLocally {
+            cid: p1_cid.clone(),
+            telemetry: ReadTelemetry {
+                local_hits: 2,
+                remote_fetches: 0,
+                corrupt_rejections: 0,
+                bytes_fetched: 0,
+            },
         },
     };
     assert_eq!(
-        block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 7))
-            .unwrap_err(),
+        block_on_ready(resolve_labels(
+            &pine,
+            &published.root_ref,
+            &["branch-a", "slot-0"]
+        ))
+        .unwrap_err(),
         expected_partial
     );
     assert!(net.transport.recorded_calls().is_empty());
@@ -445,8 +717,12 @@ fn offline_retained_read_issues_zero_peer_requests_and_offline_unretained_return
         PeerId::from_static(b"offline-peer-2"),
     ]);
     assert_eq!(
-        block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 7))
-            .unwrap_err(),
+        block_on_ready(resolve_labels(
+            &pine,
+            &published.root_ref,
+            &["branch-a", "slot-0"]
+        ))
+        .unwrap_err(),
         expected_partial
     );
 }
@@ -461,11 +737,12 @@ fn remote_read_resolves_across_multiple_peers_failing_over_past_not_found_unreac
     let peer_shard_meta = PeerId::from_static(b"peer-shard-r1-b1");
     let peer_shard_leaf = PeerId::from_static(b"peer-shard-p1");
 
-    let (_oak, oak_store, published) =
+    let (_oak, oak_store, dag) =
         net.publish_sample_public(PeerId::from_static(b"oak-publisher"), 11, false);
-    let r1_cid = published.root_ref.cid().clone();
-    let b1_cid = published.book_refs["Town History"].cid().clone();
-    let p1_cid = published.page_refs["Town History"][&7].cid().clone();
+    let r1_ref = dag.published.root_ref.clone();
+    let r1_cid = r1_ref.cid().clone();
+    let b1_cid = dag.branch_refs["branch-a"].cid().clone();
+    let p1_cid = dag.leaf_refs["branch-a"]["slot-0"].cid().clone();
 
     let r1_bytes = block_on_ready(oak_store.get_object(&r1_cid)).unwrap();
     let b1_bytes = block_on_ready(oak_store.get_object(&b1_cid)).unwrap();
@@ -515,11 +792,8 @@ fn remote_read_resolves_across_multiple_peers_failing_over_past_not_found_unreac
         Arc::clone(&pine_store),
     );
 
-    let outcome = block_on_ready(pine.read_public_page(&r1_cid, "Town History", 7)).unwrap();
-    assert_eq!(
-        outcome.as_utf8().unwrap(),
-        "Founded in 1890 beside the cedar river."
-    );
+    let outcome = block_on_ready(resolve_labels(&pine, &r1_ref, &["branch-a", "slot-0"])).unwrap();
+    assert_eq!(outcome.value, b"payload-alpha-zero-1890");
     assert_eq!(
         outcome.telemetry,
         ReadTelemetry {
@@ -542,8 +816,8 @@ fn remote_read_resolves_across_multiple_peers_failing_over_past_not_found_unreac
     // Subsequent read succeeds completely offline from cache with 0 new peer requests.
     net.transport.clear_recorded_calls();
     pine.set_known_peers([]);
-    let cached = block_on_ready(pine.read_public_page(&r1_cid, "Town History", 7)).unwrap();
-    assert_eq!(cached.bytes(), outcome.bytes());
+    let cached = block_on_ready(resolve_labels(&pine, &r1_ref, &["branch-a", "slot-0"])).unwrap();
+    assert_eq!(cached.value, outcome.value);
     assert_eq!(
         cached.telemetry,
         ReadTelemetry {
@@ -559,16 +833,16 @@ fn remote_read_resolves_across_multiple_peers_failing_over_past_not_found_unreac
 #[test]
 fn partial_path_failure_on_missing_or_corrupt_leaf_returns_error_without_storing_corrupt_bytes() {
     let net = TestNet::new();
-    let (_oak, oak_store, published) =
-        net.publish_sample_public(PeerId::from_static(b"oak"), 21, false);
-    let r1_cid = published.root_ref.cid().clone();
-    let b1_cid = published.book_refs["Town History"].cid().clone();
-    let p1_cid = published.page_refs["Town History"][&7].cid().clone();
+    let (_oak, oak_store, dag) = net.publish_sample_public(PeerId::from_static(b"oak"), 21, false);
+    let r1_ref = dag.published.root_ref.clone();
+    let r1_cid = r1_ref.cid().clone();
+    let b1_cid = dag.branch_refs["branch-a"].cid().clone();
+    let p1_cid = dag.leaf_refs["branch-a"]["slot-0"].cid().clone();
 
     let r1_bytes = block_on_ready(oak_store.get_object(&r1_cid)).unwrap();
     let b1_bytes = block_on_ready(oak_store.get_object(&b1_cid)).unwrap();
 
-    // Peer holds R1 and B1, but NOT leaf page P1.
+    // Peer holds root and branch-a, but NOT leaf slot-0.
     let partial_peer_id = PeerId::from_static(b"partial-peer");
     let partial_store = Arc::new(MemoryLocalStore::unlimited());
     block_on_ready(partial_store.put_object(&r1_cid, Arc::clone(&r1_bytes))).unwrap();
@@ -585,24 +859,26 @@ fn partial_path_failure_on_missing_or_corrupt_leaf_returns_error_without_storing
         Arc::clone(&pine_store),
     );
 
-    let err = block_on_ready(pine.read_public_page(&r1_cid, "Town History", 7)).unwrap_err();
+    let err = block_on_ready(resolve_labels(&pine, &r1_ref, &["branch-a", "slot-0"])).unwrap_err();
     assert_eq!(
         err,
-        ReadPageError::FetchFailed {
-            stage: ReadStage::Page,
-            cid: p1_cid.clone(),
-            last_error: PeerClientError::Transport(TransportError::NotFound),
-            telemetry: ReadTelemetry {
-                local_hits: 0,
-                remote_fetches: 2,
-                corrupt_rejections: 0,
-                bytes_fetched: (r1_bytes.len() + b1_bytes.len()) as u64,
+        DagTraversalError::Read {
+            depth: 2,
+            source: ReadError::FetchFailed {
+                cid: p1_cid.clone(),
+                last_error: PeerClientError::Transport(TransportError::NotFound),
+                telemetry: ReadTelemetry {
+                    local_hits: 0,
+                    remote_fetches: 2,
+                    corrupt_rejections: 0,
+                    bytes_fetched: (r1_bytes.len() + b1_bytes.len()) as u64,
+                },
             },
         }
     );
     assert!(!block_on_ready(pine_store.contains_object(&p1_cid)).unwrap());
 
-    // Hostile peer returning corrupt P1 still fails cleanly and never stores corrupt bytes.
+    // Hostile peer returning corrupt leaf still fails cleanly and never stores corrupt bytes.
     let hostile_id = PeerId::from_static(b"hostile-leaf");
     let corrupt_p1 = b"corrupt-leaf-bytes-failing-cid-check";
     let corrupt_p1_cid = Cid::from_draft_sha256(corrupt_p1);
@@ -614,15 +890,17 @@ fn partial_path_failure_on_missing_or_corrupt_leaf_returns_error_without_storing
     pine.set_known_peers([partial_peer_id, hostile_id]);
 
     let corrupt_err =
-        block_on_ready(pine.read_public_page(&r1_cid, "Town History", 7)).unwrap_err();
+        block_on_ready(resolve_labels(&pine, &r1_ref, &["branch-a", "slot-0"])).unwrap_err();
     match &corrupt_err {
-        ReadPageError::FetchFailed {
-            stage,
-            cid,
-            last_error,
-            telemetry,
+        DagTraversalError::Read {
+            depth: 2,
+            source:
+                ReadError::FetchFailed {
+                    cid,
+                    last_error,
+                    telemetry,
+                },
         } => {
-            assert_eq!(*stage, ReadStage::Page);
             assert_eq!(*cid, p1_cid);
             assert!(last_error.is_integrity_mismatch());
             assert_eq!(telemetry.local_hits, 2);
@@ -630,24 +908,37 @@ fn partial_path_failure_on_missing_or_corrupt_leaf_returns_error_without_storing
             assert_eq!(telemetry.corrupt_rejections, 1);
             assert_eq!(telemetry.bytes_fetched, 0);
         }
-        other => panic!("expected FetchFailed with IntegrityMismatch, got {other:?}"),
+        other => panic!("expected Read(FetchFailed with IntegrityMismatch), got {other:?}"),
     }
     assert!(!block_on_ready(pine_store.contains_object(&p1_cid)).unwrap());
     assert!(!block_on_ready(pine_store.contains_object(&corrupt_p1_cid)).unwrap());
 
-    // Missing book title and missing page number return exact structural errors.
-    let no_book = block_on_ready(pine.read_public_page(&r1_cid, "No Such Book", 1)).unwrap_err();
+    // Missing child labels return caller Callback errors with exact depth and CID.
+    let no_branch = block_on_ready(resolve_labels(
+        &pine,
+        &r1_ref,
+        &["no-such-branch", "slot-0"],
+    ))
+    .unwrap_err();
     assert!(matches!(
-        no_book,
-        ReadPageError::BookNotInCollection { ref title, .. } if title == "No Such Book"
-    ));
-    let no_page = block_on_ready(pine.read_public_page(&r1_cid, "Town History", 99)).unwrap_err();
-    assert!(matches!(
-        no_page,
-        ReadPageError::PageNotInBook {
-            page_number: 99,
+        no_branch,
+        DagTraversalError::Callback {
+            depth: 0,
+            ref cid,
+            error: TestNavError::MissingChild(ref label),
             ..
-        }
+        } if cid == &r1_cid && label == "no-such-branch"
+    ));
+    let no_leaf =
+        block_on_ready(resolve_labels(&pine, &r1_ref, &["branch-a", "slot-99"])).unwrap_err();
+    assert!(matches!(
+        no_leaf,
+        DagTraversalError::Callback {
+            depth: 1,
+            ref cid,
+            error: TestNavError::MissingChild(ref label),
+            ..
+        } if cid == &b1_cid && label == "slot-99"
     ));
 }
 
@@ -668,11 +959,10 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
             .with_subgroup_links([subgroup_cid.clone()])
             .with_roster(b"encrypted-roster-blob".to_vec());
 
-    let options = PublishOptions::keyed_with_envelope(env_spec)
-        .with_page_compression(CompressionCodec::DRAFT_V1);
-
+    let built = build_sample_dag_objects(&oak, ObjectEncryption::Keyed, CompressionCodec::DRAFT_V1);
+    let options = PublishOptions::new().with_access_envelope(env_spec);
     let published =
-        block_on_ready(oak.publish_collection(&sample_library_draft(), &options)).unwrap();
+        block_on_ready(oak.publish_dag(built.objects, built.root_ref, &options)).unwrap();
     assert!(published.root_ref.is_keyed());
     assert_eq!(published.objects_written, 7);
 
@@ -706,6 +996,17 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
     assert!(!decoded_e1.codec_header().is_encrypted());
     assert_eq!(parsed_e1, published_env.envelope);
 
+    // Blind host without any decryption key can still fetch_object_bytes for
+    // encrypted root and read its visible links.
+    let blind = net.host(
+        HostConfig::new(PeerId::from_static(b"blind-host")).with_known_peers([oak_id.clone()]),
+        41,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let blind_root = block_on_ready(blind.fetch_object_bytes(published.root_ref.cid())).unwrap();
+    assert_eq!(blind_root.links().len(), 2);
+    assert_eq!(blind_root.telemetry.remote_fetches, 1);
+
     // Authorized recipient Pine knows ONLY the envelope CID (E1) and its own
     // recipient key — never the publisher's returned `published.root_ref`.
     let pine = net.host(
@@ -714,49 +1015,80 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
         Arc::new(MemoryLocalStore::unlimited()),
     );
     let resolver_a = DraftAccessGrantResolver::new(reader_a_key);
-    let recovered_root_ref =
+    let resolved =
         block_on_ready(pine.resolve_access_envelope(&published_env.cid, &resolver_a)).unwrap();
-    assert_eq!(recovered_root_ref, published.root_ref);
+    assert_eq!(resolved.root_ref, published.root_ref);
+    assert_eq!(resolved.envelope_cid, published_env.cid);
+    assert_eq!(resolved.telemetry.remote_fetches, 1);
 
-    let outcome = block_on_ready(pine.read_page(&recovered_root_ref, "Town History", 8)).unwrap();
-    assert_eq!(
-        outcome.as_utf8().unwrap(),
-        "The public library opened its oak reading room in 1894."
-    );
-    assert_eq!(outcome.telemetry.remote_fetches, 3);
+    let root_obj = block_on_ready(pine.read_object(&resolved.root_ref)).unwrap();
+    assert_eq!(root_obj.cid, *published.root_ref.cid());
+    assert_eq!(root_obj.telemetry.remote_fetches, 1);
+
+    let outcome = block_on_ready(resolve_labels(
+        &pine,
+        &resolved.root_ref,
+        &["branch-a", "slot-1"],
+    ))
+    .unwrap();
+    assert_eq!(outcome.value, b"payload-alpha-one-1894");
+    assert_eq!(outcome.telemetry.local_hits, 1);
+    assert_eq!(outcome.telemetry.remote_fetches, 2);
     assert_eq!(outcome.telemetry.corrupt_rejections, 0);
 
-    // Second authorized recipient reads end-to-end starting directly from E1.
+    // Second authorized recipient reads root via read_object_via_envelope and
+    // traverses end-to-end via resolve_dag_path_via_envelope starting from E1.
     let cedar = net.host(
-        HostConfig::new(PeerId::from_static(b"cedar")).with_known_peers([oak_id]),
+        HostConfig::new(PeerId::from_static(b"cedar")).with_known_peers([oak_id.clone()]),
         44,
         Arc::new(MemoryLocalStore::unlimited()),
     );
-    let resolver_b = DraftAccessGrantResolver::new(reader_b_key);
-    let via_env = block_on_ready(cedar.read_page_via_envelope(
+    let resolver_b = DraftAccessGrantResolver::new(reader_b_key.clone());
+    let via_env = block_on_ready(cedar.resolve_dag_path_via_envelope(
         &published_env.cid,
         &resolver_b,
-        "Town History",
-        7,
+        path_step(&["branch-a", "slot-0"]),
     ))
     .unwrap();
-    assert_eq!(
-        via_env.as_utf8().unwrap(),
-        "Founded in 1890 beside the cedar river."
-    );
+    assert_eq!(via_env.value, b"payload-alpha-zero-1890");
+    assert_eq!(via_env.envelope_cid, Some(published_env.cid.clone()));
     assert_eq!(via_env.telemetry.remote_fetches, 4);
     assert_eq!(via_env.telemetry.corrupt_rejections, 0);
+
+    let maple = net.host(
+        HostConfig::new(PeerId::from_static(b"maple")).with_known_peers([oak_id]),
+        45,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let root_via_env = block_on_ready(maple.read_object_via_envelope(
+        &published_env.cid,
+        &DraftAccessGrantResolver::new(reader_b_key),
+    ))
+    .unwrap();
+    assert_eq!(root_via_env.cid, *published.root_ref.cid());
+    assert_eq!(root_via_env.telemetry.remote_fetches, 2);
 
     // Unauthorized recipient fails envelope resolution with MissingPermission.
     let outsider_resolver = DraftAccessGrantResolver::new(outsider_key);
     assert!(matches!(
         block_on_ready(pine.resolve_access_envelope(&published_env.cid, &outsider_resolver))
             .unwrap_err(),
-        ReadPageError::Object {
-            stage: ReadStage::AccessEnvelope,
+        ReadError::Object {
             source: ObjectError::MissingPermission,
             ..
         }
+    ));
+    assert!(matches!(
+        block_on_ready(pine.resolve_dag_path_via_envelope(
+            &published_env.cid,
+            &outsider_resolver,
+            path_step(&["branch-a", "slot-0"]),
+        ))
+        .unwrap_err(),
+        DagTraversalError::AccessEnvelope(ReadError::Object {
+            source: ObjectError::MissingPermission,
+            ..
+        })
     ));
 
     // Transplanting a slot into an envelope for a different target CID fails
@@ -771,11 +1103,10 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
     assert_eq!(resolver_a.resolve_envelope(&transplanted).unwrap(), None);
 
     // Bare public reference fails with MissingPermission; wrong key fails AEAD decryption.
+    let public_root = ObjectRef::public(published.root_ref.cid().clone());
     assert!(matches!(
-        block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 8))
-            .unwrap_err(),
-        ReadPageError::Object {
-            stage: ReadStage::CollectionRoot,
+        block_on_ready(pine.read_object(&public_root)).unwrap_err(),
+        ReadError::Object {
             source: ObjectError::MissingPermission,
             ..
         }
@@ -785,9 +1116,8 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
         ObjectKey::from_array([0xAA; 32]),
     );
     assert!(matches!(
-        block_on_ready(pine.read_page(&wrong_ref, "Town History", 8)).unwrap_err(),
-        ReadPageError::Object {
-            stage: ReadStage::CollectionRoot,
+        block_on_ready(pine.read_object(&wrong_ref)).unwrap_err(),
+        ReadError::Object {
             source: ObjectError::DecryptionFailed,
             ..
         }
@@ -798,7 +1128,7 @@ fn keyed_publish_with_access_envelope_and_blind_remote_read() {
 fn bounded_retries_with_clock_backoff_on_timed_out_and_overloaded_then_failover() {
     let net = TestNet::new();
     let oak_id = PeerId::from_static(b"oak");
-    let (_oak, _oak_store, published) = net.publish_sample_public(oak_id.clone(), 50, true);
+    let (_oak, _oak_store, dag) = net.publish_sample_public(oak_id.clone(), 50, true);
 
     let slow_id = PeerId::from_static(b"slow-peer");
     net.transport
@@ -824,13 +1154,10 @@ fn bounded_retries_with_clock_backoff_on_timed_out_and_overloaded_then_failover(
     let outcome = block_on_driving_clock(
         &net.clock,
         &net.spawner,
-        pine.read_public_page(published.root_ref.cid(), "Atlas of Streams", 1),
+        resolve_labels(&pine, &dag.published.root_ref, &["branch-b", "slot-0"]),
     )
     .unwrap();
-    assert_eq!(
-        outcome.as_utf8().unwrap(),
-        "Plate I: Cedar and Pine watershed."
-    );
+    assert_eq!(outcome.value, b"payload-beta-zero-watershed");
     assert_eq!(outcome.telemetry.remote_fetches, 3);
 
     // slow_id: (1 + 2 retries) * 3 objects = 9 calls; oak_id: 1 Overloaded + 1 retry for R1 + B1 + P1 = 4 calls.
@@ -851,7 +1178,7 @@ fn seeded_peer_ordering_is_deterministic_and_independent_of_input_order() {
             Arc::new(MemoryLocalStore::unlimited()),
         );
         let missing = Cid::from_draft_sha256(b"missing-root");
-        let _ = block_on_ready(host.read_public_page(&missing, "Any", 1));
+        let _ = block_on_ready(host.fetch_object_bytes(&missing));
         net.transport
             .recorded_calls()
             .into_iter()
@@ -879,11 +1206,10 @@ fn seeded_peer_ordering_is_deterministic_and_independent_of_input_order() {
 fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() {
     let net = TestNet::new();
     let oak_id = PeerId::from_static(b"oak");
-    let (_oak, _oak_store, published) = net.publish_sample_public(oak_id.clone(), 61, true);
+    let (_oak, _oak_store, dag) = net.publish_sample_public(oak_id.clone(), 61, true);
+    let root_ref = &dag.published.root_ref;
 
-    let pinned_obj = Page::from_text("local-history-pinned-artifact")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+    let pinned_obj = encode_leaf_object(b"local-pinned-artifact");
     let tight_budget = (pinned_obj.raw_bytes().len() as u64)
         + collective_storage::pin_record_bytes(pinned_obj.cid())
         + 4;
@@ -900,12 +1226,8 @@ fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() 
         62,
         Arc::clone(&pine_store),
     );
-    let outcome =
-        block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 7)).unwrap();
-    assert_eq!(
-        outcome.as_utf8().unwrap(),
-        "Founded in 1890 beside the cedar river."
-    );
+    let outcome = block_on_ready(resolve_labels(&pine, root_ref, &["branch-a", "slot-0"])).unwrap();
+    assert_eq!(outcome.value, b"payload-alpha-zero-1890");
     assert_eq!(outcome.telemetry.remote_fetches, 3);
     assert!(block_on_ready(pine_store.is_pinned(pinned_obj.cid())).unwrap());
     assert_eq!(
@@ -914,7 +1236,7 @@ fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() 
             .as_ref(),
         pinned_obj.raw_bytes()
     );
-    assert!(!block_on_ready(pine_store.contains_object(published.root_ref.cid())).unwrap());
+    assert!(!block_on_ready(pine_store.contains_object(root_ref.cid())).unwrap());
 
     // CachePolicy::Disabled skips caching; OpportunisticDurable flushes cached reads durably.
     let nocache_store = Arc::new(MemoryLocalStore::unlimited());
@@ -925,8 +1247,8 @@ fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() 
         63,
         Arc::clone(&nocache_store),
     );
-    block_on_ready(nocache.read_public_page(published.root_ref.cid(), "Town History", 7)).unwrap();
-    assert!(!block_on_ready(nocache_store.contains_object(published.root_ref.cid())).unwrap());
+    block_on_ready(resolve_labels(&nocache, root_ref, &["branch-a", "slot-0"])).unwrap();
+    assert!(!block_on_ready(nocache_store.contains_object(root_ref.cid())).unwrap());
 
     let durable_store = Arc::new(MemoryLocalStore::unlimited());
     let durable = net.host(
@@ -936,7 +1258,7 @@ fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() 
         64,
         Arc::clone(&durable_store),
     );
-    block_on_ready(durable.read_public_page(published.root_ref.cid(), "Town History", 7)).unwrap();
+    block_on_ready(resolve_labels(&durable, root_ref, &["branch-a", "slot-0"])).unwrap();
     let usage = block_on_ready(durable_store.storage_usage()).unwrap();
     assert!(!usage.has_unflushed_changes);
     assert!(usage.durable_object_bytes > 0);
@@ -945,9 +1267,7 @@ fn opportunistic_cache_ignores_capacity_exceeded_without_evicting_pinned_data() 
 #[test]
 fn publish_rolls_back_newly_written_objects_when_capacity_is_exceeded() {
     let net = TestNet::new();
-    let existing = Page::from_text("existing-pinned")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+    let existing = encode_leaf_object(b"existing-pinned");
     let budget = (existing.raw_bytes().len() as u64)
         + collective_storage::pin_record_bytes(existing.cid())
         + 80;
@@ -962,7 +1282,10 @@ fn publish_rolls_back_newly_written_objects_when_capacity_is_exceeded() {
         71,
         Arc::clone(&store),
     );
-    let err = block_on_ready(host.publish_public_collection(&sample_library_draft())).unwrap_err();
+    let built = build_sample_dag_objects(&host, ObjectEncryption::Public, CompressionCodec::NONE);
+    let err =
+        block_on_ready(host.publish_dag(built.objects, built.root_ref, &PublishOptions::new()))
+            .unwrap_err();
     assert!(matches!(
         err,
         PublishError::LocalStore(LocalStoreError::CapacityExceeded { .. })
@@ -974,24 +1297,33 @@ fn publish_rolls_back_newly_written_objects_when_capacity_is_exceeded() {
 #[test]
 fn writer_fault_link_mismatch_is_not_cached_and_does_not_penalize_serving_peer() {
     let net = TestNet::new();
-    let p1 = Page::from_text("page-1")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    let mut book_pages = BTreeMap::new();
-    book_pages.insert(1, ObjectRef::public(p1.cid().clone()));
-    let bad_book_obj = encode_object(
+    let leaf = encode_leaf_object(b"leaf-1");
+    let mut bad_branch_children = BTreeMap::new();
+    bad_branch_children.insert("slot-0".to_owned(), ObjectRef::public(leaf.cid().clone()));
+    let bad_branch_obj = encode_object(
         &[], // omitted required link -> Step 6 LinkMismatch
-        &Book::new("Broken Book", book_pages).encode_payload(),
+        &encode_test_node_payload(&TestNode::Branch(bad_branch_children)),
         CompressionCodec::NONE,
         WriteEncryption::None,
         &ObjectBounds::DRAFT_DEFAULT,
         FormatPolicy::AllowDraft,
     )
     .unwrap();
-    let root_obj = collective_host::Collection::empty()
-        .with_book("Broken Book", ObjectRef::public(bad_book_obj.cid().clone()))
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+    let mut root_children = BTreeMap::new();
+    root_children.insert(
+        "broken".to_owned(),
+        ObjectRef::public(bad_branch_obj.cid().clone()),
+    );
+    let root_links = canonical_links_from_refs(root_children.values());
+    let root_obj = encode_object(
+        &root_links,
+        &encode_test_node_payload(&TestNode::Branch(root_children)),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
 
     let server_id = PeerId::from_static(b"honest-server");
     let backup_id = PeerId::from_static(b"backup-server");
@@ -999,7 +1331,7 @@ fn writer_fault_link_mismatch_is_not_cached_and_does_not_penalize_serving_peer()
     block_on_ready(server_store.put_object(root_obj.cid(), Arc::from(root_obj.raw_bytes())))
         .unwrap();
     block_on_ready(
-        server_store.put_object(bad_book_obj.cid(), Arc::from(bad_book_obj.raw_bytes())),
+        server_store.put_object(bad_branch_obj.cid(), Arc::from(bad_branch_obj.raw_bytes())),
     )
     .unwrap();
     block_on_ready(server_store.flush()).unwrap();
@@ -1014,21 +1346,28 @@ fn writer_fault_link_mismatch_is_not_cached_and_does_not_penalize_serving_peer()
         Arc::clone(&pine_store),
     );
 
-    let err = block_on_ready(pine.read_public_page(root_obj.cid(), "Broken Book", 1)).unwrap_err();
+    let err = block_on_ready(resolve_labels(
+        &pine,
+        &root_obj.public_ref(),
+        &["broken", "slot-0"],
+    ))
+    .unwrap_err();
     match &err {
-        ReadPageError::Object {
-            stage,
-            cid,
-            source,
-            telemetry,
+        DagTraversalError::Read {
+            depth: 1,
+            source:
+                ReadError::Object {
+                    cid,
+                    source,
+                    telemetry,
+                },
         } => {
-            assert_eq!(*stage, ReadStage::Book);
-            assert_eq!(cid, bad_book_obj.cid());
+            assert_eq!(cid, bad_branch_obj.cid());
             assert!(matches!(source, ObjectError::LinkMismatch { .. }));
             assert_eq!(telemetry.corrupt_rejections, 0);
             assert_eq!(telemetry.remote_fetches, 2);
         }
-        other => panic!("expected ReadPageError::Object(LinkMismatch), got {other:?}"),
+        other => panic!("expected Read(depth=1, Object(LinkMismatch)), got {other:?}"),
     }
     assert!(
         net.transport
@@ -1036,7 +1375,7 @@ fn writer_fault_link_mismatch_is_not_cached_and_does_not_penalize_serving_peer()
             .iter()
             .all(|c| c.peer == server_id)
     );
-    assert!(!block_on_ready(pine_store.contains_object(bad_book_obj.cid())).unwrap());
+    assert!(!block_on_ready(pine_store.contains_object(bad_branch_obj.cid())).unwrap());
 }
 
 #[test]
@@ -1082,8 +1421,8 @@ fn host_startup_and_shutdown_cancels_background_tasks_and_inflight_reads_cleanly
     assert_eq!(host.active_background_tasks(), 3);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-    let missing_cid = Cid::from_draft_sha256(b"inflight-root");
-    let mut read_fut = pin!(host.read_public_page(&missing_cid, "Town History", 7));
+    let missing_ref = ObjectRef::public(Cid::from_draft_sha256(b"inflight-root"));
+    let mut read_fut = pin!(resolve_labels(&host, &missing_ref, &["branch-a", "slot-0"]));
     let noop = Waker::noop();
     let mut cx = Context::from_waker(noop);
     assert!(matches!(read_fut.as_mut().poll(&mut cx), Poll::Pending));
@@ -1111,11 +1450,21 @@ fn host_startup_and_shutdown_cancels_background_tasks_and_inflight_reads_cleanly
         SpawnError::Closed
     );
     assert_eq!(
-        block_on_ready(host.publish_public_collection(&sample_library_draft())),
+        block_on_ready(host.write_object(
+            &[],
+            b"after-shutdown",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+            true,
+        )),
+        Err(PublishError::ShutDown)
+    );
+    assert_eq!(
+        block_on_ready(host.publish_dag(Vec::new(), missing_ref.clone(), &PublishOptions::new())),
         Err(PublishError::ShutDown)
     );
     assert!(
-        block_on_ready(host.read_public_page(&missing_cid, "Town History", 7))
+        block_on_ready(resolve_labels(&host, &missing_ref, &["branch-a", "slot-0"]))
             .unwrap_err()
             .is_cancelled()
     );
@@ -1124,12 +1473,11 @@ fn host_startup_and_shutdown_cancels_background_tasks_and_inflight_reads_cleanly
 #[test]
 fn caller_cancellation_mid_read_preserves_accumulated_telemetry() {
     let net = TestNet::new();
-    let (_oak, oak_store, published) =
-        net.publish_sample_public(PeerId::from_static(b"oak"), 95, false);
-    let r1_cid = published.root_ref.cid().clone();
-    let r1_bytes = block_on_ready(oak_store.get_object(&r1_cid)).unwrap();
+    let (_oak, oak_store, dag) = net.publish_sample_public(PeerId::from_static(b"oak"), 95, false);
+    let r1_ref = dag.published.root_ref;
+    let r1_bytes = block_on_ready(oak_store.get_object(r1_ref.cid())).unwrap();
 
-    // First call (R1) returns immediately via injected bytes; second call (B1) stalls.
+    // First call (root) returns immediately via injected bytes; second call (branch-a) stalls.
     let peer_id = PeerId::from_static(b"half-stalling");
     net.transport
         .register_peer(peer_id.clone(), Arc::new(StallingHandler));
@@ -1146,8 +1494,12 @@ fn caller_cancellation_mid_read_preserves_accumulated_telemetry() {
     );
 
     let caller_cancel = CancellationToken::new();
-    let mut read_fut =
-        pin!(pine.read_public_page_with_cancel(&r1_cid, "Town History", 7, caller_cancel.clone()));
+    let mut read_fut = pin!(resolve_labels_with_cancel(
+        &pine,
+        &r1_ref,
+        &["branch-a", "slot-0"],
+        caller_cancel.clone()
+    ));
     let noop = Waker::noop();
     let mut cx = Context::from_waker(noop);
     assert!(matches!(read_fut.as_mut().poll(&mut cx), Poll::Pending));
@@ -1155,16 +1507,21 @@ fn caller_cancellation_mid_read_preserves_accumulated_telemetry() {
     caller_cancel.cancel();
     let err = match read_fut.as_mut().poll(&mut cx) {
         Poll::Ready(res) => res.unwrap_err(),
-        Poll::Pending => panic!("read_page_with_cancel should resolve immediately on cancel"),
+        Poll::Pending => {
+            panic!("resolve_dag_path_with_cancel should resolve immediately on cancel")
+        }
     };
     assert_eq!(
         err,
-        ReadPageError::Cancelled {
-            telemetry: ReadTelemetry {
-                local_hits: 0,
-                remote_fetches: 1,
-                corrupt_rejections: 0,
-                bytes_fetched: r1_bytes.len() as u64,
+        DagTraversalError::Read {
+            depth: 1,
+            source: ReadError::Cancelled {
+                telemetry: ReadTelemetry {
+                    local_hits: 0,
+                    remote_fetches: 1,
+                    corrupt_rejections: 0,
+                    bytes_fetched: r1_bytes.len() as u64,
+                },
             },
         }
     );
@@ -1177,9 +1534,11 @@ fn malformed_response_fails_over_immediately_and_taints_peer_while_unverifiable_
     let oak_id = PeerId::from_static(b"oak");
     let oak_store = Arc::new(MemoryLocalStore::unlimited());
     let oak = net.register_host(HostConfig::new(oak_id.clone()), 101, Arc::clone(&oak_store));
-    let published = block_on_ready(oak.publish_collection(
-        &sample_library_draft(),
-        &PublishOptions::public().with_pin_roots(false),
+    let built = build_sample_dag_objects(&oak, ObjectEncryption::Public, CompressionCodec::NONE);
+    let published = block_on_ready(oak.publish_dag(
+        built.objects,
+        built.root_ref,
+        &PublishOptions::new().with_pin_roots(false),
     ))
     .unwrap();
     assert!(!block_on_ready(oak_store.is_pinned(published.root_ref.cid())).unwrap());
@@ -1224,22 +1583,22 @@ fn malformed_response_fails_over_immediately_and_taints_peer_while_unverifiable_
     )
     .unwrap();
     assert!(matches!(
-        block_on_ready(pine.read_public_page(&unknown_cid, "Town History", 7)).unwrap_err(),
-        ReadPageError::Object {
-            stage: ReadStage::CollectionRoot,
+        block_on_ready(pine.fetch_object_bytes(&unknown_cid)).unwrap_err(),
+        ReadError::Object {
             source: ObjectError::UnsupportedHashAlgorithm { .. },
             ..
         }
     ));
     assert!(net.transport.recorded_calls().is_empty());
 
-    // MalformedResponse triggers immediate failover (0 retries) and taints the peer for B1 and P1.
-    let outcome =
-        block_on_ready(pine.read_public_page(published.root_ref.cid(), "Town History", 7)).unwrap();
-    assert_eq!(
-        outcome.as_utf8().unwrap(),
-        "Founded in 1890 beside the cedar river."
-    );
+    // MalformedResponse triggers immediate failover (0 retries) and taints the peer for subsequent hops.
+    let outcome = block_on_ready(resolve_labels(
+        &pine,
+        &published.root_ref,
+        &["branch-a", "slot-0"],
+    ))
+    .unwrap();
+    assert_eq!(outcome.value, b"payload-alpha-zero-1890");
     assert_eq!(outcome.telemetry.corrupt_rejections, 0);
     assert_eq!(outcome.telemetry.remote_fetches, 3);
     assert_eq!(net.calls_for(&bad_framing_peer), 1);
@@ -1508,42 +1867,56 @@ impl LocalStore for ControllableStore {
     }
 }
 
-fn encode_single_book_cids(title: &str, page_num: u64, text: &str) -> (Cid, Cid, Cid) {
-    let page_obj = Page::from_text(text)
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    let mut pages = BTreeMap::new();
-    pages.insert(page_num, ObjectRef::public(page_obj.cid().clone()));
-    let book_obj = Book::new(title, pages)
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    let root_obj = collective_host::Collection::empty()
-        .with_book(title, ObjectRef::public(book_obj.cid().clone()))
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+fn encode_three_level_chain(label: &str, leaf_bytes: &[u8]) -> (Vec<EncodedObject>, Cid, Cid, Cid) {
+    let leaf_obj = encode_leaf_object(leaf_bytes);
+    let mut mid_children = BTreeMap::new();
+    mid_children.insert(format!("{label}-slot"), leaf_obj.public_ref());
+    let mid_links = canonical_links_from_refs(mid_children.values());
+    let mid_obj = encode_object(
+        &mid_links,
+        &encode_test_node_payload(&TestNode::Branch(mid_children)),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let mut root_children = BTreeMap::new();
+    root_children.insert(label.to_owned(), mid_obj.public_ref());
+    let root_links = canonical_links_from_refs(root_children.values());
+    let root_obj = encode_object(
+        &root_links,
+        &encode_test_node_payload(&TestNode::Branch(root_children)),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let leaf_cid = leaf_obj.cid().clone();
+    let mid_cid = mid_obj.cid().clone();
+    let root_cid = root_obj.cid().clone();
     (
-        page_obj.cid().clone(),
-        book_obj.cid().clone(),
-        root_obj.cid().clone(),
+        vec![leaf_obj, mid_obj, root_obj],
+        leaf_cid,
+        mid_cid,
+        root_cid,
     )
 }
 
 #[test]
 fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
     let net = TestNet::new();
-    let shared_text = "Shared civic charter page 1.";
+    let shared_payload = b"shared-opaque-leaf-node";
 
-    let draft_a = CollectionDraft::new()
-        .with_book(BookDraft::new("Edition A").with_page_text(1, shared_text));
-    let draft_b = CollectionDraft::new()
-        .with_book(BookDraft::new("Edition B").with_page_text(1, shared_text));
-    let (p1_cid, b_a_cid, _r_a_cid) = encode_single_book_cids("Edition A", 1, shared_text);
-    let (p1_cid_b, b_b_cid, _r_b_cid) = encode_single_book_cids("Edition B", 1, shared_text);
+    let (objs_a, p1_cid, b_a_cid, r_a_cid) = encode_three_level_chain("dag-a", shared_payload);
+    let (objs_b, p1_cid_b, b_b_cid, r_b_cid) = encode_three_level_chain("dag-b", shared_payload);
     assert_eq!(p1_cid, p1_cid_b);
+    assert_ne!(b_a_cid, b_b_cid);
 
-    // Case 1: Failing publish A enters first (writes shared P1, stalls on B_A)
+    // Case 1: Failing publish A enters first (writes shared leaf, stalls on mid_a)
     // while succeeding publish B starts concurrently. B must serialize behind A
-    // so A's rollback cannot delete B's shared P1.
+    // so A's rollback cannot delete B's shared leaf.
     let mem_1 = Arc::new(MemoryLocalStore::unlimited());
     let store_1 = Arc::new(ControllableStore::new(Arc::clone(&mem_1)));
     let host_1 = net.host(
@@ -1552,9 +1925,18 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
         Arc::clone(&store_1) as Arc<dyn LocalStore>,
     );
 
+    let default_opts = PublishOptions::new();
     let gate_a = store_1.gate_put(b_a_cid.clone());
-    let mut pub_a = pin!(host_1.publish_public_collection(&draft_a));
-    let mut pub_b = pin!(host_1.publish_public_collection(&draft_b));
+    let mut pub_a = pin!(host_1.publish_dag(
+        objs_a.clone(),
+        ObjectRef::public(r_a_cid.clone()),
+        &default_opts,
+    ));
+    let mut pub_b = pin!(host_1.publish_dag(
+        objs_b.clone(),
+        ObjectRef::public(r_b_cid.clone()),
+        &default_opts,
+    ));
     let noop = Waker::noop();
     let mut cx = Context::from_waker(noop);
 
@@ -1566,7 +1948,7 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
     assert!(matches!(pub_b.as_mut().poll(&mut cx), Poll::Pending));
     assert!(!block_on_ready(mem_1.contains_object(&b_b_cid)).unwrap());
 
-    // Fail A: A rolls back P1 and releases the write gate.
+    // Fail A: A rolls back leaf and releases the write gate.
     gate_a.release_err(LocalStoreError::Io("disk full on A".into()));
     let res_a = match pub_a.as_mut().poll(&mut cx) {
         Poll::Ready(res) => res,
@@ -1578,7 +1960,7 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
     ));
     assert!(!block_on_ready(mem_1.contains_object(&p1_cid)).unwrap());
 
-    // B now acquires the gate, inserts P1 + B_B + R_B, pins, and flushes.
+    // B now acquires the gate, inserts leaf + mid_b + root_b, pins, and flushes.
     let published_b = match pub_b.as_mut().poll(&mut cx) {
         Poll::Ready(res) => res.unwrap(),
         Poll::Pending => panic!("publish B should succeed once A releases write gate"),
@@ -1586,15 +1968,18 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
 
     // Another flush and an offline read confirm B remains completely intact.
     block_on_ready(mem_1.flush()).unwrap();
-    let outcome_b =
-        block_on_ready(host_1.read_public_page(published_b.root_ref.cid(), "Edition B", 1))
-            .unwrap();
-    assert_eq!(outcome_b.as_utf8().unwrap(), shared_text);
+    let outcome_b = block_on_ready(resolve_labels(
+        &host_1,
+        &published_b.root_ref,
+        &["dag-b", "dag-b-slot"],
+    ))
+    .unwrap();
+    assert_eq!(outcome_b.value, shared_payload);
     assert_eq!(outcome_b.telemetry.local_hits, 3);
 
     // Case 2: Reverse order — succeeding publish B enters first, failing
-    // publish A waits behind B, then A sees P1 already present and must not
-    // delete P1 during A's rollback.
+    // publish A waits behind B, then A sees leaf already present and must not
+    // delete leaf during A's rollback.
     let mem_2 = Arc::new(MemoryLocalStore::unlimited());
     let store_2 = Arc::new(ControllableStore::new(Arc::clone(&mem_2)));
     let host_2 = net.host(
@@ -1603,13 +1988,17 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
         Arc::clone(&store_2) as Arc<dyn LocalStore>,
     );
 
-    let gate_b = store_2.gate_put(b_b_cid.clone());
+    let gate_b = store_2.gate_put(b_b_cid);
     store_2.fail_put(
         b_a_cid.clone(),
         LocalStoreError::Io("injected A failure".into()),
     );
-    let mut pub_b2 = pin!(host_2.publish_public_collection(&draft_b));
-    let mut pub_a2 = pin!(host_2.publish_public_collection(&draft_a));
+    let mut pub_b2 = pin!(host_2.publish_dag(objs_b, ObjectRef::public(r_b_cid), &default_opts,));
+    let mut pub_a2 = pin!(host_2.publish_dag(
+        objs_a.clone(),
+        ObjectRef::public(r_a_cid.clone()),
+        &default_opts,
+    ));
 
     assert!(matches!(pub_b2.as_mut().poll(&mut cx), Poll::Pending));
     assert!(gate_b.is_entered());
@@ -1630,16 +2019,19 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
     ));
 
     block_on_ready(mem_2.flush()).unwrap();
-    let outcome_b2 =
-        block_on_ready(host_2.read_public_page(published_b2.root_ref.cid(), "Edition B", 1))
-            .unwrap();
-    assert_eq!(outcome_b2.as_utf8().unwrap(), shared_text);
+    let outcome_b2 = block_on_ready(resolve_labels(
+        &host_2,
+        &published_b2.root_ref,
+        &["dag-b", "dag-b-slot"],
+    ))
+    .unwrap();
+    assert_eq!(outcome_b2.value, shared_payload);
     assert_eq!(outcome_b2.telemetry.local_hits, 3);
 
     // Case 3: Concurrent OpportunisticDurable read must not cache or flush
     // uncommitted intermediate publish writes while publish A is in flight.
     let remote_id = PeerId::from_static(b"remote-oak");
-    let (_remote_host, _remote_store, remote_pub) =
+    let (_remote_host, _remote_store, remote_dag) =
         net.publish_sample_public(remote_id.clone(), 112, true);
 
     let mem_3 = Arc::new(MemoryLocalStore::unlimited());
@@ -1653,19 +2045,23 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
     );
 
     let gate_a3 = store_3.gate_put(b_a_cid);
-    let mut pub_a3 = pin!(host_3.publish_public_collection(&draft_a));
-    let mut read_r = pin!(host_3.read_public_page(remote_pub.root_ref.cid(), "Town History", 7));
+    let mut pub_a3 = pin!(host_3.publish_dag(objs_a, ObjectRef::public(r_a_cid), &default_opts,));
+    let mut read_r = pin!(resolve_labels(
+        &host_3,
+        &remote_dag.published.root_ref,
+        &["branch-a", "slot-0"]
+    ));
 
     assert!(matches!(pub_a3.as_mut().poll(&mut cx), Poll::Pending));
     assert!(gate_a3.is_entered());
     assert!(block_on_ready(mem_3.contains_object(&p1_cid)).unwrap());
     assert_eq!(mem_3.usage_snapshot().durable_object_bytes, 0);
 
-    // Remote read fetches R1 and waits on the write gate before caching/flushing.
+    // Remote read fetches root and waits on the write gate before caching/flushing.
     assert!(matches!(read_r.as_mut().poll(&mut cx), Poll::Pending));
     assert_eq!(mem_3.usage_snapshot().durable_object_bytes, 0);
 
-    // Fail A: A rolls back P1; then R completes its cache writes and durable flush.
+    // Fail A: A rolls back leaf; then R completes its cache writes and durable flush.
     gate_a3.release_err(LocalStoreError::Io("publish A aborted".into()));
     assert!(matches!(
         pub_a3.as_mut().poll(&mut cx),
@@ -1675,10 +2071,7 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
         Poll::Ready(res) => res.unwrap(),
         Poll::Pending => panic!("read should complete once publish releases write gate"),
     };
-    assert_eq!(
-        outcome_r.as_utf8().unwrap(),
-        "Founded in 1890 beside the cedar river."
-    );
+    assert_eq!(outcome_r.value, b"payload-alpha-zero-1890");
     assert!(!block_on_ready(mem_3.contains_object(&p1_cid)).unwrap());
     assert!(!mem_3.usage_snapshot().has_unflushed_changes);
 }
@@ -1686,22 +2079,26 @@ fn concurrent_publishes_sharing_child_and_cache_flushes_are_serialized() {
 #[test]
 fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() {
     let net = TestNet::new();
-    let draft = CollectionDraft::new().with_book(
-        BookDraft::new("Civic Ledger")
-            .with_page_text(1, "Page 1 pre-pinned before bytes arrive.")
-            .with_page_text(2, "Page 2 unpinned and should be cleaned up."),
-    );
+    let p1_obj = encode_leaf_object(b"leaf-1 pre-pinned before bytes arrive.");
+    let p2_obj = encode_leaf_object(b"leaf-2 unpinned and should be cleaned up.");
+    let mut branch_children = BTreeMap::new();
+    branch_children.insert("slot-0".to_owned(), p1_obj.public_ref());
+    branch_children.insert("slot-1".to_owned(), p2_obj.public_ref());
+    let branch_links = canonical_links_from_refs(branch_children.values());
+    let branch_obj = encode_object(
+        &branch_links,
+        &encode_test_node_payload(&TestNode::Branch(branch_children)),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let root_ref = branch_obj.public_ref();
 
-    let p1_obj = Page::from_text("Page 1 pre-pinned before bytes arrive.")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    let p2_obj = Page::from_text("Page 2 unpinned and should be cleaned up.")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-
-    // Case 1: P1 is pre-pinned while absent. Budget fits P1 + P2 + pin record,
-    // so Book write fails with CapacityExceeded. Rollback must preserve P1's
-    // pre-existing pin, delete unpinned P2, and report IncompleteRollback.
+    // Case 1: leaf-1 is pre-pinned while absent. Budget fits leaf-1 + leaf-2 + pin record,
+    // so parent write fails with CapacityExceeded. Rollback must preserve leaf-1's
+    // pre-existing pin, delete unpinned leaf-2, and report IncompleteRollback.
     let budget = collective_storage::pin_record_bytes(p1_obj.cid())
         + (p1_obj.raw_bytes().len() as u64)
         + (p2_obj.raw_bytes().len() as u64)
@@ -1717,7 +2114,12 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
         120,
         Arc::clone(&mem_1) as Arc<dyn LocalStore>,
     );
-    let err = block_on_ready(host_1.publish_public_collection(&draft)).unwrap_err();
+    let err = block_on_ready(host_1.publish_dag(
+        vec![p1_obj.clone(), p2_obj.clone(), branch_obj],
+        root_ref,
+        &PublishOptions::new(),
+    ))
+    .unwrap_err();
     assert!(err.is_incomplete_rollback());
     match err {
         PublishError::IncompleteRollback {
@@ -1736,7 +2138,7 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
         }
         other => panic!("expected PublishError::IncompleteRollback, got {other:?}"),
     }
-    // Pre-existing pin is preserved, P1 remains stored, and unpinned P2 was cleaned up.
+    // Pre-existing pin is preserved, leaf-1 remains stored, and unpinned leaf-2 was cleaned up.
     assert!(block_on_ready(mem_1.is_pinned(p1_obj.cid())).unwrap());
     assert!(block_on_ready(mem_1.contains_object(p1_obj.cid())).unwrap());
     assert!(!block_on_ready(mem_1.contains_object(p2_obj.cid())).unwrap());
@@ -1744,10 +2146,8 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
     // Case 2: Injected I/O errors during rollback unpin_object and delete_object
     // are reported explicitly alongside the original flush error while remaining
     // unpinned objects are still cleaned up.
-    let single_draft = CollectionDraft::new()
-        .with_book(BookDraft::new("Ledger").with_page_text(1, "Solo page bytes."));
-    let (solo_p1_cid, solo_b1_cid, solo_r1_cid) =
-        encode_single_book_cids("Ledger", 1, "Solo page bytes.");
+    let (solo_objs, solo_p1_cid, solo_b1_cid, solo_r1_cid) =
+        encode_three_level_chain("solo", b"solo-opaque-leaf-bytes");
 
     let mem_2 = Arc::new(MemoryLocalStore::unlimited());
     let store_2 = Arc::new(ControllableStore::new(Arc::clone(&mem_2)));
@@ -1766,7 +2166,12 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
         121,
         Arc::clone(&store_2) as Arc<dyn LocalStore>,
     );
-    let err2 = block_on_ready(host_2.publish_public_collection(&single_draft)).unwrap_err();
+    let err2 = block_on_ready(host_2.publish_dag(
+        solo_objs,
+        ObjectRef::public(solo_r1_cid.clone()),
+        &PublishOptions::new(),
+    ))
+    .unwrap_err();
     match err2 {
         PublishError::IncompleteRollback {
             source,
@@ -1796,7 +2201,7 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
         }
         other => panic!("expected PublishError::IncompleteRollback, got {other:?}"),
     }
-    // Unpinned B1 had no cleanup fault and was deleted cleanly.
+    // Unpinned mid node had no cleanup fault and was deleted cleanly.
     assert!(!block_on_ready(mem_2.contains_object(&solo_b1_cid)).unwrap());
     assert!(block_on_ready(mem_2.contains_object(&solo_p1_cid)).unwrap());
     assert!(block_on_ready(mem_2.is_pinned(&solo_r1_cid)).unwrap());
@@ -1806,10 +2211,11 @@ fn publish_rollback_preserves_preexisting_pins_and_reports_incomplete_cleanup() 
 fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
     let net = TestNet::new();
     let oak_id = PeerId::from_static(b"oak-src");
-    let (_oak, oak_store, published) = net.publish_sample_public(oak_id.clone(), 130, true);
-    let r1_cid = published.root_ref.cid().clone();
-    let b1_cid = published.book_refs["Town History"].cid().clone();
-    let p1_cid = published.page_refs["Town History"][&7].cid().clone();
+    let (_oak, oak_store, dag) = net.publish_sample_public(oak_id.clone(), 130, true);
+    let r1_ref = dag.published.root_ref;
+    let r1_cid = r1_ref.cid().clone();
+    let b1_cid = dag.branch_refs["branch-a"].cid().clone();
+    let p1_cid = dag.leaf_refs["branch-a"]["slot-0"].cid().clone();
 
     let r1_bytes = block_on_ready(oak_store.get_object(&r1_cid)).unwrap();
     let b1_bytes = block_on_ready(oak_store.get_object(&b1_cid)).unwrap();
@@ -1819,7 +2225,7 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
     let noop = Waker::noop();
     let mut cx = Context::from_waker(noop);
 
-    // 1. Stalled LocalStore::get_object on leaf P1:
+    // 1. Stalled LocalStore::get_object on leaf:
     //    (a) caller cancellation + ready-after-cancel race returns Cancelled (never Ok),
     //    (b) host shutdown returns Cancelled immediately.
     let make_populated_store = || {
@@ -1840,8 +2246,12 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         );
         let gate = store.gate_get(p1_cid.clone());
         let cancel = CancellationToken::new();
-        let mut fut =
-            pin!(host.read_public_page_with_cancel(&r1_cid, "Town History", 7, cancel.clone()));
+        let mut fut = pin!(resolve_labels_with_cancel(
+            &host,
+            &r1_ref,
+            &["branch-a", "slot-0"],
+            cancel.clone()
+        ));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -1855,12 +2265,15 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 2,
-                    remote_fetches: 0,
-                    corrupt_rejections: 0,
-                    bytes_fetched: 0,
+            DagTraversalError::Read {
+                depth: 2,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 2,
+                        remote_fetches: 0,
+                        corrupt_rejections: 0,
+                        bytes_fetched: 0,
+                    },
                 },
             }
         );
@@ -1874,7 +2287,7 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
             Arc::clone(&store) as Arc<dyn LocalStore>,
         );
         let gate = store.gate_get(p1_cid.clone());
-        let mut fut = pin!(host.read_public_page(&r1_cid, "Town History", 7));
+        let mut fut = pin!(resolve_labels(&host, &r1_ref, &["branch-a", "slot-0"]));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -1885,18 +2298,21 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 2,
-                    remote_fetches: 0,
-                    corrupt_rejections: 0,
-                    bytes_fetched: 0,
+            DagTraversalError::Read {
+                depth: 2,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 2,
+                        remote_fetches: 0,
+                        corrupt_rejections: 0,
+                        bytes_fetched: 0,
+                    },
                 },
             }
         );
     }
 
-    // 2. Stalled LocalStore::put_object (opportunistic cache write) on leaf P1:
+    // 2. Stalled LocalStore::put_object (opportunistic cache write) on leaf:
     //    (a) caller cancellation + ready-after-cancel race returns Cancelled (never Ok),
     //    (b) host shutdown returns Cancelled immediately.
     {
@@ -1909,10 +2325,14 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
             133,
             Arc::clone(&store) as Arc<dyn LocalStore>,
         );
-        let gate = store.gate_put(p1_cid.clone());
+        let gate = store.gate_put(p1_cid);
         let cancel = CancellationToken::new();
-        let mut fut =
-            pin!(host.read_public_page_with_cancel(&r1_cid, "Town History", 7, cancel.clone()));
+        let mut fut = pin!(resolve_labels_with_cancel(
+            &host,
+            &r1_ref,
+            &["branch-a", "slot-0"],
+            cancel.clone()
+        ));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -1924,12 +2344,15 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 0,
-                    remote_fetches: 3,
-                    corrupt_rejections: 0,
-                    bytes_fetched: all_bytes_len,
+            DagTraversalError::Read {
+                depth: 2,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 0,
+                        remote_fetches: 3,
+                        corrupt_rejections: 0,
+                        bytes_fetched: all_bytes_len,
+                    },
                 },
             }
         );
@@ -1945,8 +2368,8 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
             134,
             Arc::clone(&store) as Arc<dyn LocalStore>,
         );
-        let gate = store.gate_put(r1_cid.clone());
-        let mut fut = pin!(host.read_public_page(&r1_cid, "Town History", 7));
+        let gate = store.gate_put(r1_cid);
+        let mut fut = pin!(resolve_labels(&host, &r1_ref, &["branch-a", "slot-0"]));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -1957,12 +2380,15 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 0,
-                    remote_fetches: 1,
-                    corrupt_rejections: 0,
-                    bytes_fetched: r1_bytes.len() as u64,
+            DagTraversalError::Read {
+                depth: 0,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 0,
+                        remote_fetches: 1,
+                        corrupt_rejections: 0,
+                        bytes_fetched: r1_bytes.len() as u64,
+                    },
                 },
             }
         );
@@ -1983,8 +2409,12 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         );
         let gate = store.gate_next_flush();
         let cancel = CancellationToken::new();
-        let mut fut =
-            pin!(host.read_public_page_with_cancel(&r1_cid, "Town History", 7, cancel.clone()));
+        let mut fut = pin!(resolve_labels_with_cancel(
+            &host,
+            &r1_ref,
+            &["branch-a", "slot-0"],
+            cancel.clone()
+        ));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -1996,12 +2426,15 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 0,
-                    remote_fetches: 3,
-                    corrupt_rejections: 0,
-                    bytes_fetched: all_bytes_len,
+            DagTraversalError::Read {
+                depth: 2,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 0,
+                        remote_fetches: 3,
+                        corrupt_rejections: 0,
+                        bytes_fetched: all_bytes_len,
+                    },
                 },
             }
         );
@@ -2018,7 +2451,7 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
             Arc::clone(&store) as Arc<dyn LocalStore>,
         );
         let gate = store.gate_next_flush();
-        let mut fut = pin!(host.read_public_page(&r1_cid, "Town History", 7));
+        let mut fut = pin!(resolve_labels(&host, &r1_ref, &["branch-a", "slot-0"]));
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         assert!(gate.is_entered());
 
@@ -2029,14 +2462,316 @@ fn read_cancellation_and_shutdown_interrupt_stalled_local_store_operations() {
         };
         assert_eq!(
             err,
-            ReadPageError::Cancelled {
-                telemetry: ReadTelemetry {
-                    local_hits: 0,
-                    remote_fetches: 3,
-                    corrupt_rejections: 0,
-                    bytes_fetched: all_bytes_len,
+            DagTraversalError::Read {
+                depth: 2,
+                source: ReadError::Cancelled {
+                    telemetry: ReadTelemetry {
+                        local_hits: 0,
+                        remote_fetches: 3,
+                        corrupt_rejections: 0,
+                        bytes_fetched: all_bytes_len,
+                    },
                 },
             }
         );
     }
+}
+
+#[test]
+fn write_object_write_objects_and_publish_dag_enforce_bounds_policy_and_envelope_rules() {
+    let net = TestNet::new();
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let host = net.host(
+        HostConfig::new(PeerId::from_static(b"writer")),
+        140,
+        Arc::clone(&store),
+    );
+
+    // 1. write_object stores, optionally pins, and flushes public and keyed objects.
+    let pub_written = block_on_ready(host.write_object(
+        &[],
+        b"generic-public-payload",
+        CompressionCodec::NONE,
+        ObjectEncryption::Public,
+        true,
+    ))
+    .unwrap();
+    assert!(pub_written.object_ref.is_public());
+    assert!(block_on_ready(store.is_pinned(pub_written.object_ref.cid())).unwrap());
+    assert!(
+        !block_on_ready(store.storage_usage())
+            .unwrap()
+            .has_unflushed_changes
+    );
+
+    let keyed_written = block_on_ready(host.write_object(
+        &[],
+        b"generic-keyed-payload",
+        CompressionCodec::DRAFT_V1,
+        ObjectEncryption::Keyed,
+        false,
+    ))
+    .unwrap();
+    assert!(keyed_written.object_ref.is_keyed());
+    assert!(!block_on_ready(store.is_pinned(keyed_written.object_ref.cid())).unwrap());
+    let decoded_keyed = block_on_ready(host.read_object(&keyed_written.object_ref)).unwrap();
+    assert_eq!(decoded_keyed.entity_bytes(), b"generic-keyed-payload");
+
+    // 2. write_objects deduplicates objects and pins and validates host bounds/policy.
+    let leaf_a = encode_leaf_object(b"batch-a");
+    let leaf_b = encode_leaf_object(b"batch-b");
+    let batch = block_on_ready(host.write_objects(
+        vec![leaf_a.clone(), leaf_a.clone(), leaf_b.clone()],
+        &[leaf_b.cid().clone(), leaf_b.cid().clone()],
+    ))
+    .unwrap();
+    assert_eq!(batch.objects_written, 2);
+    assert_eq!(
+        batch.bytes_written,
+        (leaf_a.raw_bytes().len() + leaf_b.raw_bytes().len()) as u64
+    );
+    assert!(block_on_ready(store.is_pinned(leaf_b.cid())).unwrap());
+    assert!(!block_on_ready(store.is_pinned(leaf_a.cid())).unwrap());
+
+    // 3. Tight-bounds host rejects oversized pre-encoded objects before touching LocalStore.
+    let tight_store = Arc::new(MemoryLocalStore::unlimited());
+    let tight_host = net.host(
+        HostConfig::new(PeerId::from_static(b"tight-writer")).with_bounds(ObjectBounds {
+            max_raw_object_bytes: 64,
+            ..ObjectBounds::DRAFT_DEFAULT
+        }),
+        141,
+        Arc::clone(&tight_store),
+    );
+    let oversized = encode_leaf_object(&[0xAB; 128]);
+    assert!(matches!(
+        block_on_ready(tight_host.write_objects(vec![oversized], &[])).unwrap_err(),
+        PublishError::Object(ObjectError::RawObjectTooLarge { .. })
+    ));
+    assert_eq!(
+        block_on_ready(tight_store.storage_usage())
+            .unwrap()
+            .live_bytes(),
+        0
+    );
+
+    // 4. publish_dag rejects AccessEnvelope for a non-keyed root_ref without touching LocalStore.
+    let env_spec = PublishAccessEnvelope::for_draft_recipients([ObjectKey::from_array([0x55; 32])]);
+    let pub_leaf = encode_leaf_object(b"public-root");
+    let err = block_on_ready(tight_host.publish_dag(
+        vec![pub_leaf.clone()],
+        pub_leaf.public_ref(),
+        &PublishOptions::new().with_access_envelope(env_spec),
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        PublishError::Object(ObjectError::MalformedEncoding { .. })
+    ));
+    assert_eq!(
+        block_on_ready(tight_store.storage_usage())
+            .unwrap()
+            .live_bytes(),
+        0
+    );
+
+    // 5. publish_dag rejects an unverifiable root_ref even with an empty batch.
+    let unknown_root_cid = Cid::from_parts(
+        collective_object::CidVersion::DRAFT_V1,
+        collective_object::HashAlgorithm::from_u8(0x99),
+        &[0xCD; 32],
+    )
+    .unwrap();
+    assert!(matches!(
+        block_on_ready(host.publish_dag(
+            Vec::new(),
+            ObjectRef::public(unknown_root_cid),
+            &PublishOptions::new(),
+        ))
+        .unwrap_err(),
+        PublishError::Object(ObjectError::UnsupportedHashAlgorithm { .. })
+    ));
+}
+
+#[test]
+fn traverse_dag_subtree_and_blind_fetch_dag_subtree_bytes_handle_diamonds_shards_and_cycles() {
+    let net = TestNet::new();
+    let oak_id = PeerId::from_static(b"oak-diamond");
+    let oak_store = Arc::new(MemoryLocalStore::unlimited());
+    let oak = net.register_host(HostConfig::new(oak_id.clone()), 150, Arc::clone(&oak_store));
+
+    // Build an encrypted diamond DAG:
+    //   root -> [left, right]
+    //   left -> [shared]
+    //   right -> [shared]
+    let (enc_shared, shared_ref) = oak
+        .encode_object(
+            &[],
+            &encode_test_node_payload(&TestNode::Leaf(b"diamond-shared-leaf".to_vec())),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+
+    let mut left_children = BTreeMap::new();
+    left_children.insert("only".to_owned(), shared_ref.clone());
+    let (enc_left, left_ref) = oak
+        .encode_object(
+            &canonical_links_from_refs(left_children.values()),
+            &encode_test_node_payload(&TestNode::Branch(left_children)),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+
+    let mut right_children = BTreeMap::new();
+    right_children.insert("alias".to_owned(), shared_ref.clone());
+    let (enc_right, right_ref) = oak
+        .encode_object(
+            &canonical_links_from_refs(right_children.values()),
+            &encode_test_node_payload(&TestNode::Branch(right_children)),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+
+    let mut root_children = BTreeMap::new();
+    root_children.insert("left".to_owned(), left_ref.clone());
+    root_children.insert("right".to_owned(), right_ref.clone());
+    let (enc_root, root_ref) = oak
+        .encode_object(
+            &canonical_links_from_refs(root_children.values()),
+            &encode_test_node_payload(&TestNode::Branch(root_children)),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+
+    let reader_key = ObjectKey::from_array([0x33; 32]);
+    let published = block_on_ready(oak.publish_dag(
+        vec![enc_shared, enc_left, enc_right, enc_root],
+        root_ref.clone(),
+        &PublishOptions::new().with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+            reader_key.clone(),
+        ])),
+    ))
+    .unwrap();
+    let env_cid = published.access_envelope.as_ref().unwrap().cid.clone();
+
+    // 1. Reader subtree traversal via AccessEnvelope deduplicates the shared diamond leaf.
+    let pine = net.host(
+        HostConfig::new(PeerId::from_static(b"pine-reader")).with_known_peers([oak_id.clone()]),
+        151,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let mut collected_leaves: Vec<Vec<u8>> = Vec::new();
+    let subtree = block_on_ready(pine.traverse_dag_subtree_via_envelope(
+        &env_cid,
+        &DraftAccessGrantResolver::new(reader_key),
+        |_depth, _obj_ref, decoded| {
+            let node = decode_test_node(&decoded).map_err(StepError::<()>::InvalidObject)?;
+            match node {
+                TestNode::Leaf(bytes) => {
+                    collected_leaves.push(bytes);
+                    Ok(Vec::new())
+                }
+                TestNode::Branch(children) => Ok(children.into_values().collect()),
+            }
+        },
+    ))
+    .unwrap();
+    assert_eq!(subtree.envelope_cid, Some(env_cid));
+    assert_eq!(subtree.visited_cids.len(), 4);
+    assert_eq!(collected_leaves, vec![b"diamond-shared-leaf".to_vec()]);
+    // 1 envelope + 4 distinct DAG objects = 5 remote fetches (shared leaf fetched only once).
+    assert_eq!(subtree.telemetry.remote_fetches, 5);
+
+    // 2. Blind host fetch_dag_subtree_bytes follows visible links of encrypted DAG with ZERO keys.
+    let blind_store = Arc::new(MemoryLocalStore::unlimited());
+    let blind = net.host(
+        HostConfig::new(PeerId::from_static(b"blind-replica"))
+            .with_known_peers([oak_id.clone()])
+            .with_cache_policy(CachePolicy::OpportunisticDurable),
+        152,
+        Arc::clone(&blind_store),
+    );
+    let full_blind = block_on_ready(blind.fetch_dag_subtree_bytes(root_ref.cid(), None)).unwrap();
+    assert!(full_blind.complete);
+    assert_eq!(full_blind.visited_cids.len(), 4);
+    assert_eq!(full_blind.telemetry.remote_fetches, 4);
+    assert_eq!(blind_store.durable_object_cids().len(), 4);
+
+    // Bounded shard fetch stops at max_objects and reports complete = false.
+    let shard_host = net.host(
+        HostConfig::new(PeerId::from_static(b"shard-replica")).with_known_peers([oak_id.clone()]),
+        153,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let shard =
+        block_on_ready(shard_host.fetch_dag_subtree_bytes(root_ref.cid(), Some(2))).unwrap();
+    assert!(!shard.complete);
+    assert_eq!(shard.visited_cids.len(), 2);
+    assert_eq!(shard.telemetry.remote_fetches, 2);
+
+    // Exact-count bound on a 4-object diamond DAG still reports complete = true
+    // because duplicate links to the already-visited shared leaf are skipped.
+    let exact_shard_host = net.host(
+        HostConfig::new(PeerId::from_static(b"exact-shard-replica")).with_known_peers([oak_id]),
+        154,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let exact_shard =
+        block_on_ready(exact_shard_host.fetch_dag_subtree_bytes(root_ref.cid(), Some(4))).unwrap();
+    assert!(exact_shard.complete);
+    assert_eq!(exact_shard.visited_cids.len(), 4);
+    assert_eq!(exact_shard.telemetry.remote_fetches, 4);
+
+    // 3. Conflicting ObjectRef for an already-visited diamond child fails with DecryptionFailed.
+    let bad_key = ObjectKey::from_array([0xEE; 32]);
+    let conflicting_ref = ObjectRef::keyed(shared_ref.cid().clone(), bad_key);
+    let conflict_err =
+        block_on_ready(pine.traverse_dag_subtree(&root_ref, |depth, _r, decoded| {
+            let node = decode_test_node(&decoded).map_err(StepError::<()>::InvalidObject)?;
+            match node {
+                TestNode::Leaf(_) => Ok(Vec::new()),
+                TestNode::Branch(children) => {
+                    let mut next: Vec<ObjectRef> = children.into_values().collect();
+                    if depth == 1 && next[0].cid() == shared_ref.cid() {
+                        // Inject a conflicting key for the already-visited diamond leaf on the second branch.
+                        next.push(conflicting_ref.clone());
+                    }
+                    Ok(next)
+                }
+            }
+        }))
+        .unwrap_err();
+    assert!(matches!(
+        conflict_err,
+        DagTraversalError::Read {
+            depth: 2,
+            source: ReadError::Object {
+                source: ObjectError::DecryptionFailed,
+                ..
+            },
+        }
+    ));
+
+    // 4. Cycle in resolve_dag_path callback is rejected cleanly without infinite recursion.
+    let cycle_err = block_on_ready(pine.resolve_dag_path(
+        &root_ref,
+        |_depth, obj_ref, _decoded| {
+            Ok::<DagPathStep<()>, StepError<()>>(DagPathStep::Next(obj_ref.clone()))
+        },
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        cycle_err,
+        DagTraversalError::Read {
+            depth: 1,
+            source: ReadError::Object {
+                source: ObjectError::MalformedEncoding { .. },
+                ..
+            },
+        }
+    ));
 }

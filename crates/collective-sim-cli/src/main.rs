@@ -4,6 +4,9 @@
 mod cli;
 mod compare;
 mod config;
+mod fixture;
+#[cfg(test)]
+mod fixture_tests;
 mod json;
 mod runner;
 mod scorecard;

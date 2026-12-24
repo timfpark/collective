@@ -1,25 +1,29 @@
-//! Stage 1 runtime-neutral [`Host`] orchestration: local-first library
-//! collection publishing, local-first verified `R1 -> B1 -> P1` page reading,
-//! deterministic peer failover, opportunistic budget-aware caching, and
-//! structured [`TaskGroup`] lifecycle management (ADRs 0001, 0002, 0003, 0005,
-//! 0006, 0007, 0008, 0009, and 0010).
+//! Runtime-neutral [`Host`] orchestration: local-first generic Merkle DAG
+//! object writing and root publishing, local-first verified object fetching
+//! and decoding, generic DAG path and subtree traversal, deterministic peer
+//! failover, opportunistic budget-aware caching, and structured [`TaskGroup`]
+//! lifecycle management (ADRs 0001, 0002, 0003, 0005, 0006, 0007, 0008, 0009,
+//! and 0010).
 //!
-//! Per ADR 0005, [`Host`] receives all five runtime-neutral capabilities
-//! (`Clock`, `RngSource`, `TaskGroup`, `PeerTransport`, `LocalStore`) via
-//! explicit dependency injection and never inspects whether it is running
-//! inside the deterministic simulator or a production binary.
+//! Per ADR 0003, [`Host`] is strictly schema-agnostic and never interprets
+//! application entity schemas. Per ADR 0005, [`Host`] receives all five
+//! runtime-neutral capabilities (`Clock`, `RngSource`, `TaskGroup`,
+//! `PeerTransport`, `LocalStore`) via explicit dependency injection and never
+//! inspects whether it is running inside the deterministic simulator or a
+//! production binary.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
 use collective_object::{
-    AccessEnvelope, AccessSlot, Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject,
-    FormatPolicy, ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption,
-    canonicalize_links, decode_access_envelope_object, decode_object_ref, decrypt_draft_aead_v1,
-    encode_access_envelope_object, encode_object_ref, encrypt_draft_aead_v1,
+    AccessEnvelope, AccessSlot, Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, DecodedObject,
+    EncodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef,
+    WriteEncryption, canonicalize_links, decode_access_envelope_object, decode_envelope,
+    decode_object_for_ref, decode_object_ref, decrypt_draft_aead_v1, encode_access_envelope_object,
+    encode_object, encode_object_ref, encrypt_draft_aead_v1, verify_and_decode_envelope,
 };
 use collective_runtime::{
     CancellationToken, ChaCha20Rng, Clock, CryptoRng, CryptoRngStream, DeterministicRng,
@@ -28,13 +32,9 @@ use collective_runtime::{
 };
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
-    CallOptions, DEFAULT_CALL_TIMEOUT, PeerHandler, PeerId, PeerTransport, TransportError,
+    Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, PeerHandler, PeerId, PeerTransport, TransportError,
 };
 
-use crate::entity::{
-    Book, Collection, Page, decode_book_object, decode_collection_object, decode_page_object,
-    encode_book_object, encode_collection_object, encode_page_object,
-};
 use crate::peer::{HostPeerHandler, PeerClient, PeerClientError, validate_cid_verifiable};
 
 /// Default maximum same-peer retries on transient [`TransportError::TimedOut`]
@@ -53,7 +53,7 @@ const RNG_TAG_PUBLISH_CRYPTO: &str = "collective-host:publish";
 const DRAFT_ACCESS_SLOT_AD_DOMAIN: &[u8] = b"collective-draft-access-slot-v1\x00";
 
 /// Policy governing opportunistic caching of verified remotely fetched objects
-/// into [`LocalStore`] during page reads (ADRs 0001, 0005, and 0008).
+/// into [`LocalStore`] during reads (ADRs 0001, 0005, and 0008).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CachePolicy {
     /// Do not cache remotely fetched objects into [`LocalStore`].
@@ -64,14 +64,14 @@ pub enum CachePolicy {
     #[default]
     Opportunistic,
     /// Opportunistically store verified remotely fetched objects in
-    /// [`LocalStore`] and call [`LocalStore::flush`] once the full page read
-    /// succeeds, ignoring [`LocalStoreError::CapacityExceeded`] gracefully
-    /// without evicting pinned data.
+    /// [`LocalStore`] and call [`LocalStore::flush`] once the read or DAG
+    /// traversal succeeds, ignoring [`LocalStoreError::CapacityExceeded`]
+    /// gracefully without evicting pinned data.
     OpportunisticDurable,
 }
 
 /// Strategy controlling the order in which known peers are queried for missing
-/// objects during remote page reads (ADR 0005, ADR 0008).
+/// objects during remote reads (ADR 0005, ADR 0008).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PeerOrder {
     /// Sort eligible peers canonically and apply a deterministic Fisher-Yates
@@ -83,13 +83,13 @@ pub enum PeerOrder {
     Configured,
 }
 
-/// Configuration for constructing a Stage 1 [`Host`].
+/// Configuration for constructing a [`Host`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostConfig {
     /// This host's logical peer identifier (automatically excluded from
     /// outbound peer lists so the host never dials itself).
     pub local_peer_id: PeerId,
-    /// Initial configured remote peers known to this host in Stage 1.
+    /// Initial configured remote peers known to this host.
     pub known_peers: Vec<PeerId>,
     /// Per-request deadline enforced on outbound `GetObject` calls.
     pub request_timeout: DurationNs,
@@ -105,14 +105,14 @@ pub struct HostConfig {
     pub cache_policy: CachePolicy,
     /// Ordering strategy for trying known peers on missing objects.
     pub peer_order: PeerOrder,
-    /// Whether locally published roots (`R1` and optional `AccessEnvelope`
-    /// `E1`) are pinned in [`LocalStore`] by default.
+    /// Whether locally published roots (and optional [`AccessEnvelope`] roots)
+    /// are pinned in [`LocalStore`] by default.
     pub pin_published_roots: bool,
-    /// Normative [`ObjectBounds`] enforced across peer fetches and entity
-    /// encode/decode.
+    /// Normative [`ObjectBounds`] enforced across peer fetches and object
+    /// encode/decode operations.
     pub bounds: ObjectBounds,
-    /// Active [`FormatPolicy`] (`AllowDraft` in Stage 1; `DurableOnly` for
-    /// frozen durable formats).
+    /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
+    /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
 }
 
@@ -245,94 +245,9 @@ impl HostCapabilities {
     }
 }
 
-/// Draft book input for local Stage 1 collection publishing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BookDraft {
-    /// UTF-8 book title.
-    pub title: String,
-    /// Ordered map of page number -> raw page content bytes.
-    pub pages: BTreeMap<u64, Vec<u8>>,
-    /// Optional non-required bare-[`Cid`] mentions excluded from visible
-    /// object `links` (ADR 0003, ADR 0010).
-    pub mentions: Vec<Cid>,
-}
-
-impl BookDraft {
-    /// Construct an empty [`BookDraft`] with `title`.
-    #[must_use]
-    pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            pages: BTreeMap::new(),
-            mentions: Vec::new(),
-        }
-    }
-
-    /// Add or replace a raw-byte page at `page_number`.
-    #[must_use]
-    pub fn with_page(mut self, page_number: u64, content: impl Into<Vec<u8>>) -> Self {
-        self.pages.insert(page_number, content.into());
-        self
-    }
-
-    /// Add or replace a UTF-8 text page at `page_number`.
-    #[must_use]
-    pub fn with_page_text(mut self, page_number: u64, text: impl Into<String>) -> Self {
-        self.pages.insert(page_number, text.into().into_bytes());
-        self
-    }
-
-    /// Attach a non-required bare-[`Cid`] mention (excluded from visible links).
-    #[must_use]
-    pub fn with_mention(mut self, mention: Cid) -> Self {
-        self.mentions.push(mention);
-        self
-    }
-
-    /// Attach multiple non-required bare-[`Cid`] mentions (excluded from
-    /// visible links).
-    #[must_use]
-    pub fn with_mentions(mut self, mentions: impl IntoIterator<Item = Cid>) -> Self {
-        self.mentions.extend(mentions);
-        self
-    }
-}
-
-/// Draft library collection input (books and their pages) for local Stage 1
-/// publishing (`R1 -> [B1, A]`, `B1 -> [P1, Q]`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CollectionDraft {
-    /// Ordered catalog mapping UTF-8 catalog title -> [`BookDraft`].
-    pub books: BTreeMap<String, BookDraft>,
-}
-
-impl CollectionDraft {
-    /// Construct an empty [`CollectionDraft`].
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            books: BTreeMap::new(),
-        }
-    }
-
-    /// Insert or replace a [`BookDraft`] indexed by `book.title`.
-    #[must_use]
-    pub fn with_book(mut self, book: BookDraft) -> Self {
-        self.books.insert(book.title.clone(), book);
-        self
-    }
-
-    /// Insert or replace a [`BookDraft`] under an explicit `catalog_title`.
-    #[must_use]
-    pub fn with_titled_book(mut self, catalog_title: impl Into<String>, book: BookDraft) -> Self {
-        self.books.insert(catalog_title.into(), book);
-        self
-    }
-}
-
-/// Runtime-neutral grant builder invoked by [`Host::publish_collection`]
-/// **after** generating the fresh keyed collection root (`root_ref`), so
-/// wrapped [`AccessSlot`] entries commit to the actual published
+/// Runtime-neutral grant builder invoked by [`Host::publish_dag`] or
+/// [`Host::encode_access_envelope`] **after** generating a keyed root
+/// [`ObjectRef`], so wrapped [`AccessSlot`] entries commit to the actual
 /// `(target_cid, target_key)` capability (ADR 0010).
 pub trait AccessGrantBuilder: fmt::Debug + Send + Sync {
     /// Build recipient-anonymous wrapped [`AccessSlot`] entries for `root_ref`
@@ -481,13 +396,11 @@ impl AccessGrantResolver for DraftAccessGrantResolver {
 }
 
 /// Specification for publishing an optional recipient-anonymous
-/// [`AccessEnvelope`] (`E1`) alongside a keyed collection root (`R1`)
-/// (ADR 0010).
+/// [`AccessEnvelope`] wrapping a keyed root [`ObjectRef`] (ADR 0010).
 #[derive(Clone, Debug)]
 pub struct PublishAccessEnvelope {
-    /// Runtime-neutral grant builder invoked after generating the fresh keyed
-    /// root [`ObjectRef`] (`R1`) to produce recipient-anonymous [`AccessSlot`]
-    /// entries.
+    /// Runtime-neutral grant builder invoked to produce recipient-anonymous
+    /// [`AccessSlot`] entries for the keyed root [`ObjectRef`].
     pub grant_builder: Arc<dyn AccessGrantBuilder>,
     /// Optional subgroup/role envelope CIDs (sorted and deduplicated
     /// canonically before encoding).
@@ -530,85 +443,48 @@ impl PublishAccessEnvelope {
     }
 }
 
-/// Encryption and access-envelope mode for local Stage 1 collection publishing
-/// (ADR 0009, ADR 0010).
-#[derive(Clone, Debug, Default)]
-pub enum PublishMode {
-    /// Public-domain plaintext collection (`encryption = none`,
-    /// `ObjectRef::Public`, no access envelope).
+/// Write-side encryption mode used by [`Host::encode_object`] and
+/// [`Host::write_object`] (ADR 0009, ADR 0010).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectEncryption {
+    /// Store payload unencrypted (`encryption = none`), producing
+    /// [`ObjectRef::Public`].
     #[default]
     Public,
-    /// Private capability-encrypted collection using `DRAFT_AEAD_V1` with
-    /// fresh random per-object keys and nonces drawn from the host's injected
-    /// [`RngSource::crypto_stream`] (`ObjectRef::Keyed` throughout), plus an
-    /// optional [`AccessEnvelope`] object wrapping `R1`.
-    Keyed {
-        /// Optional [`AccessEnvelope`] specification wrapping `R1`.
-        access_envelope: Option<PublishAccessEnvelope>,
-    },
+    /// Encrypt payload with a fresh random key and nonce drawn from the host's
+    /// injected [`RngSource::crypto_stream`] (`DRAFT_AEAD_V1`), producing
+    /// [`ObjectRef::Keyed`].
+    Keyed,
 }
 
-/// Options controlling [`Host::publish_collection`].
-#[derive(Clone, Debug)]
+/// Options controlling [`Host::publish_dag`].
+#[derive(Clone, Debug, Default)]
 pub struct PublishOptions {
-    /// Public or keyed encryption mode.
-    pub mode: PublishMode,
-    /// Optional lossless compression stage for leaf [`Page`] objects
-    /// (defaults to [`CompressionCodec::NONE`]). Metadata objects (`Book`,
-    /// `Collection`, `AccessEnvelope`) always use [`CompressionCodec::NONE`]
-    /// per ADR 0010.
-    pub page_compression: CompressionCodec,
-    /// Optional override for pinning published roots (`R1` and optional `E1`).
-    /// When `None`, inherits [`HostConfig::pin_published_roots`].
+    /// Optional recipient-anonymous [`AccessEnvelope`] specification wrapping
+    /// a keyed `root_ref` (ADR 0010). Rejected if `root_ref` is not keyed.
+    pub access_envelope: Option<PublishAccessEnvelope>,
+    /// Optional override for pinning published roots (`root_ref.cid()` and any
+    /// published `AccessEnvelope` CID). When `None`, inherits
+    /// [`HostConfig::pin_published_roots`].
     pub pin_roots: Option<bool>,
 }
 
-impl Default for PublishOptions {
-    fn default() -> Self {
-        Self::public()
-    }
-}
-
 impl PublishOptions {
-    /// Publish a public plaintext collection using default host pinning policy.
+    /// Construct default [`PublishOptions`] (no access envelope; inherits
+    /// [`HostConfig::pin_published_roots`]).
     #[must_use]
-    pub const fn public() -> Self {
+    pub const fn new() -> Self {
         Self {
-            mode: PublishMode::Public,
-            page_compression: CompressionCodec::NONE,
+            access_envelope: None,
             pin_roots: None,
         }
     }
 
-    /// Publish a capability-encrypted collection without an access envelope.
+    /// Attach an [`AccessEnvelope`] specification wrapping the published keyed
+    /// root [`ObjectRef`].
     #[must_use]
-    pub const fn keyed() -> Self {
-        Self {
-            mode: PublishMode::Keyed {
-                access_envelope: None,
-            },
-            page_compression: CompressionCodec::NONE,
-            pin_roots: None,
-        }
-    }
-
-    /// Publish a capability-encrypted collection accompanied by an
-    /// [`AccessEnvelope`] wrapping `R1`.
-    #[must_use]
-    pub const fn keyed_with_envelope(envelope: PublishAccessEnvelope) -> Self {
-        Self {
-            mode: PublishMode::Keyed {
-                access_envelope: Some(envelope),
-            },
-            page_compression: CompressionCodec::NONE,
-            pin_roots: None,
-        }
-    }
-
-    /// Override the compression codec applied to leaf [`Page`] objects.
-    #[must_use]
-    pub const fn with_page_compression(mut self, compression: CompressionCodec) -> Self {
-        self.page_compression = compression;
+    pub fn with_access_envelope(mut self, envelope: PublishAccessEnvelope) -> Self {
+        self.access_envelope = Some(envelope);
         self
     }
 
@@ -620,31 +496,47 @@ impl PublishOptions {
     }
 }
 
-/// Stored content-addressed [`AccessEnvelope`] object (`E1`) produced during
+/// Stored content-addressed [`AccessEnvelope`] object produced during
 /// publishing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedAccessEnvelope {
-    /// Content identifier of the stored `AccessEnvelope` object (`E1`).
+    /// Content identifier of the stored `AccessEnvelope` object.
     pub cid: Cid,
-    /// Validated [`AccessEnvelope`] entity targeting `R1`.
+    /// Validated [`AccessEnvelope`] entity targeting the wrapped root.
     pub envelope: AccessEnvelope,
 }
 
-/// Durable result returned by [`Host::publish_collection`] after
+/// Durable result returned by [`Host::write_object`] after
 /// [`LocalStore::flush`] succeeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedCollection {
-    /// Trusted root reference (`R1`): [`ObjectRef::Public`] for public
-    /// collections or [`ObjectRef::Keyed`] for encrypted collections.
+pub struct PublishedObject {
+    /// Reference to the stored object ([`ObjectRef::Public`] or
+    /// [`ObjectRef::Keyed`]).
+    pub object_ref: ObjectRef,
+    /// Raw stored byte length of the encoded object.
+    pub bytes_written: u64,
+}
+
+/// Durable result returned by [`Host::write_objects`] after
+/// [`LocalStore::flush`] succeeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedBatch {
+    /// Number of distinct content-addressed objects written to [`LocalStore`].
+    pub objects_written: usize,
+    /// Total raw stored object bytes across all distinct written objects.
+    pub bytes_written: u64,
+}
+
+/// Durable result returned by [`Host::publish_dag`] after
+/// [`LocalStore::flush`] succeeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedDag {
+    /// Trusted root reference ([`ObjectRef::Public`] or [`ObjectRef::Keyed`]).
     pub root_ref: ObjectRef,
-    /// Optional published [`AccessEnvelope`] (`E1`) wrapping `R1`.
+    /// Optional published [`AccessEnvelope`] wrapping `root_ref`.
     pub access_envelope: Option<PublishedAccessEnvelope>,
-    /// Catalog title -> published book [`ObjectRef`].
-    pub book_refs: BTreeMap<String, ObjectRef>,
-    /// Catalog title -> (page number -> published page [`ObjectRef`]).
-    pub page_refs: BTreeMap<String, BTreeMap<u64, ObjectRef>>,
     /// Number of distinct content-addressed objects written to [`LocalStore`]
-    /// (pages, books, root, and optional access envelope).
+    /// (including any published access envelope).
     pub objects_written: usize,
     /// Total raw stored object bytes across all distinct published objects.
     pub bytes_written: u64,
@@ -739,8 +631,8 @@ impl From<LocalStoreError> for PublishError {
 impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ShutDown => f.write_str("cannot publish collection: host is shut down"),
-            Self::Object(err) => write!(f, "failed to encode collection object: {err}"),
+            Self::ShutDown => f.write_str("cannot publish: host is shut down"),
+            Self::Object(err) => write!(f, "failed to encode or validate object: {err}"),
             Self::LocalStore(err) => write!(f, "local store error while publishing: {err}"),
             Self::IncompleteRollback {
                 source,
@@ -764,36 +656,13 @@ impl std::error::Error for PublishError {
     }
 }
 
-/// DAG traversal stage during a Stage 1 `E1 -> R1 -> B1 -> P1` read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadStage {
-    /// Recipient-anonymous access envelope (`E1`).
-    AccessEnvelope,
-    /// Collection root object (`R1`).
-    CollectionRoot,
-    /// Book object (`B1`).
-    Book,
-    /// Leaf page object (`P1`).
-    Page,
-}
-
-impl fmt::Display for ReadStage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AccessEnvelope => f.write_str("access envelope"),
-            Self::CollectionRoot => f.write_str("collection root"),
-            Self::Book => f.write_str("book"),
-            Self::Page => f.write_str("page"),
-        }
-    }
-}
-
-/// Telemetry recorded over a single local-first page read (`R1 -> B1 -> P1`).
+/// Telemetry recorded over a local-first object fetch, read, or Merkle DAG
+/// traversal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadTelemetry {
-    /// Path objects satisfied directly from [`LocalStore`] with zero peer I/O.
+    /// Objects satisfied directly from [`LocalStore`] with zero peer I/O.
     pub local_hits: u64,
-    /// Path objects fetched and CID-verified from remote peers.
+    /// Objects fetched and CID-verified from remote peers.
     pub remote_fetches: u64,
     /// Corrupt peer responses rejected by raw-byte CID verification
     /// ([`PeerClientError::IntegrityMismatch`]).
@@ -802,58 +671,93 @@ pub struct ReadTelemetry {
     pub bytes_fetched: u64,
 }
 
-/// Verified outcome of a complete `R1 -> B1 -> P1` page read.
+/// Verified raw stored object bytes and host-readable [`ObjectEnvelope`]
+/// returned by [`Host::fetch_object_bytes`] (Steps 1–2 only; payload section
+/// remains opaque per ADR 0003 and ADR 0009).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageReadOutcome {
-    /// Verified leaf [`Page`] entity.
-    pub page: Page,
-    /// Verified `Collection` root [`Cid`] (`R1`).
-    pub root_cid: Cid,
-    /// Verified `Book` [`Cid`] (`B1`).
-    pub book_cid: Cid,
-    /// Verified `Page` [`Cid`] (`P1`).
-    pub page_cid: Cid,
+pub struct FetchedObjectBytes {
+    /// Verified bare [`Cid`] of the object.
+    pub cid: Cid,
+    /// Exact verified raw stored object bytes.
+    pub raw_bytes: Arc<[u8]>,
+    /// Validated host-readable [`ObjectEnvelope`] containing canonical visible
+    /// `links` and an opaque `payload_section`.
+    pub envelope: ObjectEnvelope,
     /// Read telemetry (`local_hits`, `remote_fetches`, `corrupt_rejections`,
     /// `bytes_fetched`).
     pub telemetry: ReadTelemetry,
 }
 
-impl PageReadOutcome {
-    /// Borrow the verified raw page content bytes.
+impl FetchedObjectBytes {
+    /// Borrow the verified raw stored object bytes.
     #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        self.page.content()
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.raw_bytes
     }
 
-    /// Borrow the verified page content as UTF-8 text.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`std::str::Utf8Error`] if the page bytes are not valid UTF-8.
-    pub fn as_utf8(&self) -> Result<&str, std::str::Utf8Error> {
-        self.page.as_utf8()
-    }
-
-    /// Consume this outcome and return the verified raw page bytes.
+    /// Borrow the verified canonical visible child [`Cid`] links.
     #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.page.into_bytes()
+    pub fn links(&self) -> &[Cid] {
+        self.envelope.links()
     }
 }
 
-/// Typed error returned by [`Host::read_page`] and [`Host::read_public_page`].
+/// Verified, decrypted, and decompressed object returned by
+/// [`Host::read_object`] and [`Host::read_object_via_envelope`] (ADR 0009 /
+/// ADR 0010 Steps 1–5; ready for caller Step 6 entity deserialization and
+/// link cross-checking).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectReadOutcome {
+    /// Verified bare [`Cid`] of the decoded object.
+    pub cid: Cid,
+    /// Verified [`DecodedObject`] carrying visible `links`, validated codec
+    /// header, and decrypted/decompressed opaque entity bytes.
+    pub object: DecodedObject,
+    /// Read telemetry accumulated while retrieving this object (and its
+    /// [`AccessEnvelope`] when invoked via [`Host::read_object_via_envelope`]).
+    pub telemetry: ReadTelemetry,
+}
+
+impl ObjectReadOutcome {
+    /// Borrow the verified canonical visible child [`Cid`] links.
+    #[must_use]
+    pub fn links(&self) -> &[Cid] {
+        self.object.links()
+    }
+
+    /// Borrow the decrypted, decompressed opaque entity payload bytes.
+    #[must_use]
+    pub fn entity_bytes(&self) -> &[u8] {
+        self.object.entity_bytes()
+    }
+}
+
+/// Verified and unwrapped [`AccessEnvelope`] outcome returned by
+/// [`Host::resolve_access_envelope`] (ADR 0010).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAccessEnvelope {
+    /// Verified bare [`Cid`] of the `AccessEnvelope` object.
+    pub envelope_cid: Cid,
+    /// Authorized reader's unwrapped [`ObjectRef::Keyed`] target capability.
+    pub root_ref: ObjectRef,
+    /// Validated [`AccessEnvelope`] entity.
+    pub envelope: AccessEnvelope,
+    /// Read telemetry accumulated while retrieving the envelope object.
+    pub telemetry: ReadTelemetry,
+}
+
+/// Typed error returned by [`Host::fetch_object_bytes`], [`Host::read_object`],
+/// [`Host::resolve_access_envelope`], [`Host::read_object_via_envelope`], and
+/// [`Host::fetch_dag_subtree_bytes`].
 ///
-/// Any partial-path failure (for example, verifying `R1` and `B1` but failing
-/// to fetch or verify `P1`) returns an error — never partial success credit
+/// Any partial failure returns an error — never partial success credit
 /// (ADR 0008) — while still preserving [`ReadTelemetry`] for accounting.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReadPageError {
+pub enum ReadError {
     /// Required object is not held in [`LocalStore`] and no remote peers are
     /// configured or reachable (never proof that the object is missing from
-    /// the collection; ADR 0001).
+    /// the DAG; ADR 0001).
     UnavailableLocally {
-        /// Path stage where the object was needed.
-        stage: ReadStage,
         /// Bare [`Cid`] of the locally unavailable object.
         cid: Cid,
         /// Telemetry accumulated prior to failure.
@@ -862,42 +766,18 @@ pub enum ReadPageError {
     /// Required object is not held locally and all configured peers failed to
     /// supply a valid verified copy.
     FetchFailed {
-        /// Path stage where remote retrieval failed.
-        stage: ReadStage,
         /// Bare [`Cid`] that could not be fetched.
         cid: Cid,
         /// Last peer error observed before exhausting candidates.
         last_error: PeerClientError,
         /// Telemetry accumulated across attempts (including any
-        /// `corrupt_rejections` and prior path fetches).
-        telemetry: ReadTelemetry,
-    },
-    /// Verified `Collection` root (`R1`) does not contain `title`.
-    BookNotInCollection {
-        /// Requested book title.
-        title: String,
-        /// Verified collection root [`Cid`].
-        root_cid: Cid,
-        /// Telemetry accumulated while resolving `R1`.
-        telemetry: ReadTelemetry,
-    },
-    /// Verified `Book` (`B1`) does not contain `page_number`.
-    PageNotInBook {
-        /// Requested book title.
-        book_title: String,
-        /// Requested page number.
-        page_number: u64,
-        /// Verified book [`Cid`].
-        book_cid: Cid,
-        /// Telemetry accumulated while resolving `R1 -> B1`.
+        /// `corrupt_rejections` and prior fetches).
         telemetry: ReadTelemetry,
     },
     /// A CID-verified object failed ADR 0009/0010 decoding, key-agreement,
-    /// decryption, decompression, entity parsing, or visible-link
+    /// decryption, decompression, envelope parsing, or visible-link
     /// cross-checking (or used an unverifiable CID).
     Object {
-        /// Path stage where object validation or decoding failed.
-        stage: ReadStage,
         /// Bare [`Cid`] of the failing object.
         cid: Cid,
         /// Underlying [`ObjectError`].
@@ -907,8 +787,6 @@ pub enum ReadPageError {
     },
     /// [`LocalStore`] returned an I/O or local-corruption failure.
     LocalStore {
-        /// Path stage where local storage failed.
-        stage: ReadStage,
         /// Bare [`Cid`] involved in the local storage operation.
         cid: Cid,
         /// Underlying [`LocalStoreError`].
@@ -923,18 +801,28 @@ pub enum ReadPageError {
     },
 }
 
-impl ReadPageError {
+impl ReadError {
     /// Return the [`ReadTelemetry`] accumulated before this error occurred.
     #[must_use]
     pub const fn telemetry(&self) -> &ReadTelemetry {
         match self {
             Self::UnavailableLocally { telemetry, .. }
             | Self::FetchFailed { telemetry, .. }
-            | Self::BookNotInCollection { telemetry, .. }
-            | Self::PageNotInBook { telemetry, .. }
             | Self::Object { telemetry, .. }
             | Self::LocalStore { telemetry, .. }
             | Self::Cancelled { telemetry } => telemetry,
+        }
+    }
+
+    /// Return the bare [`Cid`] associated with this error, if any.
+    #[must_use]
+    pub const fn cid(&self) -> Option<&Cid> {
+        match self {
+            Self::UnavailableLocally { cid, .. }
+            | Self::FetchFailed { cid, .. }
+            | Self::Object { cid, .. }
+            | Self::LocalStore { cid, .. } => Some(cid),
+            Self::Cancelled { .. } => None,
         }
     }
 
@@ -951,58 +839,210 @@ impl ReadPageError {
     }
 }
 
-impl fmt::Display for ReadPageError {
+impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnavailableLocally { stage, cid, .. } => write!(
+            Self::UnavailableLocally { cid, .. } => write!(
                 f,
-                "{stage} object {cid} is unavailable locally and no peers are reachable"
+                "object {cid} is unavailable locally and no peers are reachable"
             ),
             Self::FetchFailed {
-                stage,
-                cid,
-                last_error,
-                ..
+                cid, last_error, ..
             } => write!(
                 f,
-                "failed to fetch {stage} object {cid} from known peers: {last_error}"
+                "failed to fetch object {cid} from known peers: {last_error}"
             ),
-            Self::BookNotInCollection {
-                title, root_cid, ..
-            } => write!(
-                f,
-                "book {title:?} not found in verified collection {root_cid}"
-            ),
-            Self::PageNotInBook {
-                book_title,
-                page_number,
-                book_cid,
-                ..
-            } => write!(
-                f,
-                "page {page_number} not found in verified book {book_title:?} ({book_cid})"
-            ),
-            Self::Object {
-                stage, cid, source, ..
-            } => write!(f, "invalid {stage} object {cid}: {source}"),
-            Self::LocalStore {
-                stage, cid, source, ..
-            } => write!(f, "local storage error at {stage} object {cid}: {source}"),
-            Self::Cancelled { .. } => f.write_str("page read cancelled"),
+            Self::Object { cid, source, .. } => write!(f, "invalid object {cid}: {source}"),
+            Self::LocalStore { cid, source, .. } => {
+                write!(f, "local storage error at object {cid}: {source}")
+            }
+            Self::Cancelled { .. } => f.write_str("object read cancelled"),
         }
     }
 }
 
-impl std::error::Error for ReadPageError {
+impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::FetchFailed { last_error, .. } => Some(last_error),
             Self::Object { source, .. } => Some(source),
             Self::LocalStore { source, .. } => Some(source),
-            Self::UnavailableLocally { .. }
-            | Self::BookNotInCollection { .. }
-            | Self::PageNotInBook { .. }
-            | Self::Cancelled { .. } => None,
+            Self::UnavailableLocally { .. } | Self::Cancelled { .. } => None,
+        }
+    }
+}
+
+/// Caller step decision returned on each verified DAG node during
+/// [`Host::resolve_dag_path`] and [`Host::resolve_dag_path_via_envelope`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DagPathStep<T> {
+    /// Continue traversal to the next required child [`ObjectRef`].
+    Next(ObjectRef),
+    /// Terminate traversal and return caller-decoded output `T`.
+    Done(T),
+}
+
+/// Error returned by a caller-supplied node callback during
+/// [`Host::resolve_dag_path`] or [`Host::traverse_dag_subtree`].
+///
+/// Explicitly distinguishes Step 6 object/link writer faults (which prevent
+/// caching the invalid object) from application-level errors on an otherwise
+/// valid object (which allow the verified object to be cached normally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepError<E> {
+    /// Object failed Step 6 entity deserialization or visible-link
+    /// cross-checking (writer fault). The object is **not** cached into
+    /// [`LocalStore`] and the serving peer is **not** penalized.
+    InvalidObject(ObjectError),
+    /// Object passed Step 6 validation (and may be cached), but caller-defined
+    /// navigation or application logic failed (for example, a requested entry
+    /// does not exist in this valid node).
+    Application(E),
+}
+
+impl<E> StepError<E> {
+    /// Construct a Step 6 writer-fault error (`InvalidObject`).
+    #[must_use]
+    pub const fn invalid_object(err: ObjectError) -> Self {
+        Self::InvalidObject(err)
+    }
+
+    /// Construct an application-level callback error (`Application`).
+    #[must_use]
+    pub const fn application(err: E) -> Self {
+        Self::Application(err)
+    }
+}
+
+/// Verified outcome of a complete Merkle DAG path traversal via
+/// [`Host::resolve_dag_path`] or [`Host::resolve_dag_path_via_envelope`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DagPathOutcome<T> {
+    /// Caller-produced output from the terminal [`DagPathStep::Done`] node.
+    pub value: T,
+    /// Ordered sequence of verified [`Cid`]s along the traversed path from
+    /// root (`path_cids[0]`) to terminal node (inclusive).
+    pub path_cids: Vec<Cid>,
+    /// Verified [`AccessEnvelope`] CID when traversal started via
+    /// [`Host::resolve_dag_path_via_envelope`], or `None` otherwise.
+    pub envelope_cid: Option<Cid>,
+    /// Aggregate read telemetry across the entire traversal.
+    pub telemetry: ReadTelemetry,
+}
+
+/// Verified outcome of a reader-level Merkle DAG subtree traversal via
+/// [`Host::traverse_dag_subtree`] or
+/// [`Host::traverse_dag_subtree_via_envelope`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DagSubtreeOutcome {
+    /// Distinct verified [`Cid`]s visited during breadth-first traversal.
+    pub visited_cids: Vec<Cid>,
+    /// Verified [`AccessEnvelope`] CID when traversal started via
+    /// [`Host::traverse_dag_subtree_via_envelope`], or `None` otherwise.
+    pub envelope_cid: Option<Cid>,
+    /// Aggregate read telemetry across all visited objects.
+    pub telemetry: ReadTelemetry,
+}
+
+/// Verified outcome of a blind, bare-[`Cid`] host-level subtree fetch via
+/// [`Host::fetch_dag_subtree_bytes`] (ADR 0003).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DagSubtreeBytesOutcome {
+    /// Distinct verified [`Cid`]s visited in breadth-first visible-link order.
+    pub visited_cids: Vec<Cid>,
+    /// `true` if every reachable object from the starting root was verified;
+    /// `false` if traversal stopped early due to `max_objects`.
+    pub complete: bool,
+    /// Aggregate read telemetry across all visited objects.
+    pub telemetry: ReadTelemetry,
+}
+
+/// Typed error returned by generic Merkle DAG path and subtree traversal
+/// helpers ([`Host::resolve_dag_path`], [`Host::traverse_dag_subtree`], and
+/// their `_via_envelope` variants).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DagTraversalError<E = ObjectError> {
+    /// Resolving or unwrapping the outer [`AccessEnvelope`] failed before
+    /// reaching the root DAG node.
+    AccessEnvelope(ReadError),
+    /// Host-level fetch, CID verification, decoding, Step 6 writer-fault
+    /// validation, local storage, or cancellation failed at `depth` (0-based
+    /// hop count from the root node).
+    Read {
+        /// 0-based hop depth from the starting root node.
+        depth: usize,
+        /// Underlying [`ReadError`].
+        source: ReadError,
+    },
+    /// Caller callback returned [`StepError::Application`] on a valid,
+    /// verified DAG node at `depth`.
+    Callback {
+        /// 0-based hop depth from the starting root node.
+        depth: usize,
+        /// Bare [`Cid`] of the node where the callback failed.
+        cid: Cid,
+        /// Caller-defined application error.
+        error: E,
+        /// Telemetry accumulated prior to and including this node.
+        telemetry: ReadTelemetry,
+    },
+}
+
+impl<E> DagTraversalError<E> {
+    /// Return the [`ReadTelemetry`] accumulated before this error occurred.
+    #[must_use]
+    pub const fn telemetry(&self) -> &ReadTelemetry {
+        match self {
+            Self::AccessEnvelope(source) | Self::Read { source, .. } => source.telemetry(),
+            Self::Callback { telemetry, .. } => telemetry,
+        }
+    }
+
+    /// Return `true` if this failure is [`ReadError::UnavailableLocally`].
+    #[must_use]
+    pub const fn is_unavailable_locally(&self) -> bool {
+        match self {
+            Self::AccessEnvelope(source) | Self::Read { source, .. } => {
+                source.is_unavailable_locally()
+            }
+            Self::Callback { .. } => false,
+        }
+    }
+
+    /// Return `true` if this failure is [`ReadError::Cancelled`].
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        match self {
+            Self::AccessEnvelope(source) | Self::Read { source, .. } => source.is_cancelled(),
+            Self::Callback { .. } => false,
+        }
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for DagTraversalError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AccessEnvelope(source) => {
+                write!(f, "access envelope resolution failed: {source}")
+            }
+            Self::Read { depth, source } => {
+                write!(f, "DAG read failed at depth {depth}: {source}")
+            }
+            Self::Callback {
+                depth, cid, error, ..
+            } => write!(
+                f,
+                "DAG traversal callback failed at depth {depth} ({cid}): {error}"
+            ),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for DagTraversalError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AccessEnvelope(source) | Self::Read { source, .. } => Some(source),
+            Self::Callback { error, .. } => Some(error),
         }
     }
 }
@@ -1065,14 +1105,20 @@ impl ReadCancel {
     }
 }
 
-/// Core runtime-neutral Stage 1 Collective host (ADRs 0001, 0002, 0005, 0006,
+enum RawSource {
+    Local(Arc<[u8]>),
+    Remote(Bytes),
+}
+
+/// Core runtime-neutral Collective host (ADRs 0001, 0002, 0003, 0005, 0006,
 /// 0007, 0008, 0009, and 0010).
 ///
-/// Orchestrates local-first library collection publishing, local-first
-/// verified `R1 -> B1 -> P1` page reads with deterministic peer failover and
-/// opportunistic budget-aware caching, read-only inbound [`PeerHandler`]
-/// dispatch via [`Host::peer_handler`], and structured background task
-/// lifecycle via [`TaskGroup`].
+/// Orchestrates schema-agnostic local-first Merkle DAG object writing and root
+/// publishing, local-first verified object fetch/decode and generic DAG
+/// path/subtree traversal with deterministic peer failover and opportunistic
+/// budget-aware caching, read-only inbound [`PeerHandler`] dispatch via
+/// [`Host::peer_handler`], and structured background task lifecycle via
+/// [`TaskGroup`].
 pub struct Host {
     config: HostConfig,
     clock: Arc<dyn Clock>,
@@ -1348,18 +1394,167 @@ impl Host {
         self.tasks.wait_idle()
     }
 
-    /// Local control API: publish a Stage 1 library collection bottom-up
-    /// (`pages -> books -> collection root`, plus optional `AccessEnvelope`
-    /// for keyed collections) into [`LocalStore`], pin published roots if
-    /// configured, and call [`LocalStore::flush`] before returning the trusted
-    /// root [`ObjectRef`] (ADRs 0001, 0002, 0003, 0005, 0009, and 0010).
+    /// Encode one schema-agnostic Merkle DAG object (canonically sorted,
+    /// duplicate-free visible `links` + opaque `payload` bytes) using this
+    /// host's configured [`ObjectBounds`], [`FormatPolicy`], and injected
+    /// cryptographic randomness (for [`ObjectEncryption::Keyed`]).
+    ///
+    /// Does not write to [`LocalStore`]; pass resulting [`EncodedObject`]
+    /// values to [`Self::write_objects`] or [`Self::publish_dag`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError`] if `links` are non-canonical or if `bounds`,
+    /// `compression`, or `policy` checks fail.
+    pub fn encode_object(
+        &self,
+        links: &[Cid],
+        payload: &[u8],
+        compression: CompressionCodec,
+        encryption: ObjectEncryption,
+    ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
+        self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
+            encode_object(
+                links,
+                payload,
+                compression,
+                enc,
+                &self.config.bounds,
+                self.config.policy,
+            )
+        })
+    }
+
+    /// Build and encode a recipient-anonymous [`AccessEnvelope`] object
+    /// wrapping a keyed `root_ref` using `spec.grant_builder` and this host's
+    /// injected cryptographic randomness, [`ObjectBounds`], and
+    /// [`FormatPolicy`] (ADR 0010).
+    ///
+    /// Does not write to [`LocalStore`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError`] if `root_ref` is not keyed, `grant_builder`
+    /// fails, or envelope bounds/policy checks fail.
+    pub fn encode_access_envelope(
+        &self,
+        root_ref: &ObjectRef,
+        spec: &PublishAccessEnvelope,
+    ) -> Result<(EncodedObject, PublishedAccessEnvelope), ObjectError> {
+        if !root_ref.is_keyed() {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "access envelope grants require a keyed ObjectRef",
+            });
+        }
+        let raw_slots = {
+            let seed = self.generate_slot_rng_seed();
+            let mut slot_rng = ChaCha20Rng::from_seed(seed);
+            spec.grant_builder.build_slots(root_ref, &mut slot_rng)?
+        };
+        let slots = AccessEnvelope::canonicalize_slots(raw_slots);
+        let subgroup_links = canonicalize_links(spec.subgroup_links.iter().cloned());
+        let envelope = AccessEnvelope::new(
+            root_ref.cid().clone(),
+            slots,
+            subgroup_links,
+            spec.roster.clone(),
+        )?;
+        let encoded = encode_access_envelope_object(
+            &envelope,
+            CompressionCodec::NONE,
+            &self.config.bounds,
+            self.config.policy,
+        )?;
+        let cid = encoded.cid().clone();
+        Ok((encoded, PublishedAccessEnvelope { cid, envelope }))
+    }
+
+    /// Local-first object write: encode one generic Merkle DAG object
+    /// (sorted visible `links` + opaque `payload` bytes), write it to
+    /// [`LocalStore`], optionally pin its [`Cid`], and call
+    /// [`LocalStore::flush`] before returning the trusted [`ObjectRef`]
+    /// (ADRs 0001, 0002, 0003, 0009, and 0010).
     ///
     /// # Errors
     ///
     /// - [`PublishError::ShutDown`] if the host has been shut down.
-    /// - [`PublishError::Object`] if any entity, stored object, or access
-    ///   envelope violates [`ObjectBounds`] or [`FormatPolicy`] (leaves
-    ///   [`LocalStore`] completely untouched).
+    /// - [`PublishError::Object`] if encoding or bounds/policy checks fail
+    ///   (leaves [`LocalStore`] untouched).
+    /// - [`PublishError::LocalStore`] or [`PublishError::IncompleteRollback`]
+    ///   on storage failure.
+    pub async fn write_object(
+        &self,
+        links: &[Cid],
+        payload: &[u8],
+        compression: CompressionCodec,
+        encryption: ObjectEncryption,
+        pin: bool,
+    ) -> Result<PublishedObject, PublishError> {
+        if self.is_shut_down() {
+            return Err(PublishError::ShutDown);
+        }
+        let (encoded, object_ref) = self.encode_object(links, payload, compression, encryption)?;
+        let bytes_written = encoded.raw_bytes().len() as u64;
+        let pins = if pin {
+            vec![encoded.cid().clone()]
+        } else {
+            Vec::new()
+        };
+        self.write_pin_and_flush(&[encoded], &pins).await?;
+        Ok(PublishedObject {
+            object_ref,
+            bytes_written,
+        })
+    }
+
+    /// Local-first batch object write: validate a batch of pre-encoded
+    /// [`EncodedObject`] values against this host's [`ObjectBounds`] and
+    /// [`FormatPolicy`] (keeping payloads opaque), deduplicate preserving
+    /// order, write into [`LocalStore`], pin `pins`, and call
+    /// [`LocalStore::flush`] atomically with transactional rollback on failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`PublishError::ShutDown`] if the host has been shut down.
+    /// - [`PublishError::Object`] if any object fails CID/envelope/bounds/policy
+    ///   validation (leaves [`LocalStore`] untouched).
+    /// - [`PublishError::LocalStore`] or [`PublishError::IncompleteRollback`]
+    ///   on storage failure.
+    pub async fn write_objects(
+        &self,
+        objects: impl IntoIterator<Item = EncodedObject>,
+        pins: &[Cid],
+    ) -> Result<PublishedBatch, PublishError> {
+        if self.is_shut_down() {
+            return Err(PublishError::ShutDown);
+        }
+        let ordered_objects = self.dedup_and_validate_objects(objects)?;
+        let unique_pins = dedup_cids(pins.iter().cloned());
+        let objects_written = ordered_objects.len();
+        let bytes_written = sum_object_bytes(&ordered_objects);
+        self.write_pin_and_flush(&ordered_objects, &unique_pins)
+            .await?;
+        Ok(PublishedBatch {
+            objects_written,
+            bytes_written,
+        })
+    }
+
+    /// Local-first DAG root publish: validate a batch of pre-encoded DAG
+    /// objects against this host's [`ObjectBounds`] and [`FormatPolicy`]
+    /// (keeping payloads opaque), optionally wrap a keyed `root_ref` in a
+    /// recipient-anonymous [`AccessEnvelope`] via [`AccessGrantBuilder`],
+    /// persist all distinct objects into [`LocalStore`], pin published roots
+    /// if configured, and call [`LocalStore::flush`] before returning the
+    /// trusted [`PublishedDag`] (ADRs 0001, 0002, 0003, 0005, 0009, and 0010).
+    ///
+    /// # Errors
+    ///
+    /// - [`PublishError::ShutDown`] if the host has been shut down.
+    /// - [`PublishError::Object`] if any object or access envelope violates
+    ///   [`ObjectBounds`] or [`FormatPolicy`], or if `options.access_envelope`
+    ///   is provided for a non-keyed `root_ref` (leaves [`LocalStore`]
+    ///   completely untouched).
     /// - [`PublishError::LocalStore`] if writing, pinning, or flushing fails
     ///   and all newly inserted volatile objects and pins were cleanly rolled
     ///   back.
@@ -1367,101 +1562,27 @@ impl Host {
     ///   fails and one or more rollback cleanup steps also fail (preserving
     ///   pre-existing pins and reporting both the original error and cleanup
     ///   failures explicitly).
-    pub async fn publish_collection(
+    pub async fn publish_dag(
         &self,
-        draft: &CollectionDraft,
+        objects: impl IntoIterator<Item = EncodedObject>,
+        root_ref: ObjectRef,
         options: &PublishOptions,
-    ) -> Result<PublishedCollection, PublishError> {
+    ) -> Result<PublishedDag, PublishError> {
         if self.is_shut_down() {
             return Err(PublishError::ShutDown);
         }
+        validate_cid_verifiable(root_ref.cid(), self.config.policy)?;
 
-        let is_keyed = matches!(options.mode, PublishMode::Keyed { .. });
-        let mut ordered_objects: Vec<EncodedObject> = Vec::new();
-        let mut seen_cids: BTreeSet<Cid> = BTreeSet::new();
-        let mut book_refs: BTreeMap<String, ObjectRef> = BTreeMap::new();
-        let mut page_refs: BTreeMap<String, BTreeMap<u64, ObjectRef>> = BTreeMap::new();
+        let mut ordered_objects = self.dedup_and_validate_objects(objects)?;
+        let mut seen_cids: BTreeSet<Cid> =
+            ordered_objects.iter().map(|o| o.cid().clone()).collect();
 
-        // Phase 1: deterministically encode bottom-up (pages -> books -> R1 ->
-        // optional E1) and validate all bounds/policies before touching LocalStore.
-        for (catalog_title, book_draft) in &draft.books {
-            let mut this_book_pages: BTreeMap<u64, ObjectRef> = BTreeMap::new();
-            for (&page_number, content) in &book_draft.pages {
-                let page = Page::new(content.clone());
-                let (encoded, page_ref) = self.encode_with_mode(is_keyed, |enc| {
-                    encode_page_object(
-                        &page,
-                        options.page_compression,
-                        enc,
-                        &self.config.bounds,
-                        self.config.policy,
-                    )
-                })?;
-                push_unique_object(&mut ordered_objects, &mut seen_cids, encoded);
-                this_book_pages.insert(page_number, page_ref);
-            }
-
-            let book = Book::new(book_draft.title.clone(), this_book_pages.clone())
-                .with_mentions(book_draft.mentions.iter().cloned());
-            let (encoded_book, book_ref) = self.encode_with_mode(is_keyed, |enc| {
-                encode_book_object(
-                    &book,
-                    CompressionCodec::NONE,
-                    enc,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-            })?;
-            push_unique_object(&mut ordered_objects, &mut seen_cids, encoded_book);
-            book_refs.insert(catalog_title.clone(), book_ref);
-            page_refs.insert(catalog_title.clone(), this_book_pages);
-        }
-
-        let collection = Collection::new(book_refs.clone());
-        let (encoded_root, root_ref) = self.encode_with_mode(is_keyed, |enc| {
-            encode_collection_object(
-                &collection,
-                CompressionCodec::NONE,
-                enc,
-                &self.config.bounds,
-                self.config.policy,
-            )
-        })?;
-        push_unique_object(&mut ordered_objects, &mut seen_cids, encoded_root);
-
-        let published_envelope = match &options.mode {
-            PublishMode::Public
-            | PublishMode::Keyed {
-                access_envelope: None,
-            } => None,
-            PublishMode::Keyed {
-                access_envelope: Some(spec),
-            } => {
-                let raw_slots = {
-                    let seed = self.generate_slot_rng_seed();
-                    let mut slot_rng = ChaCha20Rng::from_seed(seed);
-                    spec.grant_builder.build_slots(&root_ref, &mut slot_rng)?
-                };
-                let slots = AccessEnvelope::canonicalize_slots(raw_slots);
-                let subgroup_links = canonicalize_links(spec.subgroup_links.iter().cloned());
-                let envelope = AccessEnvelope::new(
-                    root_ref.cid().clone(),
-                    slots,
-                    subgroup_links,
-                    spec.roster.clone(),
-                )?;
-                let encoded_env = encode_access_envelope_object(
-                    &envelope,
-                    CompressionCodec::NONE,
-                    &self.config.bounds,
-                    self.config.policy,
-                )?;
-                let env_cid = encoded_env.cid().clone();
+        let published_envelope = match &options.access_envelope {
+            None => None,
+            Some(spec) => {
+                let (encoded_env, published_env) = self.encode_access_envelope(&root_ref, spec)?;
                 push_unique_object(&mut ordered_objects, &mut seen_cids, encoded_env);
-                Some(PublishedAccessEnvelope {
-                    cid: env_cid,
-                    envelope,
-                })
+                Some(published_env)
             }
         };
 
@@ -1473,57 +1594,20 @@ impl Host {
                 roots_to_pin.push(env.cid.clone());
             }
         }
+        let roots_to_pin = dedup_cids(roots_to_pin);
 
         let objects_written = ordered_objects.len();
-        let bytes_written: u64 = ordered_objects.iter().fold(0u64, |acc, obj| {
-            acc.saturating_add(obj.raw_bytes().len() as u64)
-        });
+        let bytes_written = sum_object_bytes(&ordered_objects);
 
-        // Phase 2: persist bottom-up into LocalStore with clean rollback of
-        // newly inserted volatile objects/pins on any failure before flush().
         self.write_pin_and_flush(&ordered_objects, &roots_to_pin)
             .await?;
 
-        Ok(PublishedCollection {
+        Ok(PublishedDag {
             root_ref,
             access_envelope: published_envelope,
-            book_refs,
-            page_refs,
             objects_written,
             bytes_written,
         })
-    }
-
-    /// Convenience wrapper publishing a public (unencrypted) Stage 1 library
-    /// collection using [`PublishOptions::public`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PublishError`] on shutdown, encoding, or storage failure.
-    pub async fn publish_public_collection(
-        &self,
-        draft: &CollectionDraft,
-    ) -> Result<PublishedCollection, PublishError> {
-        self.publish_collection(draft, &PublishOptions::public())
-            .await
-    }
-
-    /// Convenience wrapper publishing a capability-encrypted Stage 1 library
-    /// collection (with an optional [`PublishAccessEnvelope`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PublishError`] on shutdown, encoding, or storage failure.
-    pub async fn publish_keyed_collection(
-        &self,
-        draft: &CollectionDraft,
-        access_envelope: Option<PublishAccessEnvelope>,
-    ) -> Result<PublishedCollection, PublishError> {
-        let options = match access_envelope {
-            Some(spec) => PublishOptions::keyed_with_envelope(spec),
-            None => PublishOptions::keyed(),
-        };
-        self.publish_collection(draft, &options).await
     }
 
     /// Local control API: encode, store, optionally pin, and flush a
@@ -1555,163 +1639,498 @@ impl Host {
         })
     }
 
-    /// Local-first verified page read for `R1 -> B1 -> P1` from a trusted root
-    /// [`ObjectRef`] (`ObjectRef::Public` or `ObjectRef::Keyed`).
+    /// Host-level local-first verified raw object fetch for bare `cid`
+    /// (ADR 0001, ADR 0002, ADR 0003, ADR 0009 Steps 1–2 only).
     ///
-    /// Checks [`LocalStore`] first for every object on the path, falling back
-    /// to known peers one object at a time with deterministic/seeded peer
-    /// ordering, bounded retries on `TimedOut`/`Overloaded`, immediate
-    /// failover on `NotFound`/`Unreachable`/`MalformedResponse`/`IntegrityMismatch`,
-    /// per-read quarantine of peers that sent corrupt bytes, full ADR 0009/0010
-    /// six-step verification, and budget-safe opportunistic caching.
+    /// Checks [`LocalStore`] first (`0` peer bytes offline), fails over across
+    /// known peers with deterministic/seeded ordering, bounded retries on
+    /// `TimedOut`/`Overloaded`, immediate failover and per-read quarantine on
+    /// `IntegrityMismatch`/`MalformedResponse`, validates raw-byte CID and
+    /// host-visible [`ObjectEnvelope`] while keeping `payload_section`
+    /// strictly opaque, and opportunistically caches verified bytes within
+    /// budget without evicting pinned data.
     ///
     /// # Errors
     ///
-    /// Returns [`ReadPageError`] on offline unavailability, peer exhaustion,
-    /// missing catalog/book entries, object/link/decryption failures, local
-    /// storage errors, or cancellation. Partial path reads never return `Ok`.
-    pub async fn read_page(
-        &self,
-        root: &ObjectRef,
-        book_title: &str,
-        page_number: u64,
-    ) -> Result<PageReadOutcome, ReadPageError> {
+    /// Returns [`ReadError`] on offline unavailability, peer exhaustion,
+    /// invalid/unfamiliar envelope or unverifiable CID, local storage failure,
+    /// or cancellation.
+    pub async fn fetch_object_bytes(&self, cid: &Cid) -> Result<FetchedObjectBytes, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.read_page_inner(root, book_title, page_number, &cancel)
-            .await
+        self.fetch_object_bytes_inner(cid, &cancel).await
     }
 
-    /// Local-first verified page read bound to both [`Host::shutdown`] and an
-    /// explicit caller [`CancellationToken`].
+    /// Host-level local-first verified raw object fetch bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
     ///
     /// # Errors
     ///
-    /// Returns the same [`ReadPageError`] variants as [`Self::read_page`].
-    pub async fn read_page_with_cancel(
+    /// Returns the same [`ReadError`] variants as [`Self::fetch_object_bytes`].
+    pub async fn fetch_object_bytes_with_cancel(
         &self,
-        root: &ObjectRef,
-        book_title: &str,
-        page_number: u64,
+        cid: &Cid,
         caller_cancel: CancellationToken,
-    ) -> Result<PageReadOutcome, ReadPageError> {
+    ) -> Result<FetchedObjectBytes, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.read_page_inner(root, book_title, page_number, &cancel)
-            .await
+        self.fetch_object_bytes_inner(cid, &cancel).await
     }
 
-    /// Convenience wrapper for reading a page from a public (unencrypted)
-    /// collection identified by bare root [`Cid`].
+    /// Reader-level local-first verified object fetch and decode for
+    /// `reference` (`ObjectRef::Public` or `ObjectRef::Keyed`), executing
+    /// ADR 0009 / ADR 0010 Steps 1–5 (CID verification, envelope parse,
+    /// payload codec validation, `ObjectRef`/codec agreement, key-committing
+    /// AEAD decryption, and bounded decompression).
+    ///
+    /// Callers perform Step 6 entity deserialization and
+    /// [`DecodedObject::verify_required_links`] /
+    /// [`DecodedObject::verify_required_refs`] on the returned
+    /// [`ObjectReadOutcome::object`], or use [`Self::resolve_dag_path`] /
+    /// [`Self::traverse_dag_subtree`] to reject Step 6 writer faults before
+    /// opportunistic caching.
     ///
     /// # Errors
     ///
-    /// Returns the same [`ReadPageError`] variants as [`Self::read_page`].
-    pub async fn read_public_page(
-        &self,
-        root_cid: &Cid,
-        book_title: &str,
-        page_number: u64,
-    ) -> Result<PageReadOutcome, ReadPageError> {
-        let root_ref = ObjectRef::public(root_cid.clone());
-        self.read_page(&root_ref, book_title, page_number).await
+    /// Returns [`ReadError`] on offline unavailability, peer exhaustion,
+    /// object/codec/decryption/permission failure, local storage failure, or
+    /// cancellation.
+    pub async fn read_object(&self, reference: &ObjectRef) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.read_object_inner(reference, &cancel).await
     }
 
-    /// Convenience wrapper for reading a page from a public (unencrypted)
-    /// collection with an explicit caller [`CancellationToken`].
+    /// Reader-level local-first verified object fetch and decode bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
     ///
     /// # Errors
     ///
-    /// Returns the same [`ReadPageError`] variants as [`Self::read_page`].
-    pub async fn read_public_page_with_cancel(
+    /// Returns the same [`ReadError`] variants as [`Self::read_object`].
+    pub async fn read_object_with_cancel(
         &self,
-        root_cid: &Cid,
-        book_title: &str,
-        page_number: u64,
+        reference: &ObjectRef,
         caller_cancel: CancellationToken,
-    ) -> Result<PageReadOutcome, ReadPageError> {
-        let root_ref = ObjectRef::public(root_cid.clone());
-        self.read_page_with_cancel(&root_ref, book_title, page_number, caller_cancel)
-            .await
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.read_object_inner(reference, &cancel).await
     }
 
-    /// Fetch (local-first) and verify an [`AccessEnvelope`] (`E1`), then
+    /// Fetch (local-first) and verify an [`AccessEnvelope`] object, then
     /// unwrap the authorized reader's [`ObjectRef::Keyed`] capability using
     /// `resolver` (ADR 0010).
     ///
     /// # Errors
     ///
-    /// Returns [`ReadPageError`] on unavailability, fetch failure, envelope
+    /// Returns [`ReadError`] on unavailability, fetch failure, envelope
     /// validation failure, [`ObjectError::MissingPermission`] when no slot
     /// unwraps for `resolver`, local storage error, or cancellation.
     pub async fn resolve_access_envelope(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
-    ) -> Result<ObjectRef, ReadPageError> {
+    ) -> Result<ResolvedAccessEnvelope, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
         self.resolve_access_envelope_inner(envelope_cid, resolver, &cancel)
             .await
     }
 
-    /// Fetch (local-first) and unwrap an [`AccessEnvelope`] (`E1`) bound to
-    /// both [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    /// Fetch (local-first) and unwrap an [`AccessEnvelope`] bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
     ///
     /// # Errors
     ///
-    /// Returns the same [`ReadPageError`] variants as
+    /// Returns the same [`ReadError`] variants as
     /// [`Self::resolve_access_envelope`].
     pub async fn resolve_access_envelope_with_cancel(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
         caller_cancel: CancellationToken,
-    ) -> Result<ObjectRef, ReadPageError> {
+    ) -> Result<ResolvedAccessEnvelope, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
         self.resolve_access_envelope_inner(envelope_cid, resolver, &cancel)
             .await
     }
 
-    /// Local-first verified page read starting from an [`AccessEnvelope`] CID
-    /// (`E1 -> R1 -> B1 -> P1`), resolving the root capability with `resolver`
-    /// before traversing the collection (ADR 0010).
+    /// Local-first verified object read starting from an [`AccessEnvelope`]
+    /// CID: resolves and unwraps the envelope via `resolver` and then fetches
+    /// and decodes the target root object (Steps 1–5) within one shared
+    /// per-read session (sharing peer quarantine, telemetry, and durable cache
+    /// flush; ADR 0010).
     ///
     /// # Errors
     ///
-    /// Returns [`ReadPageError`] on envelope or page resolution failure,
-    /// missing permission, local storage error, or cancellation.
-    pub async fn read_page_via_envelope(
+    /// Returns [`ReadError`] on envelope or target-object failure, missing
+    /// permission, local storage error, or cancellation.
+    pub async fn read_object_via_envelope(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
-        book_title: &str,
-        page_number: u64,
-    ) -> Result<PageReadOutcome, ReadPageError> {
+    ) -> Result<ObjectReadOutcome, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.read_page_via_envelope_inner(envelope_cid, resolver, book_title, page_number, &cancel)
+        self.read_object_via_envelope_inner(envelope_cid, resolver, &cancel)
             .await
     }
 
-    /// Local-first verified page read starting from an [`AccessEnvelope`] CID
-    /// bound to both [`Host::shutdown`] and an explicit caller
-    /// [`CancellationToken`].
+    /// Local-first verified object read via an [`AccessEnvelope`] CID bound to
+    /// both [`Host::shutdown`] and an explicit caller [`CancellationToken`].
     ///
     /// # Errors
     ///
-    /// Returns the same [`ReadPageError`] variants as
-    /// [`Self::read_page_via_envelope`].
-    pub async fn read_page_via_envelope_with_cancel(
+    /// Returns the same [`ReadError`] variants as
+    /// [`Self::read_object_via_envelope`].
+    pub async fn read_object_via_envelope_with_cancel(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
-        book_title: &str,
-        page_number: u64,
         caller_cancel: CancellationToken,
-    ) -> Result<PageReadOutcome, ReadPageError> {
+    ) -> Result<ObjectReadOutcome, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.read_page_via_envelope_inner(envelope_cid, resolver, book_title, page_number, &cancel)
+        self.read_object_via_envelope_inner(envelope_cid, resolver, &cancel)
             .await
+    }
+
+    /// Generic Merkle DAG path resolution starting from `root`: iteratively
+    /// fetches and decodes (Steps 1–5) each node along a caller-guided hop
+    /// sequence, invoking `step(depth, &node_ref, decoded)` to perform Step 6
+    /// opaque-payload decoding and link cross-checking and either select the
+    /// next child [`ObjectRef`] ([`DagPathStep::Next`]) or finish with output
+    /// `T` ([`DagPathStep::Done`]).
+    ///
+    /// Maintains a single per-traversal session across all hops:
+    /// - peers sending corrupt bytes or malformed responses are quarantined
+    ///   for all subsequent hops,
+    /// - [`StepError::InvalidObject`] rejects writer-fault objects **before**
+    ///   opportunistic caching without penalizing the serving peer,
+    /// - cycles along the path are rejected,
+    /// - [`CachePolicy::OpportunisticDurable`] flushes once after the full
+    ///   path succeeds, and
+    /// - partial-path failures always return `Err` with exact accumulated
+    ///   [`ReadTelemetry`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DagTraversalError`] on read failure, writer-fault object
+    /// error, caller application error, or cancellation.
+    pub async fn resolve_dag_path<T, E, F>(
+        &self,
+        root: &ObjectRef,
+        step: F,
+    ) -> Result<DagPathOutcome<T>, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<DagPathStep<T>, StepError<E>>,
+    {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        let mut state = ReadState::default();
+        self.resolve_dag_path_with_state(root, None, &cancel, &mut state, step)
+            .await
+    }
+
+    /// Generic Merkle DAG path resolution bound to both [`Host::shutdown`] and
+    /// an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`DagTraversalError`] variants as
+    /// [`Self::resolve_dag_path`].
+    pub async fn resolve_dag_path_with_cancel<T, E, F>(
+        &self,
+        root: &ObjectRef,
+        caller_cancel: CancellationToken,
+        step: F,
+    ) -> Result<DagPathOutcome<T>, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<DagPathStep<T>, StepError<E>>,
+    {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        let mut state = ReadState::default();
+        self.resolve_dag_path_with_state(root, None, &cancel, &mut state, step)
+            .await
+    }
+
+    /// Generic Merkle DAG path resolution starting from an [`AccessEnvelope`]
+    /// CID (`E1 -> root -> ... -> target`), sharing per-read peer quarantine,
+    /// telemetry, and single durable cache flush across the envelope and all
+    /// DAG hops (ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DagTraversalError::AccessEnvelope`] if envelope retrieval or
+    /// unwrapping fails, or [`DagTraversalError::Read`] /
+    /// [`DagTraversalError::Callback`] on path traversal failure.
+    pub async fn resolve_dag_path_via_envelope<T, E, F>(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        step: F,
+    ) -> Result<DagPathOutcome<T>, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<DagPathStep<T>, StepError<E>>,
+    {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        let mut state = ReadState::default();
+        let (root_ref, _envelope) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
+            .await
+            .map_err(DagTraversalError::AccessEnvelope)?;
+        self.resolve_dag_path_with_state(
+            &root_ref,
+            Some(envelope_cid.clone()),
+            &cancel,
+            &mut state,
+            step,
+        )
+        .await
+    }
+
+    /// Generic Merkle DAG path resolution via an [`AccessEnvelope`] CID bound
+    /// to both [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`DagTraversalError`] variants as
+    /// [`Self::resolve_dag_path_via_envelope`].
+    pub async fn resolve_dag_path_via_envelope_with_cancel<T, E, F>(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        caller_cancel: CancellationToken,
+        step: F,
+    ) -> Result<DagPathOutcome<T>, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<DagPathStep<T>, StepError<E>>,
+    {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        let mut state = ReadState::default();
+        let (root_ref, _envelope) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
+            .await
+            .map_err(DagTraversalError::AccessEnvelope)?;
+        self.resolve_dag_path_with_state(
+            &root_ref,
+            Some(envelope_cid.clone()),
+            &cancel,
+            &mut state,
+            step,
+        )
+        .await
+    }
+
+    /// Generic reader-level Merkle DAG subtree traversal starting from `root`:
+    /// walks reachable objects in breadth-first order, decoding each node
+    /// (Steps 1–5) and invoking `visit(depth, &node_ref, decoded)` to run
+    /// Step 6 validation, consume opaque entity data, and return the ordered
+    /// child [`ObjectRef`]s to visit next.
+    ///
+    /// Shared diamond children referenced with identical [`ObjectRef`]s are
+    /// verified and visited once; conflicting references to the same [`Cid`]
+    /// fail with the exact ADR 0010 [`ObjectError`] (`ReferenceCodecMismatch`,
+    /// `MissingPermission`, or `DecryptionFailed`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DagTraversalError`] on read failure, writer-fault object
+    /// error, caller application error, or cancellation.
+    pub async fn traverse_dag_subtree<E, F>(
+        &self,
+        root: &ObjectRef,
+        visit: F,
+    ) -> Result<DagSubtreeOutcome, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
+    {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        let mut state = ReadState::default();
+        self.traverse_dag_subtree_with_state(root, None, &cancel, &mut state, visit)
+            .await
+    }
+
+    /// Generic reader-level Merkle DAG subtree traversal bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`DagTraversalError`] variants as
+    /// [`Self::traverse_dag_subtree`].
+    pub async fn traverse_dag_subtree_with_cancel<E, F>(
+        &self,
+        root: &ObjectRef,
+        caller_cancel: CancellationToken,
+        visit: F,
+    ) -> Result<DagSubtreeOutcome, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
+    {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        let mut state = ReadState::default();
+        self.traverse_dag_subtree_with_state(root, None, &cancel, &mut state, visit)
+            .await
+    }
+
+    /// Generic reader-level Merkle DAG subtree traversal starting from an
+    /// [`AccessEnvelope`] CID (ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DagTraversalError::AccessEnvelope`] if envelope retrieval or
+    /// unwrapping fails, or [`DagTraversalError::Read`] /
+    /// [`DagTraversalError::Callback`] on subtree traversal failure.
+    pub async fn traverse_dag_subtree_via_envelope<E, F>(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        visit: F,
+    ) -> Result<DagSubtreeOutcome, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
+    {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        let mut state = ReadState::default();
+        let (root_ref, _envelope) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
+            .await
+            .map_err(DagTraversalError::AccessEnvelope)?;
+        self.traverse_dag_subtree_with_state(
+            &root_ref,
+            Some(envelope_cid.clone()),
+            &cancel,
+            &mut state,
+            visit,
+        )
+        .await
+    }
+
+    /// Generic reader-level Merkle DAG subtree traversal via an
+    /// [`AccessEnvelope`] CID bound to both [`Host::shutdown`] and an explicit
+    /// caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`DagTraversalError`] variants as
+    /// [`Self::traverse_dag_subtree_via_envelope`].
+    pub async fn traverse_dag_subtree_via_envelope_with_cancel<E, F>(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        caller_cancel: CancellationToken,
+        visit: F,
+    ) -> Result<DagSubtreeOutcome, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
+    {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        let mut state = ReadState::default();
+        let (root_ref, _envelope) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
+            .await
+            .map_err(DagTraversalError::AccessEnvelope)?;
+        self.traverse_dag_subtree_with_state(
+            &root_ref,
+            Some(envelope_cid.clone()),
+            &cancel,
+            &mut state,
+            visit,
+        )
+        .await
+    }
+
+    /// Blind host-level Merkle DAG subtree fetch starting from bare `root_cid`
+    /// following **only** visible [`ObjectEnvelope::links`] in breadth-first
+    /// order without inspecting payload codecs or requiring decryption keys
+    /// (ADR 0003, ADR 0009, ADR 0010).
+    ///
+    /// When `max_objects` is `Some(limit)`, stops after verifying at most
+    /// `limit` distinct reachable objects and sets
+    /// [`DagSubtreeBytesOutcome::complete`] to `false` if additional reachable
+    /// objects remain unvisited (supporting bounded shard fetching).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError`] on unavailability, peer exhaustion, unfamiliar or
+    /// malformed envelope, local storage failure, or cancellation.
+    pub async fn fetch_dag_subtree_bytes(
+        &self,
+        root_cid: &Cid,
+        max_objects: Option<usize>,
+    ) -> Result<DagSubtreeBytesOutcome, ReadError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.fetch_dag_subtree_bytes_inner(root_cid, max_objects, &cancel)
+            .await
+    }
+
+    /// Blind host-level Merkle DAG subtree fetch bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadError`] variants as
+    /// [`Self::fetch_dag_subtree_bytes`].
+    pub async fn fetch_dag_subtree_bytes_with_cancel(
+        &self,
+        root_cid: &Cid,
+        max_objects: Option<usize>,
+        caller_cancel: CancellationToken,
+    ) -> Result<DagSubtreeBytesOutcome, ReadError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.fetch_dag_subtree_bytes_inner(root_cid, max_objects, &cancel)
+            .await
+    }
+
+    // -----------------------------------------------------------------------
+    // Internal read, decode, cache, and traversal engine
+    // -----------------------------------------------------------------------
+
+    async fn fetch_object_bytes_inner(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+    ) -> Result<FetchedObjectBytes, ReadError> {
+        let mut state = ReadState::default();
+        let (raw_bytes, envelope) = self
+            .resolve_verified_envelope_bytes(cid, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(cid, cancel, &state).await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(FetchedObjectBytes {
+            cid: cid.clone(),
+            raw_bytes,
+            envelope,
+            telemetry: state.telemetry,
+        })
+    }
+
+    async fn read_object_inner(
+        &self,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let mut state = ReadState::default();
+        let object = self
+            .resolve_decoded_object(reference, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(reference.cid(), cancel, &state)
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(ObjectReadOutcome {
+            cid: reference.cid().clone(),
+            object,
+            telemetry: state.telemetry,
+        })
     }
 
     async fn resolve_access_envelope_inner(
@@ -1719,35 +2138,51 @@ impl Host {
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
         cancel: &ReadCancel,
-    ) -> Result<ObjectRef, ReadPageError> {
+    ) -> Result<ResolvedAccessEnvelope, ReadError> {
         let mut state = ReadState::default();
-        let root_ref = self
+        let (root_ref, envelope) = self
             .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
             .await?;
-        self.flush_cached_reads(ReadStage::AccessEnvelope, envelope_cid, cancel, &state)
+        self.flush_cached_reads(envelope_cid, cancel, &state)
             .await?;
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
+            return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
         }
-        Ok(root_ref)
+        Ok(ResolvedAccessEnvelope {
+            envelope_cid: envelope_cid.clone(),
+            root_ref,
+            envelope,
+            telemetry: state.telemetry,
+        })
     }
 
-    async fn read_page_via_envelope_inner(
+    async fn read_object_via_envelope_inner(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
-        book_title: &str,
-        page_number: u64,
         cancel: &ReadCancel,
-    ) -> Result<PageReadOutcome, ReadPageError> {
+    ) -> Result<ObjectReadOutcome, ReadError> {
         let mut state = ReadState::default();
-        let root_ref = self
+        let (root_ref, _envelope) = self
             .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
             .await?;
-        self.read_page_with_state(&root_ref, book_title, page_number, cancel, &mut state)
-            .await
+        let object = self
+            .resolve_decoded_object(&root_ref, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(root_ref.cid(), cancel, &state)
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(ObjectReadOutcome {
+            cid: root_ref.cid().clone(),
+            object,
+            telemetry: state.telemetry,
+        })
     }
 
     async fn fetch_and_unwrap_envelope(
@@ -1756,26 +2191,42 @@ impl Host {
         resolver: &dyn AccessGrantResolver,
         cancel: &ReadCancel,
         state: &mut ReadState,
-    ) -> Result<ObjectRef, ReadPageError> {
-        let envelope_ref = ObjectRef::public(envelope_cid.clone());
-        let envelope = self
-            .resolve_and_decode(
-                ReadStage::AccessEnvelope,
-                &envelope_ref,
-                cancel,
-                state,
-                |r, raw, bounds, policy| {
-                    decode_access_envelope_object(r.cid(), raw, 1, bounds, policy)
-                        .map(|(_, env)| env)
-                },
+    ) -> Result<(ObjectRef, AccessEnvelope), ReadError> {
+        let raw = self.resolve_raw_object(envelope_cid, cancel, state).await?;
+        let envelope = match raw {
+            RawSource::Local(raw_bytes) => decode_access_envelope_object(
+                envelope_cid,
+                &raw_bytes,
+                1,
+                &self.config.bounds,
+                self.config.policy,
             )
-            .await?;
+            .map(|(_, env)| env)
+            .map_err(|source| map_local_decode_error(envelope_cid, source, state.telemetry))?,
+            RawSource::Remote(raw_bytes) => {
+                let (_, env) = decode_access_envelope_object(
+                    envelope_cid,
+                    &raw_bytes,
+                    1,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| ReadError::Object {
+                    cid: envelope_cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                self.cache_remote_arc(envelope_cid, raw_arc, cancel, state)
+                    .await?;
+                env
+            }
+        };
 
         let resolved =
             resolver
                 .resolve_envelope(&envelope)
-                .map_err(|source| ReadPageError::Object {
-                    stage: ReadStage::AccessEnvelope,
+                .map_err(|source| ReadError::Object {
                     cid: envelope_cid.clone(),
                     source,
                     telemetry: state.telemetry,
@@ -1784,8 +2235,7 @@ impl Host {
         match resolved {
             Some(root_ref) => {
                 if !root_ref.is_keyed() {
-                    return Err(ReadPageError::Object {
-                        stage: ReadStage::AccessEnvelope,
+                    return Err(ReadError::Object {
                         cid: envelope_cid.clone(),
                         source: ObjectError::MalformedEncoding {
                             detail: "access envelope resolver returned non-keyed ObjectRef",
@@ -1794,8 +2244,7 @@ impl Host {
                     });
                 }
                 if root_ref.cid() != envelope.target_cid() {
-                    return Err(ReadPageError::Object {
-                        stage: ReadStage::AccessEnvelope,
+                    return Err(ReadError::Object {
                         cid: envelope_cid.clone(),
                         source: ObjectError::MalformedEncoding {
                             detail: "access envelope resolver returned ObjectRef for wrong target CID",
@@ -1803,10 +2252,9 @@ impl Host {
                         telemetry: state.telemetry,
                     });
                 }
-                Ok(root_ref)
+                Ok((root_ref, envelope))
             }
-            None => Err(ReadPageError::Object {
-                stage: ReadStage::AccessEnvelope,
+            None => Err(ReadError::Object {
                 cid: envelope_cid.clone(),
                 source: ObjectError::MissingPermission,
                 telemetry: state.telemetry,
@@ -1814,110 +2262,384 @@ impl Host {
         }
     }
 
-    async fn read_page_inner(
+    async fn resolve_dag_path_with_state<T, E, F>(
         &self,
         root: &ObjectRef,
-        book_title: &str,
-        page_number: u64,
-        cancel: &ReadCancel,
-    ) -> Result<PageReadOutcome, ReadPageError> {
-        let mut state = ReadState::default();
-        self.read_page_with_state(root, book_title, page_number, cancel, &mut state)
-            .await
-    }
-
-    async fn read_page_with_state(
-        &self,
-        root: &ObjectRef,
-        book_title: &str,
-        page_number: u64,
+        envelope_cid: Option<Cid>,
         cancel: &ReadCancel,
         state: &mut ReadState,
-    ) -> Result<PageReadOutcome, ReadPageError> {
-        // Step 1: resolve and verify Collection root (R1).
-        let collection = self
-            .resolve_and_decode(
-                ReadStage::CollectionRoot,
-                root,
-                cancel,
-                state,
-                |r, raw, bounds, policy| {
-                    decode_collection_object(r, raw, bounds, policy).map(|(_, c)| c)
-                },
-            )
-            .await?;
+        mut step: F,
+    ) -> Result<DagPathOutcome<T>, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<DagPathStep<T>, StepError<E>>,
+    {
+        let mut current_ref = root.clone();
+        let mut depth = 0usize;
+        let mut path_cids: Vec<Cid> = Vec::new();
+        let mut visited: BTreeSet<Cid> = BTreeSet::new();
 
-        let book_ref = collection
-            .book(book_title)
-            .ok_or_else(|| ReadPageError::BookNotInCollection {
-                title: book_title.to_owned(),
-                root_cid: root.cid().clone(),
-                telemetry: state.telemetry,
-            })?
-            .clone();
+        let value = loop {
+            let cid = current_ref.cid().clone();
+            let decision = self
+                .resolve_and_run_step(depth, &current_ref, cancel, state, &mut step)
+                .await?;
+            visited.insert(cid.clone());
+            path_cids.push(cid);
 
-        // Step 2: resolve and verify Book (B1).
-        let book = self
-            .resolve_and_decode(
-                ReadStage::Book,
-                &book_ref,
-                cancel,
-                state,
-                |r, raw, bounds, policy| decode_book_object(r, raw, bounds, policy).map(|(_, b)| b),
-            )
-            .await?;
+            match decision {
+                DagPathStep::Next(next_ref) => {
+                    let next_depth = depth.saturating_add(1);
+                    if visited.contains(next_ref.cid()) {
+                        return Err(DagTraversalError::Read {
+                            depth: next_depth,
+                            source: ReadError::Object {
+                                cid: next_ref.cid().clone(),
+                                source: ObjectError::MalformedEncoding {
+                                    detail: "Merkle DAG path traversal encountered a cycle",
+                                },
+                                telemetry: state.telemetry,
+                            },
+                        });
+                    }
+                    current_ref = next_ref;
+                    depth = next_depth;
+                }
+                DagPathStep::Done(output) => break output,
+            }
+        };
 
-        let page_ref = book
-            .page(page_number)
-            .ok_or_else(|| ReadPageError::PageNotInBook {
-                book_title: book_title.to_owned(),
-                page_number,
-                book_cid: book_ref.cid().clone(),
-                telemetry: state.telemetry,
-            })?
-            .clone();
-
-        // Step 3: resolve and verify leaf Page (P1).
-        let page = self
-            .resolve_and_decode(
-                ReadStage::Page,
-                &page_ref,
-                cancel,
-                state,
-                |r, raw, bounds, policy| decode_page_object(r, raw, bounds, policy).map(|(_, p)| p),
-            )
-            .await?;
-
-        self.flush_cached_reads(ReadStage::Page, page_ref.cid(), cancel, state)
-            .await?;
+        let terminal_cid = path_cids.last().expect("path must visit at least root");
+        self.flush_cached_reads(terminal_cid, cancel, state)
+            .await
+            .map_err(|source| DagTraversalError::Read { depth, source })?;
 
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
-                telemetry: state.telemetry,
+            return Err(DagTraversalError::Read {
+                depth,
+                source: ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                },
             });
         }
 
-        Ok(PageReadOutcome {
-            page,
-            root_cid: root.cid().clone(),
-            book_cid: book_ref.cid().clone(),
-            page_cid: page_ref.cid().clone(),
+        Ok(DagPathOutcome {
+            value,
+            path_cids,
+            envelope_cid,
             telemetry: state.telemetry,
         })
     }
 
-    async fn flush_cached_reads(
+    async fn traverse_dag_subtree_with_state<E, F>(
         &self,
-        stage: ReadStage,
+        root: &ObjectRef,
+        envelope_cid: Option<Cid>,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+        mut visit: F,
+    ) -> Result<DagSubtreeOutcome, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
+    {
+        let mut queue: VecDeque<(usize, ObjectRef)> = VecDeque::new();
+        let mut visited: BTreeMap<Cid, ObjectRef> = BTreeMap::new();
+        let mut visited_cids: Vec<Cid> = Vec::new();
+        let mut last_depth = 0usize;
+
+        queue.push_back((0, root.clone()));
+
+        while let Some((depth, current_ref)) = queue.pop_front() {
+            let cid = current_ref.cid().clone();
+            if let Some(prev_ref) = visited.get(&cid) {
+                if prev_ref == &current_ref {
+                    continue;
+                }
+                let mismatch = match (prev_ref, &current_ref) {
+                    (ObjectRef::Public { .. }, ObjectRef::Keyed { .. }) => {
+                        ObjectError::ReferenceCodecMismatch
+                    }
+                    (ObjectRef::Keyed { .. }, ObjectRef::Public { .. }) => {
+                        ObjectError::MissingPermission
+                    }
+                    (ObjectRef::Keyed { .. }, ObjectRef::Keyed { .. }) => {
+                        ObjectError::DecryptionFailed
+                    }
+                    (ObjectRef::Public { .. }, ObjectRef::Public { .. }) => unreachable!(),
+                };
+                return Err(DagTraversalError::Read {
+                    depth,
+                    source: ReadError::Object {
+                        cid,
+                        source: mismatch,
+                        telemetry: state.telemetry,
+                    },
+                });
+            }
+
+            let children = self
+                .resolve_and_run_step(depth, &current_ref, cancel, state, &mut visit)
+                .await?;
+            visited.insert(cid.clone(), current_ref);
+            visited_cids.push(cid);
+            last_depth = depth;
+
+            let child_depth = depth.saturating_add(1);
+            for child in children {
+                queue.push_back((child_depth, child));
+            }
+        }
+
+        if let Some(last_cid) = visited_cids.last() {
+            self.flush_cached_reads(last_cid, cancel, state)
+                .await
+                .map_err(|source| DagTraversalError::Read {
+                    depth: last_depth,
+                    source,
+                })?;
+        }
+
+        if cancel.is_cancelled() {
+            return Err(DagTraversalError::Read {
+                depth: last_depth,
+                source: ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                },
+            });
+        }
+
+        Ok(DagSubtreeOutcome {
+            visited_cids,
+            envelope_cid,
+            telemetry: state.telemetry,
+        })
+    }
+
+    async fn fetch_dag_subtree_bytes_inner(
+        &self,
+        root_cid: &Cid,
+        max_objects: Option<usize>,
+        cancel: &ReadCancel,
+    ) -> Result<DagSubtreeBytesOutcome, ReadError> {
+        let mut state = ReadState::default();
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+
+        let mut queue: VecDeque<Cid> = VecDeque::new();
+        let mut visited: BTreeSet<Cid> = BTreeSet::new();
+        let mut visited_cids: Vec<Cid> = Vec::new();
+        let mut complete = true;
+
+        queue.push_back(root_cid.clone());
+
+        while let Some(cid) = queue.pop_front() {
+            if visited.contains(&cid) {
+                continue;
+            }
+            if max_objects.is_some_and(|limit| visited_cids.len() >= limit) {
+                complete = false;
+                break;
+            }
+
+            let (_raw, envelope) = self
+                .resolve_verified_envelope_bytes(&cid, cancel, &mut state)
+                .await?;
+            visited.insert(cid.clone());
+            visited_cids.push(cid);
+
+            for link in envelope.links() {
+                if !visited.contains(link) {
+                    queue.push_back(link.clone());
+                }
+            }
+        }
+
+        if let Some(last_cid) = visited_cids.last() {
+            self.flush_cached_reads(last_cid, cancel, &state).await?;
+        }
+
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+
+        Ok(DagSubtreeBytesOutcome {
+            visited_cids,
+            complete,
+            telemetry: state.telemetry,
+        })
+    }
+
+    async fn resolve_verified_envelope_bytes(
+        &self,
         cid: &Cid,
         cancel: &ReadCancel,
-        state: &ReadState,
-    ) -> Result<(), ReadPageError> {
-        if !(state.cached_any && self.config.cache_policy == CachePolicy::OpportunisticDurable) {
+        state: &mut ReadState,
+    ) -> Result<(Arc<[u8]>, ObjectEnvelope), ReadError> {
+        match self.resolve_raw_object(cid, cancel, state).await? {
+            RawSource::Local(raw_bytes) => {
+                let envelope = verify_and_decode_envelope(
+                    cid,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                Ok((raw_bytes, envelope))
+            }
+            RawSource::Remote(raw_bytes) => {
+                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                // PeerClient already verified CID and envelope under the same
+                // bounds/policy; parse the validated envelope without hashing twice.
+                let envelope = decode_envelope(&raw_arc, &self.config.bounds, self.config.policy)
+                    .map_err(|source| ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+                self.cache_remote_arc(cid, Arc::clone(&raw_arc), cancel, state)
+                    .await?;
+                Ok((raw_arc, envelope))
+            }
+        }
+    }
+
+    async fn resolve_decoded_object(
+        &self,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<DecodedObject, ReadError> {
+        let cid = reference.cid();
+        match self.resolve_raw_object(cid, cancel, state).await? {
+            RawSource::Local(raw_bytes) => decode_object_for_ref(
+                reference,
+                &raw_bytes,
+                &self.config.bounds,
+                self.config.policy,
+            )
+            .map_err(|source| map_local_decode_error(cid, source, state.telemetry)),
+            RawSource::Remote(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                self.cache_remote_arc(cid, raw_arc, cancel, state).await?;
+                Ok(decoded)
+            }
+        }
+    }
+
+    async fn resolve_and_run_step<Out, E, F>(
+        &self,
+        depth: usize,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+        step_fn: &mut F,
+    ) -> Result<Out, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Out, StepError<E>>,
+    {
+        let cid = reference.cid();
+        let raw = self
+            .resolve_raw_object(cid, cancel, state)
+            .await
+            .map_err(|source| DagTraversalError::Read { depth, source })?;
+
+        let (decoded, remote_bytes) = match raw {
+            RawSource::Local(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| DagTraversalError::Read {
+                    depth,
+                    source: map_local_decode_error(cid, source, state.telemetry),
+                })?;
+                (decoded, None)
+            }
+            RawSource::Remote(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| DagTraversalError::Read {
+                    depth,
+                    source: ReadError::Object {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    },
+                })?;
+                (decoded, Some(raw_bytes))
+            }
+        };
+
+        // Run caller Step 6 validation/navigation BEFORE opportunistic caching
+        // so writer-fault objects (StepError::InvalidObject) are never cached.
+        match step_fn(depth, reference, decoded) {
+            Ok(out) => {
+                if let Some(raw_bytes) = remote_bytes {
+                    let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                    self.cache_remote_arc(cid, raw_arc, cancel, state)
+                        .await
+                        .map_err(|source| DagTraversalError::Read { depth, source })?;
+                }
+                Ok(out)
+            }
+            Err(StepError::InvalidObject(source)) => Err(DagTraversalError::Read {
+                depth,
+                source: ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                },
+            }),
+            Err(StepError::Application(error)) => {
+                if let Some(raw_bytes) = remote_bytes {
+                    let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                    self.cache_remote_arc(cid, raw_arc, cancel, state)
+                        .await
+                        .map_err(|source| DagTraversalError::Read { depth, source })?;
+                }
+                Err(DagTraversalError::Callback {
+                    depth,
+                    cid: cid.clone(),
+                    error,
+                    telemetry: state.telemetry,
+                })
+            }
+        }
+    }
+
+    async fn cache_remote_arc(
+        &self,
+        cid: &Cid,
+        raw_bytes: Arc<[u8]>,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<(), ReadError> {
+        if self.config.cache_policy == CachePolicy::Disabled {
             return Ok(());
         }
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
+            return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
         }
@@ -1928,24 +2650,37 @@ impl Host {
         .await
         {
             Either::First(()) | Either::Second(Err(_)) => {
-                return Err(ReadPageError::Cancelled {
+                return Err(ReadError::Cancelled {
                     telemetry: state.telemetry,
                 });
             }
             Either::Second(Ok(permit)) => permit,
         };
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
+            return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
         }
-        match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
-            Either::First(()) => Err(ReadPageError::Cancelled {
-                telemetry: state.telemetry,
-            }),
-            Either::Second(Ok(())) => Ok(()),
-            Either::Second(Err(source)) => Err(ReadPageError::LocalStore {
-                stage,
+        let put_result = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.store.put_object(cid, raw_bytes)),
+        )
+        .await
+        {
+            Either::First(()) => {
+                return Err(ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(res) => res,
+        };
+        match put_result {
+            Ok(()) => {
+                state.cached_any = true;
+                Ok(())
+            }
+            Err(LocalStoreError::CapacityExceeded { .. }) => Ok(()),
+            Err(source) => Err(ReadError::LocalStore {
                 cid: cid.clone(),
                 source,
                 telemetry: state.telemetry,
@@ -1953,31 +2688,68 @@ impl Host {
         }
     }
 
-    async fn resolve_and_decode<T, F>(
+    async fn flush_cached_reads(
         &self,
-        stage: ReadStage,
-        reference: &ObjectRef,
+        cid: &Cid,
         cancel: &ReadCancel,
-        state: &mut ReadState,
-        decode_fn: F,
-    ) -> Result<T, ReadPageError>
-    where
-        F: FnOnce(&ObjectRef, &[u8], &ObjectBounds, FormatPolicy) -> Result<T, ObjectError>,
-    {
+        state: &ReadState,
+    ) -> Result<(), ReadError> {
+        if !(state.cached_any && self.config.cache_policy == CachePolicy::OpportunisticDurable) {
+            return Ok(());
+        }
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
+            return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
         }
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => {
+                return Err(ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(Ok(permit)) => permit,
+        };
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
+            Either::First(()) => Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            }),
+            Either::Second(Ok(())) => Ok(()),
+            Either::Second(Err(source)) => Err(ReadError::LocalStore {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            }),
+        }
+    }
 
-        let cid = reference.cid();
+    async fn resolve_raw_object(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<RawSource, ReadError> {
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
 
         // Pre-flight CID verifiability check: unknown hash algorithms or
         // policy-disallowed draft CIDs are unverifiable locally and remotely
         // (ADR 0002, ADR 0009).
         if let Err(source) = validate_cid_verifiable(cid, self.config.policy) {
-            return Err(ReadPageError::Object {
-                stage,
+            return Err(ReadError::Object {
                 cid: cid.clone(),
                 source,
                 telemetry: state.telemetry,
@@ -1989,7 +2761,7 @@ impl Host {
         let local_lookup =
             match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
                 Either::First(()) => {
-                    return Err(ReadPageError::Cancelled {
+                    return Err(ReadError::Cancelled {
                         telemetry: state.telemetry,
                     });
                 }
@@ -1998,33 +2770,11 @@ impl Host {
         match local_lookup {
             Ok(raw_bytes) => {
                 state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                return decode_fn(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| match source {
-                    ObjectError::CidMismatch { expected, actual } => ReadPageError::LocalStore {
-                        stage,
-                        cid: cid.clone(),
-                        source: LocalStoreError::CorruptLocalData(format!(
-                            "local object CID mismatch: expected {expected}, actual {actual}"
-                        )),
-                        telemetry: state.telemetry,
-                    },
-                    other => ReadPageError::Object {
-                        stage,
-                        cid: cid.clone(),
-                        source: other,
-                        telemetry: state.telemetry,
-                    },
-                });
+                return Ok(RawSource::Local(raw_bytes));
             }
             Err(LocalStoreError::UnavailableLocally) => {}
             Err(source) => {
-                return Err(ReadPageError::LocalStore {
-                    stage,
+                return Err(ReadError::LocalStore {
                     cid: cid.clone(),
                     source,
                     telemetry: state.telemetry,
@@ -2033,7 +2783,7 @@ impl Host {
         }
 
         if cancel.is_cancelled() {
-            return Err(ReadPageError::Cancelled {
+            return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
         }
@@ -2041,8 +2791,7 @@ impl Host {
         // 2. Build ordered list of eligible untainted known peers.
         let known = self.known_peers();
         if known.is_empty() {
-            return Err(ReadPageError::UnavailableLocally {
-                stage,
+            return Err(ReadError::UnavailableLocally {
                 cid: cid.clone(),
                 telemetry: state.telemetry,
             });
@@ -2050,8 +2799,7 @@ impl Host {
 
         let candidates = self.order_candidate_peers(&known, &state.tainted_peers);
         if candidates.is_empty() {
-            return Err(ReadPageError::FetchFailed {
-                stage,
+            return Err(ReadError::FetchFailed {
                 cid: cid.clone(),
                 last_error: state
                     .last_taint_error
@@ -2068,7 +2816,7 @@ impl Host {
         for peer in candidates {
             for attempt in 0..=self.config.max_retries_per_peer {
                 if cancel.is_cancelled() {
-                    return Err(ReadPageError::Cancelled {
+                    return Err(ReadError::Cancelled {
                         telemetry: state.telemetry,
                     });
                 }
@@ -2104,83 +2852,10 @@ impl Host {
                             .telemetry
                             .bytes_fetched
                             .saturating_add(raw_bytes.len() as u64);
-
-                        // Steps 1-6 full ADR 0009/0010 decode and visible-link
-                        // cross-check before caching.
-                        let decoded = decode_fn(
-                            reference,
-                            &raw_bytes,
-                            &self.config.bounds,
-                            self.config.policy,
-                        )
-                        .map_err(|source| ReadPageError::Object {
-                            stage,
-                            cid: cid.clone(),
-                            source,
-                            telemetry: state.telemetry,
-                        })?;
-
-                        // Opportunistically cache verified raw bytes without
-                        // failing the read on CapacityExceeded or evicting
-                        // pinned data, serialized against publish transactions
-                        // and responsive to cancellation.
-                        if self.config.cache_policy != CachePolicy::Disabled {
-                            if cancel.is_cancelled() {
-                                return Err(ReadPageError::Cancelled {
-                                    telemetry: state.telemetry,
-                                });
-                            }
-                            let _write_permit = match select_biased(
-                                pin!(cancel.cancelled()),
-                                pin!(self.storage_write_gate.acquire()),
-                            )
-                            .await
-                            {
-                                Either::First(()) | Either::Second(Err(_)) => {
-                                    return Err(ReadPageError::Cancelled {
-                                        telemetry: state.telemetry,
-                                    });
-                                }
-                                Either::Second(Ok(permit)) => permit,
-                            };
-                            if cancel.is_cancelled() {
-                                return Err(ReadPageError::Cancelled {
-                                    telemetry: state.telemetry,
-                                });
-                            }
-                            let put_result = match select_biased(
-                                pin!(cancel.cancelled()),
-                                pin!(self.store.put_object(cid, Arc::from(raw_bytes.as_ref()))),
-                            )
-                            .await
-                            {
-                                Either::First(()) => {
-                                    return Err(ReadPageError::Cancelled {
-                                        telemetry: state.telemetry,
-                                    });
-                                }
-                                Either::Second(res) => res,
-                            };
-                            match put_result {
-                                Ok(()) => {
-                                    state.cached_any = true;
-                                }
-                                Err(LocalStoreError::CapacityExceeded { .. }) => {}
-                                Err(source) => {
-                                    return Err(ReadPageError::LocalStore {
-                                        stage,
-                                        cid: cid.clone(),
-                                        source,
-                                        telemetry: state.telemetry,
-                                    });
-                                }
-                            }
-                        }
-
-                        return Ok(decoded);
+                        return Ok(RawSource::Remote(raw_bytes));
                     }
                     Err(PeerClientError::Transport(TransportError::Cancelled)) => {
-                        return Err(ReadPageError::Cancelled {
+                        return Err(ReadError::Cancelled {
                             telemetry: state.telemetry,
                         });
                     }
@@ -2226,7 +2901,7 @@ impl Host {
                                 .await
                                 {
                                     Either::First(()) => {
-                                        return Err(ReadPageError::Cancelled {
+                                        return Err(ReadError::Cancelled {
                                             telemetry: state.telemetry,
                                         });
                                     }
@@ -2238,24 +2913,21 @@ impl Host {
                         }
                     }
                     Err(PeerClientError::UnverifiableCid(source)) => {
-                        return Err(ReadPageError::Object {
-                            stage,
+                        return Err(ReadError::Object {
                             cid: cid.clone(),
                             source,
                             telemetry: state.telemetry,
                         });
                     }
                     Err(PeerClientError::UnknownEnvelopeVersion { version }) => {
-                        return Err(ReadPageError::Object {
-                            stage,
+                        return Err(ReadError::Object {
                             cid: cid.clone(),
                             source: ObjectError::UnknownEnvelopeVersion { version },
                             telemetry: state.telemetry,
                         });
                     }
                     Err(PeerClientError::InvalidEnvelope(source)) => {
-                        return Err(ReadPageError::Object {
-                            stage,
+                        return Err(ReadError::Object {
                             cid: cid.clone(),
                             source,
                             telemetry: state.telemetry,
@@ -2265,8 +2937,7 @@ impl Host {
                         err @ (PeerClientError::Transport(TransportError::Rejected)
                         | PeerClientError::IncompatibleResponseCap { .. }),
                     ) => {
-                        return Err(ReadPageError::FetchFailed {
-                            stage,
+                        return Err(ReadError::FetchFailed {
                             cid: cid.clone(),
                             last_error: err,
                             telemetry: state.telemetry,
@@ -2277,14 +2948,12 @@ impl Host {
         }
 
         if all_unreachable && state.tainted_peers.is_empty() {
-            Err(ReadPageError::UnavailableLocally {
-                stage,
+            Err(ReadError::UnavailableLocally {
                 cid: cid.clone(),
                 telemetry: state.telemetry,
             })
         } else {
-            Err(ReadPageError::FetchFailed {
-                stage,
+            Err(ReadError::FetchFailed {
                 cid: cid.clone(),
                 last_error: last_error
                     .or_else(|| state.last_taint_error.clone())
@@ -2292,6 +2961,28 @@ impl Host {
                 telemetry: state.telemetry,
             })
         }
+    }
+
+    fn dedup_and_validate_objects(
+        &self,
+        objects: impl IntoIterator<Item = EncodedObject>,
+    ) -> Result<Vec<EncodedObject>, ObjectError> {
+        let mut ordered = Vec::new();
+        let mut seen = BTreeSet::new();
+        for obj in objects {
+            if seen.contains(obj.cid()) {
+                continue;
+            }
+            verify_and_decode_envelope(
+                obj.cid(),
+                obj.raw_bytes(),
+                &self.config.bounds,
+                self.config.policy,
+            )?;
+            seen.insert(obj.cid().clone());
+            ordered.push(obj);
+        }
+        Ok(ordered)
     }
 
     fn order_candidate_peers(
@@ -2479,6 +3170,23 @@ impl Host {
     }
 }
 
+fn map_local_decode_error(cid: &Cid, source: ObjectError, telemetry: ReadTelemetry) -> ReadError {
+    match source {
+        ObjectError::CidMismatch { expected, actual } => ReadError::LocalStore {
+            cid: cid.clone(),
+            source: LocalStoreError::CorruptLocalData(format!(
+                "local object CID mismatch: expected {expected}, actual {actual}"
+            )),
+            telemetry,
+        },
+        other => ReadError::Object {
+            cid: cid.clone(),
+            source: other,
+            telemetry,
+        },
+    }
+}
+
 fn push_unique_object(
     out: &mut Vec<EncodedObject>,
     seen: &mut BTreeSet<Cid>,
@@ -2487,6 +3195,23 @@ fn push_unique_object(
     if seen.insert(encoded.cid().clone()) {
         out.push(encoded);
     }
+}
+
+fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for cid in cids {
+        if seen.insert(cid.clone()) {
+            out.push(cid);
+        }
+    }
+    out
+}
+
+fn sum_object_bytes(objects: &[EncodedObject]) -> u64 {
+    objects.iter().fold(0u64, |acc, obj| {
+        acc.saturating_add(obj.raw_bytes().len() as u64)
+    })
 }
 
 fn normalize_known_peers(

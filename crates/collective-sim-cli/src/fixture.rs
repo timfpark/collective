@@ -1,6 +1,6 @@
-//! Stage 1 library application entities ([`Page`], [`Book`], [`Collection`],
-//! and [`LibraryEntity`]) with explicit canonical wire encoding and full
-//! ADR 0003 / ADR 0009 / ADR 0010 object encode/decode validation.
+//! Internal Stage 1 library workload fixture (`Collection` -> `Book` -> `Page`)
+//! layered on top of `collective-host`'s schema-agnostic Merkle DAG APIs
+//! (ADRs 0003, 0008, 0009, and 0010).
 //!
 //! All Stage 1 entity type and schema version identifiers live strictly in the
 //! unstable/draft namespace (`0x80..=0xFE`, distinct from
@@ -12,14 +12,22 @@
 //! decryption keys and never non-required `Book` mentions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+use collective_host::{
+    AccessGrantResolver, DagPathOutcome, DagPathStep, DagTraversalError, Host, ObjectEncryption,
+    PublishAccessEnvelope, PublishError, PublishOptions, PublishedAccessEnvelope, ReadTelemetry,
+    StepError,
+};
 use collective_object::{
     BoundKind, Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, MIN_CID_WIRE_LEN,
-    ObjectBounds, ObjectError, ObjectRef, WriteEncryption, canonical_links_from_refs,
-    canonicalize_links, decode_object_for_ref, decode_object_ref_prefix, decode_uvarint,
-    encode_object, encode_object_ref_into, encode_uvarint, uvarint_encoded_len,
-    validate_canonical_links,
+    ObjectBounds, ObjectError, ObjectRef, canonical_links_from_refs, canonicalize_links,
+    decode_object_ref_prefix, decode_uvarint, encode_object_ref_into, encode_uvarint,
+    uvarint_encoded_len, validate_canonical_links,
 };
+#[cfg(test)]
+use collective_object::{WriteEncryption, decode_object_for_ref, encode_object};
+use collective_runtime::CancellationToken;
 
 /// Unstable Stage 1 draft entity-type identifier for [`Page`] (`0x80..=0xFE`
 /// draft namespace; distinct from `AccessEnvelope = 0x81`).
@@ -50,8 +58,8 @@ const MIN_BOOK_PAGE_ENTRY_BYTES: usize = 1 + 1 + MIN_CID_WIRE_LEN;
 /// 1-byte `uvarint` title length + 1-byte `ObjectRef` tag + [`MIN_CID_WIRE_LEN`].
 const MIN_COLLECTION_ENTRY_BYTES: usize = 1 + 1 + MIN_CID_WIRE_LEN;
 
-/// Stage 1 leaf page entity carrying page text/bytes and zero required child
-/// links (ADR 0003).
+/// Stage 1 leaf page fixture entity carrying page text/bytes and zero required
+/// child links (ADR 0003).
 ///
 /// Canonical wire layout:
 /// ```text
@@ -75,6 +83,7 @@ impl Page {
     }
 
     /// Construct a [`Page`] from UTF-8 page text.
+    #[cfg(test)]
     #[must_use]
     pub fn from_text(text: impl Into<String>) -> Self {
         Self {
@@ -93,49 +102,14 @@ impl Page {
     /// # Errors
     ///
     /// Returns [`std::str::Utf8Error`] if the page bytes are not valid UTF-8.
+    #[cfg(test)]
     pub fn as_utf8(&self) -> Result<&str, std::str::Utf8Error> {
         std::str::from_utf8(&self.content)
     }
 
-    /// Consume this page and return its owned bytes.
-    #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.content
-    }
-
-    /// Return the required visible child [`Cid`] links for this page (always
-    /// empty).
-    #[must_use]
-    pub fn required_links(&self) -> Vec<Cid> {
-        Vec::new()
-    }
-
-    /// Encode this page to its canonical serialized entity payload bytes.
-    #[must_use]
-    pub fn encode_payload(&self) -> Vec<u8> {
-        encode_page(self)
-    }
-
-    /// Decode and validate a [`Page`] from canonical serialized entity payload
-    /// bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] on bound, policy, header, or framing violations.
-    pub fn decode_payload(
-        bytes: &[u8],
-        bounds: &ObjectBounds,
-        policy: FormatPolicy,
-    ) -> Result<Self, ObjectError> {
-        decode_page(bytes, bounds, policy)
-    }
-
     /// Encode this page as a complete content-addressed `collective-object`
     /// stored object with empty visible `links`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+    #[cfg(test)]
     pub fn encode_object(
         &self,
         compression: CompressionCodec,
@@ -146,13 +120,8 @@ impl Page {
         encode_page_object(self, compression, encryption, bounds, policy)
     }
 
-    /// Convenience wrapper encoding this page using Stage 1 draft defaults
-    /// (`CompressionCodec::NONE`, [`ObjectBounds::DRAFT_DEFAULT`],
-    /// [`FormatPolicy::AllowDraft`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if encoding or bounds validation fails.
+    /// Convenience wrapper encoding this page using Stage 1 draft defaults.
+    #[cfg(test)]
     pub fn encode_draft_object(
         &self,
         encryption: WriteEncryption<'_>,
@@ -166,9 +135,9 @@ impl Page {
     }
 }
 
-/// Stage 1 book entity with a UTF-8 title, ordered page number -> [`ObjectRef`]
-/// map, and optional non-required bare-[`Cid`] mentions excluded from visible
-/// object `links` (ADR 0003, ADR 0010).
+/// Stage 1 book fixture entity with a UTF-8 title, ordered page number ->
+/// [`ObjectRef`] map, and optional non-required bare-[`Cid`] mentions excluded
+/// from visible object `links` (ADR 0003, ADR 0010).
 ///
 /// Canonical wire layout:
 /// ```text
@@ -180,10 +149,6 @@ impl Page {
 ///              || mention_count (uvarint)
 ///              || mentions[0] (cid_bytes) || ... || mentions[mention_count - 1] (cid_bytes)
 /// ```
-///
-/// `pages` entries are serialized in strictly ascending `page_number` order,
-/// and `mentions` are serialized in strictly ascending, duplicate-free
-/// canonical `Cid` unsigned-byte lexicographic order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Book {
     title: String,
@@ -204,6 +169,7 @@ impl Book {
     }
 
     /// Insert or replace a page entry on this book builder.
+    #[cfg(test)]
     #[must_use]
     pub fn with_page(mut self, page_number: u64, page_ref: ObjectRef) -> Self {
         self.pages.insert(page_number, page_ref);
@@ -211,8 +177,7 @@ impl Book {
     }
 
     /// Attach non-required bare-[`Cid`] mentions (canonicalized in sorted,
-    /// duplicate-free order and strictly excluded from visible object `links`
-    /// per ADR 0003 and ADR 0010).
+    /// duplicate-free order and strictly excluded from visible object `links`).
     #[must_use]
     pub fn with_mentions(mut self, mentions: impl IntoIterator<Item = Cid>) -> Self {
         self.mentions = canonicalize_links(self.mentions.into_iter().chain(mentions));
@@ -220,15 +185,10 @@ impl Book {
     }
 
     /// Attach a single non-required bare-[`Cid`] mention.
+    #[cfg(test)]
     #[must_use]
     pub fn with_mention(self, mention: Cid) -> Self {
         self.with_mentions(std::iter::once(mention))
-    }
-
-    /// Borrow the UTF-8 book title.
-    #[must_use]
-    pub fn title(&self) -> &str {
-        &self.title
     }
 
     /// Borrow the ordered map of page numbers to required [`ObjectRef`] child
@@ -246,6 +206,7 @@ impl Book {
 
     /// Borrow the canonically sorted, duplicate-free optional non-required
     /// bare-[`Cid`] mentions (excluded from visible object `links`).
+    #[cfg(test)]
     #[must_use]
     pub fn mentions(&self) -> &[Cid] {
         &self.mentions
@@ -253,43 +214,14 @@ impl Book {
 
     /// Return the canonically sorted, duplicate-free required visible [`Cid`]
     /// links derived strictly from `self.pages` via `ObjectRef::cid()`.
-    ///
-    /// Non-required `self.mentions` are never included in visible links.
     #[must_use]
     pub fn required_links(&self) -> Vec<Cid> {
         canonical_links_from_refs(self.pages.values())
     }
 
-    /// Encode this book to its canonical serialized entity payload bytes.
-    #[must_use]
-    pub fn encode_payload(&self) -> Vec<u8> {
-        encode_book(self)
-    }
-
-    /// Decode and validate a [`Book`] from canonical serialized entity payload
-    /// bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] on bound, policy, header, UTF-8, ordering, or
-    /// framing violations.
-    pub fn decode_payload(
-        bytes: &[u8],
-        bounds: &ObjectBounds,
-        policy: FormatPolicy,
-    ) -> Result<Self, ObjectError> {
-        decode_book(bytes, bounds, policy)
-    }
-
     /// Encode this book as a complete content-addressed `collective-object`
     /// stored object whose visible `links` equal [`Self::required_links`].
-    ///
-    /// Per ADR 0010, writers should default to `CompressionCodec::NONE` on
-    /// encrypted metadata objects carrying `ObjectRef::Keyed` capabilities.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+    #[cfg(test)]
     pub fn encode_object(
         &self,
         compression: CompressionCodec,
@@ -300,13 +232,8 @@ impl Book {
         encode_book_object(self, compression, encryption, bounds, policy)
     }
 
-    /// Convenience wrapper encoding this book using Stage 1 draft defaults
-    /// (`CompressionCodec::NONE`, [`ObjectBounds::DRAFT_DEFAULT`],
-    /// [`FormatPolicy::AllowDraft`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if encoding or bounds validation fails.
+    /// Convenience wrapper encoding this book using Stage 1 draft defaults.
+    #[cfg(test)]
     pub fn encode_draft_object(
         &self,
         encryption: WriteEncryption<'_>,
@@ -320,8 +247,8 @@ impl Book {
     }
 }
 
-/// Stage 1 collection root entity holding an ordered catalog of UTF-8 book
-/// titles to [`ObjectRef`] child capabilities (ADR 0003, ADR 0010).
+/// Stage 1 collection root fixture entity holding an ordered catalog of UTF-8
+/// book titles to [`ObjectRef`] child capabilities (ADR 0003, ADR 0010).
 ///
 /// Canonical wire layout:
 /// ```text
@@ -331,9 +258,6 @@ impl Book {
 ///                    || (title_len (uvarint) || title_utf8[title_len]
 ///                        || book_ref (object_ref))*[entry_count]
 /// ```
-///
-/// Catalog entries are serialized in strictly ascending unsigned-byte
-/// lexicographic order of UTF-8 `title` bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Collection {
     books: BTreeMap<String, ObjectRef>,
@@ -347,6 +271,7 @@ impl Collection {
     }
 
     /// Construct an empty [`Collection`].
+    #[cfg(test)]
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -355,19 +280,11 @@ impl Collection {
     }
 
     /// Insert or replace a catalog entry on this collection builder.
+    #[cfg(test)]
     #[must_use]
     pub fn with_book(mut self, title: impl Into<String>, book_ref: ObjectRef) -> Self {
         self.books.insert(title.into(), book_ref);
         self
-    }
-
-    /// Insert or replace a catalog entry in place.
-    pub fn insert_book(
-        &mut self,
-        title: impl Into<String>,
-        book_ref: ObjectRef,
-    ) -> Option<ObjectRef> {
-        self.books.insert(title.into(), book_ref)
     }
 
     /// Borrow the ordered catalog mapping book titles to [`ObjectRef`]s.
@@ -389,37 +306,10 @@ impl Collection {
         canonical_links_from_refs(self.books.values())
     }
 
-    /// Encode this collection to its canonical serialized entity payload bytes.
-    #[must_use]
-    pub fn encode_payload(&self) -> Vec<u8> {
-        encode_collection(self)
-    }
-
-    /// Decode and validate a [`Collection`] from canonical serialized entity
-    /// payload bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] on bound, policy, header, UTF-8, ordering, or
-    /// framing violations.
-    pub fn decode_payload(
-        bytes: &[u8],
-        bounds: &ObjectBounds,
-        policy: FormatPolicy,
-    ) -> Result<Self, ObjectError> {
-        decode_collection(bytes, bounds, policy)
-    }
-
     /// Encode this collection as a complete content-addressed
     /// `collective-object` stored object whose visible `links` equal
     /// [`Self::required_links`].
-    ///
-    /// Per ADR 0010, writers should default to `CompressionCodec::NONE` on
-    /// encrypted metadata objects carrying `ObjectRef::Keyed` capabilities.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+    #[cfg(test)]
     pub fn encode_object(
         &self,
         compression: CompressionCodec,
@@ -430,13 +320,8 @@ impl Collection {
         encode_collection_object(self, compression, encryption, bounds, policy)
     }
 
-    /// Convenience wrapper encoding this collection using Stage 1 draft
-    /// defaults (`CompressionCodec::NONE`, [`ObjectBounds::DRAFT_DEFAULT`],
-    /// [`FormatPolicy::AllowDraft`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if encoding or bounds validation fails.
+    /// Convenience wrapper encoding this collection using Stage 1 draft defaults.
+    #[cfg(test)]
     pub fn encode_draft_object(
         &self,
         encryption: WriteEncryption<'_>,
@@ -450,7 +335,8 @@ impl Collection {
     }
 }
 
-/// Tagged union of all Stage 1 library application entities.
+/// Tagged union of all Stage 1 library fixture entities.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryEntity {
     /// Leaf page entity (`entity_type = 0x82`).
@@ -461,64 +347,10 @@ pub enum LibraryEntity {
     Collection(Collection),
 }
 
+#[cfg(test)]
 impl LibraryEntity {
-    /// Return the draft entity-type byte for this entity variant.
-    #[must_use]
-    pub const fn entity_type(&self) -> u8 {
-        match self {
-            Self::Page(_) => DRAFT_PAGE_ENTITY_TYPE,
-            Self::Book(_) => DRAFT_BOOK_ENTITY_TYPE,
-            Self::Collection(_) => DRAFT_COLLECTION_ENTITY_TYPE,
-        }
-    }
-
-    /// Return the draft schema-version byte for this entity variant.
-    #[must_use]
-    pub const fn schema_version(&self) -> u8 {
-        match self {
-            Self::Page(_) => DRAFT_PAGE_SCHEMA_VERSION_V1,
-            Self::Book(_) => DRAFT_BOOK_SCHEMA_VERSION_V1,
-            Self::Collection(_) => DRAFT_COLLECTION_SCHEMA_VERSION_V1,
-        }
-    }
-
-    /// Return the canonically sorted, duplicate-free required visible [`Cid`]
-    /// links for this entity.
-    #[must_use]
-    pub fn required_links(&self) -> Vec<Cid> {
-        match self {
-            Self::Page(page) => page.required_links(),
-            Self::Book(book) => book.required_links(),
-            Self::Collection(collection) => collection.required_links(),
-        }
-    }
-
-    /// Encode this entity to its canonical serialized payload bytes.
-    #[must_use]
-    pub fn encode_payload(&self) -> Vec<u8> {
-        encode_library_entity(self)
-    }
-
-    /// Decode and dispatch any Stage 1 [`LibraryEntity`] from canonical
-    /// serialized entity payload bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] on bound, policy, header, or framing violations.
-    pub fn decode_payload(
-        bytes: &[u8],
-        bounds: &ObjectBounds,
-        policy: FormatPolicy,
-    ) -> Result<Self, ObjectError> {
-        decode_library_entity(bytes, bounds, policy)
-    }
-
     /// Encode this entity as a complete content-addressed `collective-object`
     /// stored object.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
     pub fn encode_object(
         &self,
         compression: CompressionCodec,
@@ -529,13 +361,7 @@ impl LibraryEntity {
         encode_library_entity_object(self, compression, encryption, bounds, policy)
     }
 
-    /// Convenience wrapper encoding this entity using Stage 1 draft defaults
-    /// (`CompressionCodec::NONE`, [`ObjectBounds::DRAFT_DEFAULT`],
-    /// [`FormatPolicy::AllowDraft`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] if encoding or bounds validation fails.
+    /// Convenience wrapper encoding this entity using Stage 1 draft defaults.
     pub fn encode_draft_object(
         &self,
         encryption: WriteEncryption<'_>,
@@ -634,12 +460,6 @@ pub fn encode_page(page: &Page) -> Vec<u8> {
 }
 
 /// Decode and validate a [`Page`] from canonical Stage 1 entity payload bytes.
-///
-/// # Errors
-///
-/// Returns [`ObjectError::BoundsExceeded`] if `bytes.len()` exceeds
-/// `bounds.max_decompressed_bytes`, or [`ObjectError::MalformedEncoding`] on
-/// invalid header, policy violation, truncation, or trailing bytes.
 pub fn decode_page(
     bytes: &[u8],
     bounds: &ObjectBounds,
@@ -685,16 +505,6 @@ pub fn encode_book(book: &Book) -> Vec<u8> {
 }
 
 /// Decode and validate a [`Book`] from canonical Stage 1 entity payload bytes.
-///
-/// Enforces strictly ascending page numbers, canonical sorted duplicate-free
-/// bare-`Cid` mentions, valid UTF-8 title, normative bounds, and zero trailing
-/// bytes.
-///
-/// # Errors
-///
-/// Returns [`ObjectError::BoundsExceeded`],
-/// [`ObjectError::UnsortedOrDuplicateLinks`], or
-/// [`ObjectError::MalformedEncoding`].
 pub fn decode_book(
     bytes: &[u8],
     bounds: &ObjectBounds,
@@ -795,14 +605,6 @@ pub fn encode_collection(collection: &Collection) -> Vec<u8> {
 
 /// Decode and validate a [`Collection`] from canonical Stage 1 entity payload
 /// bytes.
-///
-/// Enforces strictly ascending unsigned-byte UTF-8 title order, normative
-/// bounds, and zero trailing bytes.
-///
-/// # Errors
-///
-/// Returns [`ObjectError::BoundsExceeded`] or
-/// [`ObjectError::MalformedEncoding`].
 pub fn decode_collection(
     bytes: &[u8],
     bounds: &ObjectBounds,
@@ -864,22 +666,9 @@ pub fn decode_collection(
     Ok(Collection::new(books))
 }
 
-/// Encode any [`LibraryEntity`] to its canonical Stage 1 entity payload bytes.
-#[must_use]
-pub fn encode_library_entity(entity: &LibraryEntity) -> Vec<u8> {
-    match entity {
-        LibraryEntity::Page(page) => encode_page(page),
-        LibraryEntity::Book(book) => encode_book(book),
-        LibraryEntity::Collection(collection) => encode_collection(collection),
-    }
-}
-
 /// Decode and dispatch any Stage 1 [`LibraryEntity`] from canonical entity
 /// payload bytes based on its leading `entity_type` byte.
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] on bound, policy, header, or framing violations.
+#[cfg(test)]
 pub fn decode_library_entity(
     bytes: &[u8],
     bounds: &ObjectBounds,
@@ -903,9 +692,9 @@ pub fn decode_library_entity(
 
 fn reject_unencrypted_keyed_children<'a>(
     refs: impl IntoIterator<Item = &'a ObjectRef>,
-    encryption: WriteEncryption<'_>,
+    is_unencrypted: bool,
 ) -> Result<(), ObjectError> {
-    if matches!(encryption, WriteEncryption::None) && refs.into_iter().any(ObjectRef::is_keyed) {
+    if is_unencrypted && refs.into_iter().any(ObjectRef::is_keyed) {
         return Err(ObjectError::MalformedEncoding {
             detail: "unencrypted parent object cannot contain keyed child references",
         });
@@ -915,10 +704,7 @@ fn reject_unencrypted_keyed_children<'a>(
 
 /// Construct a complete content-addressed `collective-object` stored object
 /// for a [`Page`] (with zero visible `links`).
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+#[cfg(test)]
 pub fn encode_page_object(
     page: &Page,
     compression: CompressionCodec,
@@ -931,19 +717,8 @@ pub fn encode_page_object(
 }
 
 /// Construct a complete content-addressed `collective-object` stored object
-/// for a [`Book`], populating canonically sorted, duplicate-free visible
-/// `links` strictly from `book.pages()` via `ObjectRef::cid()` (excluding
-/// non-required `book.mentions()`).
-///
-/// Preserves ADR 0010's blind-host boundary by rejecting
-/// [`WriteEncryption::None`] whenever any required page reference is
-/// [`ObjectRef::Keyed`] before serializing payload bytes.
-///
-/// # Errors
-///
-/// Returns [`ObjectError::MalformedEncoding`] if `encryption` is
-/// [`WriteEncryption::None`] while any page reference is [`ObjectRef::Keyed`],
-/// or another [`ObjectError`] if bounds, codec, or policy checks fail.
+/// for a [`Book`], preserving ADR 0010's blind-host boundary.
+#[cfg(test)]
 pub fn encode_book_object(
     book: &Book,
     compression: CompressionCodec,
@@ -951,25 +726,18 @@ pub fn encode_book_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    reject_unencrypted_keyed_children(book.pages().values(), encryption)?;
+    reject_unencrypted_keyed_children(
+        book.pages().values(),
+        matches!(encryption, WriteEncryption::None),
+    )?;
     let links = book.required_links();
     let payload = encode_book(book);
     encode_object(&links, &payload, compression, encryption, bounds, policy)
 }
 
 /// Construct a complete content-addressed `collective-object` stored object
-/// for a [`Collection`], populating canonically sorted, duplicate-free visible
-/// `links` from `collection.books()` via `ObjectRef::cid()`.
-///
-/// Preserves ADR 0010's blind-host boundary by rejecting
-/// [`WriteEncryption::None`] whenever any required book reference is
-/// [`ObjectRef::Keyed`] before serializing payload bytes.
-///
-/// # Errors
-///
-/// Returns [`ObjectError::MalformedEncoding`] if `encryption` is
-/// [`WriteEncryption::None`] while any book reference is [`ObjectRef::Keyed`],
-/// or another [`ObjectError`] if bounds, codec, or policy checks fail.
+/// for a [`Collection`], preserving ADR 0010's blind-host boundary.
+#[cfg(test)]
 pub fn encode_collection_object(
     collection: &Collection,
     compression: CompressionCodec,
@@ -977,7 +745,10 @@ pub fn encode_collection_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    reject_unencrypted_keyed_children(collection.books().values(), encryption)?;
+    reject_unencrypted_keyed_children(
+        collection.books().values(),
+        matches!(encryption, WriteEncryption::None),
+    )?;
     let links = collection.required_links();
     let payload = encode_collection(collection);
     encode_object(&links, &payload, compression, encryption, bounds, policy)
@@ -985,10 +756,7 @@ pub fn encode_collection_object(
 
 /// Construct a complete content-addressed `collective-object` stored object
 /// for any [`LibraryEntity`].
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+#[cfg(test)]
 pub fn encode_library_entity_object(
     entity: &LibraryEntity,
     compression: CompressionCodec,
@@ -1010,15 +778,8 @@ pub fn encode_library_entity_object(
 }
 
 /// Execute all six ADR 0009 / ADR 0010 verification and decoding steps for a
-/// [`Page`] object addressed by `reference`, including ADR 0010 reference/codec
-/// agreement and Step 6 visible-link cross-checking (confirming zero visible
-/// links).
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] on any Step 1–6 violation (including
-/// [`ObjectError::ReferenceCodecMismatch`], [`ObjectError::MissingPermission`],
-/// [`ObjectError::DecryptionFailed`], and [`ObjectError::LinkMismatch`]).
+/// [`Page`] object addressed by `reference`.
+#[cfg(test)]
 pub fn decode_page_object(
     reference: &ObjectRef,
     raw_bytes: &[u8],
@@ -1032,14 +793,8 @@ pub fn decode_page_object(
 }
 
 /// Execute all six ADR 0009 / ADR 0010 verification and decoding steps for a
-/// [`Book`] object addressed by `reference`, including ADR 0010 reference/codec
-/// agreement and Step 6 visible-link cross-checking against `book.pages()`
-/// (rejecting omitted required links as well as extra links or mentions leaked
-/// into visible links).
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] on any Step 1–6 violation.
+/// [`Book`] object addressed by `reference`.
+#[cfg(test)]
 pub fn decode_book_object(
     reference: &ObjectRef,
     raw_bytes: &[u8],
@@ -1053,13 +808,8 @@ pub fn decode_book_object(
 }
 
 /// Execute all six ADR 0009 / ADR 0010 verification and decoding steps for a
-/// [`Collection`] object addressed by `reference`, including ADR 0010
-/// reference/codec agreement and Step 6 visible-link cross-checking against
-/// `collection.books()`.
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] on any Step 1–6 violation.
+/// [`Collection`] object addressed by `reference`.
+#[cfg(test)]
 pub fn decode_collection_object(
     reference: &ObjectRef,
     raw_bytes: &[u8],
@@ -1073,13 +823,8 @@ pub fn decode_collection_object(
 }
 
 /// Execute all six ADR 0009 / ADR 0010 verification and decoding steps for any
-/// [`LibraryEntity`] object addressed by `reference`, dispatching by
-/// `entity_type` and running Step 6 visible-link cross-checking for the decoded
-/// variant.
-///
-/// # Errors
-///
-/// Returns [`ObjectError`] on any Step 1–6 violation.
+/// [`LibraryEntity`] object addressed by `reference`.
+#[cfg(test)]
 pub fn decode_library_entity_object(
     reference: &ObjectRef,
     raw_bytes: &[u8],
@@ -1096,4 +841,405 @@ pub fn decode_library_entity_object(
         }
     }
     Ok((decoded, entity))
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1 library draft, publish, and path-walking helpers layered strictly
+// on top of collective-host's generic Merkle DAG APIs
+// ---------------------------------------------------------------------------
+
+/// Draft book input for Stage 1 library fixture publishing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookDraft {
+    pub title: String,
+    pub pages: BTreeMap<u64, Vec<u8>>,
+    pub mentions: Vec<Cid>,
+}
+
+impl BookDraft {
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            pages: BTreeMap::new(),
+            mentions: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_page(mut self, page_number: u64, content: impl Into<Vec<u8>>) -> Self {
+        self.pages.insert(page_number, content.into());
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_page_text(mut self, page_number: u64, text: impl Into<String>) -> Self {
+        self.pages.insert(page_number, text.into().into_bytes());
+        self
+    }
+}
+
+/// Draft library collection input (`R1 -> [B1, A]`, `B1 -> [P1, Q]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollectionDraft {
+    pub books: BTreeMap<String, BookDraft>,
+}
+
+impl CollectionDraft {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            books: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_book(mut self, book: BookDraft) -> Self {
+        self.books.insert(book.title.clone(), book);
+        self
+    }
+}
+
+/// Encryption and access-envelope mode for Stage 1 library fixture publishing.
+#[derive(Clone, Debug, Default)]
+pub enum CollectionPublishMode {
+    #[default]
+    Public,
+    Keyed {
+        access_envelope: Option<PublishAccessEnvelope>,
+    },
+}
+
+/// Options controlling [`publish_collection`].
+#[derive(Clone, Debug)]
+pub struct CollectionPublishOptions {
+    pub mode: CollectionPublishMode,
+    pub page_compression: CompressionCodec,
+    pub pin_roots: Option<bool>,
+}
+
+impl Default for CollectionPublishOptions {
+    fn default() -> Self {
+        Self::public()
+    }
+}
+
+impl CollectionPublishOptions {
+    #[must_use]
+    pub const fn public() -> Self {
+        Self {
+            mode: CollectionPublishMode::Public,
+            page_compression: CompressionCodec::NONE,
+            pin_roots: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn keyed() -> Self {
+        Self {
+            mode: CollectionPublishMode::Keyed {
+                access_envelope: None,
+            },
+            page_compression: CompressionCodec::NONE,
+            pin_roots: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn keyed_with_envelope(envelope: PublishAccessEnvelope) -> Self {
+        Self {
+            mode: CollectionPublishMode::Keyed {
+                access_envelope: Some(envelope),
+            },
+            page_compression: CompressionCodec::NONE,
+            pin_roots: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_page_compression(mut self, compression: CompressionCodec) -> Self {
+        self.page_compression = compression;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_pin_roots(mut self, pin: bool) -> Self {
+        self.pin_roots = Some(pin);
+        self
+    }
+}
+
+/// Durable result returned by [`publish_collection`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedCollection {
+    pub root_ref: ObjectRef,
+    pub access_envelope: Option<PublishedAccessEnvelope>,
+    pub book_refs: BTreeMap<String, ObjectRef>,
+    pub page_refs: BTreeMap<String, BTreeMap<u64, ObjectRef>>,
+}
+
+/// Verified outcome of a Stage 1 `R1 -> B1 -> P1` library fixture read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageReadOutcome {
+    pub page: Page,
+    pub root_cid: Cid,
+    pub book_cid: Cid,
+    pub page_cid: Cid,
+    pub telemetry: ReadTelemetry,
+}
+
+impl PageReadOutcome {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.page.content()
+    }
+}
+
+/// Library fixture navigation error returned via [`DagTraversalError::Callback`]
+/// when a verified `Collection` or `Book` lacks the requested entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibraryNavError {
+    BookNotInCollection {
+        title: String,
+        root_cid: Cid,
+    },
+    PageNotInBook {
+        book_title: String,
+        page_number: u64,
+        book_cid: Cid,
+    },
+}
+
+impl fmt::Display for LibraryNavError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BookNotInCollection { title, root_cid } => {
+                write!(
+                    f,
+                    "book {title:?} not found in verified collection {root_cid}"
+                )
+            }
+            Self::PageNotInBook {
+                book_title,
+                page_number,
+                book_cid,
+            } => write!(
+                f,
+                "page {page_number} not found in verified book {book_title:?} ({book_cid})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LibraryNavError {}
+
+/// Publish a Stage 1 library collection bottom-up (`pages -> books -> root`)
+/// using `host`'s schema-agnostic Merkle DAG APIs (`Host::encode_object` +
+/// `Host::publish_dag`).
+pub async fn publish_collection(
+    host: &Host,
+    draft: &CollectionDraft,
+    options: &CollectionPublishOptions,
+) -> Result<PublishedCollection, PublishError> {
+    if host.is_shut_down() {
+        return Err(PublishError::ShutDown);
+    }
+
+    let encryption = match options.mode {
+        CollectionPublishMode::Public => ObjectEncryption::Public,
+        CollectionPublishMode::Keyed { .. } => ObjectEncryption::Keyed,
+    };
+    let is_unencrypted = encryption == ObjectEncryption::Public;
+
+    let mut ordered_objects: Vec<EncodedObject> = Vec::new();
+    let mut seen_cids: BTreeSet<Cid> = BTreeSet::new();
+    let mut book_refs: BTreeMap<String, ObjectRef> = BTreeMap::new();
+    let mut page_refs: BTreeMap<String, BTreeMap<u64, ObjectRef>> = BTreeMap::new();
+
+    for (catalog_title, book_draft) in &draft.books {
+        let mut this_book_pages: BTreeMap<u64, ObjectRef> = BTreeMap::new();
+        for (&page_number, content) in &book_draft.pages {
+            let page = Page::new(content.clone());
+            let payload = encode_page(&page);
+            let (encoded, page_ref) =
+                host.encode_object(&[], &payload, options.page_compression, encryption)?;
+            if seen_cids.insert(encoded.cid().clone()) {
+                ordered_objects.push(encoded);
+            }
+            this_book_pages.insert(page_number, page_ref);
+        }
+
+        let book = Book::new(book_draft.title.clone(), this_book_pages.clone())
+            .with_mentions(book_draft.mentions.iter().cloned());
+        reject_unencrypted_keyed_children(book.pages().values(), is_unencrypted)?;
+        let book_links = book.required_links();
+        let book_payload = encode_book(&book);
+        let (encoded_book, book_ref) = host.encode_object(
+            &book_links,
+            &book_payload,
+            CompressionCodec::NONE,
+            encryption,
+        )?;
+        if seen_cids.insert(encoded_book.cid().clone()) {
+            ordered_objects.push(encoded_book);
+        }
+        book_refs.insert(catalog_title.clone(), book_ref);
+        page_refs.insert(catalog_title.clone(), this_book_pages);
+    }
+
+    let collection = Collection::new(book_refs.clone());
+    reject_unencrypted_keyed_children(collection.books().values(), is_unencrypted)?;
+    let root_links = collection.required_links();
+    let root_payload = encode_collection(&collection);
+    let (encoded_root, root_ref) = host.encode_object(
+        &root_links,
+        &root_payload,
+        CompressionCodec::NONE,
+        encryption,
+    )?;
+    if seen_cids.insert(encoded_root.cid().clone()) {
+        ordered_objects.push(encoded_root);
+    }
+
+    let mut dag_options = PublishOptions::new();
+    if let Some(pin) = options.pin_roots {
+        dag_options = dag_options.with_pin_roots(pin);
+    }
+    if let CollectionPublishMode::Keyed {
+        access_envelope: Some(spec),
+    } = &options.mode
+    {
+        dag_options = dag_options.with_access_envelope(spec.clone());
+    }
+
+    let published = host
+        .publish_dag(ordered_objects, root_ref, &dag_options)
+        .await?;
+
+    Ok(PublishedCollection {
+        root_ref: published.root_ref,
+        access_envelope: published.access_envelope,
+        book_refs,
+        page_refs,
+    })
+}
+
+fn build_library_path_step<'a>(
+    book_title: &'a str,
+    page_number: u64,
+    bounds: ObjectBounds,
+    policy: FormatPolicy,
+) -> impl FnMut(
+    usize,
+    &ObjectRef,
+    DecodedObject,
+) -> Result<DagPathStep<Page>, StepError<LibraryNavError>>
++ 'a {
+    move |depth, node_ref, decoded| match depth {
+        0 => {
+            let collection = decode_collection(decoded.entity_bytes(), &bounds, policy)
+                .map_err(StepError::InvalidObject)?;
+            decoded
+                .verify_required_refs(collection.books().values())
+                .map_err(StepError::InvalidObject)?;
+            let book_ref = collection
+                .book(book_title)
+                .ok_or_else(|| {
+                    StepError::Application(LibraryNavError::BookNotInCollection {
+                        title: book_title.to_owned(),
+                        root_cid: node_ref.cid().clone(),
+                    })
+                })?
+                .clone();
+            Ok(DagPathStep::Next(book_ref))
+        }
+        1 => {
+            let book = decode_book(decoded.entity_bytes(), &bounds, policy)
+                .map_err(StepError::InvalidObject)?;
+            decoded
+                .verify_required_refs(book.pages().values())
+                .map_err(StepError::InvalidObject)?;
+            let page_ref = book
+                .page(page_number)
+                .ok_or_else(|| {
+                    StepError::Application(LibraryNavError::PageNotInBook {
+                        book_title: book_title.to_owned(),
+                        page_number,
+                        book_cid: node_ref.cid().clone(),
+                    })
+                })?
+                .clone();
+            Ok(DagPathStep::Next(page_ref))
+        }
+        2 => {
+            let page = decode_page(decoded.entity_bytes(), &bounds, policy)
+                .map_err(StepError::InvalidObject)?;
+            decoded
+                .verify_required_links(std::iter::empty::<&Cid>())
+                .map_err(StepError::InvalidObject)?;
+            Ok(DagPathStep::Done(page))
+        }
+        _ => unreachable!("library fixture traversal terminates at depth 2"),
+    }
+}
+
+fn outcome_from_dag_path(outcome: DagPathOutcome<Page>) -> PageReadOutcome {
+    debug_assert_eq!(outcome.path_cids.len(), 3);
+    let mut cids = outcome.path_cids.into_iter();
+    let root_cid = cids.next().expect("collection root CID");
+    let book_cid = cids.next().expect("book CID");
+    let page_cid = cids.next().expect("page CID");
+    PageReadOutcome {
+        page: outcome.value,
+        root_cid,
+        book_cid,
+        page_cid,
+        telemetry: outcome.telemetry,
+    }
+}
+
+/// Local-first verified Stage 1 library page read (`R1 -> B1 -> P1`) layered
+/// over [`Host::resolve_dag_path_with_cancel`].
+pub async fn read_page_with_cancel(
+    host: &Host,
+    root: &ObjectRef,
+    book_title: &str,
+    page_number: u64,
+    caller_cancel: CancellationToken,
+) -> Result<PageReadOutcome, DagTraversalError<LibraryNavError>> {
+    let bounds = host.config().bounds;
+    let policy = host.config().policy;
+    let outcome = host
+        .resolve_dag_path_with_cancel(
+            root,
+            caller_cancel,
+            build_library_path_step(book_title, page_number, bounds, policy),
+        )
+        .await?;
+    Ok(outcome_from_dag_path(outcome))
+}
+
+/// Local-first verified Stage 1 library page read starting from an
+/// [`collective_object::AccessEnvelope`] CID (`E1 -> R1 -> B1 -> P1`) layered
+/// over [`Host::resolve_dag_path_via_envelope_with_cancel`].
+pub async fn read_page_via_envelope_with_cancel(
+    host: &Host,
+    envelope_cid: &Cid,
+    resolver: &dyn AccessGrantResolver,
+    book_title: &str,
+    page_number: u64,
+    caller_cancel: CancellationToken,
+) -> Result<PageReadOutcome, DagTraversalError<LibraryNavError>> {
+    let bounds = host.config().bounds;
+    let policy = host.config().policy;
+    let outcome = host
+        .resolve_dag_path_via_envelope_with_cancel(
+            envelope_cid,
+            resolver,
+            caller_cancel,
+            build_library_path_step(book_title, page_number, bounds, policy),
+        )
+        .await?;
+    Ok(outcome_from_dag_path(outcome))
 }
