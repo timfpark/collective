@@ -2,6 +2,7 @@
 //! Stage 1 scorecard runner wiring `collective-host` into `collective-sim`.
 
 mod cli;
+mod compare;
 mod config;
 mod json;
 mod runner;
@@ -11,9 +12,10 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
-use crate::cli::{CliCommand, RunArgs, parse_cli_args, usage_text};
+use crate::cli::{CliCommand, CompareArgs, RunArgs, SmokeArgs, parse_cli_args, usage_text};
+use crate::compare::{CompareOptions, ParsedScorecardReport, ThresholdsConfig, compare_scorecards};
 use crate::config::{LoadedLinkProfile, LoadedScenario};
-use crate::runner::run_scenario;
+use crate::runner::{run_scenario, run_smoke_suite};
 
 fn main() -> ExitCode {
     match parse_cli_args(env::args().skip(1)) {
@@ -26,6 +28,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(CliCommand::Run(args)) => execute_run(&args),
+        Ok(CliCommand::Smoke(args)) => execute_smoke(&args),
+        Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(2)
@@ -85,6 +89,131 @@ fn execute_run(args: &RunArgs) -> ExitCode {
 
     if !report.all_safety_invariants_passed {
         eprintln!("error: one or more ADR 0008 zero-tolerance safety invariants failed");
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn execute_smoke(args: &SmokeArgs) -> ExitCode {
+    let report = match run_smoke_suite(
+        &args.scenarios_dir,
+        &args.profiles_dir,
+        args.seeds.as_deref(),
+        args.seed_set_id.as_deref(),
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(output_path) = &args.output {
+        match report.to_canonical_json() {
+            Ok(canonical) => {
+                if let Err(err) = fs::write(output_path, canonical.as_bytes()) {
+                    eprintln!(
+                        "error: failed to write canonical JSON output '{}': {err}",
+                        output_path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(err) => {
+                eprintln!("error: failed to serialize canonical JSON output: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    print!("{}", report.render_summary());
+
+    if !report.all_safety_invariants_passed {
+        eprintln!(
+            "error: one or more ADR 0008 zero-tolerance safety or trace-determinism invariants failed"
+        );
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn execute_compare(args: &CompareArgs) -> ExitCode {
+    let baseline = match ParsedScorecardReport::from_path(&args.baseline, "baseline") {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let candidate = match ParsedScorecardReport::from_path(&args.candidate, "candidate") {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let thresholds = match ThresholdsConfig::from_path(&args.thresholds) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let comparison = match compare_scorecards(
+        &baseline,
+        &candidate,
+        &thresholds,
+        CompareOptions {
+            allow_rebaseline_audit: args.allow_rebaseline_audit,
+        },
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let markdown = comparison.render_markdown();
+    print!("{markdown}");
+
+    if let Some(md_path) = &args.markdown_out
+        && let Err(err) = fs::write(md_path, markdown.as_bytes())
+    {
+        eprintln!(
+            "error: failed to write Markdown report '{}': {err}",
+            md_path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    if let Some(json_path) = &args.json_out {
+        match comparison.to_canonical_json() {
+            Ok(canonical) => {
+                if let Err(err) = fs::write(json_path, canonical.as_bytes()) {
+                    eprintln!(
+                        "error: failed to write JSON comparison report '{}': {err}",
+                        json_path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(err) => {
+                eprintln!("error: failed to serialize JSON comparison report: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if !comparison.passed {
+        for msg in comparison.collect_failure_messages() {
+            eprintln!("error: {msg}");
+        }
         return ExitCode::FAILURE;
     }
 

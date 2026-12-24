@@ -16,8 +16,9 @@ same order
 
 ## Status
 
-Directory skeleton initialized per
-[ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-profiles or scenarios are committed yet. `full/` and protected `holdout/`
-scenario tiers will be added as the simulator and scorecard rollout stages
-come online.
+Stage 1 calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json)
+and [`profiles/tor.json`](./profiles/tor.json)) and the initial pull-request
+smoke scenario ([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json))
+are active and run automatically via [`./tools/check`](../tools/check).
+`full/` and protected `holdout/` scenario tiers will be added in later
+scorecard rollout stages.

@@ -30,6 +30,8 @@ zero-tolerance safety invariants, and emits canonical sorted-key JSON.
 
 ## Usage
 
+### Run one scenario and profile
+
 ```sh
 collective-sim-cli run \
   --scenario <scenario.json> \
@@ -53,6 +55,46 @@ collective-sim-cli run \
   raw integer counters, across-seed `median`/`p25`/`p75`/`worst` summaries, and
   safety-invariant results.
 - `--seed-set-id <id>` — optional provenance label identifying the seed set.
+
+### Run the Stage 1 PR smoke suite
+
+```sh
+collective-sim-cli smoke \
+  [--scenarios-dir scenarios/smoke] \
+  [--profiles-dir scenarios/profiles] \
+  [--seeds <list>] \
+  [--seed-set-id <id>] \
+  [--output <candidate.json>]
+```
+
+Discovers all `*.json` manifests under `--scenarios-dir`, executes each across
+both `direct.json` and `tor.json` from `--profiles-dir` on paired seeds
+(defaulting to the manifest's declared `seeds` or `1000..=1004`), verifies
+duplicate-seed trace repeatability on every declared seed, and emits one
+canonical sorted-key JSON report with Stage 2–4 dimensions tagged
+`status: "not_yet_active"`.
+
+### Compare a candidate scorecard against a baseline
+
+```sh
+collective-sim-cli compare \
+  --baseline scorecard/baselines/smoke-stage1.json \
+  --candidate <candidate.json> \
+  --thresholds scorecard/thresholds.json \
+  [--markdown-out <summary.md>] \
+  [--json-out <comparison.json>] \
+  [--allow-rebaseline-audit]
+```
+
+Verifies exact provenance compatibility (`simulator_version`, `suite`,
+`scenario_manifest_sha256`, `link_profile_sha256`, `seed_set_id`, and `seeds`
+unless `--allow-rebaseline-audit` is passed), enforces zero-tolerance safety
+and duplicate-seed trace invariants on 100% of seeds, evaluates separate
+`direct` and `tor` floors (including worst-seed bounds for
+`read_success_rate`), computes paired per-seed deltas with deterministic 95%
+ChaCha20 bootstrap CIs, prints a Markdown comparison table (never collapsing
+dimensions into a composite number), and exits non-zero on any provenance,
+invariant, or floor failure.
 
 ## Stage 1 scorecard and safety invariants
 

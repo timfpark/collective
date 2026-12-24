@@ -52,6 +52,15 @@ impl JsonNumber {
         }
     }
 
+    #[must_use]
+    pub const fn as_f64(self) -> f64 {
+        match self {
+            Self::Uint(v) => v as f64,
+            Self::Int(v) => v as f64,
+            Self::Float(v) => v,
+        }
+    }
+
     fn write_canonical(self, out: &mut String) -> Result<(), JsonError> {
         match self {
             Self::Uint(v) => {
@@ -138,6 +147,14 @@ impl JsonValue {
     pub fn as_u64(&self) -> Option<u64> {
         match *self {
             Self::Number(n) => n.as_u64(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Number(n) => Some(n.as_f64()),
             _ => None,
         }
     }

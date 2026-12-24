@@ -84,6 +84,8 @@ pub struct CohortLinkSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkProfileConfig {
     pub name: String,
+    pub description: Option<String>,
+    pub sources: Vec<String>,
     pub transport_mode: ProfileTransportMode,
     pub tor_circuit: TorCircuitProfile,
     pub default_cohort: String,
@@ -134,6 +136,8 @@ impl LinkProfileConfig {
             &[
                 "schema_version",
                 "name",
+                "description",
+                "sources",
                 "transport_mode",
                 "prefer_tor",
                 "tor_circuit",
@@ -151,6 +155,8 @@ impl LinkProfileConfig {
         }
 
         let name = require_non_empty_str(obj, "name", "link profile root")?;
+        let description = optional_str(obj, "description", "link profile root")?.map(str::to_owned);
+        let sources = optional_string_list(obj, "sources", "link profile root")?;
         let transport_mode = parse_transport_mode(obj, "link profile root")?;
 
         let tor_circuit = match obj.get("tor_circuit") {
@@ -215,6 +221,8 @@ impl LinkProfileConfig {
 
         Ok(Self {
             name: name.to_owned(),
+            description,
+            sources,
             transport_mode,
             tor_circuit,
             default_cohort,
@@ -555,6 +563,9 @@ pub struct ScenarioManifest {
     pub name: String,
     pub suite: String,
     pub description: Option<String>,
+    pub sources: Vec<String>,
+    pub seed_set_id: Option<String>,
+    pub seeds: Option<Vec<u64>>,
     pub tie_breaking: TieBreakingMode,
     pub trace_mode: TraceMode,
     pub max_steps: Option<u64>,
@@ -615,6 +626,9 @@ impl ScenarioManifest {
                 "name",
                 "suite",
                 "description",
+                "sources",
+                "seed_set_id",
+                "seeds",
                 "tie_breaking",
                 "trace_mode",
                 "max_steps",
@@ -642,6 +656,15 @@ impl ScenarioManifest {
         }
         let description =
             optional_str(obj, "description", "scenario manifest root")?.map(str::to_owned);
+        let sources = optional_string_list(obj, "sources", "scenario manifest root")?;
+        let seed_set_id = match optional_str(obj, "seed_set_id", "scenario manifest root")? {
+            None => None,
+            Some(s) if s.trim().is_empty() => {
+                return Err(ConfigError::new("seed_set_id must not be empty"));
+            }
+            Some(s) => Some(s.to_owned()),
+        };
+        let seeds = optional_unique_u64_list(obj, "seeds", "scenario manifest root")?;
 
         let tie_breaking = match optional_str(obj, "tie_breaking", "scenario manifest root")? {
             None | Some("strict") => TieBreakingMode::Strict,
@@ -690,6 +713,9 @@ impl ScenarioManifest {
             name,
             suite,
             description,
+            sources,
+            seed_set_id,
+            seeds,
             tie_breaking,
             trace_mode,
             max_steps,
@@ -861,6 +887,70 @@ fn optional_bool(
     }
 }
 
+fn optional_string_list(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Vec<String>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(Vec::new()),
+        Some(val) => {
+            let arr = require_array(val, &format!("{ctx}.{key}"))?;
+            let mut out = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let s = item.as_str().ok_or_else(|| {
+                    ConfigError::new(format!(
+                        "{ctx}.{key}[{idx}]: expected string, found {}",
+                        item.type_name()
+                    ))
+                })?;
+                if s.trim().is_empty() {
+                    return Err(ConfigError::new(format!(
+                        "{ctx}.{key}[{idx}]: must not be empty"
+                    )));
+                }
+                out.push(s.to_owned());
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn optional_unique_u64_list(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<Vec<u64>>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => {
+            let arr = require_array(val, &format!("{ctx}.{key}"))?;
+            if arr.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.{key}: must specify at least one seed"
+                )));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            let mut seen = BTreeSet::new();
+            for (idx, item) in arr.iter().enumerate() {
+                let seed = item.as_u64().ok_or_else(|| {
+                    ConfigError::new(format!(
+                        "{ctx}.{key}[{idx}]: expected non-negative integer, found {}",
+                        item.type_name()
+                    ))
+                })?;
+                if !seen.insert(seed) {
+                    return Err(ConfigError::new(format!(
+                        "{ctx}.{key}[{idx}]: duplicate seed {seed}"
+                    )));
+                }
+                out.push(seed);
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
 fn parse_optional_duration(
     obj: &BTreeMap<String, JsonValue>,
     ms_key: &str,
@@ -998,6 +1088,8 @@ fn parse_tor_circuit(
         obj,
         ctx,
         &[
+            "description",
+            "sources",
             "preset",
             "circuit_setup_delay_ms",
             "circuit_setup_delay_ns",
@@ -1019,6 +1111,8 @@ fn parse_tor_circuit(
             "mid_stream_drop_rate_ppm",
         ],
     )?;
+    let _ = optional_str(obj, "description", ctx)?;
+    let _ = optional_string_list(obj, "sources", ctx)?;
 
     let mut circuit = match optional_str(obj, "preset", ctx)? {
         None => default_base,
@@ -1096,6 +1190,8 @@ fn parse_cohort_link_spec(
         obj,
         ctx,
         &[
+            "description",
+            "sources",
             "preset",
             "downlink_bps",
             "uplink_bps",
@@ -1114,6 +1210,8 @@ fn parse_cohort_link_spec(
             "tor_circuit",
         ],
     )?;
+    let _ = optional_str(obj, "description", ctx)?;
+    let _ = optional_string_list(obj, "sources", ctx)?;
 
     let mut link = match optional_str(obj, "preset", ctx)? {
         Some("home_broadband") => LinkProfile::home_broadband(),

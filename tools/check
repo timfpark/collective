@@ -130,5 +130,30 @@ EOF
     fi
     if [ "$has_default_members" = "yes" ]; then
         cargo test --locked
+
+        if [ -d crates/collective-sim-cli ]; then
+            if [ ! -f scorecard/baselines/smoke-stage1.json ] \
+                || [ ! -f scorecard/thresholds.json ] \
+                || [ ! -d scenarios/smoke ] \
+                || [ ! -d scenarios/profiles ]; then
+                printf 'error: missing Stage 1 PR smoke scenarios, baseline, or thresholds\n' >&2
+                exit 1
+            fi
+            smoke_candidate="$(mktemp "${TMPDIR:-/tmp}/collective-smoke.XXXXXX")"
+            cleanup_smoke() {
+                rm -f "$smoke_candidate"
+            }
+            trap cleanup_smoke EXIT INT TERM
+            cargo run --locked -q -p collective-sim-cli -- smoke \
+                --scenarios-dir scenarios/smoke \
+                --profiles-dir scenarios/profiles \
+                --output "$smoke_candidate" >/dev/null
+            cargo run --locked -q -p collective-sim-cli -- compare \
+                --baseline scorecard/baselines/smoke-stage1.json \
+                --candidate "$smoke_candidate" \
+                --thresholds scorecard/thresholds.json
+            rm -f "$smoke_candidate"
+            trap - EXIT INT TERM
+        fi
     fi
 fi

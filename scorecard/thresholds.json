@@ -1,0 +1,133 @@
+{
+  "active_stage": 1,
+  "bootstrap_resamples": 10000,
+  "bootstrap_seed": 20261223,
+  "description": "ADR 0008 Stage 1 ('First score') scorecard governance thresholds. Zero-tolerance safety invariants hold on 100% of seeds; initial Opening Speed floors are anchored to the untouched Stage 1 baseline (scorecard/baselines/smoke-stage1.json) with a narrow neutral-refactor tolerance and separate direct/tor thresholds; Stage 2-4 dimensions remain explicitly not_yet_active.",
+  "dimensions": {
+    "attack_survival": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "durability": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "ease_of_use": {
+      "stage": 4,
+      "status": "not_yet_active"
+    },
+    "edit_cost": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "fairness": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "hosting_cost": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "opening_speed": {
+      "stage": 1,
+      "status": "active"
+    },
+    "privacy": {
+      "stage": 3,
+      "status": "not_yet_active"
+    }
+  },
+  "safety_invariants": {
+    "corrupt_accepted_count_max": 0,
+    "pinned_eviction_count_max": 0,
+    "require_trace_determinism": true,
+    "storage_budget_violations_max": 0
+  },
+  "scenarios": {
+    "stage1-opening-speed": {
+      "direct": {
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.4,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched baseline median 1.324x (worst 1.335x) with ~5.7% neutral-refactor tolerance.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.96,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched baseline median 97.75% (worst seed 95.51%, reflecting 1.5% cellular link loss on mobile readers with a single publisher); enforces both across-seed median and worst-seed bound per ADR 0008.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.94
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 285.0,
+            "min_practical_effect_abs": 5.0,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched baseline median 269.63 ms (worst 273.13 ms) with ~5.7% neutral-refactor tolerance.",
+            "target": 100.0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 820.0,
+            "min_practical_effect_abs": 5.0,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched baseline median 766.87 ms (worst 813.48 ms) with ~6.9% neutral-refactor tolerance clearing all baseline seeds.",
+            "target": 300.0,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.51,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched Tor baseline median 1.432x (worst 1.437x) with ~5.5% neutral-refactor tolerance; higher than direct because onion services make NAT-restricted peers reachable to naive full-list probes.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.97,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched Tor baseline median 98.88% (worst seed 96.63%); enforces both across-seed median and worst-seed bound per ADR 0008.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 10450.0,
+            "min_practical_effect_abs": 5.0,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched naive full-peer-list Tor baseline median 9907.54 ms (worst 10169.28 ms) with ~5.5% neutral-refactor tolerance.",
+            "target": 1200.0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 19650.0,
+            "min_practical_effect_abs": 5.0,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 1 untouched naive full-peer-list Tor baseline median 18667.52 ms (worst 19362.66 ms) with ~5.3% neutral-refactor tolerance.",
+            "target": 2500.0,
+            "unit": "ms"
+          }
+        }
+      }
+    }
+  },
+  "schema_version": 1
+}
