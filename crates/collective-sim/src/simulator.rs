@@ -471,6 +471,10 @@ impl Simulator {
     /// Stop `host_id` gracefully: synchronously shut down its [`TaskGroup`],
     /// flush all volatile storage writes to crash-durable state, and leave the
     /// host in [`HostState::Stopped`] ready for [`Self::restart_host`].
+    ///
+    /// If `flush` fails, the host still transitions to [`HostState::Stopped`]
+    /// and discards any unflushed volatile mutations so a subsequent
+    /// [`Self::restart_host`] observes only the last durable snapshot.
     pub fn graceful_stop_host(&mut self, host_id: HostId) -> Result<(), SimError> {
         let state = self.host_state(host_id)?;
         match state {
@@ -494,6 +498,9 @@ impl Simulator {
             .get_mut(&host_id)
             .expect("validated host must exist");
         host.state = HostState::Stopped;
+        if flush_res.is_err() {
+            let _ = host.store.crash_recover();
+        }
 
         let durable_bytes = flush_res?;
         self.core.record_trace(
@@ -508,6 +515,10 @@ impl Simulator {
     /// synchronously stop all tasks, flush volatile storage to durable state,
     /// and restart on durable state with a fresh [`TaskGroup`] and incremented
     /// boot generation.
+    ///
+    /// If `flush` fails, the host transitions to [`HostState::Stopped`] and
+    /// discards any unflushed volatile mutations so a subsequent
+    /// [`Self::restart_host`] observes only the last durable snapshot.
     pub fn graceful_restart_host(&mut self, host_id: HostId) -> Result<HostContext, SimError> {
         let state = self.host_state(host_id)?;
         match state {
@@ -535,6 +546,7 @@ impl Simulator {
             Err(err) => {
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.state = HostState::Stopped;
+                    let _ = host.store.crash_recover();
                 }
                 return Err(SimError::Store(err));
             }
@@ -854,6 +866,11 @@ impl Simulator {
     /// Spawn `future` onto the scenario task group and drive the simulator
     /// until `future` produces its output.
     ///
+    /// On any unsuccessful exit (such as [`SimError::Stalled`] or
+    /// [`SimError::StepLimitExceeded`]), the spawned scenario task is
+    /// synchronously aborted so it leaves behind no active tasks, pending
+    /// timers, or channel/semaphore waiters.
+    ///
     /// # Errors
     ///
     /// Returns [`SimError::Stalled`] if the discrete-event queue empties
@@ -863,12 +880,29 @@ impl Simulator {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        struct AbortOnDrop(Option<TaskHandle<()>>);
+
+        impl AbortOnDrop {
+            fn disarm(&mut self) {
+                self.0 = None;
+            }
+        }
+
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                if let Some(handle) = self.0.take() {
+                    handle.abort();
+                }
+            }
+        }
+
         let result_slot: Arc<Mutex<Option<F::Output>>> = Arc::new(Mutex::new(None));
         let slot_for_task = Arc::clone(&result_slot);
-        let _handle = self.spawn_scenario(async move {
+        let handle = self.spawn_scenario(async move {
             let output = future.await;
             *slot_for_task.lock().expect("block_on result lock poisoned") = Some(output);
         })?;
+        let mut abort_guard = AbortOnDrop(Some(handle));
 
         loop {
             if let Some(output) = result_slot
@@ -876,6 +910,7 @@ impl Simulator {
                 .expect("block_on result lock poisoned")
                 .take()
             {
+                abort_guard.disarm();
                 return Ok(output);
             }
             if !self.step()? {
@@ -884,6 +919,7 @@ impl Simulator {
                     .expect("block_on result lock poisoned")
                     .take()
                 {
+                    abort_guard.disarm();
                     return Ok(output);
                 }
                 return Err(SimError::Stalled);
@@ -956,6 +992,9 @@ impl Simulator {
             .hosts
             .get_mut(&host_id)
             .expect("validated host must exist");
+        // Guarantee every boot starts strictly from the last flushed durable
+        // snapshot even if a prior shutdown failed to flush.
+        let _ = host.store.crash_recover();
         let next_gen = host
             .boot_generation
             .checked_add(1)

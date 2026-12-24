@@ -1368,9 +1368,11 @@ fn scheduler_callbacks_actions_validation_and_500_host_repeatability() {
     sim.run_until_idle().unwrap();
     assert_eq!(*fired.lock().unwrap(), vec!["kept_cb", "kept_act"]);
 
-    // block_on reports Stalled when a future never wakes.
+    // block_on reports Stalled when a future never wakes and cleans up the task.
+    let tasks_before_stall = sim.active_tasks();
     let stall_err = sim.block_on(core::future::pending::<()>()).unwrap_err();
     assert_eq!(stall_err, SimError::Stalled);
+    assert_eq!(sim.active_tasks(), tasks_before_stall);
 
     // 500-host scale & repeatability check in FingerprintOnly mode.
     fn run_500_hosts(seed: u64) -> (TraceFingerprint, InstantNs) {
@@ -1401,4 +1403,379 @@ fn scheduler_callbacks_actions_validation_and_500_host_repeatability() {
     assert_eq!(fp_a, fp_b);
     assert_eq!(end_a, end_b);
     assert_ne!(fp_a, fp_c);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Failed graceful shutdown discards dirty state before restart
+// ---------------------------------------------------------------------------
+
+#[test]
+fn failed_graceful_shutdown_discards_dirty_state_before_restart() {
+    let mut sim = Simulator::with_seed(61);
+    let host = sim.add_host(HostConfig::new(8192)).unwrap();
+    let host_id = host.host_id();
+    let ns = MetadataNamespace::from_static("shutdown.records");
+
+    let (cid_durable_pinned, bytes_durable_pinned) = make_object(b"durable-pinned-root");
+    let (cid_durable_unpinned, bytes_durable_unpinned) = make_object(b"durable-unpinned-leaf");
+    let (cid_dirty, bytes_dirty) = make_object(b"unflushed-dirty-object");
+
+    // Establish a flushed durable baseline with objects, metadata, and pins.
+    {
+        let store = host.store().clone();
+        let ns = ns.clone();
+        let cid_a = cid_durable_pinned.clone();
+        let bytes_a = Arc::clone(&bytes_durable_pinned);
+        let cid_d = cid_durable_unpinned.clone();
+        let bytes_d = Arc::clone(&bytes_durable_unpinned);
+        sim.block_on(async move {
+            store.put_object(&cid_a, bytes_a).await.unwrap();
+            store.put_object(&cid_d, bytes_d).await.unwrap();
+            store.pin_object(&cid_a).await.unwrap();
+            store
+                .put_metadata(&ns, b"k1", Arc::from(b"durable-v1".as_slice()))
+                .await
+                .unwrap();
+            store.flush().await.unwrap();
+        })
+        .unwrap();
+    }
+    let baseline_usage = host.store().usage_snapshot();
+    assert!(!baseline_usage.has_unflushed_changes);
+
+    let apply_dirty_mutations = |sim: &mut Simulator, store: collective_sim::SimLocalStore| {
+        let ns = ns.clone();
+        let cid_a = cid_durable_pinned.clone();
+        let cid_d = cid_durable_unpinned.clone();
+        let cid_b = cid_dirty.clone();
+        let bytes_b = Arc::clone(&bytes_dirty);
+        sim.block_on(async move {
+            store.put_object(&cid_b, bytes_b).await.unwrap();
+            store.pin_object(&cid_b).await.unwrap();
+            store.unpin_object(&cid_a).await.unwrap();
+            store.delete_object(&cid_d).await.unwrap();
+            store
+                .put_metadata(&ns, b"k1", Arc::from(b"dirty-overwrite".as_slice()))
+                .await
+                .unwrap();
+            store
+                .put_metadata(&ns, b"k2", Arc::from(b"dirty-insert".as_slice()))
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    };
+
+    let assert_only_durable_survived =
+        |sim: &mut Simulator, store: collective_sim::SimLocalStore| {
+            assert_eq!(store.usage_snapshot(), baseline_usage);
+            let ns = ns.clone();
+            let cid_a = cid_durable_pinned.clone();
+            let bytes_a = Arc::clone(&bytes_durable_pinned);
+            let cid_d = cid_durable_unpinned.clone();
+            let bytes_d = Arc::clone(&bytes_durable_unpinned);
+            let cid_b = cid_dirty.clone();
+            sim.block_on(async move {
+                assert_eq!(store.get_object(&cid_a).await.unwrap(), bytes_a);
+                assert!(store.is_pinned(&cid_a).await.unwrap());
+                assert_eq!(store.get_object(&cid_d).await.unwrap(), bytes_d);
+                assert_eq!(
+                    store.get_object(&cid_b).await.unwrap_err(),
+                    LocalStoreError::UnavailableLocally
+                );
+                assert!(!store.is_pinned(&cid_b).await.unwrap());
+                assert_eq!(
+                    store.get_metadata(&ns, b"k1").await.unwrap().as_deref(),
+                    Some(b"durable-v1".as_slice())
+                );
+                assert_eq!(store.get_metadata(&ns, b"k2").await.unwrap(), None);
+            })
+            .unwrap();
+        };
+
+    // Case 1: graceful_stop_host flush failure followed by restart_host.
+    apply_dirty_mutations(&mut sim, host.store().clone());
+    assert!(host.store().usage_snapshot().has_unflushed_changes);
+    host.store()
+        .inject_next_io_error("disk full during graceful_stop_host");
+    let stop_err = sim.graceful_stop_host(host_id).unwrap_err();
+    assert!(matches!(stop_err, SimError::Store(LocalStoreError::Io(_))));
+    assert_eq!(sim.host_state(host_id).unwrap(), HostState::Stopped);
+    assert_eq!(host.store().usage_snapshot(), baseline_usage);
+
+    let after_stop_restart = sim.restart_host(host_id).unwrap();
+    assert_eq!(after_stop_restart.boot_generation(), 1);
+    assert_only_durable_survived(&mut sim, after_stop_restart.store().clone());
+
+    // Case 2: graceful_restart_host flush failure followed by restart_host.
+    apply_dirty_mutations(&mut sim, after_stop_restart.store().clone());
+    assert!(
+        after_stop_restart
+            .store()
+            .usage_snapshot()
+            .has_unflushed_changes
+    );
+    after_stop_restart
+        .store()
+        .inject_next_io_error("disk full during graceful_restart_host");
+    let restart_err = sim.graceful_restart_host(host_id).unwrap_err();
+    assert!(matches!(
+        restart_err,
+        SimError::Store(LocalStoreError::Io(_))
+    ));
+    assert_eq!(sim.host_state(host_id).unwrap(), HostState::Stopped);
+    assert_eq!(after_stop_restart.store().usage_snapshot(), baseline_usage);
+
+    let after_failed_graceful_restart = sim.restart_host(host_id).unwrap();
+    assert_eq!(after_failed_graceful_restart.boot_generation(), 2);
+    assert_only_durable_survived(&mut sim, after_failed_graceful_restart.store().clone());
+}
+
+// ---------------------------------------------------------------------------
+// 12. block_on aborts unfinished tasks on Stalled and StepLimitExceeded
+// ---------------------------------------------------------------------------
+
+#[test]
+fn block_on_synchronously_aborts_task_on_stalled_and_step_limit_errors() {
+    // Part A: Stalled on a tracked pending future with a leaked Waker.
+    let mut sim = Simulator::with_seed(71);
+    let tasks_before = sim.active_tasks();
+    let timers_before = sim.pending_timers();
+    let events_before = sim.pending_events();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let leaked_waker = Arc::new(Mutex::new(None::<Waker>));
+    let err = sim
+        .block_on(TrackedPendingFuture {
+            polls: Arc::clone(&polls),
+            dropped: Arc::clone(&dropped),
+            captured_waker: Arc::clone(&leaked_waker),
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::Stalled);
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(sim.active_tasks(), tasks_before);
+    assert_eq!(sim.pending_timers(), timers_before);
+    assert_eq!(sim.pending_events(), events_before);
+
+    // Waking the leaked Waker after block_on failed must not re-schedule or poll.
+    leaked_waker.lock().unwrap().take().unwrap().wake();
+    assert_eq!(sim.pending_events(), events_before);
+    assert_eq!(sim.run_until_idle().unwrap(), 0);
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+
+    // Part B: Stalled on a channel receiver, a full channel sender, and a Semaphore.
+    let (rx_tx, mut rx_only) = bounded_channel::<u64>(1);
+    let receiver_resumed = Arc::new(AtomicBool::new(false));
+    let receiver_resumed_task = Arc::clone(&receiver_resumed);
+    let err = sim
+        .block_on(async move {
+            if rx_only.recv().await.is_some() {
+                receiver_resumed_task.store(true, Ordering::SeqCst);
+            }
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::Stalled);
+    assert_eq!(sim.active_tasks(), tasks_before);
+    // Dropping the aborted task's receiver closes the channel synchronously so
+    // a subsequent send cannot wake or deliver a message to the abandoned task.
+    assert!(rx_tx.is_closed());
+    assert!(rx_tx.try_send(99).is_err());
+    assert_eq!(sim.run_until_idle().unwrap(), 0);
+    assert!(!receiver_resumed.load(Ordering::SeqCst));
+
+    let (tx, mut rx) = bounded_channel::<u64>(1);
+    tx.try_send(1).unwrap();
+    let tx_abandoned = tx.clone();
+    let sender_resumed = Arc::new(AtomicBool::new(false));
+    let sender_resumed_task = Arc::clone(&sender_resumed);
+    let err = sim
+        .block_on(async move {
+            let _ = tx_abandoned.send(2).await;
+            sender_resumed_task.store(true, Ordering::SeqCst);
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::Stalled);
+    assert_eq!(sim.active_tasks(), tasks_before);
+
+    // Draining the channel frees capacity; the abandoned sender must NOT wake or send.
+    assert_eq!(rx.try_recv().unwrap(), 1);
+    assert_eq!(sim.run_until_idle().unwrap(), 0);
+    assert!(rx.try_recv().is_err());
+    assert!(!sender_resumed.load(Ordering::SeqCst));
+
+    let sem = Arc::new(Semaphore::new(0));
+    let sem_task = Arc::clone(&sem);
+    let sem_resumed = Arc::new(AtomicBool::new(false));
+    let sem_resumed_task = Arc::clone(&sem_resumed);
+    let err = sim
+        .block_on(async move {
+            let _permit = sem_task.acquire().await.unwrap();
+            sem_resumed_task.store(true, Ordering::SeqCst);
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::Stalled);
+    assert_eq!(sim.active_tasks(), tasks_before);
+
+    // Adding a permit must remain available because the waiter was deregistered.
+    sem.add_permits(1);
+    assert_eq!(sem.available_permits(), 1);
+    assert_eq!(sim.run_until_idle().unwrap(), 0);
+    assert!(!sem_resumed.load(Ordering::SeqCst));
+
+    // Part C: StepLimitExceeded aborts a busy-looping block_on future synchronously.
+    struct TrackedYieldLoop {
+        dropped: Arc<AtomicBool>,
+    }
+    impl Future for TrackedYieldLoop {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+    impl Drop for TrackedYieldLoop {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let mut sim_loop = Simulator::new(SimConfig::new(72).with_max_steps(20));
+    let loop_dropped = Arc::new(AtomicBool::new(false));
+    let err = sim_loop
+        .block_on(TrackedYieldLoop {
+            dropped: Arc::clone(&loop_dropped),
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::StepLimitExceeded { limit: 20 });
+    assert!(loop_dropped.load(Ordering::SeqCst));
+    assert_eq!(sim_loop.active_tasks(), 0);
+    assert_eq!(sim_loop.pending_timers(), 0);
+    assert_eq!(sim_loop.pending_events(), 0);
+
+    // Part D: StepLimitExceeded triggered by another task still aborts block_on's
+    // parked future (clearing its pending timer and semaphore waiter).
+    let mut sim_bg = Simulator::new(SimConfig::new(73).with_max_steps(15));
+    let host = sim_bg.add_host(HostConfig::new(1024)).unwrap();
+    let bg_dropped = Arc::new(AtomicBool::new(false));
+    host.spawn(TrackedYieldLoop {
+        dropped: Arc::clone(&bg_dropped),
+    })
+    .unwrap();
+
+    let tasks_before_bg = sim_bg.active_tasks();
+    let timers_before_bg = sim_bg.pending_timers();
+    let bg_sem = Arc::new(Semaphore::new(0));
+    let bg_sem_task = Arc::clone(&bg_sem);
+    let bg_clock = sim_bg.clock();
+    let bg_resumed = Arc::new(AtomicBool::new(false));
+    let bg_resumed_task = Arc::clone(&bg_resumed);
+
+    let err = sim_bg
+        .block_on(async move {
+            let _ = bg_clock
+                .timeout(DurationNs::from_secs(60), bg_sem_task.acquire())
+                .await;
+            bg_resumed_task.store(true, Ordering::SeqCst);
+        })
+        .unwrap_err();
+    assert_eq!(err, SimError::StepLimitExceeded { limit: 15 });
+    assert_eq!(sim_bg.active_tasks(), tasks_before_bg);
+    assert_eq!(sim_bg.pending_timers(), timers_before_bg);
+    bg_sem.add_permits(1);
+    assert_eq!(bg_sem.available_permits(), 1);
+    assert!(!bg_resumed.load(Ordering::SeqCst));
+}
+
+// ---------------------------------------------------------------------------
+// 13. plan_eviction releases store lock before consuming candidate iterator
+// ---------------------------------------------------------------------------
+
+#[test]
+fn plan_eviction_allows_reentrant_lazy_candidate_iterator_over_same_store() {
+    let mut sim = Simulator::with_seed(81);
+    let host = sim.add_host(HostConfig::new(4096)).unwrap();
+    let store = host.store().clone();
+
+    let (cid_pinned, bytes_pinned) = make_object(b"pinned-20-byte-entry"); // 20 bytes
+    let (cid_unpinned_1, bytes_unpinned_1) = make_object(b"unpinned-12b"); // 12 bytes
+    let (cid_unpinned_2, bytes_unpinned_2) = make_object(b"unpinned-24-byte-payload"); // 24 bytes
+
+    {
+        let store = store.clone();
+        let cid_pinned = cid_pinned.clone();
+        let bytes_pinned = Arc::clone(&bytes_pinned);
+        let cid_unpinned_1 = cid_unpinned_1.clone();
+        let bytes_unpinned_1 = Arc::clone(&bytes_unpinned_1);
+        let cid_unpinned_2 = cid_unpinned_2.clone();
+        let bytes_unpinned_2 = Arc::clone(&bytes_unpinned_2);
+        sim.block_on(async move {
+            store.put_object(&cid_pinned, bytes_pinned).await.unwrap();
+            store.pin_object(&cid_pinned).await.unwrap();
+            store
+                .put_object(&cid_unpinned_1, bytes_unpinned_1)
+                .await
+                .unwrap();
+            store
+                .put_object(&cid_unpinned_2, bytes_unpinned_2)
+                .await
+                .unwrap();
+            store.flush().await.unwrap();
+        })
+        .unwrap();
+    }
+
+    // Lazily query object sizes from the same store while plan_eviction
+    // consumes the iterator (would deadlock if the store mutex were held).
+    let expected_unpinned_order: Vec<(Cid, u64)> = store
+        .durable_object_cids()
+        .into_iter()
+        .filter(|cid| cid != &cid_pinned)
+        .map(|cid| {
+            let size = store.get_durable_object(&cid).unwrap().len() as u64;
+            (cid, size)
+        })
+        .collect();
+    assert_eq!(expected_unpinned_order.len(), 2);
+
+    let lazy_candidates = store.durable_object_cids().into_iter().map(|cid| {
+        let size = store
+            .get_durable_object(&cid)
+            .expect("durable object must exist")
+            .len() as u64;
+        EvictionCandidate::new(cid, size)
+    });
+    let plan = store.plan_eviction(lazy_candidates, 1).unwrap();
+    assert_eq!(plan.victims, vec![expected_unpinned_order[0].0.clone()]);
+    assert_eq!(plan.reclaimed_bytes, expected_unpinned_order[0].1);
+    assert!(!plan.victims.contains(&cid_pinned));
+
+    // Requesting all unpinned bytes (36) selects both unpinned victims and skips pinned.
+    let lazy_all = store.durable_object_cids().into_iter().map(|cid| {
+        let size = store.get_durable_object(&cid).unwrap().len() as u64;
+        EvictionCandidate::new(cid, size)
+    });
+    let full_plan = store.plan_eviction(lazy_all, 36).unwrap();
+    assert_eq!(
+        full_plan.victims,
+        vec![
+            expected_unpinned_order[0].0.clone(),
+            expected_unpinned_order[1].0.clone()
+        ]
+    );
+    assert_eq!(full_plan.reclaimed_bytes, 36);
+    assert!(!full_plan.victims.contains(&cid_pinned));
+
+    // Requesting more than total unpinned bytes fails cleanly without evicting pinned.
+    let lazy_too_much = store.durable_object_cids().into_iter().map(|cid| {
+        let size = store.get_durable_object(&cid).unwrap().len() as u64;
+        EvictionCandidate::new(cid, size)
+    });
+    assert!(
+        store
+            .plan_eviction(lazy_too_much, 37)
+            .unwrap_err()
+            .is_capacity_exceeded()
+    );
 }

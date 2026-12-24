@@ -401,11 +401,12 @@ impl SimLocalStore {
         candidates: impl IntoIterator<Item = EvictionCandidate>,
         bytes_to_free: u64,
     ) -> Result<EvictionPlan, LocalStoreError> {
-        let state = self.state.lock().expect("sim local store lock poisoned");
-        state.check_not_destroyed()?;
-        state
-            .budget
-            .plan_eviction(candidates, &state.live.pins, bytes_to_free)
+        let (budget, live_pins) = {
+            let state = self.state.lock().expect("sim local store lock poisoned");
+            state.check_not_destroyed()?;
+            (state.budget, state.live.pins.clone())
+        };
+        budget.plan_eviction(candidates, &live_pins, bytes_to_free)
     }
 
     /// Simulate local on-disk bit-rot for `cid` so subsequent
