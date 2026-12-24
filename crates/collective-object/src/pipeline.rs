@@ -29,6 +29,7 @@
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::fmt;
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -127,11 +128,31 @@ impl EncodedObject {
 /// Verified, decrypted, and decompressed output of Steps 1–5 of the ADR 0009
 /// decoding pipeline, ready for Step 6 entity deserialization and link
 /// cross-checking.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its [`fmt::Debug`] implementation redacts both decrypted `entity_bytes`
+/// (which may contain serialized [`ObjectRef::Keyed`] child decryption keys per
+/// ADR 0010) and the envelope's opaque `payload_section`, reporting only safe
+/// metadata and byte lengths.
+#[derive(Clone, PartialEq, Eq)]
 pub struct DecodedObject {
     envelope: ObjectEnvelope,
     codec_header: PayloadCodecHeader,
     entity_bytes: Vec<u8>,
+}
+
+impl fmt::Debug for DecodedObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedObject")
+            .field("envelope_version", &self.envelope.version())
+            .field("links", &self.envelope.links())
+            .field(
+                "payload_section_len",
+                &self.envelope.payload_section().len(),
+            )
+            .field("codec_header", &self.codec_header)
+            .field("entity_bytes_len", &self.entity_bytes.len())
+            .finish()
+    }
 }
 
 impl DecodedObject {

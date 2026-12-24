@@ -410,12 +410,15 @@ pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
 ///
 /// # Errors
 ///
+/// - [`ObjectError::BoundsExceeded`] with [`BoundKind::DecompressedBytes`] if
+///   `bytes.len()` exceeds `bounds.max_decompressed_bytes` (checked before
+///   parsing or allocating variable-length fields), or with
+///   [`BoundKind::LinkCount`] if `subgroup_links` plus `target_cid` exceeds
+///   `bounds.max_links`.
 /// - [`ObjectError::MalformedEncoding`] on truncated input, trailing bytes,
 ///   unexpected/disallowed draft entity type or schema version, non-canonical
 ///   integers, empty/unsorted/duplicate slots, self-referencing
 ///   `subgroup_links`, invalid roster flag, or empty present roster.
-/// - [`ObjectError::BoundsExceeded`] with [`BoundKind::LinkCount`] if
-///   `subgroup_links` plus `target_cid` exceeds `bounds.max_links`.
 /// - [`ObjectError::UnsortedOrDuplicateLinks`] if `subgroup_links` is not
 ///   strictly sorted and duplicate-free.
 pub fn decode_access_envelope(
@@ -423,6 +426,13 @@ pub fn decode_access_envelope(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<AccessEnvelope, ObjectError> {
+    if bytes.len() > bounds.max_decompressed_bytes {
+        return Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::DecompressedBytes,
+            actual: bytes.len(),
+            limit: bounds.max_decompressed_bytes,
+        });
+    }
     if bytes.len() < 2 {
         return Err(ObjectError::MalformedEncoding {
             detail: "AccessEnvelope payload shorter than entity type and schema version header",

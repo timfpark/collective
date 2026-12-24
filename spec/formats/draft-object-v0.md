@@ -425,22 +425,25 @@ access_envelope_payload := entity_type (u8 = 0x81)
 
 Normative rules:
 
-1. `entity_type` must be `0x81` and `schema_version` must be `0x81` (rejected
+1. `access_envelope_payload` byte length must not exceed
+   `max_decompressed_bytes` (`BoundsExceeded(DecompressedBytes)`, checked
+   before parsing or allocating variable-length fields).
+2. `entity_type` must be `0x81` and `schema_version` must be `0x81` (rejected
    under durable policy).
-2. `target_cid` must be a valid self-delimiting `cid_bytes`.
-3. `slot_count` must be a canonical `uvarint`. Each slot is a definite-length
+3. `target_cid` must be a valid self-delimiting `cid_bytes`.
+4. `slot_count` must be a canonical `uvarint`. Each slot is a definite-length
    `bytes` value with `len >= 1` (`len == 0` rejected as `MalformedEncoding`).
    `slots` must be **strictly ascending** in unsigned-byte lexicographic order
    of slot contents with no duplicates.
-4. `subgroup_count` must be a canonical `uvarint`, and `1 + subgroup_count`
+5. `subgroup_count` must be a canonical `uvarint`, and `1 + subgroup_count`
    must not exceed `max_links` (`BoundsExceeded(LinkCount)`). `subgroup_links`
    must be strictly ascending and duplicate-free in canonical `cid_bytes`
    order, and must **not** contain `target_cid`.
-5. `roster_present` must be `0x00` (absent; zero bytes follow) or `0x01`
+6. `roster_present` must be `0x00` (absent; zero bytes follow) or `0x01`
    (present; followed by definite-length `bytes` with `len >= 1`). Any other
    flag byte or `len == 0` when present is rejected (`MalformedEncoding`).
-6. No trailing bytes are permitted after the roster field.
-7. **Nesting depth cap (ADR 0010):** 1-based nesting depth must satisfy
+7. No trailing bytes are permitted after the roster field.
+8. **Nesting depth cap (ADR 0010):** 1-based nesting depth must satisfy
    `1 <= depth <= 2`. An envelope at `depth == 2` (a subgroup/role envelope)
    must have `subgroup_count == 0`; traversing further subgroup links would
    reach depth 3 and is rejected with `BoundsExceeded(AccessEnvelopeDepth)`.
@@ -479,7 +482,7 @@ credentials — never the serving peer.
 | --- | --- | --- |
 | `max_raw_object_bytes` | `4,194,304` (4 MiB) | Step 1 (peer fault) & encode/Step 2 |
 | `max_links` | `4,096` | Step 2 & `AccessEnvelope` decode |
-| `max_decompressed_bytes` | `16,777,216` (16 MiB) | Step 5 (before full allocation) & encode |
+| `max_decompressed_bytes` | `16,777,216` (16 MiB) | Step 5 (before full allocation), encode, & `AccessEnvelope` decode |
 | `max_digest_bytes` | `255` | `Cid` binary/text framing |
 | `max_key_bytes` | `255` (32 recommended) | `ObjectRef::Keyed` framing |
 | `max_access_envelope_depth` | `2` | `AccessEnvelope` traversal |

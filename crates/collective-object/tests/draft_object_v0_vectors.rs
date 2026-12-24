@@ -613,6 +613,30 @@ fn verify_positive_vector(entry: &Json) {
                 "`{id}` round-trip"
             );
 
+            // Standalone decoder accepts exact max_decompressed_bytes limit and rejects 1 byte over.
+            let exact_bounds = ObjectBounds {
+                max_decompressed_bytes: raw_bytes.len(),
+                ..ObjectBounds::DRAFT_DEFAULT
+            };
+            assert_eq!(
+                decode_access_envelope(&raw_bytes, &exact_bounds, FormatPolicy::AllowDraft),
+                Ok(ae),
+                "`{id}` exact max_decompressed_bytes"
+            );
+            let tight_bounds = ObjectBounds {
+                max_decompressed_bytes: raw_bytes.len() - 1,
+                ..ObjectBounds::DRAFT_DEFAULT
+            };
+            assert_eq!(
+                decode_access_envelope(&raw_bytes, &tight_bounds, FormatPolicy::AllowDraft),
+                Err(ObjectError::BoundsExceeded {
+                    kind: BoundKind::DecompressedBytes,
+                    actual: raw_bytes.len(),
+                    limit: raw_bytes.len() - 1,
+                }),
+                "`{id}` over max_decompressed_bytes"
+            );
+
             // DurableOnly rejects draft AccessEnvelope payload
             assert!(matches!(
                 decode_access_envelope(
@@ -1103,6 +1127,35 @@ fn end_to_end_merkle_dag_traversal_over_committed_public_and_encrypted_fixtures(
         .expect("B1_enc links match");
     assert!(b1_enc_refs[0].is_keyed());
     assert!(b1_enc_refs[1].is_public());
+
+    // Regression (ADR 0010): Debug formatting DecodedObject must redact entity_bytes
+    // and payload_section so embedded ObjectRef::Keyed child keys never leak.
+    let child_key = b1_enc_refs[0].key().expect("keyed P1_enc child");
+    let child_key_hex = encode_hex(child_key.as_bytes());
+    let child_key_dec_prefix = format!(
+        "{}, {}, {}, {}",
+        child_key.as_bytes()[0],
+        child_key.as_bytes()[1],
+        child_key.as_bytes()[2],
+        child_key.as_bytes()[3]
+    );
+    let b1_debug = format!("{b1_enc_dec:?}");
+    let b1_debug_pretty = format!("{b1_enc_dec:#?}");
+    for rendered in [&b1_debug, &b1_debug_pretty] {
+        assert!(rendered.contains("DecodedObject"));
+        assert!(rendered.contains(&format!(
+            "entity_bytes_len: {}",
+            b1_enc_dec.entity_bytes().len()
+        )));
+        assert!(rendered.contains(&format!(
+            "payload_section_len: {}",
+            b1_enc_dec.envelope().payload_section().len()
+        )));
+        assert!(!rendered.contains("entity_bytes:"));
+        assert!(!rendered.contains("payload_section:"));
+        assert!(!rendered.contains(&child_key_hex));
+        assert!(!rendered.contains(&child_key_dec_prefix));
+    }
 
     let p1_enc_dec = decode_object_for_ref(
         &b1_enc_refs[0],

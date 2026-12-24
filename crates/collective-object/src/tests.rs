@@ -1220,3 +1220,122 @@ fn draft_aead_v1_detects_key_commit_auth_ad_and_ciphertext_tampering() {
     assert!(dbg.contains("ObjectKey([REDACTED])"));
     assert!(!dbg.contains("66, 66"));
 }
+
+#[test]
+fn decoded_object_debug_redacts_entity_bytes_and_payload_section() {
+    use crate::{
+        DRAFT_AEAD_NONCE_LEN, WriteEncryption, decode_object_for_ref, encode_object,
+        encode_object_ref,
+    };
+
+    let parent_key = ObjectKey::from_array(*b"PARENT_SECRET_KEY_0123456789ABCD");
+    let child_key_bytes = *b"CHILD_SECRET_KEY_MATERIAL_012345";
+    let child_key = ObjectKey::from_array(child_key_bytes);
+    let child_cid = cid_for(b"encrypted-child-page");
+    let child_ref = ObjectRef::keyed(child_cid.clone(), child_key);
+
+    let entity_bytes = encode_object_ref(&child_ref);
+    let links = vec![child_cid];
+    let encoded_parent = encode_object(
+        &links,
+        &entity_bytes,
+        CompressionCodec::NONE,
+        WriteEncryption::DraftAeadV1 {
+            key: &parent_key,
+            nonce: [0x24; DRAFT_AEAD_NONCE_LEN],
+        },
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode encrypted parent");
+
+    let parent_ref = ObjectRef::keyed(encoded_parent.cid().clone(), parent_key);
+    let decoded = decode_object_for_ref(
+        &parent_ref,
+        encoded_parent.raw_bytes(),
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("decode encrypted parent");
+
+    let compact = format!("{decoded:?}");
+    let pretty = format!("{decoded:#?}");
+    let expected_payload_len = decoded.envelope().payload_section().len();
+    let expected_entity_len = decoded.entity_bytes().len();
+
+    for rendered in [&compact, &pretty] {
+        assert!(rendered.contains("DecodedObject"));
+        assert!(rendered.contains("envelope_version"));
+        assert!(rendered.contains("EnvelopeVersion::DRAFT_V1"));
+        assert!(rendered.contains("links"));
+        assert!(rendered.contains("codec_header"));
+        assert!(rendered.contains(&format!("payload_section_len: {expected_payload_len}")));
+        assert!(rendered.contains(&format!("entity_bytes_len: {expected_entity_len}")));
+        assert!(!rendered.contains("entity_bytes:"));
+        assert!(!rendered.contains("payload_section:"));
+        assert!(!rendered.contains("CHILD_SECRET"));
+        assert!(!rendered.contains("67, 72, 73")); // decimal of "CHI"
+        assert!(!rendered.contains("434849")); // hex of "CHI"
+    }
+    // Pretty-printed byte lists put one byte per line; ensure key prefix does not appear.
+    assert!(!pretty.contains("67,\n"));
+}
+
+#[test]
+fn decode_access_envelope_enforces_max_decompressed_bytes_bound() {
+    use crate::{decode_access_envelope, encode_access_envelope};
+
+    let target = cid_for(b"edition-root");
+    let subgroup = cid_for(b"subgroup-readers");
+    let slot = AccessSlot::from_slice(&[0x10, 0x20, 0x30, 0x40]).expect("valid slot");
+    let envelope = AccessEnvelope::new(
+        target,
+        vec![slot],
+        vec![subgroup],
+        Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+    )
+    .expect("valid AccessEnvelope");
+    let encoded = encode_access_envelope(&envelope);
+
+    // Exact ceiling is accepted.
+    let exact_bounds = ObjectBounds {
+        max_decompressed_bytes: encoded.len(),
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    assert_eq!(
+        decode_access_envelope(&encoded, &exact_bounds, FormatPolicy::AllowDraft),
+        Ok(envelope)
+    );
+
+    // One byte above the ceiling is rejected before parsing or allocation.
+    let under_bounds = ObjectBounds {
+        max_decompressed_bytes: encoded.len() - 1,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let err = decode_access_envelope(&encoded, &under_bounds, FormatPolicy::AllowDraft)
+        .expect_err("payload 1 byte above max_decompressed_bytes must fail");
+    assert_eq!(
+        err,
+        ObjectError::BoundsExceeded {
+            kind: BoundKind::DecompressedBytes,
+            actual: encoded.len(),
+            limit: encoded.len() - 1,
+        }
+    );
+    assert_eq!(err.fault_attribution(), FaultAttribution::PostCid);
+
+    // Oversized malformed input is still rejected with BoundsExceeded(DecompressedBytes) upfront.
+    let malformed_oversized = vec![0xFF; 64];
+    let tiny_bounds = ObjectBounds {
+        max_decompressed_bytes: 8,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    assert_eq!(
+        decode_access_envelope(&malformed_oversized, &tiny_bounds, FormatPolicy::AllowDraft),
+        Err(ObjectError::BoundsExceeded {
+            kind: BoundKind::DecompressedBytes,
+            actual: 64,
+            limit: 8,
+        })
+    );
+}
