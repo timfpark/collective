@@ -45,7 +45,7 @@ pub use profile::{
     DEFAULT_JITTER_QUANTUM, DropRate, LinkProfile, NetworkProfile, TorCircuitProfile,
     bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
-pub use telemetry::{HostNetworkTelemetry, NetworkTelemetrySnapshot};
+pub use telemetry::{HostNetworkTelemetry, NetworkTelemetrySnapshot, OutboundWireCounter};
 
 // ---------------------------------------------------------------------------
 // Per-host network state, live rx accounting & active transfer tracking
@@ -75,6 +75,11 @@ impl Drop for RxByteGuard {
     }
 }
 
+struct ActiveRx {
+    progress: RxProgress,
+    counter: Option<OutboundWireCounter>,
+}
+
 struct HostNetEntry {
     peer_id: PeerId,
     reachability: ReachabilityMode,
@@ -90,17 +95,16 @@ struct HostNetEntry {
     inbound_sem: Option<Arc<Semaphore>>,
     handler: Option<Arc<dyn PeerHandler>>,
     telemetry: HostNetworkTelemetry,
-    active_rx: BTreeMap<u64, RxProgress>,
+    active_rx: BTreeMap<u64, ActiveRx>,
 }
 
 impl HostNetEntry {
     fn telemetry_at(&self, now: InstantNs) -> HostNetworkTelemetry {
         let mut tel = self.telemetry;
         tel.tx_bytes = self.queues.uplink.serialized_bytes_now();
-        let active_rx_bytes = self
-            .active_rx
-            .values()
-            .fold(0u64, |acc, rx| acc.saturating_add(rx.bytes_at(now)));
+        let active_rx_bytes = self.active_rx.values().fold(0u64, |acc, rx| {
+            acc.saturating_add(rx.progress.bytes_at(now))
+        });
         tel.rx_bytes = tel.rx_bytes.saturating_add(active_rx_bytes);
         tel
     }
@@ -141,12 +145,17 @@ struct TransferLeaseInner {
 /// waiting for the consumer to poll or drop its future/stream.
 #[derive(Clone)]
 struct TransferLease {
+    wire_counter: Option<OutboundWireCounter>,
     inner: Arc<Mutex<TransferLeaseInner>>,
 }
 
 impl TransferLease {
-    fn new(outbound_permit: Option<OwnedSemaphorePermit>) -> Self {
+    fn new(
+        outbound_permit: Option<OwnedSemaphorePermit>,
+        wire_counter: Option<OutboundWireCounter>,
+    ) -> Self {
         Self {
+            wire_counter,
             inner: Arc::new(Mutex::new(TransferLeaseInner {
                 disconnected: false,
                 outbound_permit,
@@ -158,6 +167,10 @@ impl TransferLease {
                 rx_guards: BTreeMap::new(),
             })),
         }
+    }
+
+    fn outbound_wire_counter(&self) -> Option<OutboundWireCounter> {
+        self.wire_counter.clone()
     }
 
     fn cancel_tracker(&self) -> CancelTracker {
@@ -1873,6 +1886,7 @@ impl SimNetwork {
         expected_boot_generation: u64,
         target_peer: &PeerId,
         kind: CallKind,
+        wire_counter: Option<OutboundWireCounter>,
     ) -> Result<PreparedCall, TransportError> {
         let mut state = self.state.lock().expect("sim network lock poisoned");
 
@@ -1974,7 +1988,7 @@ impl SimNetwork {
             .expect("sim network transfer id counter exhausted");
 
         let disconnect = CancellationToken::new();
-        let lease = TransferLease::new(outbound_permit);
+        let lease = TransferLease::new(outbound_permit, wire_counter);
         state.active_transfers.insert(
             transfer_id,
             ActiveTransfer {
@@ -2208,7 +2222,12 @@ impl SimNetwork {
         Ok(())
     }
 
-    fn begin_rx_bytes(self: &Arc<Self>, host_id: HostId, progress: RxProgress) -> RxByteGuard {
+    fn begin_rx_bytes(
+        self: &Arc<Self>,
+        host_id: HostId,
+        progress: RxProgress,
+        counter: Option<OutboundWireCounter>,
+    ) -> RxByteGuard {
         let rx_id = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let id = state.next_rx_id;
@@ -2217,7 +2236,7 @@ impl SimNetwork {
                 .checked_add(1)
                 .expect("sim network rx tracker id exhausted");
             if let Some(host) = state.hosts.get_mut(&host_id) {
-                host.active_rx.insert(id, progress);
+                host.active_rx.insert(id, ActiveRx { progress, counter });
             }
             id
         };
@@ -2238,11 +2257,14 @@ impl SimNetwork {
             && let Some(active) = host.active_rx.remove(&rx_id)
         {
             let bytes = if completed_full {
-                active.total_bytes
+                active.progress.total_bytes
             } else {
-                active.bytes_at(now)
+                active.progress.bytes_at(now)
             };
             host.telemetry.rx_bytes = host.telemetry.rx_bytes.saturating_add(bytes);
+            if let Some(counter) = active.counter {
+                counter.add_rx(bytes);
+            }
         }
     }
 
@@ -2385,7 +2407,7 @@ impl SimNetwork {
                 if lease.is_disconnected() {
                     return;
                 }
-                let guard = net.begin_rx_bytes(to_host, progress);
+                let guard = net.begin_rx_bytes(to_host, progress, None);
                 lease.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
@@ -2395,6 +2417,7 @@ impl SimNetwork {
             bytes,
             sender_uplink: Arc::clone(&prepared.caller_queues.uplink),
             sender_uplink_bps: prepared.caller_profile.access_link().uplink_bps,
+            sender_tx_counter: prepared.lease.outbound_wire_counter(),
             receiver_downlink: Arc::clone(&prepared.target_queues.downlink),
             receiver_downlink_bps: prepared.target_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.fwd_queue()),
@@ -2464,7 +2487,8 @@ impl SimNetwork {
                 if lease_clone.is_disconnected() {
                     return;
                 }
-                let guard = net.begin_rx_bytes(from_host, progress);
+                let guard =
+                    net.begin_rx_bytes(from_host, progress, lease_clone.outbound_wire_counter());
                 lease_clone.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
@@ -2474,6 +2498,7 @@ impl SimNetwork {
             bytes,
             sender_uplink: Arc::clone(&target_queues.uplink),
             sender_uplink_bps: target_profile.access_link().uplink_bps,
+            sender_tx_counter: None,
             receiver_downlink: Arc::clone(&caller_queues.downlink),
             receiver_downlink_bps: caller_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.rev_queue()),
@@ -2582,15 +2607,41 @@ impl SimPeerTransport {
             .host_inbound_available_permits(self.host_id)
             .flatten()
     }
-}
-
-impl PeerTransport for SimPeerTransport {
-    fn request<'a>(
+    /// Execute a bounded request-response call identical to
+    /// [`PeerTransport::request`], attaching `wire_counter` to record exact
+    /// caller-side wire bytes (`tx_bytes` + `rx_bytes`) for this call only.
+    pub fn request_with_wire_counter<'a>(
         &'a self,
         peer: &'a PeerId,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
+        wire_counter: OutboundWireCounter,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        self.request_inner(peer, op, payload, opts, Some(wire_counter))
+    }
+
+    /// Open a chunked stream identical to [`PeerTransport::open_stream`],
+    /// attaching `wire_counter` to record exact caller-side wire bytes across
+    /// the stream-open request and all chunks delivered on this stream.
+    pub fn open_stream_with_wire_counter<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: StreamOptions,
+        wire_counter: OutboundWireCounter,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.open_stream_inner(peer, op, payload, opts, Some(wire_counter))
+    }
+
+    fn request_inner<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+        wire_counter: Option<OutboundWireCounter>,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
             if self.host_cancel.is_cancelled() {
@@ -2613,6 +2664,7 @@ impl PeerTransport for SimPeerTransport {
                 self.boot_generation,
                 peer,
                 CallKind::Request,
+                wire_counter,
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -2672,12 +2724,13 @@ impl PeerTransport for SimPeerTransport {
         })
     }
 
-    fn open_stream<'a>(
+    fn open_stream_inner<'a>(
         &'a self,
         peer: &'a PeerId,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,
+        wire_counter: Option<OutboundWireCounter>,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async move {
             if self.host_cancel.is_cancelled() {
@@ -2695,6 +2748,7 @@ impl PeerTransport for SimPeerTransport {
                 self.boot_generation,
                 peer,
                 CallKind::OpenStream,
+                wire_counter,
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -2762,6 +2816,28 @@ impl PeerTransport for SimPeerTransport {
     }
 }
 
+impl PeerTransport for SimPeerTransport {
+    fn request<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        self.request_inner(peer, op, payload, opts, None)
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: StreamOptions,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.open_stream_inner(peer, op, payload, opts, None)
+    }
+}
+
 async fn execute_silent_drop(
     network: &Arc<SimNetwork>,
     prepared: &PreparedCall,
@@ -2779,6 +2855,7 @@ async fn execute_silent_drop(
             payload_len,
             prepared.caller_profile.access_link().uplink_bps,
             Some(prepared.lease.cancel_tracker()),
+            prepared.lease.outbound_wire_counter(),
         ));
         let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
             Either::First(()) => return Err(TransportError::Unreachable),

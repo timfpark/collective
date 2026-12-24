@@ -1,0 +1,2156 @@
+//! Versioned JSON scenario manifest and network link profile loader
+//! (ADRs 0005, 0007, and 0008).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
+use std::fs;
+use std::path::Path;
+
+use collective_host::{
+    CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RETRY_BACKOFF_BASE,
+    DEFAULT_RETRY_BACKOFF_MAX, PeerOrder,
+};
+use collective_object::CompressionCodec;
+use collective_runtime::DurationNs;
+use collective_sim::{
+    DropRate, LinkProfile, NetworkProfile, SimFaultAction, TieBreakingMode, TorCircuitProfile,
+    TraceMode,
+};
+use collective_transport::{Bytes, DEFAULT_CALL_TIMEOUT, ReachabilityMode, TransportError};
+use sha2::{Digest, Sha256};
+
+use crate::json::JsonValue;
+
+/// Supported JSON schema version for scenario manifests and link profiles.
+pub const SUPPORTED_SCHEMA_VERSION: u64 = 1;
+
+const DEFAULT_PAGE_BYTES: usize = 4096;
+const MAX_PAGES_PER_BOOK: u64 = 10_000;
+const MAX_GENERATED_READS: u64 = 100_000;
+
+/// Error returned while loading or validating scenario/profile JSON configs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigError {
+    pub message: String,
+}
+
+impl ConfigError {
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Compute the lowercase 64-character SHA-256 hex digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Transport mode declared by a link profile or per-cohort override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileTransportMode {
+    Direct,
+    Tor,
+    Dual { prefer_tor: bool },
+}
+
+/// Resolved cohort entry inside a [`LinkProfileConfig`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CohortLinkSpec {
+    pub link: LinkProfile,
+    pub transport_mode: Option<ProfileTransportMode>,
+    pub tor_circuit: Option<TorCircuitProfile>,
+    pub reachability: Option<ReachabilityMode>,
+}
+
+/// Versioned (`schema_version: 1`) network link profile configuration
+/// (`direct`, `tor`, or mixed `dual`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkProfileConfig {
+    pub name: String,
+    pub transport_mode: ProfileTransportMode,
+    pub tor_circuit: TorCircuitProfile,
+    pub default_cohort: String,
+    pub cohorts: BTreeMap<String, CohortLinkSpec>,
+}
+
+/// Loaded link profile paired with its exact file-bytes SHA-256 provenance hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedLinkProfile {
+    pub config: LinkProfileConfig,
+    pub sha256: String,
+}
+
+impl LoadedLinkProfile {
+    /// Load, parse, and validate a link profile JSON file from `path`.
+    pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
+        let raw_bytes = fs::read(path).map_err(|err| {
+            ConfigError::new(format!(
+                "failed to read link profile '{}': {err}",
+                path.display()
+            ))
+        })?;
+        let text = String::from_utf8(raw_bytes.clone()).map_err(|err| {
+            ConfigError::new(format!(
+                "link profile '{}' is not valid UTF-8: {err}",
+                path.display()
+            ))
+        })?;
+        let config = LinkProfileConfig::parse_str(&text).map_err(|err| {
+            ConfigError::new(format!("invalid link profile '{}': {err}", path.display()))
+        })?;
+        Ok(Self {
+            config,
+            sha256: sha256_hex(&raw_bytes),
+        })
+    }
+}
+
+impl LinkProfileConfig {
+    /// Parse and validate a link profile JSON document.
+    pub fn parse_str(input: &str) -> Result<Self, ConfigError> {
+        let root = JsonValue::parse(input)
+            .map_err(|err| ConfigError::new(format!("JSON error: {err}")))?;
+        let obj = require_object(&root, "link profile root")?;
+        reject_unknown_keys(
+            obj,
+            "link profile root",
+            &[
+                "schema_version",
+                "name",
+                "transport_mode",
+                "prefer_tor",
+                "tor_circuit",
+                "default_cohort",
+                "default_link",
+                "cohorts",
+            ],
+        )?;
+
+        let version = require_u64(obj, "schema_version", "link profile root")?;
+        if version != SUPPORTED_SCHEMA_VERSION {
+            return Err(ConfigError::new(format!(
+                "unsupported link profile schema_version {version} (expected {SUPPORTED_SCHEMA_VERSION})"
+            )));
+        }
+
+        let name = require_non_empty_str(obj, "name", "link profile root")?;
+        let transport_mode = parse_transport_mode(obj, "link profile root")?;
+
+        let tor_circuit = match obj.get("tor_circuit") {
+            Some(val) if !val.is_null() => {
+                parse_tor_circuit(val, "tor_circuit", TorCircuitProfile::standard())?
+            }
+            _ => TorCircuitProfile::standard(),
+        };
+
+        let mut cohorts = BTreeMap::new();
+        if let Some(default_link_val) = obj.get("default_link")
+            && !default_link_val.is_null()
+        {
+            let spec = parse_cohort_link_spec(default_link_val, "default_link", tor_circuit)?;
+            cohorts.insert("default".to_owned(), spec);
+        }
+
+        if let Some(cohorts_val) = obj.get("cohorts")
+            && !cohorts_val.is_null()
+        {
+            let cohorts_obj = require_object(cohorts_val, "cohorts")?;
+            for (cohort_name, spec_val) in cohorts_obj {
+                if cohort_name.trim().is_empty() {
+                    return Err(ConfigError::new("cohorts contains an empty cohort name"));
+                }
+                let spec = parse_cohort_link_spec(
+                    spec_val,
+                    &format!("cohorts.{cohort_name}"),
+                    tor_circuit,
+                )?;
+                cohorts.insert(cohort_name.clone(), spec);
+            }
+        }
+
+        if cohorts.is_empty() {
+            return Err(ConfigError::new(
+                "link profile must define at least one cohort via 'cohorts' or 'default_link'",
+            ));
+        }
+
+        let default_cohort = match optional_str(obj, "default_cohort", "link profile root")? {
+            Some(explicit) => {
+                if !cohorts.contains_key(explicit) {
+                    return Err(ConfigError::new(format!(
+                        "default_cohort '{explicit}' is not defined in cohorts"
+                    )));
+                }
+                explicit.to_owned()
+            }
+            None => {
+                if cohorts.contains_key("default") {
+                    "default".to_owned()
+                } else if cohorts.len() == 1 {
+                    cohorts.keys().next().expect("single cohort exists").clone()
+                } else {
+                    return Err(ConfigError::new(
+                        "link profile with multiple cohorts must declare 'default_cohort'",
+                    ));
+                }
+            }
+        };
+
+        Ok(Self {
+            name: name.to_owned(),
+            transport_mode,
+            tor_circuit,
+            default_cohort,
+            cohorts,
+        })
+    }
+
+    /// Resolve a cohort's effective `(NetworkProfile, ReachabilityMode)`.
+    pub fn resolve_cohort(
+        &self,
+        cohort_name: Option<&str>,
+        reachability_override: Option<ReachabilityMode>,
+    ) -> Result<(NetworkProfile, ReachabilityMode), ConfigError> {
+        let key = cohort_name.unwrap_or(&self.default_cohort);
+        let spec = self.cohorts.get(key).ok_or_else(|| {
+            ConfigError::new(format!(
+                "cohort '{key}' is not defined in link profile '{}'",
+                self.name
+            ))
+        })?;
+
+        let mode = spec.transport_mode.unwrap_or(self.transport_mode);
+        let circuit = spec.tor_circuit.unwrap_or(self.tor_circuit);
+        let network_profile = match mode {
+            ProfileTransportMode::Direct => NetworkProfile::Direct(spec.link),
+            ProfileTransportMode::Tor => NetworkProfile::Tor {
+                access_link: spec.link,
+                circuit,
+            },
+            ProfileTransportMode::Dual { prefer_tor } => NetworkProfile::Dual {
+                access_link: spec.link,
+                circuit,
+                prefer_tor,
+            },
+        };
+
+        let reachability = match reachability_override.or(spec.reachability) {
+            Some(explicit) => explicit,
+            None => network_profile.resolve_default_reachability(ReachabilityMode::PublicDirect),
+        };
+
+        Ok((network_profile, reachability))
+    }
+}
+
+/// Scenario timing windows and read timeout deadline (`T_read_max`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScenarioWindows {
+    pub warmup: DurationNs,
+    pub measurement: DurationNs,
+    pub read_timeout: DurationNs,
+}
+
+impl ScenarioWindows {
+    /// End of warmup window (`t_warm`), in exact nanoseconds.
+    #[must_use]
+    pub const fn t_warm_ns(&self) -> u64 {
+        self.warmup.as_nanos()
+    }
+
+    /// End of measurement window (`t_end = t_warm + measurement`), in exact
+    /// nanoseconds.
+    #[must_use]
+    pub const fn t_end_ns(&self) -> u64 {
+        self.warmup
+            .as_nanos()
+            .saturating_add(self.measurement.as_nanos())
+    }
+
+    /// Return `true` if a read initiated at `at_ns` is eligible under ADR
+    /// 0008's warmup and end-of-run truncation rules
+    /// (`t_warm <= at_ns && at_ns + T_read_max <= t_end`).
+    #[must_use]
+    pub const fn is_read_eligible(&self, at_ns: u64) -> bool {
+        if at_ns < self.t_warm_ns() {
+            return false;
+        }
+        match at_ns.checked_add(self.read_timeout.as_nanos()) {
+            Some(deadline) => deadline <= self.t_end_ns(),
+            None => false,
+        }
+    }
+}
+
+/// Initial local-store cache population for non-publisher honest readers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReaderInitialCache {
+    /// ADR 0008 Stage 1 cold reader holding only the trusted collection root
+    /// `R1` (and access envelope `E1`, if published) locally before fetching
+    /// `B1 -> P1` remotely.
+    #[default]
+    RootOnly,
+    /// Explicit empty-store reader starting with zero objects locally
+    /// (fetches `R1` / `E1` remotely in addition to `B1 -> P1`).
+    Empty,
+}
+
+/// Placement of hostile peers relative to honest peers in `known_peers` when
+/// `PeerOrder::Configured` is selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostilePeerPlacement {
+    First,
+    #[default]
+    Last,
+}
+
+/// Concrete resolved configuration for one honest host slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HonestHostSpec {
+    pub index: usize,
+    pub name: Option<String>,
+    pub cohort: Option<String>,
+    pub storage_budget_bytes: u64,
+    pub reachability_override: Option<ReachabilityMode>,
+    pub cache_policy: CachePolicy,
+    pub max_concurrent_outbound: Option<usize>,
+    pub max_concurrent_inbound: Option<usize>,
+}
+
+/// Global honest-host cluster configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostsSpec {
+    pub honest_hosts: Vec<HonestHostSpec>,
+    pub default_storage_budget_bytes: u64,
+    pub peer_order: PeerOrder,
+    pub hostile_peer_placement: HostilePeerPlacement,
+    pub request_timeout: DurationNs,
+    pub max_retries_per_peer: u32,
+    pub retry_backoff_base: DurationNs,
+    pub retry_backoff_max: DurationNs,
+    pub reader_initial_cache: ReaderInitialCache,
+}
+
+/// Book fixture specification inside a Stage 1 library collection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookSpec {
+    pub title: String,
+    pub page_count: u64,
+    pub page_bytes: usize,
+    pub explicit_pages: BTreeMap<u64, String>,
+}
+
+impl BookSpec {
+    /// Return all sorted page numbers defined by this book.
+    #[must_use]
+    pub fn page_numbers(&self) -> Vec<u64> {
+        let mut pages = BTreeSet::new();
+        for p in 1..=self.page_count {
+            pages.insert(p);
+        }
+        for &p in self.explicit_pages.keys() {
+            pages.insert(p);
+        }
+        pages.into_iter().collect()
+    }
+
+    /// Return `true` if `page` exists in this book.
+    #[must_use]
+    pub fn has_page(&self, page: u64) -> bool {
+        (page >= 1 && page <= self.page_count) || self.explicit_pages.contains_key(&page)
+    }
+}
+
+/// Encryption and access-envelope mode for collection fixture publishing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FixturePublishMode {
+    #[default]
+    Public,
+    Keyed,
+    KeyedEnvelope,
+}
+
+/// Collection fixture parameters for Stage 1 publishing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionSpec {
+    pub books: Vec<BookSpec>,
+    pub publish_mode: FixturePublishMode,
+    pub page_compression: CompressionCodec,
+    pub pin_published_roots: bool,
+    pub publisher_hosts: Vec<usize>,
+    pub initial_replica_hosts: Vec<usize>,
+}
+
+impl CollectionSpec {
+    /// Return all honest host indices holding the initial durable collection
+    /// copy at `t = 0`.
+    #[must_use]
+    pub fn initial_holder_hosts(&self) -> BTreeSet<usize> {
+        let mut holders = BTreeSet::new();
+        holders.extend(self.publisher_hosts.iter().copied());
+        holders.extend(self.initial_replica_hosts.iter().copied());
+        holders
+    }
+
+    /// Return every `(book_title, page_number)` pair in canonical sorted order.
+    #[must_use]
+    pub fn all_targets(&self) -> Vec<(String, u64)> {
+        let mut targets = Vec::new();
+        for book in &self.books {
+            for page in book.page_numbers() {
+                targets.push((book.title.clone(), page));
+            }
+        }
+        targets
+    }
+}
+
+/// Adversarial behavior injected for a hostile peer group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostileBehavior {
+    CorruptBytes {
+        byte_offset: usize,
+        xor_mask: u8,
+        seed_objects: bool,
+    },
+    ReturnTampered {
+        payload: Vec<u8>,
+    },
+    SilentDrop,
+    Tarpit {
+        initial_delay: DurationNs,
+        per_chunk_delay: DurationNs,
+        chunk_bytes: usize,
+        total_chunks: usize,
+    },
+    MalformedResponse,
+    OversizedResponse {
+        extra_bytes: usize,
+    },
+    Fail(TransportError),
+}
+
+impl HostileBehavior {
+    /// Return `true` if the hostile peer's local store should be seeded with
+    /// valid published objects so its `PeerHandler` returns real bytes for
+    /// in-transit corruption.
+    #[must_use]
+    pub const fn needs_seeded_objects(&self) -> bool {
+        matches!(
+            self,
+            Self::CorruptBytes {
+                seed_objects: true,
+                ..
+            }
+        )
+    }
+
+    /// Convert this behavior into a [`SimFaultAction`].
+    #[must_use]
+    pub fn to_fault_action(&self) -> SimFaultAction {
+        match self {
+            Self::CorruptBytes {
+                byte_offset,
+                xor_mask,
+                ..
+            } => SimFaultAction::bit_flip(*byte_offset, *xor_mask),
+            Self::ReturnTampered { payload } => {
+                SimFaultAction::ReturnBytes(Bytes::copy_from_slice(payload))
+            }
+            Self::SilentDrop => SimFaultAction::SilentDrop,
+            Self::Tarpit {
+                initial_delay,
+                per_chunk_delay,
+                chunk_bytes,
+                total_chunks,
+            } => SimFaultAction::Tarpit {
+                initial_delay: *initial_delay,
+                per_chunk_delay: *per_chunk_delay,
+                chunk_bytes: *chunk_bytes,
+                total_chunks: *total_chunks,
+            },
+            Self::MalformedResponse => SimFaultAction::MalformedResponse,
+            Self::OversizedResponse { extra_bytes } => SimFaultAction::oversized(*extra_bytes),
+            Self::Fail(err) => SimFaultAction::Fail(*err),
+        }
+    }
+}
+
+/// Configuration for a group of hostile peers added alongside honest hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostilePeerGroupSpec {
+    pub count: usize,
+    pub behavior: HostileBehavior,
+    pub cohort: Option<String>,
+    pub reachability_override: Option<ReachabilityMode>,
+    pub storage_budget_bytes: u64,
+    pub include_in_honest_known_peers: bool,
+}
+
+/// Explicit scheduled page read attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplicitReadRequest {
+    pub at_ns: u64,
+    pub reader_host: usize,
+    pub book: String,
+    pub page: u64,
+}
+
+/// Target selection strategy for periodic workload generation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TargetSelection {
+    #[default]
+    RoundRobin,
+    SeededRandom,
+}
+
+/// Periodic workload generator across `[start_ns, end_ns]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeriodicWorkloadSpec {
+    pub reader_hosts: Vec<usize>,
+    pub interval_ns: u64,
+    pub start_ns: u64,
+    pub end_ns: u64,
+    pub max_reads: Option<u64>,
+    pub target_selection: TargetSelection,
+}
+
+/// Seeded uniform-random workload generator across `[start_ns, end_ns]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RandomWorkloadSpec {
+    pub reader_hosts: Vec<usize>,
+    pub count: u64,
+    pub start_ns: u64,
+    pub end_ns: u64,
+}
+
+/// Reader workload schedule combining explicit and/or generated read attempts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkloadSpec {
+    pub requests: Vec<ExplicitReadRequest>,
+    pub periodic: Option<PeriodicWorkloadSpec>,
+    pub random: Option<RandomWorkloadSpec>,
+}
+
+/// Versioned (`schema_version: 1`) simulation scenario manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioManifest {
+    pub name: String,
+    pub suite: String,
+    pub description: Option<String>,
+    pub tie_breaking: TieBreakingMode,
+    pub trace_mode: TraceMode,
+    pub max_steps: Option<u64>,
+    pub windows: ScenarioWindows,
+    pub hosts: HostsSpec,
+    pub collection: CollectionSpec,
+    pub hostile_peers: Vec<HostilePeerGroupSpec>,
+    pub workload: WorkloadSpec,
+}
+
+/// Loaded scenario manifest paired with its exact file-bytes SHA-256 provenance
+/// hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedScenario {
+    pub manifest: ScenarioManifest,
+    pub sha256: String,
+}
+
+impl LoadedScenario {
+    /// Load, parse, and validate a scenario manifest JSON file from `path`.
+    pub fn from_path(path: &Path) -> Result<Self, ConfigError> {
+        let raw_bytes = fs::read(path).map_err(|err| {
+            ConfigError::new(format!(
+                "failed to read scenario manifest '{}': {err}",
+                path.display()
+            ))
+        })?;
+        let text = String::from_utf8(raw_bytes.clone()).map_err(|err| {
+            ConfigError::new(format!(
+                "scenario manifest '{}' is not valid UTF-8: {err}",
+                path.display()
+            ))
+        })?;
+        let manifest = ScenarioManifest::parse_str(&text).map_err(|err| {
+            ConfigError::new(format!(
+                "invalid scenario manifest '{}': {err}",
+                path.display()
+            ))
+        })?;
+        Ok(Self {
+            manifest,
+            sha256: sha256_hex(&raw_bytes),
+        })
+    }
+}
+
+impl ScenarioManifest {
+    /// Parse and validate a scenario manifest JSON document.
+    pub fn parse_str(input: &str) -> Result<Self, ConfigError> {
+        let root = JsonValue::parse(input)
+            .map_err(|err| ConfigError::new(format!("JSON error: {err}")))?;
+        let obj = require_object(&root, "scenario manifest root")?;
+        reject_unknown_keys(
+            obj,
+            "scenario manifest root",
+            &[
+                "schema_version",
+                "name",
+                "suite",
+                "description",
+                "tie_breaking",
+                "trace_mode",
+                "max_steps",
+                "windows",
+                "hosts",
+                "collection",
+                "hostile_peers",
+                "workload",
+            ],
+        )?;
+
+        let version = require_u64(obj, "schema_version", "scenario manifest root")?;
+        if version != SUPPORTED_SCHEMA_VERSION {
+            return Err(ConfigError::new(format!(
+                "unsupported scenario manifest schema_version {version} (expected {SUPPORTED_SCHEMA_VERSION})"
+            )));
+        }
+
+        let name = require_non_empty_str(obj, "name", "scenario manifest root")?.to_owned();
+        let suite = optional_str(obj, "suite", "scenario manifest root")?
+            .unwrap_or("custom")
+            .to_owned();
+        if suite.trim().is_empty() {
+            return Err(ConfigError::new("suite must not be empty"));
+        }
+        let description =
+            optional_str(obj, "description", "scenario manifest root")?.map(str::to_owned);
+
+        let tie_breaking = match optional_str(obj, "tie_breaking", "scenario manifest root")? {
+            None | Some("strict") => TieBreakingMode::Strict,
+            Some("chaos") => TieBreakingMode::Chaos,
+            Some(other) => {
+                return Err(ConfigError::new(format!(
+                    "invalid tie_breaking '{other}' (expected 'strict' or 'chaos')"
+                )));
+            }
+        };
+
+        let trace_mode = match optional_str(obj, "trace_mode", "scenario manifest root")? {
+            None | Some("fingerprint_only") => TraceMode::FingerprintOnly,
+            Some("full") => TraceMode::Full,
+            Some(other) => {
+                return Err(ConfigError::new(format!(
+                    "invalid trace_mode '{other}' (expected 'fingerprint_only' or 'full')"
+                )));
+            }
+        };
+
+        let max_steps = optional_u64(obj, "max_steps", "scenario manifest root")?;
+        if max_steps == Some(0) {
+            return Err(ConfigError::new("max_steps must be > 0 when specified"));
+        }
+
+        let windows_val = require_field(obj, "windows", "scenario manifest root")?;
+        let windows = parse_windows(windows_val)?;
+
+        let hosts_val = require_field(obj, "hosts", "scenario manifest root")?;
+        let hosts = parse_hosts(hosts_val, &windows)?;
+        let honest_count = hosts.honest_hosts.len();
+
+        let collection_val = require_field(obj, "collection", "scenario manifest root")?;
+        let collection = parse_collection(collection_val, honest_count)?;
+
+        let hostile_peers = match obj.get("hostile_peers") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(val) => parse_hostile_peers(val, hosts.default_storage_budget_bytes)?,
+        };
+
+        let workload_val = require_field(obj, "workload", "scenario manifest root")?;
+        let workload = parse_workload(workload_val, honest_count, &collection, &windows)?;
+
+        Ok(Self {
+            name,
+            suite,
+            description,
+            tie_breaking,
+            trace_mode,
+            max_steps,
+            windows,
+            hosts,
+            collection,
+            hostile_peers,
+            workload,
+        })
+    }
+
+    /// Validate that every cohort referenced by honest and hostile hosts
+    /// resolves cleanly against `profile`.
+    pub fn validate_against_profile(&self, profile: &LinkProfileConfig) -> Result<(), ConfigError> {
+        for host in &self.hosts.honest_hosts {
+            let _ = profile.resolve_cohort(host.cohort.as_deref(), host.reachability_override)?;
+        }
+        for group in &self.hostile_peers {
+            if group.count > 0 {
+                let _ =
+                    profile.resolve_cohort(group.cohort.as_deref(), group.reachability_override)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal JSON field parsing helpers
+// ---------------------------------------------------------------------------
+
+fn require_object<'a>(
+    val: &'a JsonValue,
+    ctx: &str,
+) -> Result<&'a BTreeMap<String, JsonValue>, ConfigError> {
+    val.as_object().ok_or_else(|| {
+        ConfigError::new(format!("{ctx}: expected object, found {}", val.type_name()))
+    })
+}
+
+fn require_array<'a>(val: &'a JsonValue, ctx: &str) -> Result<&'a [JsonValue], ConfigError> {
+    val.as_array().ok_or_else(|| {
+        ConfigError::new(format!("{ctx}: expected array, found {}", val.type_name()))
+    })
+}
+
+fn require_field<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<&'a JsonValue, ConfigError> {
+    obj.get(key)
+        .ok_or_else(|| ConfigError::new(format!("{ctx}: missing required field '{key}'")))
+}
+
+fn reject_unknown_keys(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+    allowed: &[&str],
+) -> Result<(), ConfigError> {
+    for key in obj.keys() {
+        if !allowed.iter().any(|a| a == key) {
+            return Err(ConfigError::new(format!("{ctx}: unknown field '{key}'")));
+        }
+    }
+    Ok(())
+}
+
+fn require_non_empty_str<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<&'a str, ConfigError> {
+    let val = require_field(obj, key, ctx)?;
+    let s = val.as_str().ok_or_else(|| {
+        ConfigError::new(format!(
+            "{ctx}.{key}: expected string, found {}",
+            val.type_name()
+        ))
+    })?;
+    if s.trim().is_empty() {
+        return Err(ConfigError::new(format!("{ctx}.{key}: must not be empty")));
+    }
+    Ok(s)
+}
+
+fn optional_str<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => val.as_str().map(Some).ok_or_else(|| {
+            ConfigError::new(format!(
+                "{ctx}.{key}: expected string, found {}",
+                val.type_name()
+            ))
+        }),
+    }
+}
+
+fn require_u64(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<u64, ConfigError> {
+    let val = require_field(obj, key, ctx)?;
+    val.as_u64().ok_or_else(|| {
+        ConfigError::new(format!(
+            "{ctx}.{key}: expected non-negative integer, found {}",
+            val.type_name()
+        ))
+    })
+}
+
+fn optional_u64(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<u64>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => val.as_u64().map(Some).ok_or_else(|| {
+            ConfigError::new(format!(
+                "{ctx}.{key}: expected non-negative integer, found {}",
+                val.type_name()
+            ))
+        }),
+    }
+}
+
+fn require_usize(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<usize, ConfigError> {
+    let v = require_u64(obj, key, ctx)?;
+    usize::try_from(v)
+        .map_err(|_| ConfigError::new(format!("{ctx}.{key}: value {v} exceeds usize")))
+}
+
+fn optional_usize(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<usize>, ConfigError> {
+    match optional_u64(obj, key, ctx)? {
+        None => Ok(None),
+        Some(v) => usize::try_from(v)
+            .map(Some)
+            .map_err(|_| ConfigError::new(format!("{ctx}.{key}: value {v} exceeds usize"))),
+    }
+}
+
+fn optional_bool(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<bool>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => val.as_bool().map(Some).ok_or_else(|| {
+            ConfigError::new(format!(
+                "{ctx}.{key}: expected boolean, found {}",
+                val.type_name()
+            ))
+        }),
+    }
+}
+
+fn parse_optional_duration(
+    obj: &BTreeMap<String, JsonValue>,
+    ms_key: &str,
+    ns_key: &str,
+    ctx: &str,
+) -> Result<Option<DurationNs>, ConfigError> {
+    let ms = optional_u64(obj, ms_key, ctx)?;
+    let ns = optional_u64(obj, ns_key, ctx)?;
+    match (ms, ns) {
+        (Some(_), Some(_)) => Err(ConfigError::new(format!(
+            "{ctx}: specify either '{ms_key}' or '{ns_key}', not both"
+        ))),
+        (Some(ms_val), None) => DurationNs::checked_from_millis(ms_val)
+            .map(Some)
+            .ok_or_else(|| ConfigError::new(format!("{ctx}.{ms_key}: duration overflows u64 ns"))),
+        (None, Some(ns_val)) => Ok(Some(DurationNs::from_nanos(ns_val))),
+        (None, None) => Ok(None),
+    }
+}
+
+fn parse_required_duration(
+    obj: &BTreeMap<String, JsonValue>,
+    ms_key: &str,
+    ns_key: &str,
+    ctx: &str,
+) -> Result<DurationNs, ConfigError> {
+    parse_optional_duration(obj, ms_key, ns_key, ctx)?.ok_or_else(|| {
+        ConfigError::new(format!(
+            "{ctx}: missing required duration '{ms_key}' or '{ns_key}'"
+        ))
+    })
+}
+
+fn parse_optional_drop_rate(
+    obj: &BTreeMap<String, JsonValue>,
+    bps_key: &str,
+    ppm_key: &str,
+    ctx: &str,
+) -> Result<Option<DropRate>, ConfigError> {
+    let bps = optional_u64(obj, bps_key, ctx)?;
+    let ppm = optional_u64(obj, ppm_key, ctx)?;
+    match (bps, ppm) {
+        (Some(_), Some(_)) => Err(ConfigError::new(format!(
+            "{ctx}: specify either '{bps_key}' or '{ppm_key}', not both"
+        ))),
+        (Some(val), None) => {
+            if val > 10_000 {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.{bps_key}: basis points {val} exceeds 10000"
+                )));
+            }
+            Ok(Some(DropRate::from_basis_points(val)))
+        }
+        (None, Some(val)) => {
+            if val > 1_000_000 {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.{ppm_key}: ppm {val} exceeds 1000000"
+                )));
+            }
+            Ok(Some(DropRate::from_ppm(val)))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+fn parse_reachability(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+) -> Result<Option<ReachabilityMode>, ConfigError> {
+    match optional_str(obj, "reachability", ctx)? {
+        None => Ok(None),
+        Some("public_direct") => Ok(Some(ReachabilityMode::PublicDirect)),
+        Some("nat_restricted") => Ok(Some(ReachabilityMode::NatRestricted)),
+        Some("tor_enabled") => Ok(Some(ReachabilityMode::TorEnabled)),
+        Some(other) => Err(ConfigError::new(format!(
+            "{ctx}.reachability: invalid value '{other}' (expected 'public_direct', 'nat_restricted', or 'tor_enabled')"
+        ))),
+    }
+}
+
+fn parse_transport_mode(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+) -> Result<ProfileTransportMode, ConfigError> {
+    let mode_str = require_non_empty_str(obj, "transport_mode", ctx)?;
+    let prefer_tor = optional_bool(obj, "prefer_tor", ctx)?;
+    match mode_str {
+        "direct" => {
+            if prefer_tor.is_some() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.prefer_tor is only valid when transport_mode is 'dual'"
+                )));
+            }
+            Ok(ProfileTransportMode::Direct)
+        }
+        "tor" => {
+            if prefer_tor.is_some() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.prefer_tor is only valid when transport_mode is 'dual'"
+                )));
+            }
+            Ok(ProfileTransportMode::Tor)
+        }
+        "dual" => Ok(ProfileTransportMode::Dual {
+            prefer_tor: prefer_tor.unwrap_or(false),
+        }),
+        other => Err(ConfigError::new(format!(
+            "{ctx}.transport_mode: invalid value '{other}' (expected 'direct', 'tor', or 'dual')"
+        ))),
+    }
+}
+
+fn parse_optional_transport_mode(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+) -> Result<Option<ProfileTransportMode>, ConfigError> {
+    if obj.get("transport_mode").is_none_or(JsonValue::is_null) {
+        if optional_bool(obj, "prefer_tor", ctx)?.is_some() {
+            return Err(ConfigError::new(format!(
+                "{ctx}.prefer_tor requires transport_mode = 'dual'"
+            )));
+        }
+        return Ok(None);
+    }
+    parse_transport_mode(obj, ctx).map(Some)
+}
+
+fn parse_tor_circuit(
+    val: &JsonValue,
+    ctx: &str,
+    default_base: TorCircuitProfile,
+) -> Result<TorCircuitProfile, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "preset",
+            "circuit_setup_delay_ms",
+            "circuit_setup_delay_ns",
+            "circuit_setup_jitter_ms",
+            "circuit_setup_jitter_ns",
+            "base_rtt_ms",
+            "base_rtt_ns",
+            "max_jitter_ms",
+            "max_jitter_ns",
+            "jitter_quantum_ns",
+            "per_circuit_bps",
+            "idle_expiry_ms",
+            "idle_expiry_ns",
+            "max_lifetime_ms",
+            "max_lifetime_ns",
+            "drop_rate_bps",
+            "drop_rate_ppm",
+            "mid_stream_drop_rate_bps",
+            "mid_stream_drop_rate_ppm",
+        ],
+    )?;
+
+    let mut circuit = match optional_str(obj, "preset", ctx)? {
+        None => default_base,
+        Some("standard") => TorCircuitProfile::standard(),
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}.preset: unknown Tor preset '{other}' (expected 'standard')"
+            )));
+        }
+    };
+
+    if let Some(d) =
+        parse_optional_duration(obj, "circuit_setup_delay_ms", "circuit_setup_delay_ns", ctx)?
+    {
+        circuit = circuit.with_circuit_setup_delay(d);
+    }
+    if let Some(d) = parse_optional_duration(
+        obj,
+        "circuit_setup_jitter_ms",
+        "circuit_setup_jitter_ns",
+        ctx,
+    )? {
+        circuit = circuit.with_circuit_setup_jitter(d);
+    }
+    if let Some(d) = parse_optional_duration(obj, "base_rtt_ms", "base_rtt_ns", ctx)? {
+        circuit = circuit.with_base_rtt(d);
+    }
+    if let Some(d) = parse_optional_duration(obj, "max_jitter_ms", "max_jitter_ns", ctx)? {
+        circuit = circuit.with_max_jitter(d);
+    }
+    if let Some(q) = optional_u64(obj, "jitter_quantum_ns", ctx)? {
+        circuit = circuit.with_jitter_quantum(DurationNs::from_nanos(q));
+    }
+    if let Some(bps) = optional_u64(obj, "per_circuit_bps", ctx)? {
+        circuit = circuit.with_per_circuit_bps(bps);
+    }
+    if let Some(d) = parse_optional_duration(obj, "idle_expiry_ms", "idle_expiry_ns", ctx)? {
+        circuit = circuit.with_idle_expiry(d);
+    }
+
+    let has_max_lt_ms = obj.contains_key("max_lifetime_ms");
+    let has_max_lt_ns = obj.contains_key("max_lifetime_ns");
+    if has_max_lt_ms && has_max_lt_ns {
+        return Err(ConfigError::new(format!(
+            "{ctx}: specify either 'max_lifetime_ms' or 'max_lifetime_ns', not both"
+        )));
+    }
+    if has_max_lt_ms || has_max_lt_ns {
+        let max_lt = parse_optional_duration(obj, "max_lifetime_ms", "max_lifetime_ns", ctx)?;
+        circuit = circuit.with_max_lifetime(max_lt);
+    }
+
+    if let Some(rate) = parse_optional_drop_rate(obj, "drop_rate_bps", "drop_rate_ppm", ctx)? {
+        circuit = circuit.with_drop_rate(rate);
+    }
+    if let Some(rate) = parse_optional_drop_rate(
+        obj,
+        "mid_stream_drop_rate_bps",
+        "mid_stream_drop_rate_ppm",
+        ctx,
+    )? {
+        circuit = circuit.with_mid_stream_drop_rate(rate);
+    }
+
+    Ok(circuit)
+}
+
+fn parse_cohort_link_spec(
+    val: &JsonValue,
+    ctx: &str,
+    default_tor: TorCircuitProfile,
+) -> Result<CohortLinkSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "preset",
+            "downlink_bps",
+            "uplink_bps",
+            "base_rtt_ms",
+            "base_rtt_ns",
+            "max_jitter_ms",
+            "max_jitter_ns",
+            "jitter_quantum_ns",
+            "drop_rate_bps",
+            "drop_rate_ppm",
+            "mid_stream_drop_rate_bps",
+            "mid_stream_drop_rate_ppm",
+            "reachability",
+            "transport_mode",
+            "prefer_tor",
+            "tor_circuit",
+        ],
+    )?;
+
+    let mut link = match optional_str(obj, "preset", ctx)? {
+        Some("home_broadband") => LinkProfile::home_broadband(),
+        Some("institutional_fiber") => LinkProfile::institutional_fiber(),
+        Some("mobile_cellular") => LinkProfile::mobile_cellular(),
+        Some("ideal") => LinkProfile::ideal(),
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}.preset: unknown link preset '{other}' (expected 'home_broadband', 'institutional_fiber', 'mobile_cellular', or 'ideal')"
+            )));
+        }
+        None => {
+            let downlink = require_u64(obj, "downlink_bps", ctx)?;
+            let uplink = require_u64(obj, "uplink_bps", ctx)?;
+            let rtt = parse_required_duration(obj, "base_rtt_ms", "base_rtt_ns", ctx)?;
+            LinkProfile::new(downlink, uplink, rtt)
+        }
+    };
+
+    if let Some(down) = optional_u64(obj, "downlink_bps", ctx)? {
+        link = link.with_downlink_bps(down);
+    }
+    if let Some(up) = optional_u64(obj, "uplink_bps", ctx)? {
+        link = link.with_uplink_bps(up);
+    }
+    if let Some(rtt) = parse_optional_duration(obj, "base_rtt_ms", "base_rtt_ns", ctx)? {
+        link = link.with_base_rtt(rtt);
+    }
+    if let Some(jitter) = parse_optional_duration(obj, "max_jitter_ms", "max_jitter_ns", ctx)? {
+        link = link.with_max_jitter(jitter);
+    }
+    if let Some(q) = optional_u64(obj, "jitter_quantum_ns", ctx)? {
+        link = link.with_jitter_quantum(DurationNs::from_nanos(q));
+    }
+    if let Some(rate) = parse_optional_drop_rate(obj, "drop_rate_bps", "drop_rate_ppm", ctx)? {
+        link = link.with_drop_rate(rate);
+    }
+    if let Some(rate) = parse_optional_drop_rate(
+        obj,
+        "mid_stream_drop_rate_bps",
+        "mid_stream_drop_rate_ppm",
+        ctx,
+    )? {
+        link = link.with_mid_stream_drop_rate(rate);
+    }
+
+    let reachability = parse_reachability(obj, ctx)?;
+    let transport_mode = parse_optional_transport_mode(obj, ctx)?;
+    let tor_circuit = match obj.get("tor_circuit") {
+        Some(v) if !v.is_null() => Some(parse_tor_circuit(
+            v,
+            &format!("{ctx}.tor_circuit"),
+            default_tor,
+        )?),
+        _ => None,
+    };
+
+    Ok(CohortLinkSpec {
+        link,
+        transport_mode,
+        tor_circuit,
+        reachability,
+    })
+}
+
+fn parse_windows(val: &JsonValue) -> Result<ScenarioWindows, ConfigError> {
+    let ctx = "windows";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "warmup_ms",
+            "warmup_ns",
+            "measurement_ms",
+            "measurement_ns",
+            "read_timeout_ms",
+            "read_timeout_ns",
+        ],
+    )?;
+
+    let warmup =
+        parse_optional_duration(obj, "warmup_ms", "warmup_ns", ctx)?.unwrap_or(DurationNs::ZERO);
+    let measurement = parse_required_duration(obj, "measurement_ms", "measurement_ns", ctx)?;
+    let read_timeout = parse_required_duration(obj, "read_timeout_ms", "read_timeout_ns", ctx)?;
+
+    if measurement.is_zero() {
+        return Err(ConfigError::new("windows.measurement must be > 0"));
+    }
+    if read_timeout.is_zero() {
+        return Err(ConfigError::new(
+            "windows.read_timeout (T_read_max) must be > 0",
+        ));
+    }
+    if read_timeout > measurement {
+        return Err(ConfigError::new(
+            "windows.read_timeout (T_read_max) must be <= windows.measurement",
+        ));
+    }
+    if warmup.checked_add(measurement).is_none() {
+        return Err(ConfigError::new(
+            "windows.warmup + windows.measurement overflows u64 nanoseconds",
+        ));
+    }
+
+    Ok(ScenarioWindows {
+        warmup,
+        measurement,
+        read_timeout,
+    })
+}
+
+fn parse_cache_policy(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+) -> Result<Option<CachePolicy>, ConfigError> {
+    match optional_str(obj, "cache_policy", ctx)? {
+        None => Ok(None),
+        Some("disabled") => Ok(Some(CachePolicy::Disabled)),
+        Some("opportunistic") => Ok(Some(CachePolicy::Opportunistic)),
+        Some("opportunistic_durable") => Ok(Some(CachePolicy::OpportunisticDurable)),
+        Some(other) => Err(ConfigError::new(format!(
+            "{ctx}.cache_policy: invalid value '{other}' (expected 'disabled', 'opportunistic', or 'opportunistic_durable')"
+        ))),
+    }
+}
+
+fn parse_hosts(val: &JsonValue, windows: &ScenarioWindows) -> Result<HostsSpec, ConfigError> {
+    let ctx = "hosts";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "count",
+            "storage_budget_bytes",
+            "cohorts",
+            "names",
+            "cache_policy",
+            "peer_order",
+            "hostile_peer_placement",
+            "request_timeout_ms",
+            "request_timeout_ns",
+            "max_retries_per_peer",
+            "retry_backoff_base_ms",
+            "retry_backoff_base_ns",
+            "retry_backoff_max_ms",
+            "retry_backoff_max_ns",
+            "max_concurrent_outbound",
+            "max_concurrent_inbound",
+            "reader_initial_cache",
+        ],
+    )?;
+
+    let count = require_usize(obj, "count", ctx)?;
+    if count == 0 {
+        return Err(ConfigError::new("hosts.count must be >= 1"));
+    }
+    let default_budget = require_u64(obj, "storage_budget_bytes", ctx)?;
+    let default_cache_policy = parse_cache_policy(obj, ctx)?.unwrap_or(CachePolicy::Disabled);
+
+    let peer_order = match optional_str(obj, "peer_order", ctx)? {
+        None | Some("seeded_shuffle") => PeerOrder::SeededShuffle,
+        Some("configured") => PeerOrder::Configured,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "hosts.peer_order: invalid value '{other}' (expected 'seeded_shuffle' or 'configured')"
+            )));
+        }
+    };
+
+    let hostile_peer_placement = match optional_str(obj, "hostile_peer_placement", ctx)? {
+        None | Some("last") => HostilePeerPlacement::Last,
+        Some("first") => HostilePeerPlacement::First,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "hosts.hostile_peer_placement: invalid value '{other}' (expected 'first' or 'last')"
+            )));
+        }
+    };
+
+    let request_timeout =
+        parse_optional_duration(obj, "request_timeout_ms", "request_timeout_ns", ctx)?
+            .unwrap_or_else(|| DEFAULT_CALL_TIMEOUT.min(windows.read_timeout));
+    if request_timeout.is_zero() {
+        return Err(ConfigError::new("hosts.request_timeout must be > 0"));
+    }
+
+    let max_retries_per_peer = match optional_u64(obj, "max_retries_per_peer", ctx)? {
+        None => DEFAULT_MAX_RETRIES_PER_PEER,
+        Some(v) => u32::try_from(v)
+            .map_err(|_| ConfigError::new("hosts.max_retries_per_peer exceeds u32"))?,
+    };
+
+    let retry_backoff_base =
+        parse_optional_duration(obj, "retry_backoff_base_ms", "retry_backoff_base_ns", ctx)?
+            .unwrap_or(DEFAULT_RETRY_BACKOFF_BASE);
+    let retry_backoff_max =
+        parse_optional_duration(obj, "retry_backoff_max_ms", "retry_backoff_max_ns", ctx)?
+            .unwrap_or_else(|| DEFAULT_RETRY_BACKOFF_MAX.max(retry_backoff_base));
+
+    let default_max_out = optional_usize(obj, "max_concurrent_outbound", ctx)?;
+    if default_max_out == Some(0) {
+        return Err(ConfigError::new(
+            "hosts.max_concurrent_outbound must be > 0 when specified",
+        ));
+    }
+    let default_max_in = optional_usize(obj, "max_concurrent_inbound", ctx)?;
+    if default_max_in == Some(0) {
+        return Err(ConfigError::new(
+            "hosts.max_concurrent_inbound must be > 0 when specified",
+        ));
+    }
+
+    let reader_initial_cache = match optional_str(obj, "reader_initial_cache", ctx)? {
+        None | Some("root_only") => ReaderInitialCache::RootOnly,
+        Some("empty") => ReaderInitialCache::Empty,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "hosts.reader_initial_cache: invalid value '{other}' (expected 'root_only' or 'empty')"
+            )));
+        }
+    };
+
+    let top_names = match obj.get("names") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => {
+            let arr = require_array(v, "hosts.names")?;
+            if arr.len() > count {
+                return Err(ConfigError::new(format!(
+                    "hosts.names has {} entries, exceeding hosts.count ({count})",
+                    arr.len()
+                )));
+            }
+            let mut names = Vec::with_capacity(arr.len());
+            for (i, item) in arr.iter().enumerate() {
+                let s = item.as_str().ok_or_else(|| {
+                    ConfigError::new(format!("hosts.names[{i}]: expected string"))
+                })?;
+                if s.trim().is_empty() {
+                    return Err(ConfigError::new(format!(
+                        "hosts.names[{i}]: must not be empty"
+                    )));
+                }
+                names.push(s.to_owned());
+            }
+            names
+        }
+    };
+
+    let mut honest_hosts = Vec::with_capacity(count);
+    if let Some(cohorts_val) = obj.get("cohorts")
+        && !cohorts_val.is_null()
+    {
+        let arr = require_array(cohorts_val, "hosts.cohorts")?;
+        let mut next_index = 0usize;
+        for (group_idx, item) in arr.iter().enumerate() {
+            let gctx = format!("hosts.cohorts[{group_idx}]");
+            let gobj = require_object(item, &gctx)?;
+            reject_unknown_keys(
+                gobj,
+                &gctx,
+                &[
+                    "cohort",
+                    "count",
+                    "storage_budget_bytes",
+                    "reachability",
+                    "cache_policy",
+                    "max_concurrent_outbound",
+                    "max_concurrent_inbound",
+                    "names",
+                ],
+            )?;
+            let cohort_name = require_non_empty_str(gobj, "cohort", &gctx)?.to_owned();
+            let gcount = require_usize(gobj, "count", &gctx)?;
+            let budget =
+                optional_u64(gobj, "storage_budget_bytes", &gctx)?.unwrap_or(default_budget);
+            let reach = parse_reachability(gobj, &gctx)?;
+            let cache = parse_cache_policy(gobj, &gctx)?.unwrap_or(default_cache_policy);
+            let max_out =
+                optional_usize(gobj, "max_concurrent_outbound", &gctx)?.or(default_max_out);
+            let max_in = optional_usize(gobj, "max_concurrent_inbound", &gctx)?.or(default_max_in);
+            if max_out == Some(0) || max_in == Some(0) {
+                return Err(ConfigError::new(format!(
+                    "{gctx}: concurrency caps must be > 0 when specified"
+                )));
+            }
+            let gnames = match gobj.get("names") {
+                None | Some(JsonValue::Null) => Vec::new(),
+                Some(nv) => {
+                    let narr = require_array(nv, &format!("{gctx}.names"))?;
+                    if narr.len() > gcount {
+                        return Err(ConfigError::new(format!(
+                            "{gctx}.names has {} entries, exceeding cohort count {gcount}",
+                            narr.len()
+                        )));
+                    }
+                    narr.iter()
+                        .enumerate()
+                        .map(|(i, x)| {
+                            x.as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_owned)
+                                .ok_or_else(|| {
+                                    ConfigError::new(format!(
+                                        "{gctx}.names[{i}]: expected non-empty string"
+                                    ))
+                                })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+            };
+
+            for local_i in 0..gcount {
+                let idx = next_index;
+                next_index += 1;
+                let explicit_name = gnames
+                    .get(local_i)
+                    .cloned()
+                    .or_else(|| top_names.get(idx).cloned());
+                honest_hosts.push(HonestHostSpec {
+                    index: idx,
+                    name: explicit_name,
+                    cohort: Some(cohort_name.clone()),
+                    storage_budget_bytes: budget,
+                    reachability_override: reach,
+                    cache_policy: cache,
+                    max_concurrent_outbound: max_out,
+                    max_concurrent_inbound: max_in,
+                });
+            }
+        }
+        if honest_hosts.len() != count {
+            return Err(ConfigError::new(format!(
+                "hosts.cohorts sum ({}) does not match hosts.count ({count})",
+                honest_hosts.len()
+            )));
+        }
+    } else {
+        for idx in 0..count {
+            honest_hosts.push(HonestHostSpec {
+                index: idx,
+                name: top_names.get(idx).cloned(),
+                cohort: None,
+                storage_budget_bytes: default_budget,
+                reachability_override: None,
+                cache_policy: default_cache_policy,
+                max_concurrent_outbound: default_max_out,
+                max_concurrent_inbound: default_max_in,
+            });
+        }
+    }
+
+    Ok(HostsSpec {
+        honest_hosts,
+        default_storage_budget_bytes: default_budget,
+        peer_order,
+        hostile_peer_placement,
+        request_timeout,
+        max_retries_per_peer,
+        retry_backoff_base,
+        retry_backoff_max,
+        reader_initial_cache,
+    })
+}
+
+fn parse_collection(val: &JsonValue, honest_count: usize) -> Result<CollectionSpec, ConfigError> {
+    let ctx = "collection";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "books",
+            "publish_mode",
+            "page_compression",
+            "pin_published_roots",
+            "publisher_hosts",
+            "initial_replica_hosts",
+        ],
+    )?;
+
+    let books_arr = require_array(require_field(obj, "books", ctx)?, "collection.books")?;
+    if books_arr.is_empty() {
+        return Err(ConfigError::new(
+            "collection.books must contain at least one book",
+        ));
+    }
+
+    let mut books = Vec::with_capacity(books_arr.len());
+    let mut seen_titles = BTreeSet::new();
+    for (i, bval) in books_arr.iter().enumerate() {
+        let bctx = format!("collection.books[{i}]");
+        let bobj = require_object(bval, &bctx)?;
+        reject_unknown_keys(bobj, &bctx, &["title", "page_count", "page_bytes", "pages"])?;
+        let title = require_non_empty_str(bobj, "title", &bctx)?.to_owned();
+        if !seen_titles.insert(title.clone()) {
+            return Err(ConfigError::new(format!(
+                "{bctx}: duplicate book title '{title}'"
+            )));
+        }
+        let page_count = optional_u64(bobj, "page_count", &bctx)?.unwrap_or(0);
+        if page_count > MAX_PAGES_PER_BOOK {
+            return Err(ConfigError::new(format!(
+                "{bctx}.page_count ({page_count}) exceeds maximum {MAX_PAGES_PER_BOOK}"
+            )));
+        }
+        let page_bytes = optional_usize(bobj, "page_bytes", &bctx)?.unwrap_or(DEFAULT_PAGE_BYTES);
+        if page_count > 0 && page_bytes == 0 {
+            return Err(ConfigError::new(format!(
+                "{bctx}.page_bytes must be > 0 when page_count > 0"
+            )));
+        }
+
+        let mut explicit_pages = BTreeMap::new();
+        if let Some(pval) = bobj.get("pages")
+            && !pval.is_null()
+        {
+            let pobj = require_object(pval, &format!("{bctx}.pages"))?;
+            for (k, v) in pobj {
+                let page_num = k.parse::<u64>().map_err(|_| {
+                    ConfigError::new(format!("{bctx}.pages: invalid u64 page number '{k}'"))
+                })?;
+                let text = v.as_str().ok_or_else(|| {
+                    ConfigError::new(format!("{bctx}.pages.{k}: expected UTF-8 string"))
+                })?;
+                explicit_pages.insert(page_num, text.to_owned());
+            }
+        }
+
+        if page_count == 0 && explicit_pages.is_empty() {
+            return Err(ConfigError::new(format!(
+                "{bctx}: book '{title}' must define at least one page via 'page_count' or 'pages'"
+            )));
+        }
+
+        books.push(BookSpec {
+            title,
+            page_count,
+            page_bytes,
+            explicit_pages,
+        });
+    }
+
+    let publish_mode = match optional_str(obj, "publish_mode", ctx)? {
+        None | Some("public") => FixturePublishMode::Public,
+        Some("keyed") => FixturePublishMode::Keyed,
+        Some("keyed_envelope") => FixturePublishMode::KeyedEnvelope,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "collection.publish_mode: invalid value '{other}' (expected 'public', 'keyed', or 'keyed_envelope')"
+            )));
+        }
+    };
+
+    let page_compression = match optional_str(obj, "page_compression", ctx)? {
+        None | Some("none") => CompressionCodec::NONE,
+        Some("draft_v1") => CompressionCodec::DRAFT_V1,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "collection.page_compression: invalid value '{other}' (expected 'none' or 'draft_v1')"
+            )));
+        }
+    };
+
+    let pin_published_roots = optional_bool(obj, "pin_published_roots", ctx)?.unwrap_or(true);
+
+    let publisher_hosts = match obj.get("publisher_hosts") {
+        None | Some(JsonValue::Null) => vec![0],
+        Some(v) => {
+            let list = parse_host_index_list(v, "collection.publisher_hosts", honest_count)?;
+            if list.is_empty() {
+                return Err(ConfigError::new(
+                    "collection.publisher_hosts must specify at least one honest host",
+                ));
+            }
+            list
+        }
+    };
+
+    let initial_replica_hosts = match obj.get("initial_replica_hosts") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_host_index_list(v, "collection.initial_replica_hosts", honest_count)?,
+    };
+
+    Ok(CollectionSpec {
+        books,
+        publish_mode,
+        page_compression,
+        pin_published_roots,
+        publisher_hosts,
+        initial_replica_hosts,
+    })
+}
+
+fn parse_host_index_list(
+    val: &JsonValue,
+    ctx: &str,
+    honest_count: usize,
+) -> Result<Vec<usize>, ConfigError> {
+    let arr = require_array(val, ctx)?;
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen = BTreeSet::new();
+    for (i, item) in arr.iter().enumerate() {
+        let idx = item.as_usize().ok_or_else(|| {
+            ConfigError::new(format!("{ctx}[{i}]: expected non-negative host index"))
+        })?;
+        if idx >= honest_count {
+            return Err(ConfigError::new(format!(
+                "{ctx}[{i}]: host index {idx} out of range (honest hosts: 0..{honest_count})"
+            )));
+        }
+        if !seen.insert(idx) {
+            return Err(ConfigError::new(format!(
+                "{ctx}[{i}]: duplicate host index {idx}"
+            )));
+        }
+        out.push(idx);
+    }
+    Ok(out)
+}
+
+fn parse_hostile_peers(
+    val: &JsonValue,
+    default_budget: u64,
+) -> Result<Vec<HostilePeerGroupSpec>, ConfigError> {
+    match val {
+        JsonValue::Object(_) => Ok(vec![parse_single_hostile_group(
+            val,
+            "hostile_peers",
+            default_budget,
+        )?]),
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                parse_single_hostile_group(item, &format!("hostile_peers[{i}]"), default_budget)
+            })
+            .collect(),
+        other => Err(ConfigError::new(format!(
+            "hostile_peers: expected object or array, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn parse_single_hostile_group(
+    val: &JsonValue,
+    ctx: &str,
+    default_budget: u64,
+) -> Result<HostilePeerGroupSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "count",
+            "behavior",
+            "cohort",
+            "reachability",
+            "storage_budget_bytes",
+            "include_in_honest_known_peers",
+            "byte_offset",
+            "xor_mask",
+            "seed_objects",
+            "tampered_text",
+            "initial_delay_ms",
+            "initial_delay_ns",
+            "per_chunk_delay_ms",
+            "per_chunk_delay_ns",
+            "chunk_bytes",
+            "total_chunks",
+            "oversized_extra_bytes",
+        ],
+    )?;
+
+    let count = require_usize(obj, "count", ctx)?;
+    let behavior_name = match optional_str(obj, "behavior", ctx)? {
+        Some(b) => b,
+        None if count == 0 => "silent_drop",
+        None => {
+            return Err(ConfigError::new(format!(
+                "{ctx}: missing required field 'behavior'"
+            )));
+        }
+    };
+
+    let behavior = match behavior_name {
+        "corrupt_bytes" => {
+            let byte_offset = optional_usize(obj, "byte_offset", ctx)?.unwrap_or(0);
+            let xor_mask_u64 = optional_u64(obj, "xor_mask", ctx)?.unwrap_or(1);
+            let xor_mask = u8::try_from(xor_mask_u64).map_err(|_| {
+                ConfigError::new(format!("{ctx}.xor_mask: {xor_mask_u64} exceeds u8"))
+            })?;
+            let seed_objects = optional_bool(obj, "seed_objects", ctx)?.unwrap_or(true);
+            HostileBehavior::CorruptBytes {
+                byte_offset,
+                xor_mask,
+                seed_objects,
+            }
+        }
+        "return_tampered" => {
+            let text = optional_str(obj, "tampered_text", ctx)?
+                .unwrap_or("collective-hostile-tampered-object-bytes");
+            if text.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.tampered_text: must not be empty"
+                )));
+            }
+            HostileBehavior::ReturnTampered {
+                payload: text.as_bytes().to_vec(),
+            }
+        }
+        "silent_drop" => HostileBehavior::SilentDrop,
+        "tarpit" => {
+            let initial_delay =
+                parse_optional_duration(obj, "initial_delay_ms", "initial_delay_ns", ctx)?
+                    .unwrap_or_else(|| DurationNs::from_millis(200));
+            let per_chunk_delay =
+                parse_optional_duration(obj, "per_chunk_delay_ms", "per_chunk_delay_ns", ctx)?
+                    .unwrap_or_else(|| DurationNs::from_secs(1));
+            let chunk_bytes = optional_usize(obj, "chunk_bytes", ctx)?.unwrap_or(1).max(1);
+            let total_chunks = optional_usize(obj, "total_chunks", ctx)?.unwrap_or(0);
+            HostileBehavior::Tarpit {
+                initial_delay,
+                per_chunk_delay,
+                chunk_bytes,
+                total_chunks,
+            }
+        }
+        "malformed_response" => HostileBehavior::MalformedResponse,
+        "oversized_response" => {
+            let extra_bytes = optional_usize(obj, "oversized_extra_bytes", ctx)?.unwrap_or(64);
+            HostileBehavior::OversizedResponse { extra_bytes }
+        }
+        "unreachable" => HostileBehavior::Fail(TransportError::Unreachable),
+        "overloaded" => HostileBehavior::Fail(TransportError::Overloaded),
+        "rejected" => HostileBehavior::Fail(TransportError::Rejected),
+        "not_found" => HostileBehavior::Fail(TransportError::NotFound),
+        other => {
+            return Err(ConfigError::new(format!(
+                "{ctx}.behavior: unsupported behavior '{other}'"
+            )));
+        }
+    };
+
+    let cohort = optional_str(obj, "cohort", ctx)?.map(str::to_owned);
+    let reachability_override = parse_reachability(obj, ctx)?;
+    let storage_budget_bytes =
+        optional_u64(obj, "storage_budget_bytes", ctx)?.unwrap_or(default_budget);
+    let include_in_honest_known_peers =
+        optional_bool(obj, "include_in_honest_known_peers", ctx)?.unwrap_or(true);
+
+    Ok(HostilePeerGroupSpec {
+        count,
+        behavior,
+        cohort,
+        reachability_override,
+        storage_budget_bytes,
+        include_in_honest_known_peers,
+    })
+}
+
+fn default_reader_hosts(honest_count: usize, collection: &CollectionSpec) -> Vec<usize> {
+    let holders = collection.initial_holder_hosts();
+    let non_holders: Vec<usize> = (0..honest_count).filter(|i| !holders.contains(i)).collect();
+    if non_holders.is_empty() {
+        (0..honest_count).collect()
+    } else {
+        non_holders
+    }
+}
+
+fn parse_workload(
+    val: &JsonValue,
+    honest_count: usize,
+    collection: &CollectionSpec,
+    windows: &ScenarioWindows,
+) -> Result<WorkloadSpec, ConfigError> {
+    let ctx = "workload";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(obj, ctx, &["requests", "periodic", "random"])?;
+
+    let book_map: BTreeMap<&str, &BookSpec> = collection
+        .books
+        .iter()
+        .map(|b| (b.title.as_str(), b))
+        .collect();
+    let t_end = windows.t_end_ns();
+
+    let mut requests = Vec::new();
+    if let Some(rval) = obj.get("requests")
+        && !rval.is_null()
+    {
+        let arr = require_array(rval, "workload.requests")?;
+        for (i, item) in arr.iter().enumerate() {
+            let rctx = format!("workload.requests[{i}]");
+            let robj = require_object(item, &rctx)?;
+            reject_unknown_keys(
+                robj,
+                &rctx,
+                &["at_ms", "at_ns", "reader_host", "book", "page"],
+            )?;
+            let at = parse_required_duration(robj, "at_ms", "at_ns", &rctx)?;
+            if at.as_nanos() > t_end {
+                return Err(ConfigError::new(format!(
+                    "{rctx}: scheduled time {}ns exceeds window end {t_end}ns",
+                    at.as_nanos()
+                )));
+            }
+            let reader_host = require_usize(robj, "reader_host", &rctx)?;
+            if reader_host >= honest_count {
+                return Err(ConfigError::new(format!(
+                    "{rctx}.reader_host: {reader_host} out of range (honest hosts: 0..{honest_count})"
+                )));
+            }
+            let book = require_non_empty_str(robj, "book", &rctx)?;
+            let Some(book_spec) = book_map.get(book) else {
+                return Err(ConfigError::new(format!(
+                    "{rctx}.book: unknown book '{book}'"
+                )));
+            };
+            let page = require_u64(robj, "page", &rctx)?;
+            if !book_spec.has_page(page) {
+                return Err(ConfigError::new(format!(
+                    "{rctx}.page: page {page} does not exist in book '{book}'"
+                )));
+            }
+            requests.push(ExplicitReadRequest {
+                at_ns: at.as_nanos(),
+                reader_host,
+                book: book.to_owned(),
+                page,
+            });
+        }
+    }
+
+    let periodic = match obj.get("periodic") {
+        None | Some(JsonValue::Null) => None,
+        Some(pval) => {
+            let pctx = "workload.periodic";
+            let pobj = require_object(pval, pctx)?;
+            reject_unknown_keys(
+                pobj,
+                pctx,
+                &[
+                    "reader_hosts",
+                    "interval_ms",
+                    "interval_ns",
+                    "start_ms",
+                    "start_ns",
+                    "end_ms",
+                    "end_ns",
+                    "max_reads",
+                    "target_selection",
+                ],
+            )?;
+            let reader_hosts = match pobj.get("reader_hosts") {
+                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, collection),
+                Some(rv) => {
+                    let list =
+                        parse_host_index_list(rv, "workload.periodic.reader_hosts", honest_count)?;
+                    if list.is_empty() {
+                        return Err(ConfigError::new(
+                            "workload.periodic.reader_hosts must not be empty",
+                        ));
+                    }
+                    list
+                }
+            };
+            let interval = parse_required_duration(pobj, "interval_ms", "interval_ns", pctx)?;
+            if interval.is_zero() {
+                return Err(ConfigError::new("workload.periodic.interval must be > 0"));
+            }
+            let start = parse_optional_duration(pobj, "start_ms", "start_ns", pctx)?
+                .unwrap_or(windows.warmup);
+            let end = parse_optional_duration(pobj, "end_ms", "end_ns", pctx)?
+                .unwrap_or(DurationNs::from_nanos(t_end));
+            if end < start {
+                return Err(ConfigError::new("workload.periodic: end must be >= start"));
+            }
+            if end.as_nanos() > t_end {
+                return Err(ConfigError::new(
+                    "workload.periodic: end exceeds scenario window end",
+                ));
+            }
+            let max_reads = optional_u64(pobj, "max_reads", pctx)?;
+            let span_ns = u128::from(end.as_nanos() - start.as_nanos());
+            let unbounded_count = span_ns / u128::from(interval.as_nanos()) + 1;
+            let effective_count =
+                max_reads.map_or(unbounded_count, |m| unbounded_count.min(u128::from(m)));
+            if effective_count > u128::from(MAX_GENERATED_READS) {
+                return Err(ConfigError::new(format!(
+                    "workload.periodic would generate {effective_count} reads (max {MAX_GENERATED_READS})"
+                )));
+            }
+            let target_selection = match optional_str(pobj, "target_selection", pctx)? {
+                None | Some("round_robin") => TargetSelection::RoundRobin,
+                Some("seeded_random") => TargetSelection::SeededRandom,
+                Some(other) => {
+                    return Err(ConfigError::new(format!(
+                        "workload.periodic.target_selection: invalid value '{other}'"
+                    )));
+                }
+            };
+            Some(PeriodicWorkloadSpec {
+                reader_hosts,
+                interval_ns: interval.as_nanos(),
+                start_ns: start.as_nanos(),
+                end_ns: end.as_nanos(),
+                max_reads,
+                target_selection,
+            })
+        }
+    };
+
+    let random = match obj.get("random") {
+        None | Some(JsonValue::Null) => None,
+        Some(rval) => {
+            let rctx = "workload.random";
+            let robj = require_object(rval, rctx)?;
+            reject_unknown_keys(
+                robj,
+                rctx,
+                &[
+                    "reader_hosts",
+                    "count",
+                    "start_ms",
+                    "start_ns",
+                    "end_ms",
+                    "end_ns",
+                ],
+            )?;
+            let reader_hosts = match robj.get("reader_hosts") {
+                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, collection),
+                Some(rv) => {
+                    let list =
+                        parse_host_index_list(rv, "workload.random.reader_hosts", honest_count)?;
+                    if list.is_empty() {
+                        return Err(ConfigError::new(
+                            "workload.random.reader_hosts must not be empty",
+                        ));
+                    }
+                    list
+                }
+            };
+            let count = require_u64(robj, "count", rctx)?;
+            if count > MAX_GENERATED_READS {
+                return Err(ConfigError::new(format!(
+                    "workload.random.count ({count}) exceeds maximum {MAX_GENERATED_READS}"
+                )));
+            }
+            let start = parse_optional_duration(robj, "start_ms", "start_ns", rctx)?
+                .unwrap_or(windows.warmup);
+            let end = parse_optional_duration(robj, "end_ms", "end_ns", rctx)?
+                .unwrap_or(DurationNs::from_nanos(t_end));
+            if end < start {
+                return Err(ConfigError::new("workload.random: end must be >= start"));
+            }
+            if end.as_nanos() > t_end {
+                return Err(ConfigError::new(
+                    "workload.random: end exceeds scenario window end",
+                ));
+            }
+            Some(RandomWorkloadSpec {
+                reader_hosts,
+                count,
+                start_ns: start.as_nanos(),
+                end_ns: end.as_nanos(),
+            })
+        }
+    };
+
+    if requests.is_empty() && periodic.is_none() && random.is_none() {
+        return Err(ConfigError::new(
+            "workload must specify at least one of 'requests', 'periodic', or 'random'",
+        ));
+    }
+
+    Ok(WorkloadSpec {
+        requests,
+        periodic,
+        random,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_direct_and_tor_profiles_and_resolves_cohorts() {
+        let direct_json = r#"{
+            "schema_version": 1,
+            "name": "direct",
+            "transport_mode": "direct",
+            "default_cohort": "broadband",
+            "cohorts": {
+                "broadband": { "preset": "home_broadband" },
+                "fiber": { "preset": "institutional_fiber" },
+                "nat_home": { "preset": "home_broadband", "reachability": "nat_restricted" }
+            }
+        }"#;
+        let direct = LinkProfileConfig::parse_str(direct_json).expect("valid direct profile");
+        let (p_bb, r_bb) = direct.resolve_cohort(None, None).expect("default cohort");
+        assert_eq!(p_bb, NetworkProfile::home_broadband());
+        assert_eq!(r_bb, ReachabilityMode::PublicDirect);
+
+        let (_, r_nat) = direct
+            .resolve_cohort(Some("nat_home"), None)
+            .expect("nat cohort");
+        assert_eq!(r_nat, ReachabilityMode::NatRestricted);
+
+        let tor_json = r#"{
+            "schema_version": 1,
+            "name": "tor",
+            "transport_mode": "tor",
+            "default_link": { "preset": "home_broadband" },
+            "tor_circuit": {
+                "preset": "standard",
+                "circuit_setup_delay_ms": 400,
+                "base_rtt_ms": 250
+            }
+        }"#;
+        let tor = LinkProfileConfig::parse_str(tor_json).expect("valid tor profile");
+        let (p_tor, r_tor) = tor.resolve_cohort(None, None).expect("tor default");
+        assert!(p_tor.can_dial_tor());
+        assert!(!p_tor.can_dial_direct());
+        assert_eq!(r_tor, ReachabilityMode::TorEnabled);
+    }
+
+    #[test]
+    fn validates_windows_and_eligibility_boundary() {
+        let windows = ScenarioWindows {
+            warmup: DurationNs::from_millis(1_000),
+            measurement: DurationNs::from_millis(10_000),
+            read_timeout: DurationNs::from_millis(2_000),
+        };
+        assert!(!windows.is_read_eligible(999_999_999));
+        assert!(windows.is_read_eligible(1_000_000_000));
+        assert!(windows.is_read_eligible(9_000_000_000));
+        assert!(!windows.is_read_eligible(9_000_000_001));
+    }
+
+    #[test]
+    fn rejects_unknown_schema_version_and_unknown_fields() {
+        let bad_ver = r#"{"schema_version": 99, "name": "direct", "transport_mode": "direct", "default_link": {"preset": "ideal"}}"#;
+        assert!(LinkProfileConfig::parse_str(bad_ver).is_err());
+
+        let unknown_key = r#"{"schema_version": 1, "name": "direct", "transport_mode": "direct", "default_link": {"preset": "ideal"}, "typo": true}"#;
+        assert!(LinkProfileConfig::parse_str(unknown_key).is_err());
+    }
+
+    #[test]
+    fn defaults_reader_initial_cache_to_root_only_and_supports_explicit_empty() {
+        let base = r#"{
+            "schema_version": 1,
+            "name": "cache-default-check",
+            "windows": { "warmup_ms": 0, "measurement_ms": 5000, "read_timeout_ms": 1000 },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": { "requests": [{ "at_ms": 0, "reader_host": 1, "book": "T", "page": 1 }] }
+        }"#;
+        let parsed = ScenarioManifest::parse_str(base).expect("valid default scenario");
+        assert_eq!(
+            parsed.hosts.reader_initial_cache,
+            ReaderInitialCache::RootOnly
+        );
+
+        let explicit_empty = r#"{
+            "schema_version": 1,
+            "name": "cache-empty-check",
+            "windows": { "warmup_ms": 0, "measurement_ms": 5000, "read_timeout_ms": 1000 },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576, "reader_initial_cache": "empty" },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": { "requests": [{ "at_ms": 0, "reader_host": 1, "book": "T", "page": 1 }] }
+        }"#;
+        let parsed_empty =
+            ScenarioManifest::parse_str(explicit_empty).expect("valid explicit empty scenario");
+        assert_eq!(
+            parsed_empty.hosts.reader_initial_cache,
+            ReaderInitialCache::Empty
+        );
+    }
+
+    #[test]
+    fn periodic_workload_handles_full_u64_range_without_overflow() {
+        let unbounded_full_range = r#"{
+            "schema_version": 1,
+            "name": "periodic-u64-max-unbounded",
+            "windows": {
+                "warmup_ns": 0,
+                "measurement_ns": 18446744073709551615,
+                "read_timeout_ns": 1000
+            },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": {
+                "periodic": {
+                    "interval_ns": 1,
+                    "start_ns": 0,
+                    "end_ns": 18446744073709551615
+                }
+            }
+        }"#;
+        let err = ScenarioManifest::parse_str(unbounded_full_range)
+            .expect_err("unbounded full u64 periodic range must be rejected without overflowing");
+        assert!(
+            err.to_string().contains("18446744073709551616"),
+            "expected exact u128 read count in error, got: {err}"
+        );
+
+        let bounded_full_range = r#"{
+            "schema_version": 1,
+            "name": "periodic-u64-max-bounded",
+            "windows": {
+                "warmup_ns": 0,
+                "measurement_ns": 18446744073709551615,
+                "read_timeout_ns": 1000
+            },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": {
+                "periodic": {
+                    "interval_ns": 1,
+                    "start_ns": 0,
+                    "end_ns": 18446744073709551615,
+                    "max_reads": 5
+                }
+            }
+        }"#;
+        let parsed = ScenarioManifest::parse_str(bounded_full_range)
+            .expect("full u64 periodic range with small max_reads must parse cleanly");
+        let periodic = parsed.workload.periodic.expect("periodic workload present");
+        assert_eq!(periodic.start_ns, 0);
+        assert_eq!(periodic.end_ns, u64::MAX);
+        assert_eq!(periodic.interval_ns, 1);
+        assert_eq!(periodic.max_reads, Some(5));
+    }
+}

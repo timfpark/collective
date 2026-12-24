@@ -13,9 +13,9 @@ use collective_transport::{
 
 use collective_sim::{
     DropRate, FaultCallContext, FaultDecision, HostConfig, HostId, LinkProfile, NetworkFaultHook,
-    NetworkProfile, NetworkTelemetrySnapshot, SimConfig, SimFaultAction, Simulator,
-    TieBreakingMode, TorCircuitProfile, TraceFingerprint, TraceMode, bytes_per_sec, gbps, mbps,
-    serialization_delay_ns, serialized_bytes_in,
+    NetworkProfile, NetworkTelemetrySnapshot, OutboundWireCounter, SimConfig, SimFaultAction,
+    Simulator, TieBreakingMode, TorCircuitProfile, TraceFingerprint, TraceMode, bytes_per_sec,
+    gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
 
 const OP_GET_OBJ: OperationId = OperationId::from_static("obj.get");
@@ -3759,4 +3759,195 @@ fn one_way_partition_enforces_return_path_for_delayed_stream_eof_and_remote_erro
 
         sim.heal_one_way_partition(cut_from, cut_to).unwrap();
     }
+}
+
+#[test]
+fn outbound_wire_counter_tracks_exact_bytes_across_oversized_prefail_cancel_and_inbound_serving() {
+    let mut sim = Simulator::with_seed(29);
+    // 10 ms RTT (5 ms each leg), 15 Mbps uplink, 1 Gbps downlink, zero jitter.
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let server = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    let reader_server = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    let peer_caller = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+
+    server.register_handler(StaticResponseHandler::new(
+        Bytes::from(vec![0xAAu8; 4_000]),
+        vec![Bytes::from(vec![0xBBu8; 1_200])],
+    ));
+    reader_server.register_handler(StaticResponseHandler::new(
+        Bytes::from(vec![0xCCu8; 2_500]),
+        Vec::new(),
+    ));
+
+    let server_peer = server.peer_id().clone();
+    let reader_peer = reader_server.peer_id().clone();
+    let reader_id = reader_server.host_id();
+
+    // First make reader_server serve an inbound request from peer_caller so
+    // reader_server has non-zero requests_received and inbound tx/rx bytes.
+    let inbound_resp = sim
+        .block_on({
+            let t = peer_caller.transport().clone();
+            let p = reader_peer;
+            async move {
+                t.request(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![1u8; 300]),
+                    CallOptions::default(),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(inbound_resp.len(), 2_500);
+    let tel_after_inbound = sim.host_network_telemetry(reader_id).unwrap();
+    assert_eq!(tel_after_inbound.requests_received, 1);
+    assert_eq!(tel_after_inbound.rx_bytes, 300);
+    assert_eq!(tel_after_inbound.tx_bytes, 2_500);
+
+    // 1. Oversized response: delivers max_response_bytes + 1 (257) return bytes.
+    sim.inject_next_fault(
+        Some(reader_id),
+        Some(server.host_id()),
+        Some(OP_GET_OBJ),
+        SimFaultAction::oversized(500),
+    );
+    let c_oversized = OutboundWireCounter::new();
+    let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+    let oversized_res = sim
+        .block_on({
+            let t = reader_server.transport().clone();
+            let p = server_peer.clone();
+            let c = c_oversized.clone();
+            async move {
+                t.request_with_wire_counter(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![2u8; 40]),
+                    CallOptions::default().with_max_response_bytes(256),
+                    c,
+                )
+                .await
+            }
+        })
+        .unwrap();
+    assert_eq!(oversized_res, Err(TransportError::MalformedResponse));
+    let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+    assert_eq!(c_oversized.tx_bytes(), 40);
+    assert_eq!(c_oversized.rx_bytes(), 257);
+    assert_eq!(
+        c_oversized.tx_bytes(),
+        tel_after.tx_bytes - tel_before.tx_bytes
+    );
+    assert_eq!(
+        c_oversized.rx_bytes(),
+        tel_after.rx_bytes - tel_before.rx_bytes
+    );
+
+    // 2. Pre-transmission Fail(NotFound): returns before transmitting -> 0 bytes.
+    sim.inject_next_fault(
+        Some(reader_id),
+        Some(server.host_id()),
+        Some(OP_GET_OBJ),
+        SimFaultAction::Fail(TransportError::NotFound),
+    );
+    let c_prefail = OutboundWireCounter::new();
+    let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+    let prefail_res = sim
+        .block_on({
+            let t = reader_server.transport().clone();
+            let p = server_peer.clone();
+            let c = c_prefail.clone();
+            async move {
+                t.request_with_wire_counter(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![3u8; 40]),
+                    CallOptions::default(),
+                    c,
+                )
+                .await
+            }
+        })
+        .unwrap();
+    assert_eq!(prefail_res, Err(TransportError::NotFound));
+    let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+    assert_eq!(c_prefail.total_wire_bytes(), 0);
+    assert_eq!(
+        tel_after.total_wire_bytes() - tel_before.total_wire_bytes(),
+        0
+    );
+
+    // 3. Dropped request future mid-transfer commits exact partial tx bytes.
+    let c_dropped = OutboundWireCounter::new();
+    let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+    let req_bytes = 60_000usize; // 32 ms on 15 Mbps uplink (within 64 KiB default request cap)
+    let clock = reader_server.clock().clone();
+    sim.block_on({
+        let t = reader_server.transport().clone();
+        let p = server_peer.clone();
+        let c = c_dropped.clone();
+        async move {
+            let req = std::pin::pin!(t.request_with_wire_counter(
+                &p,
+                OP_GET_OBJ,
+                Bytes::from(vec![4u8; req_bytes]),
+                CallOptions::default(),
+                c,
+            ));
+            let sleep = std::pin::pin!(clock.sleep(DurationNs::from_millis(16)));
+            let _ = collective_runtime::select_biased(sleep, req).await;
+            // `req` is dropped here at +16 ms mid-serialization!
+        }
+    })
+    .unwrap();
+    let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+    let expected_partial =
+        serialized_bytes_in(DurationNs::from_millis(16), mbps(15), req_bytes as u64);
+    assert_eq!(c_dropped.tx_bytes(), expected_partial);
+    assert_eq!(c_dropped.rx_bytes(), 0);
+    assert_eq!(
+        c_dropped.tx_bytes(),
+        tel_after.tx_bytes - tel_before.tx_bytes
+    );
+
+    // 4. Stream counter tracks open payload + delivered chunk bytes accurately.
+    let c_stream = OutboundWireCounter::new();
+    let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+    sim.block_on({
+        let t = reader_server.transport().clone();
+        let p = server_peer;
+        let c = c_stream.clone();
+        async move {
+            let mut stream = t
+                .open_stream_with_wire_counter(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::from(vec![5u8; 60]),
+                    StreamOptions::default(),
+                    c,
+                )
+                .await
+                .unwrap();
+            let first = stream.next_chunk().await.unwrap().unwrap();
+            assert_eq!(first.len(), 1_200);
+            assert!(stream.next_chunk().await.is_none());
+        }
+    })
+    .unwrap();
+    let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+    assert_eq!(c_stream.tx_bytes(), 60);
+    assert_eq!(c_stream.rx_bytes(), 1_200);
+    assert_eq!(
+        c_stream.total_wire_bytes(),
+        tel_after.total_wire_bytes() - tel_before.total_wire_bytes()
+    );
 }
