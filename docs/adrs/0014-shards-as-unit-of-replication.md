@@ -567,11 +567,15 @@ five-stage admission and verification protocol:
    delta_bytes = sum(entry.raw_byte_length for entry in M(S) absent locally)
                + sum(entry.raw_byte_length.saturating_sub(corrupt_local_bytes(entry.object_cid))
                      for entry in M(S) with CorruptLocalData)
-               + unheld_or_repaired_manifest_and_retention_metadata_bytes
+               + net_descriptor_manifest_and_retention_metadata_bytes
    ```
 
-   Decline immediately if `delta_bytes` exceeds remaining `LocalStore` budget;
-   otherwise reserve `delta_bytes` against concurrent shard admissions.
+   Here `net_descriptor_manifest_and_retention_metadata_bytes` sums the exact
+   net metadata-entry growth (`namespace + key + value` bytes via
+   `LocalStore::put_metadata`) for unheld or updated descriptor, manifest, and
+   shard-retention metadata entries. Decline immediately if `delta_bytes`
+   exceeds remaining `LocalStore` budget; otherwise reserve `delta_bytes`
+   against concurrent shard admissions.
 3. **Targeted fetch separating bounded wire intake from incremental storage
    accounting:** Fetch only the missing and locally corrupted `object_cid`s
    (via single lookups or resumable manifest-indexed chunked streams), keeping
@@ -601,20 +605,27 @@ five-stage admission and verification protocol:
        immediately, clean up unreferenced uncommitted writes, and permanently
        quarantine `ShardId`.
    - **Incremental storage accounting:** Pass only distinct, CID-verified,
-     length-matching objects (and verified manifest/retention metadata) to
-     `LocalStore::put_object` and charge only their net accepted storage growth
-     against the reservation (`entry.raw_byte_length` for absent objects, and
-     `entry.raw_byte_length.saturating_sub(corrupt_local_bytes)` for in-place
-     repair), enforcing `accepted_storage_delta_bytes <= delta_bytes`,
+     length-matching owned objects to `LocalStore::put_object`. Charge their
+     net accepted object-storage growth (`entry.raw_byte_length` for absent
+     objects, `entry.raw_byte_length.saturating_sub(corrupt_local_bytes)` for
+     in-place repairs) plus the net metadata-storage growth of verified
+     descriptor and manifest metadata against the reservation. Use
+     `LocalStore::put_metadata` for all namespaced shard metadata (descriptor,
+     manifest pages, and retention records), accounting for namespace, key, and
+     value bytes, and defer the retention-record write until the structural
+     audit in step 4 succeeds. Enforce
+     `accepted_storage_delta_bytes <= delta_bytes`,
      `verified_shard_objects <= total_objects`, `verified_shard_bytes <=
-     total_bytes`, and `LocalStore::put_object` capacity checks.
+     total_bytes`, and `LocalStore` capacity checks on every object and
+     metadata write.
 4. **Structural link audit before `flush`:** Once inventory-complete, parse and
    verify every owned object's `ObjectEnvelope` under active `FormatPolicy`,
    verifying acyclicity, antichain `entry_roots`, exact reachability of `M(S)`,
    and exact equality between external outgoing links and `stop_boundaries`.
-   Persist the local shard-retention record, call `LocalStore::flush()`, and
-   advertise durable retention of `ShardId` **only** after both inventory and
-   structural checks pass.
+   Persist the local shard-retention record via `LocalStore::put_metadata`
+   (charging its net metadata growth against `delta_bytes`), call
+   `LocalStore::flush()`, and advertise durable retention of `ShardId` **only**
+   after both inventory and structural checks pass.
 5. **Status classification and fault attribution:**
 
 | Condition encountered for shard `S` | Inventory status | Structural status | Durable complete replica claimed? | Fault attribution |
