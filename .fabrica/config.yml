@@ -117,12 +117,12 @@ prompts:
   dir: .fabrica/prompts
   budgets:
     issue_body_bytes: 32768
-    comments_bytes: 65536
+    comments_bytes: 131072
     adrs_bytes: 32768
     scoped_guides_bytes: 32768
-    pr_diff_bytes: 262144
+    pr_diff_bytes: 524288
     ci_logs_bytes: 49152
-    total_prompt_bytes: 655360
+    total_prompt_bytes: 1310720
 
 timeouts:
   readiness_seconds: 900
