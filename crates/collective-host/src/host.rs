@@ -1055,32 +1055,32 @@ enum LifecycleState {
 }
 
 #[derive(Default)]
-struct ReadState {
-    tainted_peers: BTreeSet<PeerId>,
-    last_taint_error: Option<PeerClientError>,
-    telemetry: ReadTelemetry,
-    cached_any: bool,
+pub(crate) struct ReadState {
+    pub(crate) tainted_peers: BTreeSet<PeerId>,
+    pub(crate) last_taint_error: Option<PeerClientError>,
+    pub(crate) telemetry: ReadTelemetry,
+    pub(crate) cached_any: bool,
 }
 
 #[derive(Clone)]
-struct ReadCancel {
+pub(crate) struct ReadCancel {
     host: CancellationToken,
     caller: Option<CancellationToken>,
 }
 
 impl ReadCancel {
-    fn host_only(host: CancellationToken) -> Self {
+    pub(crate) fn host_only(host: CancellationToken) -> Self {
         Self { host, caller: None }
     }
 
-    fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
+    pub(crate) fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
         Self {
             host,
             caller: Some(caller),
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.host.is_cancelled()
             || self
                 .caller
@@ -1088,7 +1088,7 @@ impl ReadCancel {
                 .is_some_and(CancellationToken::is_cancelled)
     }
 
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         match &self.caller {
             Some(caller) => {
                 let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
@@ -1105,9 +1105,164 @@ impl ReadCancel {
     }
 }
 
-enum RawSource {
+pub(crate) enum RawSource {
     Local(Arc<[u8]>),
     Remote(Bytes),
+}
+
+/// Host-local deterministic verified link-graph and subtree-completeness index
+/// storing strictly bare [`Cid`]s (zero keys, zero payload bytes, zero
+/// `LocalStore` metadata budget overhead).
+#[derive(Default)]
+pub(crate) struct ReachabilityIndex {
+    verified_links: BTreeMap<Cid, Arc<[Cid]>>,
+    complete_subtrees: BTreeSet<Cid>,
+}
+
+impl ReachabilityIndex {
+    pub(crate) fn record_links(&mut self, cid: Cid, links: &[Cid]) {
+        let all_children_complete = links.iter().all(|c| self.complete_subtrees.contains(c));
+        self.verified_links
+            .entry(cid.clone())
+            .or_insert_with(|| Arc::from(links));
+        if all_children_complete {
+            self.complete_subtrees.insert(cid);
+        }
+    }
+
+    pub(crate) fn record_links_batch(&mut self, entries: Vec<(Cid, Arc<[Cid]>)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(entries.len());
+        for (cid, links) in entries {
+            self.verified_links.entry(cid.clone()).or_insert(links);
+            candidates.push(cid);
+        }
+
+        // Memoized iterative post-order completeness check over candidates:
+        // stops immediately at nodes already marked complete or absent from
+        // `verified_links`.
+        let mut incomplete_memo: BTreeSet<Cid> = BTreeSet::new();
+        for start in candidates {
+            if self.complete_subtrees.contains(&start) || incomplete_memo.contains(&start) {
+                continue;
+            }
+            let mut stack: Vec<(Cid, bool)> = vec![(start, false)];
+            let mut on_stack: BTreeSet<Cid> = BTreeSet::new();
+            while let Some((cid, expanded)) = stack.pop() {
+                if self.complete_subtrees.contains(&cid) || incomplete_memo.contains(&cid) {
+                    continue;
+                }
+                if expanded {
+                    on_stack.remove(&cid);
+                    let all_complete = self.verified_links.get(&cid).is_some_and(|links| {
+                        links
+                            .iter()
+                            .all(|child| self.complete_subtrees.contains(child))
+                    });
+                    if all_complete {
+                        self.complete_subtrees.insert(cid);
+                    } else {
+                        incomplete_memo.insert(cid);
+                    }
+                } else {
+                    let Some(links) = self.verified_links.get(&cid) else {
+                        incomplete_memo.insert(cid);
+                        continue;
+                    };
+                    if !on_stack.insert(cid.clone()) {
+                        incomplete_memo.insert(cid);
+                        continue;
+                    }
+                    stack.push((cid, true));
+                    for child in links.iter() {
+                        if !self.complete_subtrees.contains(child)
+                            && !incomplete_memo.contains(child)
+                            && !on_stack.contains(child)
+                        {
+                            stack.push((child.clone(), false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn remove_cids(&mut self, cids: &[Cid]) {
+        if cids.is_empty() {
+            return;
+        }
+        for cid in cids {
+            self.verified_links.remove(cid);
+        }
+        // Lazily re-verified strictly in memory (zero LocalStore I/O) on next
+        // edit so no unpinned root whose descendant was retired can remain
+        // falsely marked complete.
+        self.complete_subtrees.clear();
+    }
+
+    pub(crate) fn contains_cid(&self, cid: &Cid) -> bool {
+        self.verified_links.contains_key(cid)
+    }
+
+    pub(crate) fn is_complete(&self, root: &Cid) -> bool {
+        self.complete_subtrees.contains(root)
+    }
+
+    pub(crate) fn links_of(&self, cid: &Cid) -> Option<&[Cid]> {
+        self.verified_links.get(cid).map(Arc::as_ref)
+    }
+
+    /// Collect all CIDs reachable from `root` strictly in memory using
+    /// `verified_links` plus any caller-provided `extra_links` (zero I/O).
+    ///
+    /// Returns `Ok(members)` when every reachable object has known verified
+    /// links, or `Err((known_partial, first_missing))` when at least one
+    /// reachable CID is unindexed.
+    pub(crate) fn collect_members(
+        &mut self,
+        root: &Cid,
+        extra_links: &BTreeMap<Cid, Vec<Cid>>,
+    ) -> Result<BTreeSet<Cid>, (BTreeSet<Cid>, Cid)> {
+        let mut known: BTreeSet<Cid> = BTreeSet::new();
+        let mut queue: VecDeque<Cid> = VecDeque::new();
+        let mut first_missing: Option<Cid> = None;
+        let mut all_in_verified = true;
+
+        known.insert(root.clone());
+        queue.push_back(root.clone());
+
+        while let Some(cid) = queue.pop_front() {
+            if let Some(links) = self.verified_links.get(&cid) {
+                for link in links.iter() {
+                    if known.insert(link.clone()) {
+                        queue.push_back(link.clone());
+                    }
+                }
+            } else if let Some(links) = extra_links.get(&cid) {
+                all_in_verified = false;
+                for link in links {
+                    if known.insert(link.clone()) {
+                        queue.push_back(link.clone());
+                    }
+                }
+            } else if first_missing.is_none() {
+                first_missing = Some(cid);
+            }
+        }
+
+        if let Some(missing) = first_missing {
+            Err((known, missing))
+        } else {
+            if all_in_verified {
+                for cid in &known {
+                    self.complete_subtrees.insert(cid.clone());
+                }
+            }
+            Ok(known)
+        }
+    }
 }
 
 /// Core runtime-neutral Collective host (ADRs 0001, 0002, 0003, 0005, 0006,
@@ -1120,15 +1275,16 @@ enum RawSource {
 /// [`Host::peer_handler`], and structured background task lifecycle via
 /// [`TaskGroup`].
 pub struct Host {
-    config: HostConfig,
+    pub(crate) config: HostConfig,
     clock: Arc<dyn Clock>,
     rng: Arc<dyn RngSource>,
     peer_order_rng: Mutex<RngStream>,
     retry_backoff_rng: Mutex<RngStream>,
     publish_crypto_rng: Mutex<CryptoRngStream>,
-    tasks: TaskGroup,
-    store: Arc<dyn LocalStore>,
-    storage_write_gate: Semaphore,
+    pub(crate) tasks: TaskGroup,
+    pub(crate) store: Arc<dyn LocalStore>,
+    pub(crate) storage_write_gate: Semaphore,
+    pub(crate) reachability: Mutex<ReachabilityIndex>,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
     known_peers: Mutex<Vec<PeerId>>,
@@ -1190,6 +1346,7 @@ impl Host {
             tasks: capabilities.tasks,
             store: capabilities.store,
             storage_write_gate,
+            reachability: Mutex::new(ReachabilityIndex::default()),
             peer_client,
             peer_handler,
             known_peers: Mutex::new(normalized_peers),
@@ -1272,6 +1429,45 @@ impl Host {
     #[must_use]
     pub fn cancellation_token(&self) -> CancellationToken {
         self.tasks.cancellation_token()
+    }
+
+    /// Return the complete set of bare [`Cid`]s reachable from `root_cid`
+    /// (`Objects(root_cid)`) strictly from this host's maintained verified
+    /// reachability index (zero [`LocalStore`] I/O, zero decryption keys), or
+    /// `None` if complete reachability for `root_cid` has not been established.
+    ///
+    /// Useful for supplying [`crate::EditOptions::with_previous_root_members`]
+    /// to shard-local or remote-assisted editors so cross-branch deduplication
+    /// remains exact without fetching or reading untouched sibling subtrees.
+    #[must_use]
+    pub fn edition_members(&self, root_cid: &Cid) -> Option<BTreeSet<Cid>> {
+        let empty = BTreeMap::new();
+        self.reachability
+            .lock()
+            .expect("host reachability lock poisoned")
+            .collect_members(root_cid, &empty)
+            .ok()
+    }
+
+    pub(crate) fn record_verified_links(&self, cid: Cid, links: &[Cid]) {
+        self.reachability
+            .lock()
+            .expect("host reachability lock poisoned")
+            .record_links(cid, links);
+    }
+
+    pub(crate) fn record_verified_links_batch(&self, entries: Vec<(Cid, Arc<[Cid]>)>) {
+        self.reachability
+            .lock()
+            .expect("host reachability lock poisoned")
+            .record_links_batch(entries);
+    }
+
+    pub(crate) fn remove_reachability_cids(&self, cids: &[Cid]) {
+        self.reachability
+            .lock()
+            .expect("host reachability lock poisoned")
+            .remove_cids(cids);
     }
 
     /// Start the host lifecycle by spawning its structured lifecycle task in
@@ -2238,7 +2434,7 @@ impl Host {
         })
     }
 
-    async fn fetch_and_unwrap_envelope(
+    pub(crate) async fn fetch_and_unwrap_envelope(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
@@ -2591,6 +2787,7 @@ impl Host {
                     self.config.policy,
                 )
                 .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                self.record_verified_links(cid.clone(), envelope.links());
                 Ok((raw_bytes, envelope))
             }
             RawSource::Remote(raw_bytes) => {
@@ -2603,6 +2800,7 @@ impl Host {
                     source,
                     telemetry: state.telemetry,
                 })?;
+                self.record_verified_links(cid.clone(), envelope.links());
                 self.cache_remote_arc(cid, Arc::clone(&raw_arc), cancel, state)
                     .await?;
                 Ok((raw_arc, envelope))
@@ -2618,13 +2816,17 @@ impl Host {
     ) -> Result<DecodedObject, ReadError> {
         let cid = reference.cid();
         match self.resolve_raw_object(cid, cancel, state).await? {
-            RawSource::Local(raw_bytes) => decode_object_for_ref(
-                reference,
-                &raw_bytes,
-                &self.config.bounds,
-                self.config.policy,
-            )
-            .map_err(|source| map_local_decode_error(cid, source, state.telemetry)),
+            RawSource::Local(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                self.record_verified_links(cid.clone(), decoded.links());
+                Ok(decoded)
+            }
             RawSource::Remote(raw_bytes) => {
                 let decoded = decode_object_for_ref(
                     reference,
@@ -2637,6 +2839,7 @@ impl Host {
                     source,
                     telemetry: state.telemetry,
                 })?;
+                self.record_verified_links(cid.clone(), decoded.links());
                 let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
                 self.cache_remote_arc(cid, raw_arc, cancel, state).await?;
                 Ok(decoded)
@@ -2644,7 +2847,7 @@ impl Host {
         }
     }
 
-    async fn resolve_and_run_step<Out, E, F>(
+    pub(crate) async fn resolve_and_run_step<Out, E, F>(
         &self,
         depth: usize,
         reference: &ObjectRef,
@@ -2696,8 +2899,10 @@ impl Host {
 
         // Run caller Step 6 validation/navigation BEFORE opportunistic caching
         // so writer-fault objects (StepError::InvalidObject) are never cached.
+        let verified_links: Arc<[Cid]> = Arc::from(decoded.links());
         match step_fn(depth, reference, decoded) {
             Ok(out) => {
+                self.record_verified_links(cid.clone(), &verified_links);
                 if let Some(raw_bytes) = remote_bytes {
                     let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
                     self.cache_remote_arc(cid, raw_arc, cancel, state)
@@ -2715,6 +2920,7 @@ impl Host {
                 },
             }),
             Err(StepError::Application(error)) => {
+                self.record_verified_links(cid.clone(), &verified_links);
                 if let Some(raw_bytes) = remote_bytes {
                     let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
                     self.cache_remote_arc(cid, raw_arc, cancel, state)
@@ -2731,7 +2937,7 @@ impl Host {
         }
     }
 
-    async fn cache_remote_arc(
+    pub(crate) async fn cache_remote_arc(
         &self,
         cid: &Cid,
         raw_bytes: Arc<[u8]>,
@@ -2791,7 +2997,7 @@ impl Host {
         }
     }
 
-    async fn flush_cached_reads(
+    pub(crate) async fn flush_cached_reads(
         &self,
         cid: &Cid,
         cancel: &ReadCancel,
@@ -2836,7 +3042,7 @@ impl Host {
         }
     }
 
-    async fn resolve_raw_object(
+    pub(crate) async fn resolve_raw_object(
         &self,
         cid: &Cid,
         cancel: &ReadCancel,
@@ -3066,7 +3272,7 @@ impl Host {
         }
     }
 
-    fn dedup_and_validate_objects(
+    pub(crate) fn dedup_and_validate_objects(
         &self,
         objects: impl IntoIterator<Item = EncodedObject>,
     ) -> Result<Vec<EncodedObject>, ObjectError> {
@@ -3129,7 +3335,7 @@ impl Host {
         rng.gen_duration_ns(lower, upper)
     }
 
-    fn encode_with_mode<F>(
+    pub(crate) fn encode_with_mode<F>(
         &self,
         is_keyed: bool,
         encode: F,
@@ -3167,7 +3373,9 @@ impl Host {
         rng.fill_array::<32>()
     }
 
-    async fn acquire_storage_write_permit(&self) -> Result<SemaphorePermit<'_>, PublishError> {
+    pub(crate) async fn acquire_storage_write_permit(
+        &self,
+    ) -> Result<SemaphorePermit<'_>, PublishError> {
         let host_cancel = self.tasks.cancellation_token();
         let permit = match select_biased(
             pin!(host_cancel.cancelled()),
@@ -3193,13 +3401,24 @@ impl Host {
         self.write_pin_and_flush_locked(objects, pins).await
     }
 
-    async fn write_pin_and_flush_locked(
+    pub(crate) async fn write_pin_and_flush_locked(
         &self,
         objects: &[EncodedObject],
         pins: &[Cid],
     ) -> Result<(), PublishError> {
+        self.write_pin_cache_and_flush_locked(objects, pins, &[])
+            .await
+    }
+
+    pub(crate) async fn write_pin_cache_and_flush_locked(
+        &self,
+        objects: &[EncodedObject],
+        pins: &[Cid],
+        staged_remote_cache: &[(Cid, Arc<[u8]>)],
+    ) -> Result<(), PublishError> {
         let mut newly_inserted_objects: Vec<Cid> = Vec::new();
         let mut newly_added_pins: Vec<Cid> = Vec::new();
+        let mut written_cids: BTreeSet<Cid> = BTreeSet::new();
 
         for obj in objects {
             let cid = obj.cid();
@@ -3216,6 +3435,7 @@ impl Host {
                     .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
                     .await);
             }
+            written_cids.insert(cid.clone());
             if !existed_before {
                 newly_inserted_objects.push(cid.clone());
             }
@@ -3240,11 +3460,73 @@ impl Host {
             }
         }
 
+        if self.config.cache_policy != CachePolicy::Disabled {
+            for (cid, raw_bytes) in staged_remote_cache {
+                if written_cids.contains(cid) {
+                    continue;
+                }
+                let existed_before = match self.store.contains_object(cid).await {
+                    Ok(present) => present,
+                    Err(err) => {
+                        return Err(self
+                            .fail_publish_with_rollback(
+                                err,
+                                &newly_added_pins,
+                                &newly_inserted_objects,
+                            )
+                            .await);
+                    }
+                };
+                if existed_before {
+                    continue;
+                }
+                match self.store.put_object(cid, Arc::clone(raw_bytes)).await {
+                    Ok(()) => {
+                        written_cids.insert(cid.clone());
+                        newly_inserted_objects.push(cid.clone());
+                    }
+                    Err(LocalStoreError::CapacityExceeded { .. }) => {
+                        // Opportunistic cache must never fail a valid edit or
+                        // evict pinned objects under budget pressure.
+                    }
+                    Err(err) => {
+                        return Err(self
+                            .fail_publish_with_rollback(
+                                err,
+                                &newly_added_pins,
+                                &newly_inserted_objects,
+                            )
+                            .await);
+                    }
+                }
+            }
+        }
+
         if let Err(err) = self.store.flush().await {
             return Err(self
                 .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
                 .await);
         }
+
+        // Update verified reachability index strictly after durable flush.
+        let mut link_entries: Vec<(Cid, Arc<[Cid]>)> =
+            Vec::with_capacity(objects.len() + staged_remote_cache.len());
+        for obj in objects {
+            if let Ok(env) =
+                decode_envelope(obj.raw_bytes(), &self.config.bounds, self.config.policy)
+            {
+                link_entries.push((obj.cid().clone(), Arc::from(env.links())));
+            }
+        }
+        if self.config.cache_policy != CachePolicy::Disabled {
+            for (cid, raw_bytes) in staged_remote_cache {
+                if let Ok(env) = decode_envelope(raw_bytes, &self.config.bounds, self.config.policy)
+                {
+                    link_entries.push((cid.clone(), Arc::from(env.links())));
+                }
+            }
+        }
+        self.record_verified_links_batch(link_entries);
 
         Ok(())
     }
@@ -3296,7 +3578,7 @@ fn object_ref_conflict_error(verified_ref: &ObjectRef, conflicting_ref: &ObjectR
     }
 }
 
-fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
+pub(crate) fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
     match source {
         ObjectError::CidMismatch { expected, actual } => {
             PublishError::LocalStore(LocalStoreError::CorruptLocalData(format!(
@@ -3307,7 +3589,11 @@ fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
     }
 }
 
-fn map_local_decode_error(cid: &Cid, source: ObjectError, telemetry: ReadTelemetry) -> ReadError {
+pub(crate) fn map_local_decode_error(
+    cid: &Cid,
+    source: ObjectError,
+    telemetry: ReadTelemetry,
+) -> ReadError {
     match source {
         ObjectError::CidMismatch { expected, actual } => ReadError::LocalStore {
             cid: cid.clone(),
@@ -3324,7 +3610,7 @@ fn map_local_decode_error(cid: &Cid, source: ObjectError, telemetry: ReadTelemet
     }
 }
 
-fn push_unique_object(
+pub(crate) fn push_unique_object(
     out: &mut Vec<EncodedObject>,
     seen: &mut BTreeSet<Cid>,
     encoded: EncodedObject,
@@ -3334,7 +3620,7 @@ fn push_unique_object(
     }
 }
 
-fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
+pub(crate) fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for cid in cids {
@@ -3345,7 +3631,7 @@ fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
     out
 }
 
-fn sum_object_bytes(objects: &[EncodedObject]) -> u64 {
+pub(crate) fn sum_object_bytes(objects: &[EncodedObject]) -> u64 {
     objects.iter().fold(0u64, |acc, obj| {
         acc.saturating_add(obj.raw_bytes().len() as u64)
     })

@@ -20,6 +20,18 @@
 //!   object fetch/decode with deterministic peer failover and opportunistic
 //!   budget-aware caching, generic DAG path and subtree traversal helpers,
 //!   [`Host::peer_handler`], and structured task startup/shutdown.
+//! - [`dag`]: schema-agnostic canonical draft [`DagNode`] tree container and
+//!   minimal immutable [`Commit`] record (`0x80..=0xFE` draft namespace,
+//!   explicit canonical binary wire codecs, keeping historical `parent` commit
+//!   mentions strictly out of visible `links` per ADR 0003).
+//! - [`edit`]: generic bottom-up Merkle DAG path-rewrite engine
+//!   ([`Host::edit_dag`], [`DagEditCodec`]), built-in [`DagNode`] read/edit
+//!   helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
+//!   [`Host::resolve_dag_node_path`]), and 100% offline immutable commit
+//!   chaining ([`Host::commit_edition`], [`Host::read_commit`]).
+//! - [`retire`]: local-first edition unpinning and blind visible-link garbage
+//!   collection ([`Host::unpin_root`], [`Host::retire_root`],
+//!   [`Host::retire_roots`], [`RetireMode`], [`RetiredEdition`]).
 //! - [`wire`]: canonical Stage 1 peer wire encoding for `GetObject(Cid)` where
 //!   responses carry raw unverified object bytes directly without redundant
 //!   outer framing.
@@ -29,10 +41,25 @@
 //!   read-only inbound [`HostPeerHandler`] serving `GetObject` from
 //!   `LocalStore`.
 
+pub mod dag;
+pub mod edit;
 pub mod host;
 pub mod peer;
+pub mod retire;
 pub mod wire;
 
+pub use dag::{
+    COMMIT_PARENT_ABSENT, COMMIT_PARENT_PRESENT, Commit, DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF,
+    DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_DAG_NODE_ENTITY_TYPE,
+    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_commit, decode_commit_object,
+    decode_dag_node, decode_dag_node_object, encode_commit, encode_commit_object, encode_dag_node,
+    encode_dag_node_object,
+};
+pub use edit::{
+    CommitOptions, CommitReadOutcome, DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec,
+    DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagNodeReadOutcome, DagPathEdit, DagTransformFn,
+    EditDiff, EditError, EditOptions, EncodedNodeSpec, LeafTransformFn, PublishedCommit,
+};
 pub use host::{
     AccessGrantBuilder, AccessGrantResolver, CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER,
     DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX, DagPathOutcome, DagPathStep,
@@ -44,6 +71,10 @@ pub use host::{
     StepError,
 };
 pub use peer::{FetchAndStoreError, HostPeerHandler, PeerClient, PeerClientError};
+pub use retire::{
+    RetireError, RetireMode, RetireOptions, RetireRollbackFailure, RetireRollbackOperation,
+    RetiredEdition,
+};
 pub use wire::{
     GetObjectRequest, MAX_GET_OBJECT_REQUEST_BYTES, MIN_GET_OBJECT_REQUEST_BYTES, OP_GET_OBJECT,
     PEER_WIRE_VERSION_DRAFT_V1, PeerWireError, decode_get_object_request,
