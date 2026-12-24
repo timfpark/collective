@@ -2030,10 +2030,10 @@ impl Host {
 
         let mut pending_objects: Vec<EncodedObject> = Vec::new();
         let mut pending_cids: BTreeSet<Cid> = BTreeSet::new();
+        let mut replacement_support: BTreeMap<Cid, BTreeSet<Cid>> = BTreeMap::new();
         let mut external_refs_to_verify: Vec<ObjectRef> = Vec::new();
         let mut observed_r1_links: BTreeMap<Cid, Vec<Cid>> = BTreeMap::new();
-        let mut staged_remote_cache: Vec<(Cid, Arc<[u8]>)> = Vec::new();
-        let mut staged_remote_cids: BTreeSet<Cid> = BTreeSet::new();
+        let mut staged_remote = StagedRemoteObjects::default();
 
         let new_root_ref = match trie {
             EditTrieNode::Target(mutation) => match self
@@ -2048,10 +2048,10 @@ impl Host {
                     &mut state,
                     &mut pending_objects,
                     &mut pending_cids,
+                    &mut replacement_support,
                     &mut external_refs_to_verify,
                     &mut observed_r1_links,
-                    &mut staged_remote_cache,
-                    &mut staged_remote_cids,
+                    &mut staged_remote,
                 )
                 .await?
             {
@@ -2069,8 +2069,7 @@ impl Host {
                         cancel,
                         &mut state,
                         &mut observed_r1_links,
-                        &mut staged_remote_cache,
-                        &mut staged_remote_cids,
+                        &mut staged_remote,
                     )
                     .await?;
                 let mut active_cids: BTreeSet<Cid> = [root_ref.cid().clone()].into_iter().collect();
@@ -2131,8 +2130,7 @@ impl Host {
                                         cancel,
                                         &mut state,
                                         &mut observed_r1_links,
-                                        &mut staged_remote_cache,
-                                        &mut staged_remote_cids,
+                                        &mut staged_remote,
                                     )
                                     .await?;
                                 stack.push(AncestorFrame {
@@ -2166,10 +2164,10 @@ impl Host {
                                         &mut state,
                                         &mut pending_objects,
                                         &mut pending_cids,
+                                        &mut replacement_support,
                                         &mut external_refs_to_verify,
                                         &mut observed_r1_links,
-                                        &mut staged_remote_cache,
-                                        &mut staged_remote_cids,
+                                        &mut staged_remote,
                                     )
                                     .await?;
                                 let top = stack.last_mut().expect("ancestor stack is non-empty");
@@ -2306,9 +2304,10 @@ impl Host {
             return Err(EditError::ShutDown);
         }
 
-        // Verify any pre-existing LocalStore ObjectRefs installed via
-        // ReplaceRef under the write gate (checking pending_objects first in
-        // case another edit in the same batch created that object).
+        // Verify any pre-existing LocalStore or transaction-staged ObjectRefs
+        // installed via ReplaceRef under the write gate (checking
+        // pending_objects and staged_remote first in case another edit in the
+        // same batch created or remotely fetched that object).
         for ext_ref in &external_refs_to_verify {
             if let Some(pending_obj) = pending_objects
                 .iter()
@@ -2317,6 +2316,15 @@ impl Host {
                 decode_object_for_ref(
                     ext_ref,
                     pending_obj.raw_bytes(),
+                    &self.config.bounds,
+                    self.config.policy,
+                )?;
+                continue;
+            }
+            if let Some(staged_bytes) = staged_remote.get(ext_ref.cid()) {
+                decode_object_for_ref(
+                    ext_ref,
+                    staged_bytes,
                     &self.config.bounds,
                     self.config.policy,
                 )?;
@@ -2361,7 +2369,9 @@ impl Host {
                 root_ref.cid(),
                 new_root_ref.cid(),
                 &pending_objects,
+                &replacement_support,
                 &observed_r1_links,
+                &staged_remote,
                 options,
                 cancel,
                 state.telemetry,
@@ -2414,7 +2424,7 @@ impl Host {
         self.write_pin_cache_and_flush_locked(
             &objects_to_write,
             &roots_to_pin,
-            &staged_remote_cache,
+            staged_remote.cache_entries(),
         )
         .await?;
 
@@ -2445,12 +2455,10 @@ impl Host {
         &self,
         cid: &Cid,
         allow_remote_fetch: bool,
+        staged_remote: &StagedRemoteObjects,
         cancel: &ReadCancel,
         state: &mut ReadState,
-    ) -> Result<RawSource, ReadError> {
-        if allow_remote_fetch {
-            return self.resolve_raw_object(cid, cancel, state).await;
-        }
+    ) -> Result<EditRawSource, ReadError> {
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
@@ -2462,6 +2470,16 @@ impl Host {
                 source,
                 telemetry: state.telemetry,
             });
+        }
+        if let Some(raw_bytes) = staged_remote.get(cid) {
+            state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
+            return Ok(EditRawSource::Staged(Arc::clone(raw_bytes)));
+        }
+        if allow_remote_fetch {
+            return match self.resolve_raw_object(cid, cancel, state).await? {
+                RawSource::Local(raw) => Ok(EditRawSource::Local(raw)),
+                RawSource::Remote(raw) => Ok(EditRawSource::Remote(Arc::from(raw.as_ref()))),
+            };
         }
         let local_lookup =
             match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
@@ -2475,7 +2493,7 @@ impl Host {
         match local_lookup {
             Ok(raw_bytes) => {
                 state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                Ok(RawSource::Local(raw_bytes))
+                Ok(EditRawSource::Local(raw_bytes))
             }
             Err(LocalStoreError::UnavailableLocally) => Err(ReadError::UnavailableLocally {
                 cid: cid.clone(),
@@ -2528,19 +2546,24 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
         observed_r1_links: &mut BTreeMap<Cid, Vec<Cid>>,
-        staged_remote_cache: &mut Vec<(Cid, Arc<[u8]>)>,
-        staged_remote_cids: &mut BTreeSet<Cid>,
+        staged_remote: &mut StagedRemoteObjects,
     ) -> Result<C::Node, EditError<C::Error>>
     where
         C: DagEditCodec<K>,
     {
         let cid = reference.cid();
         let raw = self
-            .resolve_edit_raw_object(cid, options.allow_remote_fetch, cancel, state)
+            .resolve_edit_raw_object(
+                cid,
+                options.allow_remote_fetch,
+                staged_remote,
+                cancel,
+                state,
+            )
             .await
             .map_err(|source| EditError::Read { depth, source })?;
         let (decoded, remote_bytes) = match raw {
-            RawSource::Local(raw_bytes) => {
+            EditRawSource::Local(raw_bytes) => {
                 let decoded = decode_object_for_ref(
                     reference,
                     &raw_bytes,
@@ -2553,7 +2576,7 @@ impl Host {
                 })?;
                 (decoded, None)
             }
-            RawSource::Remote(raw_bytes) => {
+            EditRawSource::Remote(raw_bytes) => {
                 let decoded = decode_object_for_ref(
                     reference,
                     &raw_bytes,
@@ -2570,17 +2593,31 @@ impl Host {
                 })?;
                 (decoded, Some(raw_bytes))
             }
+            EditRawSource::Staged(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| EditError::Read {
+                    depth,
+                    source: ReadError::Object {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    },
+                })?;
+                (decoded, None)
+            }
         };
 
         let verified_links = decoded.links().to_vec();
         match codec.decode_node(depth, reference, decoded) {
             Ok(node) => {
                 observed_r1_links.insert(cid.clone(), verified_links);
-                if let Some(raw_bytes) = remote_bytes
-                    && self.config.cache_policy != CachePolicy::Disabled
-                    && staged_remote_cids.insert(cid.clone())
-                {
-                    staged_remote_cache.push((cid.clone(), Arc::from(raw_bytes.as_ref())));
+                if let Some(raw_bytes) = remote_bytes {
+                    staged_remote.stage(cid.clone(), raw_bytes, self.config.cache_policy);
                 }
                 Ok(node)
             }
@@ -2614,10 +2651,10 @@ impl Host {
         state: &mut ReadState,
         pending_objects: &mut Vec<EncodedObject>,
         pending_cids: &mut BTreeSet<Cid>,
+        replacement_support: &mut BTreeMap<Cid, BTreeSet<Cid>>,
         external_refs_to_verify: &mut Vec<ObjectRef>,
         observed_r1_links: &mut BTreeMap<Cid, Vec<Cid>>,
-        staged_remote_cache: &mut Vec<(Cid, Arc<[u8]>)>,
-        staged_remote_cids: &mut BTreeSet<Cid>,
+        staged_remote: &mut StagedRemoteObjects,
     ) -> Result<TargetOutcome, EditError<E>> {
         match mutation {
             DagMutation::Remove => Ok(TargetOutcome::Removed),
@@ -2642,16 +2679,30 @@ impl Host {
                         &self.config.bounds,
                         self.config.policy,
                     )?;
+                } else if let Some(staged_bytes) = staged_remote.get(new_ref.cid()) {
+                    decode_object_for_ref(
+                        &new_ref,
+                        staged_bytes,
+                        &self.config.bounds,
+                        self.config.policy,
+                    )?;
                 } else if old_ref != Some(&new_ref) {
                     external_refs_to_verify.push(new_ref.clone());
                 }
                 // Always retain validated supporting objects in pending_objects
-                // even when the reference itself is unchanged: a wholly
-                // unchanged batch is still rejected as NoOpEdit before writing,
-                // while a mixed batch can supply missing reachable objects for
-                // an unchanged shard sibling.
-                for obj in validated {
-                    push_unique_object(pending_objects, pending_cids, obj);
+                // and associate them with `new_ref.cid()` even when the
+                // reference itself is unchanged: a wholly unchanged batch is
+                // still rejected as NoOpEdit before writing, while a mixed
+                // batch can supply missing reachable objects strictly beneath
+                // `new_ref` without scanning unrelated siblings.
+                if !validated.is_empty() {
+                    let support_set = replacement_support
+                        .entry(new_ref.cid().clone())
+                        .or_default();
+                    for obj in validated {
+                        support_set.insert(obj.cid().clone());
+                        push_unique_object(pending_objects, pending_cids, obj);
+                    }
                 }
                 if old_ref == Some(&new_ref) {
                     return Ok(TargetOutcome::Unchanged);
@@ -2666,6 +2717,7 @@ impl Host {
                         spec,
                         default_encryption,
                         options.reencrypt_unchanged,
+                        staged_remote,
                         cancel,
                         state,
                     )
@@ -2682,11 +2734,17 @@ impl Host {
                 let (old_decoded, remote_bytes) = if let Some(existing_ref) = old_ref {
                     let cid = existing_ref.cid();
                     let raw = self
-                        .resolve_edit_raw_object(cid, options.allow_remote_fetch, cancel, state)
+                        .resolve_edit_raw_object(
+                            cid,
+                            options.allow_remote_fetch,
+                            staged_remote,
+                            cancel,
+                            state,
+                        )
                         .await
                         .map_err(|source| EditError::Read { depth, source })?;
                     match raw {
-                        RawSource::Local(raw_bytes) => {
+                        EditRawSource::Local(raw_bytes) => {
                             let decoded = decode_object_for_ref(
                                 existing_ref,
                                 &raw_bytes,
@@ -2699,7 +2757,7 @@ impl Host {
                             })?;
                             (Some(decoded), None)
                         }
-                        RawSource::Remote(raw_bytes) => {
+                        EditRawSource::Remote(raw_bytes) => {
                             let decoded = decode_object_for_ref(
                                 existing_ref,
                                 &raw_bytes,
@@ -2715,6 +2773,23 @@ impl Host {
                                 },
                             })?;
                             (Some(decoded), Some(raw_bytes))
+                        }
+                        EditRawSource::Staged(raw_bytes) => {
+                            let decoded = decode_object_for_ref(
+                                existing_ref,
+                                &raw_bytes,
+                                &self.config.bounds,
+                                self.config.policy,
+                            )
+                            .map_err(|source| EditError::Read {
+                                depth,
+                                source: ReadError::Object {
+                                    cid: cid.clone(),
+                                    source,
+                                    telemetry: state.telemetry,
+                                },
+                            })?;
+                            (Some(decoded), None)
                         }
                     }
                 } else {
@@ -2732,12 +2807,12 @@ impl Host {
 
                 match result {
                     Ok(opt_spec) => {
-                        if let (Some(existing_ref), Some(raw_bytes)) = (old_ref, remote_bytes)
-                            && self.config.cache_policy != CachePolicy::Disabled
-                            && staged_remote_cids.insert(existing_ref.cid().clone())
-                        {
-                            staged_remote_cache
-                                .push((existing_ref.cid().clone(), Arc::from(raw_bytes.as_ref())));
+                        if let (Some(existing_ref), Some(raw_bytes)) = (old_ref, remote_bytes) {
+                            staged_remote.stage(
+                                existing_ref.cid().clone(),
+                                raw_bytes,
+                                self.config.cache_policy,
+                            );
                         }
                         match opt_spec {
                             None => {
@@ -2755,6 +2830,7 @@ impl Host {
                                         spec,
                                         default_encryption,
                                         options.reencrypt_unchanged,
+                                        staged_remote,
                                         cancel,
                                         state,
                                     )
@@ -2802,6 +2878,7 @@ impl Host {
         spec: EncodedNodeSpec,
         default_encryption: ObjectEncryption,
         reencrypt_unchanged: bool,
+        staged_remote: &StagedRemoteObjects,
         cancel: &ReadCancel,
         state: &ReadState,
     ) -> Result<Option<(EncodedObject, ObjectRef)>, EditError<E>> {
@@ -2827,6 +2904,22 @@ impl Host {
                 {
                     if let Some(decoded) = old_decoded {
                         if decoded.links() == spec.links.as_slice()
+                            && decoded.entity_bytes() == spec.payload.as_slice()
+                            && decoded.codec_header().compression() == spec.compression
+                        {
+                            return Ok(None);
+                        }
+                    } else if let Some(staged_bytes) = staged_remote.get(existing_ref.cid()) {
+                        // Consult verified transaction-local bytes fetched
+                        // earlier in this batch (0 additional peer bytes) so
+                        // shared keyed leaves detect logical no-ops without
+                        // prematurely mutating LocalStore.
+                        if let Ok(decoded) = decode_object_for_ref(
+                            existing_ref,
+                            staged_bytes,
+                            &self.config.bounds,
+                            self.config.policy,
+                        ) && decoded.links() == spec.links.as_slice()
                             && decoded.entity_bytes() == spec.payload.as_slice()
                             && decoded.codec_header().compression() == spec.compression
                         {
@@ -2910,7 +3003,9 @@ impl Host {
         r1_cid: &Cid,
         r2_cid: &Cid,
         pending_objects: &[EncodedObject],
+        replacement_support: &BTreeMap<Cid, BTreeSet<Cid>>,
         observed_r1_links: &BTreeMap<Cid, Vec<Cid>>,
+        staged_remote: &StagedRemoteObjects,
         options: &EditOptions,
         cancel: &ReadCancel,
         telemetry: ReadTelemetry,
@@ -2994,44 +3089,57 @@ impl Host {
                 .expect("host reachability lock poisoned")
                 .contains_cid(r1_cid);
             if !r1_already_indexed {
-                match select_biased(
-                    pin!(cancel.cancelled()),
-                    pin!(self.store.get_object(r1_cid)),
-                )
-                .await
-                {
-                    Either::First(()) => {
-                        return Err(if self.is_shut_down() {
-                            EditError::ShutDown
-                        } else {
-                            EditError::Read {
-                                depth: 0,
-                                source: ReadError::Cancelled { telemetry },
-                            }
-                        });
-                    }
-                    Either::Second(Ok(raw)) => match verify_and_decode_envelope(
+                if let Some(staged_raw) = staged_remote.get(r1_cid) {
+                    if let Ok(env) = verify_and_decode_envelope(
                         r1_cid,
-                        &raw,
+                        staged_raw,
                         &self.config.bounds,
                         self.config.policy,
                     ) {
-                        Ok(env) => {
-                            r1_links_view
-                                .to_mut()
-                                .insert(r1_cid.clone(), env.links().to_vec());
+                        r1_links_view
+                            .to_mut()
+                            .insert(r1_cid.clone(), env.links().to_vec());
+                    }
+                } else {
+                    match select_biased(
+                        pin!(cancel.cancelled()),
+                        pin!(self.store.get_object(r1_cid)),
+                    )
+                    .await
+                    {
+                        Either::First(()) => {
+                            return Err(if self.is_shut_down() {
+                                EditError::ShutDown
+                            } else {
+                                EditError::Read {
+                                    depth: 0,
+                                    source: ReadError::Cancelled { telemetry },
+                                }
+                            });
                         }
-                        Err(ObjectError::CidMismatch { expected, actual }) => {
-                            return Err(EditError::LocalStore(LocalStoreError::CorruptLocalData(
-                                format!(
-                                    "local object CID mismatch: expected {expected}, actual {actual}"
-                                ),
-                            )));
-                        }
-                        Err(_) => {}
-                    },
-                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => {}
-                    Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
+                        Either::Second(Ok(raw)) => match verify_and_decode_envelope(
+                            r1_cid,
+                            &raw,
+                            &self.config.bounds,
+                            self.config.policy,
+                        ) {
+                            Ok(env) => {
+                                r1_links_view
+                                    .to_mut()
+                                    .insert(r1_cid.clone(), env.links().to_vec());
+                            }
+                            Err(ObjectError::CidMismatch { expected, actual }) => {
+                                return Err(EditError::LocalStore(
+                                    LocalStoreError::CorruptLocalData(format!(
+                                        "local object CID mismatch: expected {expected}, actual {actual}"
+                                    )),
+                                ));
+                            }
+                            Err(_) => {}
+                        },
+                        Either::Second(Err(LocalStoreError::UnavailableLocally)) => {}
+                        Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
+                    }
                 }
             }
         }
@@ -3117,6 +3225,23 @@ impl Host {
                         r2_queue.push_back(link.clone());
                     }
                 }
+            } else if let Some(staged_raw) = staged_remote.get(&cid) {
+                validate_cid_verifiable(&cid, self.config.policy)?;
+                let envelope = verify_and_decode_envelope(
+                    &cid,
+                    staged_raw,
+                    &self.config.bounds,
+                    self.config.policy,
+                )?;
+                new_bytes = new_bytes.saturating_add(staged_raw.len() as u64);
+                newly_verified_links.push((cid.clone(), Arc::from(envelope.links())));
+                for link in envelope.links() {
+                    if !r1_lookup.contains(link, r1_cid, observed_r1_links, &self.reachability)
+                        && new_cids_set.insert(link.clone())
+                    {
+                        r2_queue.push_back(link.clone());
+                    }
+                }
             } else {
                 validate_cid_verifiable(&cid, self.config.policy)?;
                 let raw = match select_biased(
@@ -3195,26 +3320,36 @@ impl Host {
         // 3. Determine all objects in `pending_by_cid` reachable from `r2_cid`
         //    without stopping at `r1_cids` (so shard `ReplaceRef::new_objects`
         //    or cross-branch deduplicated leaves absent from LocalStore are
-        //    still persisted). Phase 1 expands strictly in memory (pending +
-        //    observed_r1_links + ReachabilityIndex); Phase 2 touches
-        //    LocalStore only if unfound pending objects still remain.
+        //    still persisted), while NEVER reading unrelated unchanged
+        //    subtrees from `LocalStore`.
+        //
+        //    Phase 1 walks strictly path-local in-memory edges from `r2_cid`
+        //    (`pending_by_cid ∪ observed_r1_links ∪ newly_verified_links`),
+        //    discovering all direct edit objects and confirming which
+        //    `ReplaceRef` roots are reachable from `r2_cid`.
+        //
+        //    Phase 2 runs only for reached `ReplaceRef` roots that still have
+        //    unfound supporting objects, constraining any fallback
+        //    `LocalStore` reads strictly to those replacement subtrees.
         let reachable_pending = if pending_by_cid.keys().all(|cid| new_cids_set.contains(cid)) {
             pending_by_cid.keys().cloned().collect()
         } else {
-            let mut found: BTreeSet<Cid> = BTreeSet::new();
-            let mut visited: BTreeSet<Cid> = BTreeSet::new();
-            let mut mem_queue: VecDeque<Cid> = VecDeque::new();
-            let mut store_frontier: VecDeque<Cid> = VecDeque::new();
-            visited.insert(r2_cid.clone());
-            mem_queue.push_back(r2_cid.clone());
+            let mut verified_links_map: BTreeMap<Cid, Arc<[Cid]>> = newly_verified_links
+                .iter()
+                .map(|(cid, links)| (cid.clone(), Arc::clone(links)))
+                .collect();
 
-            // Phase 1: in-memory traversal (zero LocalStore reads).
-            while let Some(cid) = mem_queue.pop_front() {
+            let mut found: BTreeSet<Cid> = BTreeSet::new();
+            let mut visited_paths: BTreeSet<Cid> = BTreeSet::new();
+            let mut path_queue: VecDeque<Cid> = VecDeque::new();
+            visited_paths.insert(r2_cid.clone());
+            path_queue.push_back(r2_cid.clone());
+
+            // Phase 1: strictly path-local in-memory traversal (zero
+            // LocalStore reads and zero expansion of untouched siblings).
+            while let Some(cid) = path_queue.pop_front() {
                 if let Some(pending_obj) = pending_by_cid.get(&cid) {
                     found.insert(cid.clone());
-                    if found.len() == pending_by_cid.len() {
-                        break;
-                    }
                     let envelope = verify_and_decode_envelope(
                         &cid,
                         pending_obj.raw_bytes(),
@@ -3222,57 +3357,116 @@ impl Host {
                         self.config.policy,
                     )?;
                     for link in envelope.links() {
-                        if visited.insert(link.clone()) {
-                            mem_queue.push_back(link.clone());
+                        if visited_paths.insert(link.clone()) {
+                            path_queue.push_back(link.clone());
                         }
                     }
                 } else if let Some(links) = observed_r1_links.get(&cid) {
                     for link in links {
-                        if visited.insert(link.clone()) {
-                            mem_queue.push_back(link.clone());
+                        if visited_paths.insert(link.clone()) {
+                            path_queue.push_back(link.clone());
                         }
                     }
-                } else {
-                    let cached_links = self
-                        .reachability
-                        .lock()
-                        .expect("host reachability lock poisoned")
-                        .links_of(&cid)
-                        .map(|links| links.to_vec());
-                    if let Some(links) = cached_links {
-                        for link in links {
-                            if visited.insert(link.clone()) {
-                                mem_queue.push_back(link);
-                            }
+                } else if let Some(links) = verified_links_map.get(&cid) {
+                    for link in links.iter() {
+                        if visited_paths.insert(link.clone()) {
+                            path_queue.push_back(link.clone());
                         }
-                    } else {
-                        store_frontier.push_back(cid);
                     }
                 }
             }
 
-            // Phase 2: fallback LocalStore traversal only when supplied
-            // pending objects were not yet located in Phase 1 (for example,
-            // deep shard descendants beneath an unindexed local intermediate).
+            // Phase 2: scoped discovery strictly beneath reached ReplaceRef
+            // roots whose supplied supporting objects were not already found
+            // in Phase 1. Always exhausts in-memory edges before reading an
+            // unindexed node from LocalStore, and never touches unrelated
+            // unchanged siblings of R2.
             if found.len() < pending_by_cid.len() {
-                while let Some(cid) = store_frontier.pop_front() {
-                    if let Some(pending_obj) = pending_by_cid.get(&cid) {
-                        found.insert(cid.clone());
-                        if found.len() == pending_by_cid.len() {
-                            break;
-                        }
-                        let envelope = verify_and_decode_envelope(
-                            &cid,
-                            pending_obj.raw_bytes(),
-                            &self.config.bounds,
-                            self.config.policy,
-                        )?;
-                        for link in envelope.links() {
-                            if visited.insert(link.clone()) {
-                                store_frontier.push_back(link.clone());
+                for (rep_root_cid, rep_supporting) in replacement_support {
+                    if !visited_paths.contains(rep_root_cid)
+                        || rep_supporting.iter().all(|cid| found.contains(cid))
+                    {
+                        continue;
+                    }
+
+                    let mut sub_visited: BTreeSet<Cid> = BTreeSet::new();
+                    let mut sub_mem_queue: VecDeque<Cid> = VecDeque::new();
+                    let mut sub_store_frontier: VecDeque<Cid> = VecDeque::new();
+                    sub_visited.insert(rep_root_cid.clone());
+                    sub_mem_queue.push_back(rep_root_cid.clone());
+
+                    loop {
+                        while let Some(cid) = sub_mem_queue.pop_front() {
+                            if let Some(pending_obj) = pending_by_cid.get(&cid) {
+                                found.insert(cid.clone());
+                                if rep_supporting.iter().all(|c| found.contains(c)) {
+                                    break;
+                                }
+                                let envelope = verify_and_decode_envelope(
+                                    &cid,
+                                    pending_obj.raw_bytes(),
+                                    &self.config.bounds,
+                                    self.config.policy,
+                                )?;
+                                for link in envelope.links() {
+                                    if sub_visited.insert(link.clone()) {
+                                        sub_mem_queue.push_back(link.clone());
+                                    }
+                                }
+                            } else if let Some(links) = observed_r1_links.get(&cid) {
+                                for link in links {
+                                    if sub_visited.insert(link.clone()) {
+                                        sub_mem_queue.push_back(link.clone());
+                                    }
+                                }
+                            } else if let Some(links) = verified_links_map.get(&cid) {
+                                for link in links.iter() {
+                                    if sub_visited.insert(link.clone()) {
+                                        sub_mem_queue.push_back(link.clone());
+                                    }
+                                }
+                            } else if let Some(staged_raw) = staged_remote.get(&cid) {
+                                if let Ok(envelope) = verify_and_decode_envelope(
+                                    &cid,
+                                    staged_raw,
+                                    &self.config.bounds,
+                                    self.config.policy,
+                                ) {
+                                    for link in envelope.links() {
+                                        if sub_visited.insert(link.clone()) {
+                                            sub_mem_queue.push_back(link.clone());
+                                        }
+                                    }
+                                }
+                            } else {
+                                let cached_links = self
+                                    .reachability
+                                    .lock()
+                                    .expect("host reachability lock poisoned")
+                                    .links_of(&cid)
+                                    .map(|links| links.to_vec());
+                                if let Some(links) = cached_links {
+                                    for link in links {
+                                        if sub_visited.insert(link.clone()) {
+                                            sub_mem_queue.push_back(link);
+                                        }
+                                    }
+                                } else {
+                                    sub_store_frontier.push_back(cid);
+                                }
                             }
                         }
-                    } else if validate_cid_verifiable(&cid, self.config.policy).is_ok() {
+
+                        if rep_supporting.iter().all(|c| found.contains(c)) {
+                            break;
+                        }
+
+                        let Some(cid) = sub_store_frontier.pop_front() else {
+                            break;
+                        };
+                        if validate_cid_verifiable(&cid, self.config.policy).is_err() {
+                            continue;
+                        }
                         let raw = match select_biased(
                             pin!(cancel.cancelled()),
                             pin!(self.store.get_object(&cid)),
@@ -3293,17 +3487,30 @@ impl Host {
                             Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
                             Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
                         };
-                        if let Ok(envelope) = verify_and_decode_envelope(
+                        match verify_and_decode_envelope(
                             &cid,
                             &raw,
                             &self.config.bounds,
                             self.config.policy,
                         ) {
-                            for link in envelope.links() {
-                                if visited.insert(link.clone()) {
-                                    store_frontier.push_back(link.clone());
+                            Ok(envelope) => {
+                                let links_arc: Arc<[Cid]> = Arc::from(envelope.links());
+                                newly_verified_links.push((cid.clone(), Arc::clone(&links_arc)));
+                                verified_links_map.insert(cid.clone(), Arc::clone(&links_arc));
+                                for link in links_arc.iter() {
+                                    if sub_visited.insert(link.clone()) {
+                                        sub_mem_queue.push_back(link.clone());
+                                    }
                                 }
                             }
+                            Err(ObjectError::CidMismatch { expected, actual }) => {
+                                return Err(EditError::LocalStore(
+                                    LocalStoreError::CorruptLocalData(format!(
+                                        "local object CID mismatch: expected {expected}, actual {actual}"
+                                    )),
+                                ));
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -3312,6 +3519,39 @@ impl Host {
         };
 
         Ok((diff, reachable_pending, newly_verified_links))
+    }
+}
+
+enum EditRawSource {
+    Local(Arc<[u8]>),
+    Remote(Arc<[u8]>),
+    Staged(Arc<[u8]>),
+}
+
+#[derive(Default)]
+struct StagedRemoteObjects {
+    by_cid: BTreeMap<Cid, Arc<[u8]>>,
+    cache_entries: Vec<(Cid, Arc<[u8]>)>,
+}
+
+impl StagedRemoteObjects {
+    fn get(&self, cid: &Cid) -> Option<&Arc<[u8]>> {
+        self.by_cid.get(cid)
+    }
+
+    fn stage(&mut self, cid: Cid, raw_bytes: Arc<[u8]>, cache_policy: CachePolicy) {
+        if self.by_cid.contains_key(&cid) {
+            return;
+        }
+        if cache_policy != CachePolicy::Disabled {
+            self.cache_entries
+                .push((cid.clone(), Arc::clone(&raw_bytes)));
+        }
+        self.by_cid.insert(cid, raw_bytes);
+    }
+
+    fn cache_entries(&self) -> &[(Cid, Arc<[u8]>)] {
+        &self.cache_entries
     }
 }
 

@@ -2517,6 +2517,7 @@ fn retire_fails_closed_on_incomplete_retained_reachability_and_marks_unpin_uncer
 struct RecordingLocalStore {
     inner: Arc<MemoryLocalStore>,
     get_object_calls: Arc<Mutex<Vec<Cid>>>,
+    fail_on_read: Arc<Mutex<BTreeSet<Cid>>>,
 }
 
 impl RecordingLocalStore {
@@ -2524,6 +2525,7 @@ impl RecordingLocalStore {
         Self {
             inner,
             get_object_calls: Arc::new(Mutex::new(Vec::new())),
+            fail_on_read: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
 
@@ -2534,11 +2536,20 @@ impl RecordingLocalStore {
     fn recorded_reads(&self) -> Vec<Cid> {
         self.get_object_calls.lock().unwrap().clone()
     }
+
+    fn fail_reads_for(&self, cids: impl IntoIterator<Item = Cid>) {
+        self.fail_on_read.lock().unwrap().extend(cids);
+    }
 }
 
 impl LocalStore for RecordingLocalStore {
     fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
         self.get_object_calls.lock().unwrap().push(cid.clone());
+        if self.fail_on_read.lock().unwrap().contains(cid) {
+            return Box::pin(std::future::ready(Err(LocalStoreError::Io(
+                "injected unrelated sibling read failure".into(),
+            ))));
+        }
         self.inner.get_object(cid)
     }
     fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
@@ -2940,4 +2951,392 @@ fn edit_rejects_unavailable_or_unverifiable_newly_introduced_subtrees_before_wri
     ));
     assert_eq!(store.usage_snapshot(), baseline_with_future);
     assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
+}
+
+// ---------------------------------------------------------------------------
+// 18. Regression (PRRT_kwDOWeBLuM7Iszpg): Pending-object fallback discovery
+//     stays scoped to ReplaceRef roots and never reads unrelated subtrees
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pending_object_fallback_never_reads_unrelated_unchanged_subtrees() {
+    let net = TestNet::new();
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.host(
+        HostConfig::new(PeerId::new("fallback-scope-origin")),
+        160,
+        Arc::clone(&origin_store),
+    );
+
+    // Build R1 -> { A -> a_leaf, B -> { b_keep, X }, C -> { c_leaf } }.
+    let (enc_a_leaf, ref_a_leaf) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"a-initial"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_branch_a, ref_branch_a) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([("slot", ref_a_leaf)]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+
+    let (enc_b_keep, ref_b_keep) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"b-retained-sibling"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_x, ref_x) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"x-missing-descendant"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_branch_b, ref_branch_b) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([("keep", ref_b_keep), ("x", ref_x)]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+
+    let (enc_c_leaf, ref_c_leaf) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"c-unrelated-leaf"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_branch_c, ref_branch_c) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([("leaf", ref_c_leaf)]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+
+    let (enc_r1, ref_r1) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([
+                ("a", ref_branch_a.clone()),
+                ("b", ref_branch_b.clone()),
+                ("c", ref_branch_c.clone()),
+            ]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+
+    let all_r1_members: BTreeSet<Cid> = [
+        enc_r1.cid(),
+        enc_branch_a.cid(),
+        enc_a_leaf.cid(),
+        enc_branch_b.cid(),
+        enc_b_keep.cid(),
+        enc_x.cid(),
+        enc_branch_c.cid(),
+        enc_c_leaf.cid(),
+    ]
+    .into_iter()
+    .cloned()
+    .collect();
+
+    // Cold host holds R1, A, a_leaf, B, b_keep, C, c_leaf (unindexed),
+    // missing ONLY X beneath B. Inject I/O failures on reading C or c_leaf to
+    // prove unrelated subtrees are never touched even if unreadable.
+    let cold_mem = Arc::new(MemoryLocalStore::unlimited());
+    for obj in [
+        &enc_r1,
+        &enc_branch_a,
+        &enc_a_leaf,
+        &enc_branch_b,
+        &enc_b_keep,
+        &enc_branch_c,
+        &enc_c_leaf,
+    ] {
+        block_on_ready(cold_mem.put_object(obj.cid(), Arc::from(obj.raw_bytes()))).unwrap();
+    }
+    block_on_ready(cold_mem.flush()).unwrap();
+
+    let cold_rec = Arc::new(RecordingLocalStore::new(Arc::clone(&cold_mem)));
+    cold_rec.fail_reads_for([enc_branch_c.cid().clone(), enc_c_leaf.cid().clone()]);
+    let cold_host = net.host(
+        HostConfig::new(PeerId::new("fallback-scope-cold")),
+        161,
+        Arc::clone(&cold_rec),
+    );
+
+    // A. Clean mixed batch: change A and supply ONLY missing descendant X
+    //    beneath unindexed B. Verify X is persisted and R2 is CompleteCopy
+    //    without reading C, c_leaf, or even B's retained sibling b_keep.
+    cold_rec.clear_reads();
+    let outcome = block_on_ready(cold_host.edit_dag_nodes(
+        &ref_r1,
+        vec![
+            DagNodeEdit::set_leaf(["a", "slot"], b"a-updated"),
+            DagNodeEdit::replace_ref(["b"], ref_branch_b.clone(), vec![enc_x.clone()]),
+        ],
+        &EditOptions::new().with_previous_root_members(all_r1_members.clone()),
+    ))
+    .unwrap();
+
+    assert_eq!(outcome.exact_changed_objects(), Some(3));
+    assert_eq!(outcome.objects_written, 4); // new_a_leaf + new_branch_a + R2 + X
+    assert!(block_on_ready(cold_mem.contains_object(enc_x.cid())).unwrap());
+    assert_eq!(
+        check_completeness(&cold_mem, outcome.root_ref.cid()),
+        CompletenessStatus::CompleteCopy
+    );
+
+    let reads = cold_rec.recorded_reads();
+    assert!(reads.contains(enc_r1.cid()));
+    assert!(reads.contains(enc_branch_a.cid()));
+    assert!(reads.contains(enc_branch_b.cid()));
+    assert!(!reads.contains(enc_b_keep.cid()));
+    assert!(!reads.contains(enc_branch_c.cid()));
+    assert!(!reads.contains(enc_c_leaf.cid()));
+
+    // B. Fresh cold host with an unreachable extraneous object included in
+    //    ReplaceRef(["b"]): X is persisted, extraneous is dropped, and C /
+    //    c_leaf are still never read (despite injected I/O errors on C).
+    let cold_mem_b = Arc::new(MemoryLocalStore::unlimited());
+    for obj in [
+        &enc_r1,
+        &enc_branch_a,
+        &enc_a_leaf,
+        &enc_branch_b,
+        &enc_b_keep,
+        &enc_branch_c,
+        &enc_c_leaf,
+    ] {
+        block_on_ready(cold_mem_b.put_object(obj.cid(), Arc::from(obj.raw_bytes()))).unwrap();
+    }
+    block_on_ready(cold_mem_b.flush()).unwrap();
+    let cold_rec_b = Arc::new(RecordingLocalStore::new(Arc::clone(&cold_mem_b)));
+    cold_rec_b.fail_reads_for([enc_branch_c.cid().clone(), enc_c_leaf.cid().clone()]);
+    let cold_host_b = net.host(
+        HostConfig::new(PeerId::new("fallback-scope-cold-b")),
+        162,
+        Arc::clone(&cold_rec_b),
+    );
+    let (enc_extraneous, _ref_extraneous) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"unreachable-extraneous"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+
+    cold_rec_b.clear_reads();
+    let outcome_b = block_on_ready(cold_host_b.edit_dag_nodes(
+        &ref_r1,
+        vec![
+            DagNodeEdit::set_leaf(["a", "slot"], b"a-updated-b"),
+            DagNodeEdit::replace_ref(
+                ["b"],
+                ref_branch_b,
+                vec![enc_x.clone(), enc_extraneous.clone()],
+            ),
+        ],
+        &EditOptions::new().with_previous_root_members(all_r1_members),
+    ))
+    .unwrap();
+    assert_eq!(outcome_b.exact_changed_objects(), Some(3));
+    assert_eq!(outcome_b.objects_written, 4);
+    assert!(block_on_ready(cold_mem_b.contains_object(enc_x.cid())).unwrap());
+    assert!(!block_on_ready(cold_mem_b.contains_object(enc_extraneous.cid())).unwrap());
+    let reads_b = cold_rec_b.recorded_reads();
+    assert!(!reads_b.contains(enc_branch_c.cid()));
+    assert!(!reads_b.contains(enc_c_leaf.cid()));
+}
+
+// ---------------------------------------------------------------------------
+// 19. Regression (PRRT_kwDOWeBLuM7Iszpk): Transaction-local staged remote
+//     bytes are shared by keyed no-op checks and ReplaceRef verification
+// ---------------------------------------------------------------------------
+
+#[test]
+fn remote_staged_bytes_shared_by_keyed_noop_checks_and_replace_ref_verification() {
+    let net = TestNet::new();
+    let origin_id = PeerId::new("staged-keyed-origin");
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.register_host(
+        HostConfig::new(origin_id.clone()),
+        170,
+        Arc::clone(&origin_store),
+    );
+
+    // Publish a keyed tree where ordered keys "a" and "b" reference the SAME
+    // keyed leaf L, and "c" references a distinct keyed leaf M.
+    let (enc_shared, ref_shared) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"shared-keyed-leaf"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    let (enc_other, ref_other) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"other-keyed-leaf"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    let (enc_r1, ref_r1) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([
+                ("a", ref_shared.clone()),
+                ("b", ref_shared.clone()),
+                ("c", ref_other.clone()),
+            ]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    block_on_ready(origin_host.write_objects(
+        vec![enc_shared.clone(), enc_other.clone(), enc_r1.clone()],
+        &[ref_r1.cid().clone()],
+    ))
+    .unwrap();
+    let r1_members = origin_host.edition_members(ref_r1.cid()).unwrap();
+
+    for (idx, policy) in [
+        CachePolicy::Opportunistic,
+        CachePolicy::OpportunisticDurable,
+        CachePolicy::Disabled,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seed_base = 171 + (idx as u64) * 10;
+
+        // A. Shared keyed leaf: identity UpdateLeaf on "a" fetches & stages L;
+        //    identical SetLeaf on "b" must consult staged bytes, detect the
+        //    logical no-op without re-encrypting, and leave LocalStore untouched.
+        let noop_store = Arc::new(MemoryLocalStore::unlimited());
+        let noop_editor = net.host(
+            HostConfig::new(PeerId::new(format!("staged-noop-{idx}")))
+                .with_known_peers([origin_id.clone()])
+                .with_cache_policy(policy),
+            seed_base,
+            Arc::clone(&noop_store),
+        );
+        let usage_before = noop_store.usage_snapshot();
+
+        let err = block_on_ready(noop_editor.edit_dag_nodes(
+            &ref_r1,
+            vec![
+                DagNodeEdit::update_leaf(["a"], |b| b.to_vec()),
+                DagNodeEdit::set_leaf(["b"], b"shared-keyed-leaf"),
+            ],
+            &EditOptions::new().with_allow_remote_fetch(true),
+        ))
+        .unwrap_err();
+        assert!(
+            err.is_no_op(),
+            "expected NoOpEdit for policy {policy:?}, got {err:?}"
+        );
+        assert_eq!(noop_store.usage_snapshot(), usage_before);
+        assert!(block_on_ready(noop_store.pinned_cids()).unwrap().is_empty());
+        for cid in [ref_r1.cid(), ref_shared.cid(), ref_other.cid()] {
+            assert!(!block_on_ready(noop_store.contains_object(cid)).unwrap());
+        }
+
+        // B. ReplaceRef verification uses transaction-staged remote bytes when
+        //    the remote fetch happens earlier ("a" -> "c") OR later ("a" <- "c").
+        let fwd_store = Arc::new(MemoryLocalStore::unlimited());
+        let fwd_editor = net.host(
+            HostConfig::new(PeerId::new(format!("staged-rep-fwd-{idx}")))
+                .with_known_peers([origin_id.clone()])
+                .with_cache_policy(policy),
+            seed_base + 1,
+            Arc::clone(&fwd_store),
+        );
+        let fwd = block_on_ready(
+            fwd_editor.edit_dag_nodes(
+                &ref_r1,
+                vec![
+                    DagNodeEdit::update_leaf(["a"], |b| b.to_vec()),
+                    DagNodeEdit::replace_ref(["c"], ref_shared.clone(), vec![]),
+                ],
+                &EditOptions::new()
+                    .with_allow_remote_fetch(true)
+                    .with_previous_root_members(r1_members.clone()),
+            ),
+        )
+        .unwrap();
+        assert_eq!(fwd.exact_changed_objects(), Some(1)); // only R2
+        let fwd_r2 = block_on_ready(fwd_editor.read_dag_node(&fwd.root_ref))
+            .unwrap()
+            .node;
+        assert_eq!(fwd_r2.child("c"), Some(&ref_shared));
+        assert_eq!(fwd_store.usage_snapshot().volatile_bytes(), 0);
+        if policy != CachePolicy::Disabled {
+            assert!(block_on_ready(fwd_store.contains_object(ref_r1.cid())).unwrap());
+            assert!(block_on_ready(fwd_store.contains_object(ref_shared.cid())).unwrap());
+        } else {
+            assert!(!block_on_ready(fwd_store.contains_object(ref_r1.cid())).unwrap());
+            assert!(!block_on_ready(fwd_store.contains_object(ref_shared.cid())).unwrap());
+        }
+
+        // Reverse key order: ReplaceRef on "a" verified under write gate using
+        // bytes fetched and staged by UpdateLeaf on "c".
+        let rev_store = Arc::new(MemoryLocalStore::unlimited());
+        let rev_editor = net.host(
+            HostConfig::new(PeerId::new(format!("staged-rep-rev-{idx}")))
+                .with_known_peers([origin_id.clone()])
+                .with_cache_policy(policy),
+            seed_base + 2,
+            Arc::clone(&rev_store),
+        );
+        let rev = block_on_ready(
+            rev_editor.edit_dag_nodes(
+                &ref_r1,
+                vec![
+                    DagNodeEdit::replace_ref(["a"], ref_other.clone(), vec![]),
+                    DagNodeEdit::update_leaf(["c"], |b| b.to_vec()),
+                ],
+                &EditOptions::new()
+                    .with_allow_remote_fetch(true)
+                    .with_previous_root_members(r1_members.clone()),
+            ),
+        )
+        .unwrap();
+        assert_eq!(rev.exact_changed_objects(), Some(1));
+        let rev_r2 = block_on_ready(rev_editor.read_dag_node(&rev.root_ref))
+            .unwrap()
+            .node;
+        assert_eq!(rev_r2.child("a"), Some(&ref_other));
+
+        // C. Invalid key in ReplaceRef referencing a staged remote object is
+        //    rejected before mutating LocalStore.
+        let bad_store = Arc::new(MemoryLocalStore::unlimited());
+        let bad_editor = net.host(
+            HostConfig::new(PeerId::new(format!("staged-rep-bad-{idx}")))
+                .with_known_peers([origin_id.clone()])
+                .with_cache_policy(policy),
+            seed_base + 3,
+            Arc::clone(&bad_store),
+        );
+        let bad_usage_before = bad_store.usage_snapshot();
+        let bad_ref = ObjectRef::keyed(ref_shared.cid().clone(), key_from_byte(0xEE));
+        let bad_err = block_on_ready(bad_editor.edit_dag_nodes(
+            &ref_r1,
+            vec![
+                DagNodeEdit::update_leaf(["a"], |b| b.to_vec()),
+                DagNodeEdit::replace_ref(["c"], bad_ref, vec![]),
+            ],
+            &EditOptions::new().with_allow_remote_fetch(true),
+        ))
+        .unwrap_err();
+        assert!(matches!(bad_err, EditError::Object(_)));
+        assert_eq!(bad_store.usage_snapshot(), bad_usage_before);
+        assert!(block_on_ready(bad_store.pinned_cids()).unwrap().is_empty());
+    }
 }
