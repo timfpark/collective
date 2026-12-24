@@ -5,8 +5,8 @@ Collective.
 
 ## Classification
 
-- **`kind`:** `contract`
-- **`runtime`:** `no_std`
+- **Kind:** `contract`
+- **Runtime:** `no_std`
 - **Workspace dependencies:** None
 
 ## Responsibility

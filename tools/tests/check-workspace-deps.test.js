@@ -9,6 +9,7 @@ const { describe, it } = require("node:test");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHECKER_BIN = path.join(REPO_ROOT, "tools", "check-workspace-deps");
+const LINK_CHECKER_BIN = path.join(REPO_ROOT, "tools", "check-markdown-links");
 const CHECK_SCRIPT = path.join(REPO_ROOT, "tools", "check");
 
 function writeFile(filePath, content) {
@@ -100,10 +101,22 @@ function withTempWorkspace(fn) {
     writeFile(path.join(dir, "Cargo.toml"), lines.join("\n"));
 
     if (!opts.omitReadme) {
+      let defaultReadme = `# ${name}\n\n`;
+      if (!opts.omitMetadata) {
+        const metaLines = [];
+        if (typeof kind === "string") {
+          metaLines.push(`- **Kind:** \`${kind}\``);
+        }
+        if (typeof runtime === "string") {
+          metaLines.push(`- **Runtime:** \`${runtime}\``);
+        }
+        if (metaLines.length > 0) {
+          defaultReadme += `${metaLines.join("\n")}\n\n`;
+        }
+      }
+      defaultReadme += "Single-responsibility test crate.\n";
       const readmeContent =
-        opts.readmeContent !== undefined
-          ? opts.readmeContent
-          : `# ${name}\n\nSingle-responsibility test crate.\n`;
+        opts.readmeContent !== undefined ? opts.readmeContent : defaultReadme;
       writeFile(path.join(dir, "README.md"), readmeContent);
     }
 
@@ -504,6 +517,333 @@ describe("tools/check-workspace-deps", () => {
       const res = runChecker();
       assertFailsWith(res, /no-readme.*missing non-empty.*README\.md/);
       assertFailsWith(res, /empty-readme.*missing non-empty.*README\.md/);
+    });
+  });
+
+  it("enforces crate README Kind and Runtime metadata matching Cargo.toml", () => {
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("good-crate", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# good-crate",
+          "",
+          "    <!--",
+          "",
+          "Inline `<!--` does not mask real metadata below.",
+          "",
+          "- **Kind:** `contract` <!-- ADR 0007 -->",
+          "- **Runtime:** `no_std`",
+          "",
+          "```markdown",
+          "- **Kind:** `binary`",
+          "- **Runtime:** `io`",
+          "```",
+          "",
+          "- ```markdown",
+          "  - **Kind:** `kit`",
+          "  - **Runtime:** `deterministic`",
+          "  ```",
+          "",
+          "> 10. Quoted ordered-list continuation fence",
+          ">",
+          ">     ~~~markdown",
+          ">     - **Kind:** `binary`",
+          ">     - **Runtime:** `io`",
+          ">     ~~~",
+          "",
+          "<!--",
+          "- **Kind:** `implementation`",
+          "- **Runtime:** `isolated`",
+          "-->",
+          "",
+        ].join("\n"),
+      });
+      writeRootCargo({
+        members: ["crates/good-crate"],
+        defaultMembers: ["crates/good-crate"],
+      });
+      generateLockfile();
+      assertPasses(
+        runChecker(),
+        "matching README metadata ignoring fenced code blocks and HTML comments"
+      );
+    });
+
+    withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
+      addCrate("missing-meta", {
+        kind: "kit",
+        runtime: "deterministic",
+        readmeContent: "# missing-meta\n\nNo metadata lines.\n",
+      });
+      addCrate("commented-meta", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# commented-meta",
+          "",
+          "<!--",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `no_std`",
+          "-->",
+          "",
+        ].join("\n"),
+      });
+      addCrate("pending-ref-commented-meta", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# pending-ref-commented-meta",
+          "",
+          "[id]:",
+          "<!--",
+          "",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `no_std`",
+          "-->",
+          "",
+        ].join("\n"),
+      });
+      addCrate("inline-commented-meta", {
+        kind: "kit",
+        runtime: "deterministic",
+        readmeContent: [
+          "# inline-commented-meta",
+          "",
+          "<!-- - **Kind:** `kit` -->",
+          "<!-- - **Runtime:** `deterministic` -->",
+          "",
+        ].join("\n"),
+      });
+      addCrate("noncanonical-meta", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# noncanonical-meta",
+          "",
+          "- **`kind`:** `contract`",
+          "- **`runtime`:** `no_std`",
+          "",
+        ].join("\n"),
+      });
+      addCrate("mismatched-meta", {
+        kind: "implementation",
+        runtime: "deterministic",
+        readmeContent: [
+          "# mismatched-meta",
+          "",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `io`",
+          "",
+        ].join("\n"),
+      });
+      addCrate("duplicate-meta", {
+        kind: "kit",
+        runtime: "deterministic",
+        readmeContent: [
+          "# duplicate-meta",
+          "",
+          "- **Kind:** `kit`",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `deterministic`",
+          "- **Runtime:** `io`",
+          "",
+        ].join("\n"),
+      });
+      const members = [
+        "crates/missing-meta",
+        "crates/commented-meta",
+        "crates/pending-ref-commented-meta",
+        "crates/inline-commented-meta",
+        "crates/noncanonical-meta",
+        "crates/mismatched-meta",
+        "crates/duplicate-meta",
+      ];
+      writeRootCargo({ members, defaultMembers: members });
+
+      const res = runChecker();
+      assertFailsWith(
+        res,
+        /missing-meta.*missing metadata line "- \*\*Kind:\*\* `kit`"/
+      );
+      assertFailsWith(
+        res,
+        /missing-meta.*missing metadata line "- \*\*Runtime:\*\* `deterministic`"/
+      );
+      assertFailsWith(
+        res,
+        /commented-meta.*missing metadata line "- \*\*Kind:\*\* `contract`"/
+      );
+      assertFailsWith(
+        res,
+        /commented-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
+      );
+      assertFailsWith(
+        res,
+        /pending-ref-commented-meta.*missing metadata line "- \*\*Kind:\*\* `contract`"/
+      );
+      assertFailsWith(
+        res,
+        /pending-ref-commented-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
+      );
+      assertFailsWith(
+        res,
+        /inline-commented-meta.*missing metadata line "- \*\*Kind:\*\* `kit`"/
+      );
+      assertFailsWith(
+        res,
+        /inline-commented-meta.*missing metadata line "- \*\*Runtime:\*\* `deterministic`"/
+      );
+      assertFailsWith(
+        res,
+        /noncanonical-meta.*missing metadata line "- \*\*Kind:\*\* `contract`"/
+      );
+      assertFailsWith(
+        res,
+        /noncanonical-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
+      );
+      assertFailsWith(
+        res,
+        /mismatched-meta.*declares Kind = "contract".*kind = "implementation"/
+      );
+      assertFailsWith(
+        res,
+        /mismatched-meta.*declares Runtime = "io".*runtime = "deterministic"/
+      );
+      assertFailsWith(
+        res,
+        /duplicate-meta.*declares multiple "- \*\*Kind:\*\*"/
+      );
+      assertFailsWith(
+        res,
+        /duplicate-meta.*declares multiple "- \*\*Runtime:\*\*"/
+      );
+    });
+  });
+
+  it("validates workspace member README links in root AGENTS.md when present", () => {
+    withTempWorkspace(({ wsDir, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      addCrate("collective-runtime", { kind: "kit", runtime: "deterministic" });
+      addCrate("collective-object", { kind: "contract", runtime: "no_std" });
+      const members = ["crates/collective-runtime", "crates/collective-object"];
+      writeRootCargo({ members, defaultMembers: members });
+      generateLockfile();
+
+      // Valid root AGENTS.md using both `./crates/...` and `crates/...`, plus
+      // placeholder inline code and a fenced code example that must be ignored.
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "See `./crates/<crate>/README.md` for details.",
+          "",
+          "| Crate | Link |",
+          "| --- | --- |",
+          "| runtime | [`collective-runtime`](./crates/collective-runtime/README.md) |",
+          "| object | [`collective-object`](crates/collective-object/README.md) |",
+          "",
+          "```markdown",
+          "[example](./crates/not-a-member/README.md)",
+          "```",
+          "",
+        ].join("\n")
+      );
+      assertPasses(runChecker(), "complete root AGENTS.md");
+
+      // Missing workspace member link and stale non-member links (inline + reference).
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "- [`collective-runtime`](./crates/collective-runtime/README.md)",
+          "- [`collective-ghost`](./crates/collective-ghost/README.md)",
+          "- [ref-stale][stale]",
+          "",
+          "[stale]: crates/collective-removed/README.md",
+          "",
+        ].join("\n")
+      );
+      const res = runChecker();
+      assertFailsWith(
+        res,
+        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
+        "missing member in AGENTS.md"
+      );
+      assertFailsWith(
+        res,
+        /AGENTS\.md:4: crate README link "\.\/crates\/collective-ghost\/README\.md" \(crates\/collective-ghost\/README\.md\) does not match any workspace member/,
+        "stale inline crate link in AGENTS.md"
+      );
+      assertFailsWith(
+        res,
+        /AGENTS\.md:7: crate README link "crates\/collective-removed\/README\.md" \(crates\/collective-removed\/README\.md\) does not match any workspace member/,
+        "stale reference crate link in AGENTS.md"
+      );
+
+      // Commented-out member links must NOT satisfy workspace membership, and
+      // commented-out stale links must NOT trigger false errors.
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "- [`collective-runtime`](./crates/collective-runtime/README.md)",
+          "<!-- [`collective-object`](./crates/collective-object/README.md) -->",
+          "<!--",
+          "- [`collective-removed`](./crates/collective-removed/README.md)",
+          "-->",
+          "- ```markdown",
+          "  [`collective-object`](./crates/collective-object/README.md)",
+          "  [`collective-example`](./crates/collective-example/README.md)",
+          "  ```",
+          "",
+        ].join("\n")
+      );
+      const commentedRes = runChecker();
+      assertFailsWith(
+        commentedRes,
+        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
+        "commented-out and list-fenced member links do not satisfy AGENTS.md membership"
+      );
+      assert.doesNotMatch(
+        `${commentedRes.stdout}\n${commentedRes.stderr}`,
+        /collective-removed|collective-example/,
+        "commented-out and list-fenced stale links must not trigger false failures"
+      );
+
+      // An incomplete reference label followed by a multiline HTML comment with
+      // a blank line must still mask hidden member/stale links, while a valid
+      // indented reference destination continues to satisfy membership.
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "[runtime-ref]:",
+          "    ./crates/collective-runtime/README.md",
+          "",
+          "[id]:",
+          "<!--",
+          "",
+          "[`collective-object`](crates/collective-object/README.md)",
+          "[`collective-removed`](crates/collective-removed/README.md)",
+          "-->",
+          "",
+        ].join("\n")
+      );
+      const pendingRefRes = runChecker();
+      assertFailsWith(
+        pendingRefRes,
+        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
+        "hidden link inside multiline comment after pending ref label must not satisfy AGENTS.md membership"
+      );
+      assert.doesNotMatch(
+        `${pendingRefRes.stdout}\n${pendingRefRes.stderr}`,
+        /collective-runtime|collective-removed/,
+        "valid indented reference destination satisfies membership and hidden stale link is ignored"
+      );
     });
   });
 
@@ -1293,6 +1633,11 @@ describe("tools/check-workspace-deps", () => {
     );
     fs.copyFileSync(CHECK_SCRIPT, path.join(wsDir, "tools", "check"));
     fs.chmodSync(path.join(wsDir, "tools", "check"), 0o755);
+    fs.copyFileSync(
+      LINK_CHECKER_BIN,
+      path.join(wsDir, "tools", "check-markdown-links")
+    );
+    fs.chmodSync(path.join(wsDir, "tools", "check-markdown-links"), 0o755);
     fs.copyFileSync(CHECKER_BIN, path.join(wsDir, "tools", "check-workspace-deps"));
     fs.chmodSync(path.join(wsDir, "tools", "check-workspace-deps"), 0o755);
   }

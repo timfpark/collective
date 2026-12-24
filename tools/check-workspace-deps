@@ -4,6 +4,11 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const {
+  extractMarkdownLinks,
+  extractRelativePath,
+  maskIgnoredMarkdown,
+} = require("./check-markdown-links");
 
 const VALID_KINDS = new Set(["kit", "contract", "implementation", "binary"]);
 const VALID_RUNTIMES = new Set(["no_std", "deterministic", "io", "isolated"]);
@@ -1312,6 +1317,89 @@ function computeEdgeClippyPlan(
   return { edgeClippyAllFeatures, edgeClippyCustom };
 }
 
+function parseCrateReadmeMetadata(readmeText) {
+  const masked = maskIgnoredMarkdown(readmeText);
+  const kinds = [];
+  const runtimes = [];
+
+  for (const rawLine of masked.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    const kindMatch = /^-\s+\*\*Kind:\*\*\s+`([^`]+)`$/.exec(line);
+    if (kindMatch) {
+      kinds.push(kindMatch[1]);
+      continue;
+    }
+    const runtimeMatch = /^-\s+\*\*Runtime:\*\*\s+`([^`]+)`$/.exec(line);
+    if (runtimeMatch) {
+      runtimes.push(runtimeMatch[1]);
+    }
+  }
+
+  return { kinds, runtimes };
+}
+
+function validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors) {
+  const agentsPath = path.join(workspaceRootReal, "AGENTS.md");
+  let agentsText = null;
+  try {
+    const stat = fs.statSync(agentsPath);
+    if (stat.isFile()) {
+      agentsText = fs.readFileSync(agentsPath, "utf8");
+    }
+  } catch {
+    return;
+  }
+  if (agentsText === null) {
+    return;
+  }
+
+  const expectedMemberReadmes = new Set();
+  for (const member of members) {
+    const relDirPosix = member.relDir.split(path.sep).join("/");
+    expectedMemberReadmes.add(path.posix.join(relDirPosix, "README.md"));
+  }
+
+  const linkedTargets = new Set();
+  const links = extractMarkdownLinks(agentsText);
+  const crateReadmeRe = /^crates\/[^/]+\/README\.md$/;
+
+  for (const link of links) {
+    const relPathPart = extractRelativePath(link.target);
+    if (relPathPart === null) {
+      continue;
+    }
+
+    let decoded = relPathPart;
+    try {
+      decoded = decodeURIComponent(relPathPart);
+    } catch {
+      decoded = relPathPart;
+    }
+
+    const normalized = path.posix.normalize(decoded);
+    linkedTargets.add(normalized);
+
+    if (
+      crateReadmeRe.test(normalized) &&
+      !expectedMemberReadmes.has(normalized)
+    ) {
+      errors.push(
+        `AGENTS.md:${link.line}: crate README link "${link.target}" (${normalized}) does not match any workspace member`
+      );
+    }
+  }
+
+  for (const member of members) {
+    const relDirPosix = member.relDir.split(path.sep).join("/");
+    const expectedReadme = path.posix.join(relDirPosix, "README.md");
+    if (!linkedTargets.has(expectedReadme)) {
+      errors.push(
+        `AGENTS.md: missing relative Markdown link to workspace member "${member.name}" (${expectedReadme})`
+      );
+    }
+  }
+}
+
 function main() {
   const { manifestPath, printCheckPlan } = parseArgs(process.argv.slice(2));
   const manifestArgs = manifestPath ? ["--manifest-path", manifestPath] : [];
@@ -1333,8 +1421,20 @@ function main() {
 
   const noDepsMeta = JSON.parse(noDepsRes.stdout);
   const workspaceMemberIds = new Set(noDepsMeta.workspace_members || []);
+  const workspaceRootReal = fs.realpathSync(noDepsMeta.workspace_root);
 
   if (workspaceMemberIds.size === 0) {
+    const emptyErrors = [];
+    validateRootAgentsWorkspaceMap(workspaceRootReal, [], emptyErrors);
+    if (emptyErrors.length > 0) {
+      process.stderr.write(
+        `workspace dependency policy check failed (${emptyErrors.length} error${emptyErrors.length === 1 ? "" : "s"}):\n`
+      );
+      for (const err of emptyErrors) {
+        process.stderr.write(`  - ${err}\n`);
+      }
+      process.exit(1);
+    }
     if (printCheckPlan) {
       process.stdout.write(
         `${JSON.stringify({
@@ -1351,7 +1451,6 @@ function main() {
     process.exit(0);
   }
 
-  const workspaceRootReal = fs.realpathSync(noDepsMeta.workspace_root);
   const defaultMemberIds = new Set(noDepsMeta.workspace_default_members || []);
   const errors = [];
 
@@ -1560,21 +1659,57 @@ function main() {
       }
     }
 
-    // 5. Required per-crate README.md
+    // 5. Required per-crate README.md and Kind/Runtime metadata sync
     const readmePath = path.join(pkgDirReal, "README.md");
-    let hasValidReadme = false;
+    const readmeRel = path.join(relDir, "README.md");
+    let readmeText = null;
     try {
       const stat = fs.statSync(readmePath);
-      if (stat.isFile() && fs.readFileSync(readmePath, "utf8").trim().length > 0) {
-        hasValidReadme = true;
+      if (stat.isFile()) {
+        const content = fs.readFileSync(readmePath, "utf8");
+        if (content.trim().length > 0) {
+          readmeText = content;
+        }
       }
     } catch {
-      hasValidReadme = false;
+      readmeText = null;
     }
-    if (!hasValidReadme) {
+    if (readmeText === null) {
       errors.push(
-        `crate "${name}" (${relDir}): missing non-empty ${path.join(relDir, "README.md")}`
+        `crate "${name}" (${relDir}): missing non-empty ${readmeRel}`
       );
+    } else {
+      const { kinds, runtimes } = parseCrateReadmeMetadata(readmeText);
+      if (member.kind) {
+        if (kinds.length === 0) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} is missing metadata line "- **Kind:** \`${member.kind}\`"`
+          );
+        } else if (kinds.length > 1) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares multiple "- **Kind:**" metadata lines (${kinds.map((k) => JSON.stringify(k)).join(", ")})`
+          );
+        } else if (kinds[0] !== member.kind) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares Kind = ${JSON.stringify(kinds[0])}, which does not match Cargo.toml [package.metadata.collective].kind = ${JSON.stringify(member.kind)}`
+          );
+        }
+      }
+      if (member.runtime) {
+        if (runtimes.length === 0) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} is missing metadata line "- **Runtime:** \`${member.runtime}\`"`
+          );
+        } else if (runtimes.length > 1) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares multiple "- **Runtime:**" metadata lines (${runtimes.map((r) => JSON.stringify(r)).join(", ")})`
+          );
+        } else if (runtimes[0] !== member.runtime) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares Runtime = ${JSON.stringify(runtimes[0])}, which does not match Cargo.toml [package.metadata.collective].runtime = ${JSON.stringify(member.runtime)}`
+          );
+        }
+      }
     }
 
     // 6. Local clippy.toml/.clippy.toml and source unsafe_code overrides in no_std/deterministic
@@ -1653,6 +1788,9 @@ function main() {
       }
     }
   }
+
+  // Verify root AGENTS.md workspace crate map when AGENTS.md is present
+  validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors);
 
   // Pass 1 workspace dependency graph checks (matched by canonical realpath across all tables)
   const workspaceAdjacency = new Map();
