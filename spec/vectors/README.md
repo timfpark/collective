@@ -6,8 +6,13 @@ malformed inputs paired with exact expected bytes and **content identifiers
 crates and independent decoders verify against these vectors
 ([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md)).
 
+## Vector suites
+
+| Suite | Specification | Coverage |
+| --- | --- | --- |
+| [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata |
+
 ## Status
 
-Directory skeleton initialized per
-[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-test vectors are committed yet.
+`draft-object-v0` simulation test vectors are committed and verified in CI. No
+frozen durable format vectors are committed yet.

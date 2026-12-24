@@ -13,10 +13,12 @@
 //! lists sort identically across implementations and mixed hash algorithms.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::str::FromStr;
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -27,6 +29,10 @@ use crate::id::{FormatPolicy, RESERVED_ZERO, is_draft_id, is_durable_id};
 /// Length in bytes of the fixed self-delimiting CID header (`version`,
 /// `hash_algorithm`, `digest_len`).
 pub const CID_HEADER_LEN: usize = 3;
+
+/// Minimum valid canonical binary length of a self-delimiting CID
+/// (3-byte header plus at least 1 digest byte).
+pub const MIN_CID_WIRE_LEN: usize = CID_HEADER_LEN + 1;
 
 /// Maximum canonical digest length representable in a self-delimiting CID.
 pub const MAX_DIGEST_LEN: usize = u8::MAX as usize;
@@ -216,15 +222,19 @@ impl Cid {
         Ok(Self::from_validated_parts(version, hash_algorithm, digest))
     }
 
-    /// Parses and validates a [`Cid`] from its self-delimiting canonical binary
-    /// encoding `[cid_version, hash_algorithm, digest_len, digest...]`.
+    /// Parses and validates a single self-delimiting [`Cid`] prefix from
+    /// `bytes`, returning the parsed CID and the remaining unconsumed slice.
+    ///
+    /// Unrecognized `cid_version` or `hash_algorithm` identifiers are preserved
+    /// so older hosts can parse, sort-check, and skip over unfamiliar child
+    /// CIDs inside visible link lists (ADR 0009).
     ///
     /// # Errors
     ///
-    /// Returns [`ObjectError::MalformedEncoding`] if the slice is truncated,
-    /// has trailing bytes, uses reserved `0x00` identifiers, declares an empty
-    /// digest, or mismatches a known algorithm's canonical digest length.
-    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, ObjectError> {
+    /// Returns [`ObjectError::MalformedEncoding`] if `bytes` is truncated, uses
+    /// reserved `0x00` identifiers, declares an empty digest, or mismatches a
+    /// recognized algorithm's canonical digest length.
+    pub fn decode_prefix(bytes: &[u8]) -> Result<(Self, &[u8]), ObjectError> {
         if bytes.len() < CID_HEADER_LEN {
             return Err(ObjectError::MalformedEncoding {
                 detail: "CID canonical encoding shorter than 3-byte header",
@@ -234,16 +244,84 @@ impl Cid {
         let hash_algorithm = HashAlgorithm::from_u8(bytes[1]);
         let digest_len = usize::from(bytes[2]);
         let expected_len = CID_HEADER_LEN + digest_len;
-        if bytes.len() != expected_len {
+        if bytes.len() < expected_len {
             return Err(ObjectError::MalformedEncoding {
-                detail: "CID canonical byte length does not match declared digest length",
+                detail: "CID canonical bytes truncated before declared digest length",
             });
         }
-        let digest = &bytes[CID_HEADER_LEN..];
+        let cid_bytes = &bytes[..expected_len];
+        let digest = &cid_bytes[CID_HEADER_LEN..];
         validate_cid_parts(version, hash_algorithm, digest)?;
-        Ok(Self {
-            canonical_bytes: Box::from(bytes),
-        })
+        Ok((
+            Self {
+                canonical_bytes: Box::from(cid_bytes),
+            },
+            &bytes[expected_len..],
+        ))
+    }
+
+    /// Parses and validates a [`Cid`] from its self-delimiting canonical binary
+    /// encoding `[cid_version, hash_algorithm, digest_len, digest...]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError::MalformedEncoding`] if the slice is truncated,
+    /// has trailing bytes, uses reserved `0x00` identifiers, declares an empty
+    /// digest, or mismatches a known algorithm's canonical digest length.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, ObjectError> {
+        let (cid, remaining) = Self::decode_prefix(bytes)?;
+        if !remaining.is_empty() {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "trailing bytes after CID canonical encoding",
+            });
+        }
+        Ok(cid)
+    }
+
+    /// Formats this [`Cid`] in the draft canonical lowercase hexadecimal text
+    /// encoding (strict base16 over [`Self::as_canonical_bytes`]).
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(self.canonical_bytes.len() * 2);
+        for &byte in self.canonical_bytes.as_ref() {
+            out.push(HEX[usize::from(byte >> 4)] as char);
+            out.push(HEX[usize::from(byte & 0x0F)] as char);
+        }
+        out
+    }
+
+    /// Parses a [`Cid`] from the draft canonical lowercase hexadecimal text
+    /// encoding.
+    ///
+    /// Only lowercase ASCII hex digits (`0-9`, `a-f`) with no prefix or
+    /// whitespace are accepted; uppercase letters, odd lengths, and malformed
+    /// binary CIDs are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError::MalformedEncoding`] if `text` is not canonical
+    /// lowercase hexadecimal or fails binary CID validation.
+    pub fn from_text(text: &str) -> Result<Self, ObjectError> {
+        let max_text_len = (CID_HEADER_LEN + MAX_DIGEST_LEN) * 2;
+        if text.len() < MIN_CID_WIRE_LEN * 2
+            || text.len() > max_text_len
+            || !text.len().is_multiple_of(2)
+        {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "CID text encoding has invalid hex length",
+            });
+        }
+        let raw = text.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len() / 2);
+        let mut i = 0;
+        while i < raw.len() {
+            let hi = decode_lower_hex_nibble(raw[i])?;
+            let lo = decode_lower_hex_nibble(raw[i + 1])?;
+            bytes.push((hi << 4) | lo);
+            i += 2;
+        }
+        Self::from_canonical_bytes(&bytes)
     }
 
     /// Returns the CID format version.
@@ -461,6 +539,24 @@ impl fmt::Display for Cid {
             write!(f, "{byte:02x}")?;
         }
         Ok(())
+    }
+}
+
+impl FromStr for Cid {
+    type Err = ObjectError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_text(s)
+    }
+}
+
+fn decode_lower_hex_nibble(byte: u8) -> Result<u8, ObjectError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(ObjectError::MalformedEncoding {
+            detail: "CID text encoding must use canonical lowercase hexadecimal digits",
+        }),
     }
 }
 

@@ -19,8 +19,12 @@ and produce identical bytes
 
 ## Status
 
-Directory skeleton initialized per
-[ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-format specifications or test vectors are published yet. A `verifiers/`
-directory for independent second-language verifiers will be added alongside
-the first published format specification.
+Unstable Stage 1 simulation draft format
+[`draft-object-v0`](./formats/draft-object-v0.md) and its language-neutral test
+vectors ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md)) are
+published for in-memory simulation and conformance testing. No **durable**
+stored-format specifications are published yet; a `verifiers/` directory for
+independent second-language verifiers will be added before any format freezes
+for durable retention
+([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
+[ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).

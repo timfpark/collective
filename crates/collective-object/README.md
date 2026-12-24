@@ -40,6 +40,15 @@ randomness, async runtimes, or application entity schemas:
   faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
   post-CID writer, codec, permission, and link faults
   ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+- **Explicit canonical wire codec and six-step pipeline (`wire`, `pipeline`):**
+  Hand-written canonical binary encoder/decoder and ADR 0009 six-step
+  verification/decoding pipeline implementing
+  [`spec/formats/draft-object-v0.md`](../../spec/formats/draft-object-v0.md)
+  (including self-delimiting child CID traversal, ADR 0010 reference/codec
+  agreement, bounded decompression, and the Stage 1 draft key-committing AEAD
+  stand-in), locked by language-neutral fixtures under
+  [`spec/vectors/draft-object-v0/`](../../spec/vectors/draft-object-v0/README.md)
+  ([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md)).
 
 ## Boundary
 
