@@ -35,26 +35,68 @@ use crate::network::profile::{
     tor_setup_bounds,
 };
 use crate::network::queue::{
-    HostLinkQueues, LinkQueue, NetworkDelay, WireDelivery, deliver_wire_frame,
+    CancelTracker, HostLinkQueues, LinkQueue, NetworkDelay, WireDelivery, deliver_wire_frame,
 };
 use crate::trace::TraceEventKind;
 
 pub use fault::{FaultCallContext, FaultDecision, NetworkFaultHook, SimFaultAction};
 pub use profile::{
     DEFAULT_JITTER_QUANTUM, DropRate, LinkProfile, NetworkProfile, TorCircuitProfile,
-    bytes_per_sec, gbps, mbps, serialization_delay_ns,
+    bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
 pub use telemetry::{HostNetworkTelemetry, NetworkTelemetrySnapshot};
 
 // ---------------------------------------------------------------------------
-// Per-host network state & active transfer tracking
+// Per-host network state, live rx accounting & active transfer tracking
 // ---------------------------------------------------------------------------
+
+struct ActiveRx {
+    started_at: InstantNs,
+    effective_bps: u64,
+    total_bytes: u64,
+}
+
+impl ActiveRx {
+    fn bytes_at(&self, now: InstantNs) -> u64 {
+        serialized_bytes_in(
+            now.saturating_duration_since(self.started_at),
+            self.effective_bps,
+            self.total_bytes,
+        )
+    }
+}
+
+struct RxByteGuard {
+    network: Arc<SimNetwork>,
+    host_id: HostId,
+    rx_id: u64,
+    finished: bool,
+}
+
+impl RxByteGuard {
+    fn finish(mut self) {
+        self.finished = true;
+        self.network.finish_rx_bytes(self.host_id, self.rx_id, true);
+    }
+}
+
+impl Drop for RxByteGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            self.network
+                .finish_rx_bytes(self.host_id, self.rx_id, false);
+        }
+    }
+}
 
 struct HostNetEntry {
     peer_id: PeerId,
     reachability: ReachabilityMode,
     profile: NetworkProfile,
     max_request_bytes: usize,
+    max_concurrent_outbound: Option<usize>,
+    max_concurrent_inbound: Option<usize>,
     state: HostState,
     boot_generation: u64,
     host_cancel: CancellationToken,
@@ -63,12 +105,273 @@ struct HostNetEntry {
     inbound_sem: Option<Arc<Semaphore>>,
     handler: Option<Arc<dyn PeerHandler>>,
     telemetry: HostNetworkTelemetry,
+    active_rx: BTreeMap<u64, ActiveRx>,
+}
+
+impl HostNetEntry {
+    fn telemetry_at(&self, now: InstantNs) -> HostNetworkTelemetry {
+        let mut tel = self.telemetry;
+        tel.tx_bytes = self.queues.uplink.serialized_bytes_now();
+        let active_rx_bytes = self
+            .active_rx
+            .values()
+            .fold(0u64, |acc, rx| acc.saturating_add(rx.bytes_at(now)));
+        tel.rx_bytes = tel.rx_bytes.saturating_add(active_rx_bytes);
+        tel
+    }
+}
+
+/// Active wire-delivery phase of an in-flight transfer used to enforce
+/// directional one-way partitions accurately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransferPhase {
+    /// Not currently transmitting bytes on the wire (executing handler or idle
+    /// between stream chunks).
+    Idle,
+    /// Establishing a bidirectional 6-hop Tor rendezvous circuit.
+    TorSetup,
+    /// Transmitting request / stream-open payload from `from -> to`.
+    Forward,
+    /// Transmitting response / stream chunk from `to -> from`.
+    Return,
+}
+
+struct TransferLeaseInner {
+    disconnected: bool,
+    outbound_permit: Option<OwnedSemaphorePermit>,
+    inbound_permit: Option<OwnedSemaphorePermit>,
+    circuit_guard: Option<CircuitUseGuard>,
+    handler_cancel: Option<CancellationToken>,
+    cancel_tracker: CancelTracker,
+    next_rx_slot: u64,
+    rx_guards: BTreeMap<u64, RxByteGuard>,
+}
+
+/// Network-owned resource lease shared between [`ActiveTransfer`] and the
+/// caller's request/stream state.
+///
+/// Calling [`Self::release_all`] eagerly releases concurrency permits,
+/// Tor-circuit refcounts, remote handler cancellation tokens, link-queue
+/// reservations, propagation delays, and partial `rx_bytes` trackers without
+/// waiting for the consumer to poll or drop its future/stream.
+#[derive(Clone)]
+struct TransferLease {
+    inner: Arc<Mutex<TransferLeaseInner>>,
+}
+
+impl TransferLease {
+    fn new(outbound_permit: Option<OwnedSemaphorePermit>) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(TransferLeaseInner {
+                disconnected: false,
+                outbound_permit,
+                inbound_permit: None,
+                circuit_guard: None,
+                handler_cancel: None,
+                cancel_tracker: CancelTracker::new(),
+                next_rx_slot: 0,
+                rx_guards: BTreeMap::new(),
+            })),
+        }
+    }
+
+    fn cancel_tracker(&self) -> CancelTracker {
+        self.inner
+            .lock()
+            .expect("transfer lease lock poisoned")
+            .cancel_tracker
+            .clone()
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.inner
+            .lock()
+            .expect("transfer lease lock poisoned")
+            .disconnected
+    }
+
+    fn set_inbound_permit(&self, permit: OwnedSemaphorePermit) -> Result<(), TransportError> {
+        let rejected = {
+            let mut inner = self.inner.lock().expect("transfer lease lock poisoned");
+            if inner.disconnected {
+                Some(permit)
+            } else {
+                let old = inner.inbound_permit.replace(permit);
+                drop(old);
+                None
+            }
+        };
+        if let Some(permit) = rejected {
+            drop(permit);
+            return Err(TransportError::Unreachable);
+        }
+        Ok(())
+    }
+
+    fn set_circuit_guard(&self, guard: CircuitUseGuard) -> Result<(), TransportError> {
+        let (rejected, replaced) = {
+            let mut inner = self.inner.lock().expect("transfer lease lock poisoned");
+            if inner.disconnected {
+                (Some(guard), None)
+            } else {
+                (None, inner.circuit_guard.replace(guard))
+            }
+        };
+        drop(replaced);
+        if let Some(guard) = rejected {
+            drop(guard);
+            return Err(TransportError::Unreachable);
+        }
+        Ok(())
+    }
+
+    fn set_handler_cancel(&self, token: CancellationToken) -> Result<(), TransportError> {
+        let rejected = {
+            let mut inner = self.inner.lock().expect("transfer lease lock poisoned");
+            if inner.disconnected {
+                Some(token)
+            } else {
+                inner.handler_cancel = Some(token);
+                None
+            }
+        };
+        if let Some(token) = rejected {
+            token.cancel();
+            return Err(TransportError::Unreachable);
+        }
+        Ok(())
+    }
+
+    fn clear_handler_cancel(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.handler_cancel = None;
+        }
+    }
+
+    fn alloc_rx_slot(&self) -> u64 {
+        let mut inner = self.inner.lock().expect("transfer lease lock poisoned");
+        let slot = inner.next_rx_slot;
+        inner.next_rx_slot = inner
+            .next_rx_slot
+            .checked_add(1)
+            .expect("transfer lease rx slot counter exhausted");
+        slot
+    }
+
+    fn store_rx_guard(&self, slot: u64, guard: RxByteGuard) {
+        let (rejected, replaced) = {
+            let mut inner = self.inner.lock().expect("transfer lease lock poisoned");
+            if inner.disconnected {
+                (Some(guard), None)
+            } else {
+                (None, inner.rx_guards.insert(slot, guard))
+            }
+        };
+        drop(replaced);
+        drop(rejected);
+    }
+
+    fn take_rx_guard(&self, slot: u64) -> Option<RxByteGuard> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|mut inner| inner.rx_guards.remove(&slot))
+    }
+
+    fn release_all(&self) {
+        let (
+            cancel_tracker,
+            rx_guards,
+            handler_cancel,
+            inbound_permit,
+            outbound_permit,
+            circuit_guard,
+        ) = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            inner.disconnected = true;
+            (
+                inner.cancel_tracker.clone(),
+                core::mem::take(&mut inner.rx_guards),
+                inner.handler_cancel.take(),
+                inner.inbound_permit.take(),
+                inner.outbound_permit.take(),
+                inner.circuit_guard.take(),
+            )
+        };
+
+        // Release all resources strictly outside `TransferLease` and
+        // `SimNetwork::state` locks so drops never nest locks.
+        cancel_tracker.cancel_all();
+        drop(rx_guards);
+        if let Some(token) = handler_cancel {
+            token.cancel();
+        }
+        drop(inbound_permit);
+        drop(outbound_permit);
+        drop(circuit_guard);
+    }
+}
+
+struct RxSlotGuard {
+    lease: TransferLease,
+    slot: u64,
+    active: bool,
+}
+
+impl RxSlotGuard {
+    fn new(lease: TransferLease, slot: u64) -> Self {
+        Self {
+            lease,
+            slot,
+            active: true,
+        }
+    }
+
+    fn finish(mut self) {
+        self.active = false;
+        if let Some(guard) = self.lease.take_rx_guard(self.slot) {
+            guard.finish();
+        }
+    }
+}
+
+impl Drop for RxSlotGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            drop(self.lease.take_rx_guard(self.slot));
+        }
+    }
 }
 
 struct ActiveTransfer {
     from: HostId,
     to: HostId,
+    phase: TransferPhase,
+    tor_circuit_id: Option<u64>,
     disconnect: CancellationToken,
+    lease: TransferLease,
+}
+
+impl ActiveTransfer {
+    fn traverses_direction(&self, cut_from: HostId, cut_to: HostId) -> bool {
+        match self.phase {
+            TransferPhase::Forward => self.from == cut_from && self.to == cut_to,
+            TransferPhase::Return => self.to == cut_from && self.from == cut_to,
+            TransferPhase::TorSetup => {
+                (self.from == cut_from && self.to == cut_to)
+                    || (self.from == cut_to && self.to == cut_from)
+            }
+            TransferPhase::Idle => false,
+        }
+    }
+}
+
+struct DisconnectedTransfer {
+    disconnect: CancellationToken,
+    lease: TransferLease,
 }
 
 // ---------------------------------------------------------------------------
@@ -82,6 +385,9 @@ enum TorCircuitStatus {
         next_waiter_id: u64,
     },
     Ready,
+    /// Gracefully retired from the pool due to `max_lifetime` rotation while
+    /// existing active users finish draining. Distinct from `Closed` (collapse).
+    Retired,
     Closed,
 }
 
@@ -90,6 +396,7 @@ struct TorCircuitInner {
     established_at: Option<InstantNs>,
     last_activity_at: InstantNs,
     active_users: usize,
+    close_recorded: bool,
 }
 
 struct TorCircuit {
@@ -103,6 +410,28 @@ struct TorCircuit {
     fwd_queue: Arc<LinkQueue>,
     rev_queue: Arc<LinkQueue>,
     inner: Mutex<TorCircuitInner>,
+}
+
+impl TorCircuit {
+    fn is_closed(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|inner| matches!(inner.status, TorCircuitStatus::Closed))
+    }
+
+    fn touch_activity(&self, now: InstantNs) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.last_activity_at = now;
+        }
+    }
+
+    fn fwd_queue(&self) -> (Arc<LinkQueue>, u64) {
+        (Arc::clone(&self.fwd_queue), self.circuit_bps)
+    }
+
+    fn rev_queue(&self) -> (Arc<LinkQueue>, u64) {
+        (Arc::clone(&self.rev_queue), self.circuit_bps)
+    }
 }
 
 struct CircuitUseGuard {
@@ -119,31 +448,6 @@ impl CircuitUseGuard {
             active: true,
         }
     }
-
-    fn circuit_id(&self) -> u64 {
-        self.circuit.id
-    }
-
-    fn touch_activity(&self) {
-        let now = self.network.scheduler.now();
-        if let Ok(mut inner) = self.circuit.inner.lock() {
-            inner.last_activity_at = now;
-        }
-    }
-
-    fn fwd_queue(&self) -> (Arc<LinkQueue>, u64) {
-        (
-            Arc::clone(&self.circuit.fwd_queue),
-            self.circuit.circuit_bps,
-        )
-    }
-
-    fn rev_queue(&self) -> (Arc<LinkQueue>, u64) {
-        (
-            Arc::clone(&self.circuit.rev_queue),
-            self.circuit.circuit_bps,
-        )
-    }
 }
 
 impl Drop for CircuitUseGuard {
@@ -157,7 +461,7 @@ impl Drop for CircuitUseGuard {
 }
 
 enum TorCircuitAcquire {
-    Ready(CircuitUseGuard),
+    Ready(Arc<TorCircuit>, CircuitUseGuard),
     Building(Arc<TorCircuit>, CircuitUseGuard),
 }
 
@@ -178,7 +482,7 @@ impl Future for WaitTorCircuitFuture {
                 .lock()
                 .expect("tor circuit lock poisoned");
             match &mut inner.status {
-                TorCircuitStatus::Ready => {
+                TorCircuitStatus::Ready | TorCircuitStatus::Retired => {
                     this.waiter_id = None;
                     (Poll::Ready(Ok(())), None)
                 }
@@ -238,6 +542,7 @@ struct SimNetworkState {
     next_call_id: u64,
     next_transfer_id: u64,
     next_circuit_id: u64,
+    next_rx_id: u64,
     jitter_rng: ChaCha20Rng,
     drop_rng: ChaCha20Rng,
     tor_rng: ChaCha20Rng,
@@ -272,6 +577,7 @@ pub(crate) struct RegisterHostNet {
 
 struct PreparedCall {
     call_id: u64,
+    transfer_id: u64,
     from_host: HostId,
     to_host: HostId,
     from_peer: PeerId,
@@ -283,16 +589,17 @@ struct PreparedCall {
     target_max_request_bytes: usize,
     caller_queues: HostLinkQueues,
     target_queues: HostLinkQueues,
-    outbound_permit: Option<OwnedSemaphorePermit>,
     target_inbound_sem: Option<Arc<Semaphore>>,
     target_host_cancel: CancellationToken,
     transfer_guard: TransferRegistrationGuard,
     disconnect: CancellationToken,
+    lease: TransferLease,
 }
 
 struct TransferRegistrationGuard {
     network: Arc<SimNetwork>,
     transfer_id: u64,
+    lease: TransferLease,
     active: bool,
 }
 
@@ -302,8 +609,82 @@ impl Drop for TransferRegistrationGuard {
             return;
         }
         self.active = false;
-        if let Ok(mut state) = self.network.state.lock() {
-            state.active_transfers.remove(&self.transfer_id);
+        let removed = if let Ok(mut state) = self.network.state.lock() {
+            state.active_transfers.remove(&self.transfer_id)
+        } else {
+            None
+        };
+        drop(removed);
+        self.lease.release_all();
+    }
+}
+
+struct TransferPhaseGuard {
+    network: Arc<SimNetwork>,
+    transfer_id: u64,
+    active: bool,
+}
+
+impl TransferPhaseGuard {
+    fn enter(
+        network: &Arc<SimNetwork>,
+        transfer_id: u64,
+        phase: TransferPhase,
+        circuit: Option<&Arc<TorCircuit>>,
+    ) -> Result<Self, TransportError> {
+        if circuit.is_some_and(|c| c.is_closed()) {
+            return Err(TransportError::Unreachable);
+        }
+        let mut state = network.state.lock().expect("sim network lock poisoned");
+        let Some(transfer) = state.active_transfers.get_mut(&transfer_id) else {
+            return Err(TransportError::Unreachable);
+        };
+        let from = transfer.from;
+        let to = transfer.to;
+        match phase {
+            TransferPhase::Forward => {
+                if state.partitions.contains(&(from, to)) {
+                    return Err(TransportError::Unreachable);
+                }
+            }
+            TransferPhase::Return => {
+                let target_running = state
+                    .hosts
+                    .get(&to)
+                    .is_some_and(|h| h.state == HostState::Running);
+                if !target_running || state.partitions.contains(&(to, from)) {
+                    return Err(TransportError::Unreachable);
+                }
+            }
+            TransferPhase::TorSetup => {
+                if state.partitions.contains(&(from, to)) || state.partitions.contains(&(to, from))
+                {
+                    return Err(TransportError::Unreachable);
+                }
+            }
+            TransferPhase::Idle => {}
+        }
+        if let Some(transfer) = state.active_transfers.get_mut(&transfer_id) {
+            transfer.phase = phase;
+        }
+        Ok(Self {
+            network: Arc::clone(network),
+            transfer_id,
+            active: true,
+        })
+    }
+}
+
+impl Drop for TransferPhaseGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        if let Ok(mut state) = self.network.state.lock()
+            && let Some(transfer) = state.active_transfers.get_mut(&self.transfer_id)
+        {
+            transfer.phase = TransferPhase::Idle;
         }
     }
 }
@@ -424,6 +805,7 @@ impl SimNetwork {
                 next_call_id: 0,
                 next_transfer_id: 0,
                 next_circuit_id: 0,
+                next_rx_id: 0,
                 jitter_rng,
                 drop_rng,
                 tor_rng,
@@ -457,6 +839,8 @@ impl SimNetwork {
                 reachability: params.reachability,
                 profile: params.profile,
                 max_request_bytes: params.max_request_bytes,
+                max_concurrent_outbound: params.max_concurrent_outbound,
+                max_concurrent_inbound: params.max_concurrent_inbound,
                 state: HostState::Running,
                 boot_generation: params.boot_generation,
                 host_cancel: params.host_cancel,
@@ -465,6 +849,7 @@ impl SimNetwork {
                 inbound_sem,
                 handler: None,
                 telemetry: HostNetworkTelemetry::default(),
+                active_rx: BTreeMap::new(),
             },
         );
     }
@@ -565,6 +950,40 @@ impl SimNetwork {
             entry.boot_generation = boot_generation;
             entry.host_cancel = host_cancel;
             entry.handler = None;
+            entry.outbound_sem = entry
+                .max_concurrent_outbound
+                .map(|n| Arc::new(Semaphore::new(n)));
+            entry.inbound_sem = entry
+                .max_concurrent_inbound
+                .map(|n| Arc::new(Semaphore::new(n)));
+        }
+    }
+
+    fn take_matching_transfers_locked(
+        state: &mut SimNetworkState,
+        mut pred: impl FnMut(&ActiveTransfer) -> bool,
+    ) -> Vec<DisconnectedTransfer> {
+        let ids: Vec<u64> = state
+            .active_transfers
+            .iter()
+            .filter_map(|(&id, transfer)| pred(transfer).then_some(id))
+            .collect();
+        let mut disconnected = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(transfer) = state.active_transfers.remove(&id) {
+                disconnected.push(DisconnectedTransfer {
+                    disconnect: transfer.disconnect,
+                    lease: transfer.lease,
+                });
+            }
+        }
+        disconnected
+    }
+
+    fn disconnect_transfers_outside_lock(disconnected: Vec<DisconnectedTransfer>) {
+        for item in disconnected {
+            item.lease.release_all();
+            item.disconnect.cancel();
         }
     }
 
@@ -575,7 +994,7 @@ impl SimNetwork {
         clear_handler: bool,
         reason: &'static str,
     ) {
-        let (dropped_handler, disconnects, cancelled_events, wake_waiters) = {
+        let (dropped_handler, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let dropped_handler = if let Some(entry) = state.hosts.get_mut(&host_id) {
                 entry.state = new_state;
@@ -588,12 +1007,9 @@ impl SimNetwork {
                 None
             };
 
-            let disconnects: Vec<CancellationToken> = state
-                .active_transfers
-                .values()
-                .filter(|t| t.from == host_id || t.to == host_id)
-                .map(|t| t.disconnect.clone())
-                .collect();
+            let disconnected = Self::take_matching_transfers_locked(&mut state, |t| {
+                t.from == host_id || t.to == host_id
+            });
 
             let circuit_keys: Vec<(HostId, HostId)> = state
                 .tor_circuits
@@ -616,7 +1032,12 @@ impl SimNetwork {
                 }
             }
 
-            (dropped_handler, disconnects, cancelled_events, wake_waiters)
+            (
+                dropped_handler,
+                disconnected,
+                cancelled_events,
+                wake_waiters,
+            )
         };
 
         drop(dropped_handler);
@@ -626,9 +1047,7 @@ impl SimNetwork {
         for waker in wake_waiters {
             waker.wake();
         }
-        for token in disconnects {
-            token.cancel();
-        }
+        Self::disconnect_transfers_outside_lock(disconnected);
     }
 
     // -----------------------------------------------------------------------
@@ -636,35 +1055,45 @@ impl SimNetwork {
     // -----------------------------------------------------------------------
 
     pub(crate) fn install_one_way_partition(&self, from: HostId, to: HostId) {
-        let (inserted, disconnects, cancelled_events, wake_waiters) = {
+        let (inserted, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let inserted = state.partitions.insert((from, to));
 
-            // Disconnect in-flight transfers traversing either direction of the
-            // cut pair (a response on `from -> to` or request on `from -> to`
-            // can no longer complete).
-            let disconnects: Vec<CancellationToken> = state
-                .active_transfers
-                .values()
-                .filter(|t| (t.from == from && t.to == to) || (t.from == to && t.to == from))
-                .map(|t| t.disconnect.clone())
-                .collect();
+            // Interrupt only transfers currently traversing the blocked
+            // direction `(from -> to)` (or bidirectional Tor circuit setup),
+            // allowing opposite-direction traffic (e.g. `to -> from` forward
+            // requests) to continue reaching the target handler before failing
+            // on the blocked return leg.
+            let disconnected = Self::take_matching_transfers_locked(&mut state, |t| {
+                t.traverses_direction(from, to)
+            });
 
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
             for pair in [(from, to), (to, from)] {
                 if let Some(circuit) = state.tor_circuits.remove(&pair) {
-                    self.close_circuit_locked(
-                        &mut state,
-                        &circuit,
-                        "partitioned",
-                        &mut cancelled_events,
-                        &mut wake_waiters,
-                    );
+                    let (is_building, active_users) = {
+                        let inner = circuit.inner.lock().expect("tor circuit lock poisoned");
+                        (
+                            matches!(inner.status, TorCircuitStatus::Building { .. }),
+                            inner.active_users,
+                        )
+                    };
+                    if is_building || active_users == 0 {
+                        self.close_circuit_locked(
+                            &mut state,
+                            &circuit,
+                            "partitioned",
+                            &mut cancelled_events,
+                            &mut wake_waiters,
+                        );
+                    } else {
+                        self.retire_circuit_locked(&mut state, &circuit, "partitioned");
+                    }
                 }
             }
 
-            (inserted, disconnects, cancelled_events, wake_waiters)
+            (inserted, disconnected, cancelled_events, wake_waiters)
         };
 
         if inserted {
@@ -680,23 +1109,18 @@ impl SimNetwork {
         for waker in wake_waiters {
             waker.wake();
         }
-        for token in disconnects {
-            token.cancel();
-        }
+        Self::disconnect_transfers_outside_lock(disconnected);
     }
 
     pub(crate) fn install_symmetric_partition(&self, a: HostId, b: HostId) {
-        let (inserted_any, disconnects, cancelled_events, wake_waiters) = {
+        let (inserted_any, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let i1 = state.partitions.insert((a, b));
             let i2 = state.partitions.insert((b, a));
 
-            let disconnects: Vec<CancellationToken> = state
-                .active_transfers
-                .values()
-                .filter(|t| (t.from == a && t.to == b) || (t.from == b && t.to == a))
-                .map(|t| t.disconnect.clone())
-                .collect();
+            let disconnected = Self::take_matching_transfers_locked(&mut state, |t| {
+                (t.from == a && t.to == b) || (t.from == b && t.to == a)
+            });
 
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
@@ -712,7 +1136,7 @@ impl SimNetwork {
                 }
             }
 
-            (i1 || i2, disconnects, cancelled_events, wake_waiters)
+            (i1 || i2, disconnected, cancelled_events, wake_waiters)
         };
 
         if inserted_any {
@@ -728,9 +1152,7 @@ impl SimNetwork {
         for waker in wake_waiters {
             waker.wake();
         }
-        for token in disconnects {
-            token.cancel();
-        }
+        Self::disconnect_transfers_outside_lock(disconnected);
     }
 
     pub(crate) fn heal_one_way_partition(&self, from: HostId, to: HostId) {
@@ -870,20 +1292,22 @@ impl SimNetwork {
     }
 
     pub(crate) fn host_telemetry(&self, host_id: HostId) -> Option<HostNetworkTelemetry> {
+        let now = self.scheduler.now();
         self.state
             .lock()
             .expect("sim network lock poisoned")
             .hosts
             .get(&host_id)
-            .map(|h| h.telemetry)
+            .map(|h| h.telemetry_at(now))
     }
 
     pub(crate) fn telemetry_snapshot(&self) -> NetworkTelemetrySnapshot {
+        let now = self.scheduler.now();
         let state = self.state.lock().expect("sim network lock poisoned");
         let per_host = state
             .hosts
             .iter()
-            .map(|(&id, entry)| (id, entry.telemetry))
+            .map(|(&id, entry)| (id, entry.telemetry_at(now)))
             .collect();
         NetworkTelemetrySnapshot { per_host }
     }
@@ -920,7 +1344,7 @@ impl SimNetwork {
         let now = self.scheduler.now();
         let inner = circuit.inner.lock().expect("tor circuit lock poisoned");
         match inner.status {
-            TorCircuitStatus::Closed => false,
+            TorCircuitStatus::Closed | TorCircuitStatus::Retired => false,
             TorCircuitStatus::Building { .. } => true,
             TorCircuitStatus::Ready => {
                 let idle_expired = inner.active_users == 0
@@ -955,9 +1379,12 @@ impl SimNetwork {
         cancelled_events: &mut Vec<EventId>,
         wake_waiters: &mut Vec<Waker>,
     ) {
-        let was_established = {
+        let should_record_close = {
             let mut inner = circuit.inner.lock().expect("tor circuit lock poisoned");
-            let established = inner.established_at.is_some();
+            let record = inner.established_at.is_some() && !inner.close_recorded;
+            if record {
+                inner.close_recorded = true;
+            }
             match core::mem::replace(&mut inner.status, TorCircuitStatus::Closed) {
                 TorCircuitStatus::Building {
                     mut event_id,
@@ -969,12 +1396,12 @@ impl SimNetwork {
                     }
                     wake_waiters.extend(waiters.into_values());
                 }
-                TorCircuitStatus::Ready | TorCircuitStatus::Closed => {}
+                TorCircuitStatus::Ready | TorCircuitStatus::Retired | TorCircuitStatus::Closed => {}
             }
-            established
+            record
         };
 
-        if was_established {
+        if should_record_close {
             if let Some(host) = state.hosts.get_mut(&circuit.from) {
                 host.telemetry.tor_circuits_closed =
                     host.telemetry.tor_circuits_closed.saturating_add(1);
@@ -987,32 +1414,64 @@ impl SimNetwork {
         }
     }
 
-    fn tear_down_tor_circuit(
-        self: &Arc<Self>,
-        from: HostId,
-        to: HostId,
-        expected_circuit_id: Option<u64>,
+    fn retire_circuit_locked(
+        &self,
+        state: &mut SimNetworkState,
+        circuit: &Arc<TorCircuit>,
         reason: &'static str,
     ) {
-        let (cancelled_events, wake_waiters) = {
+        let should_record_close = {
+            let mut inner = circuit.inner.lock().expect("tor circuit lock poisoned");
+            if matches!(inner.status, TorCircuitStatus::Ready) {
+                inner.status = TorCircuitStatus::Retired;
+            }
+            let record = inner.established_at.is_some() && !inner.close_recorded;
+            if record {
+                inner.close_recorded = true;
+            }
+            record
+        };
+
+        if should_record_close {
+            if let Some(host) = state.hosts.get_mut(&circuit.from) {
+                host.telemetry.tor_circuits_closed =
+                    host.telemetry.tor_circuits_closed.saturating_add(1);
+            }
+            self.core.record_trace(
+                Some(circuit.from),
+                TraceEventKind::NetTorCircuitClosed,
+                format!("circuit={} to={} reason={reason}", circuit.id, circuit.to),
+            );
+        }
+    }
+
+    /// Hard-collapse `circuit`, removing it from the pool (if still active),
+    /// marking it [`TorCircuitStatus::Closed`], and eagerly disconnecting every
+    /// active transfer bound to this circuit generation with
+    /// [`TransportError::Unreachable`].
+    fn collapse_tor_circuit(&self, circuit: &Arc<TorCircuit>, reason: &'static str) {
+        let (disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
-            let should_remove = match (state.tor_circuits.get(&(from, to)), expected_circuit_id) {
-                (Some(c), Some(expected)) => c.id == expected,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            if should_remove && let Some(circuit) = state.tor_circuits.remove(&(from, to)) {
-                self.close_circuit_locked(
-                    &mut state,
-                    &circuit,
-                    reason,
-                    &mut cancelled_events,
-                    &mut wake_waiters,
-                );
+            if state
+                .tor_circuits
+                .get(&(circuit.from, circuit.to))
+                .is_some_and(|c| c.id == circuit.id)
+            {
+                state.tor_circuits.remove(&(circuit.from, circuit.to));
             }
-            (cancelled_events, wake_waiters)
+            self.close_circuit_locked(
+                &mut state,
+                circuit,
+                reason,
+                &mut cancelled_events,
+                &mut wake_waiters,
+            );
+            let disconnected = Self::take_matching_transfers_locked(&mut state, |t| {
+                t.tor_circuit_id == Some(circuit.id)
+            });
+            (disconnected, cancelled_events, wake_waiters)
         };
 
         for event_id in cancelled_events {
@@ -1021,6 +1480,7 @@ impl SimNetwork {
         for waker in wake_waiters {
             waker.wake();
         }
+        Self::disconnect_transfers_outside_lock(disconnected);
     }
 
     fn release_tor_circuit_use(&self, circuit: &Arc<TorCircuit>) {
@@ -1092,7 +1552,7 @@ impl SimNetwork {
                 let check = {
                     let mut inner = existing.inner.lock().expect("tor circuit lock poisoned");
                     match inner.status {
-                        TorCircuitStatus::Closed => Check::DropClosed,
+                        TorCircuitStatus::Closed | TorCircuitStatus::Retired => Check::DropClosed,
                         TorCircuitStatus::Building { .. } => {
                             inner.active_users = inner.active_users.saturating_add(1);
                             inner.last_activity_at = now;
@@ -1131,10 +1591,8 @@ impl SimNetwork {
                             TraceEventKind::NetTorCircuitReused,
                             format!("circuit={} to={to}", existing.id),
                         );
-                        return Ok(TorCircuitAcquire::Ready(CircuitUseGuard::new(
-                            Arc::clone(self),
-                            existing,
-                        )));
+                        let guard = CircuitUseGuard::new(Arc::clone(self), Arc::clone(&existing));
+                        return Ok(TorCircuitAcquire::Ready(existing, guard));
                     }
                     Check::JoinBuilding => {
                         if let Some(h) = state.hosts.get_mut(&from) {
@@ -1152,8 +1610,9 @@ impl SimNetwork {
                     Check::Remove(reason) => {
                         state.tor_circuits.remove(&(from, to));
                         // If no active users remain, close the circuit fully.
-                        // If active users remain on a rotating circuit, leave
-                        // their queues intact while retiring it from the pool.
+                        // If active users remain on a rotating circuit, retire
+                        // it gracefully so draining streams continue cleanly
+                        // without triggering collapse.
                         let active_users = existing
                             .inner
                             .lock()
@@ -1168,15 +1627,7 @@ impl SimNetwork {
                                 &mut wake_waiters,
                             );
                         } else {
-                            if let Some(host) = state.hosts.get_mut(&from) {
-                                host.telemetry.tor_circuits_closed =
-                                    host.telemetry.tor_circuits_closed.saturating_add(1);
-                            }
-                            self.core.record_trace(
-                                Some(from),
-                                TraceEventKind::NetTorCircuitClosed,
-                                format!("circuit={} to={to} reason={reason}", existing.id),
-                            );
+                            self.retire_circuit_locked(&mut state, &existing, reason);
                         }
                     }
                     Check::DropClosed => {
@@ -1225,6 +1676,7 @@ impl SimNetwork {
                             established_at: Some(now),
                             last_activity_at: now,
                             active_users: 1,
+                            close_recorded: false,
                         }),
                     });
                     state.tor_circuits.insert((from, to), Arc::clone(&circuit));
@@ -1237,11 +1689,9 @@ impl SimNetwork {
                         TraceEventKind::NetTorCircuitOpened,
                         format!("circuit={id} to={to} setup_ns=0"),
                     );
+                    let guard = CircuitUseGuard::new(Arc::clone(self), Arc::clone(&circuit));
                     (
-                        Ok(TorCircuitAcquire::Ready(CircuitUseGuard::new(
-                            Arc::clone(self),
-                            circuit,
-                        ))),
+                        Ok(TorCircuitAcquire::Ready(circuit, guard)),
                         cancelled_events,
                         wake_waiters,
                     )
@@ -1269,6 +1719,7 @@ impl SimNetwork {
                             established_at: None,
                             last_activity_at: now,
                             active_users: 1,
+                            close_recorded: false,
                         }),
                     });
                     state.tor_circuits.insert((from, to), Arc::clone(&circuit));
@@ -1320,7 +1771,9 @@ impl SimNetwork {
                     TorCircuitStatus::Building { waiters, .. } => {
                         waiters.into_values().collect::<Vec<_>>()
                     }
-                    TorCircuitStatus::Ready | TorCircuitStatus::Closed => Vec::new(),
+                    TorCircuitStatus::Ready
+                    | TorCircuitStatus::Retired
+                    | TorCircuitStatus::Closed => Vec::new(),
                 }
             } else {
                 let mut inner = circuit.inner.lock().expect("tor circuit lock poisoned");
@@ -1328,7 +1781,9 @@ impl SimNetwork {
                     TorCircuitStatus::Building { waiters, .. } => {
                         waiters.into_values().collect::<Vec<_>>()
                     }
-                    TorCircuitStatus::Ready | TorCircuitStatus::Closed => Vec::new(),
+                    TorCircuitStatus::Ready
+                    | TorCircuitStatus::Retired
+                    | TorCircuitStatus::Closed => Vec::new(),
                 };
                 inner.established_at = Some(now);
                 inner.last_activity_at = now;
@@ -1355,10 +1810,23 @@ impl SimNetwork {
         }
     }
 
+    fn bind_transfer_tor_circuit(
+        &self,
+        transfer_id: u64,
+        circuit_id: u64,
+    ) -> Result<(), TransportError> {
+        let mut state = self.state.lock().expect("sim network lock poisoned");
+        let Some(transfer) = state.active_transfers.get_mut(&transfer_id) else {
+            return Err(TransportError::Unreachable);
+        };
+        transfer.tor_circuit_id = Some(circuit_id);
+        Ok(())
+    }
+
     async fn ensure_tor_circuit(
         self: &Arc<Self>,
         prepared: &PreparedCall,
-    ) -> Result<Option<CircuitUseGuard>, TransportError> {
+    ) -> Result<Option<Arc<TorCircuit>>, TransportError> {
         if prepared.path != ResolvedPath::Tor {
             return Ok(None);
         }
@@ -1371,21 +1839,39 @@ impl SimNetwork {
             .tor_circuit()
             .ok_or(TransportError::Unreachable)?;
 
-        match self.acquire_tor_circuit(
-            prepared.from_host,
-            prepared.to_host,
-            caller_tor,
-            target_tor,
-        )? {
-            TorCircuitAcquire::Ready(guard) => Ok(Some(guard)),
+        let acquired =
+            self.acquire_tor_circuit(prepared.from_host, prepared.to_host, caller_tor, target_tor)?;
+        match acquired {
+            TorCircuitAcquire::Ready(circuit, guard) => {
+                prepared.lease.set_circuit_guard(guard)?;
+                self.bind_transfer_tor_circuit(prepared.transfer_id, circuit.id)?;
+                if circuit.is_closed() {
+                    return Err(TransportError::Unreachable);
+                }
+                Ok(Some(circuit))
+            }
             TorCircuitAcquire::Building(circuit, guard) => {
+                prepared.lease.set_circuit_guard(guard)?;
+                self.bind_transfer_tor_circuit(prepared.transfer_id, circuit.id)?;
+                let _phase = TransferPhaseGuard::enter(
+                    self,
+                    prepared.transfer_id,
+                    TransferPhase::TorSetup,
+                    Some(&circuit),
+                )?;
                 let wait_fut = pin!(WaitTorCircuitFuture {
-                    circuit,
+                    circuit: Arc::clone(&circuit),
                     waiter_id: None,
                 });
                 match select_biased(prepared.disconnect.cancelled(), wait_fut).await {
                     Either::First(()) => Err(TransportError::Unreachable),
-                    Either::Second(Ok(())) => Ok(Some(guard)),
+                    Either::Second(Ok(())) => {
+                        if circuit.is_closed() || prepared.lease.is_disconnected() {
+                            Err(TransportError::Unreachable)
+                        } else {
+                            Ok(Some(circuit))
+                        }
+                    }
                     Either::Second(Err(err)) => Err(err),
                 }
             }
@@ -1503,12 +1989,16 @@ impl SimNetwork {
             .expect("sim network transfer id counter exhausted");
 
         let disconnect = CancellationToken::new();
+        let lease = TransferLease::new(outbound_permit);
         state.active_transfers.insert(
             transfer_id,
             ActiveTransfer {
                 from: from_host,
                 to: to_host,
+                phase: TransferPhase::Idle,
+                tor_circuit_id: None,
                 disconnect: disconnect.clone(),
+                lease: lease.clone(),
             },
         );
 
@@ -1520,6 +2010,7 @@ impl SimNetwork {
         let _ = kind;
         Ok(PreparedCall {
             call_id,
+            transfer_id,
             from_host,
             to_host,
             from_peer,
@@ -1531,15 +2022,16 @@ impl SimNetwork {
             target_max_request_bytes,
             caller_queues,
             target_queues,
-            outbound_permit,
             target_inbound_sem,
             target_host_cancel,
             transfer_guard: TransferRegistrationGuard {
                 network: Arc::clone(self),
                 transfer_id,
+                lease: lease.clone(),
                 active: true,
             },
             disconnect,
+            lease,
         })
     }
 
@@ -1731,22 +2223,53 @@ impl SimNetwork {
         Ok(())
     }
 
-    fn add_tx_bytes(&self, host_id: HostId, bytes: u64) {
-        if bytes == 0 {
-            return;
-        }
-        let mut state = self.state.lock().expect("sim network lock poisoned");
-        if let Some(host) = state.hosts.get_mut(&host_id) {
-            host.telemetry.tx_bytes = host.telemetry.tx_bytes.saturating_add(bytes);
+    fn begin_rx_bytes(
+        self: &Arc<Self>,
+        host_id: HostId,
+        total_bytes: u64,
+        effective_bps: u64,
+    ) -> RxByteGuard {
+        let now = self.scheduler.now();
+        let rx_id = {
+            let mut state = self.state.lock().expect("sim network lock poisoned");
+            let id = state.next_rx_id;
+            state.next_rx_id = state
+                .next_rx_id
+                .checked_add(1)
+                .expect("sim network rx tracker id exhausted");
+            if let Some(host) = state.hosts.get_mut(&host_id) {
+                host.active_rx.insert(
+                    id,
+                    ActiveRx {
+                        started_at: now,
+                        effective_bps,
+                        total_bytes,
+                    },
+                );
+            }
+            id
+        };
+        RxByteGuard {
+            network: Arc::clone(self),
+            host_id,
+            rx_id,
+            finished: false,
         }
     }
 
-    fn add_rx_bytes(&self, host_id: HostId, bytes: u64) {
-        if bytes == 0 {
+    fn finish_rx_bytes(&self, host_id: HostId, rx_id: u64, completed_full: bool) {
+        let now = self.scheduler.now();
+        let Ok(mut state) = self.state.lock() else {
             return;
-        }
-        let mut state = self.state.lock().expect("sim network lock poisoned");
-        if let Some(host) = state.hosts.get_mut(&host_id) {
+        };
+        if let Some(host) = state.hosts.get_mut(&host_id)
+            && let Some(active) = host.active_rx.remove(&rx_id)
+        {
+            let bytes = if completed_full {
+                active.total_bytes
+            } else {
+                active.bytes_at(now)
+            };
             host.telemetry.rx_bytes = host.telemetry.rx_bytes.saturating_add(bytes);
         }
     }
@@ -1854,10 +2377,13 @@ impl SimNetwork {
     async fn deliver_forward_leg(
         self: &Arc<Self>,
         prepared: &PreparedCall,
-        circuit_guard: Option<&CircuitUseGuard>,
+        circuit: Option<&Arc<TorCircuit>>,
         bytes: u64,
         allow_drop: bool,
     ) -> Result<(), TransportError> {
+        let _phase =
+            TransferPhaseGuard::enter(self, prepared.transfer_id, TransferPhase::Forward, circuit)?;
+
         let delay = self.sample_leg_delay(
             prepared.path,
             &prepared.caller_profile,
@@ -1872,8 +2398,23 @@ impl SimNetwork {
                 false,
             );
 
-        let net_tx = Arc::clone(self);
-        let from_host = prepared.from_host;
+        let rx_slot = if !dropped && bytes > 0 {
+            let slot = prepared.lease.alloc_rx_slot();
+            Some(RxSlotGuard::new(prepared.lease.clone(), slot))
+        } else {
+            None
+        };
+        let on_rx_started = rx_slot.as_ref().map(|slot_guard| {
+            let net = Arc::clone(self);
+            let to_host = prepared.to_host;
+            let lease = prepared.lease.clone();
+            let slot = slot_guard.slot;
+            Box::new(move |effective_bps: u64| {
+                let guard = net.begin_rx_bytes(to_host, bytes, effective_bps);
+                lease.store_rx_guard(slot, guard);
+            }) as Box<dyn FnOnce(u64) + Send + 'static>
+        });
+
         let delivery = WireDelivery {
             scheduler: self.scheduler.clone(),
             bytes,
@@ -1881,31 +2422,31 @@ impl SimNetwork {
             sender_uplink_bps: prepared.caller_profile.access_link().uplink_bps,
             receiver_downlink: Arc::clone(&prepared.target_queues.downlink),
             receiver_downlink_bps: prepared.target_profile.access_link().downlink_bps,
-            tor_circuit_queue: circuit_guard.map(CircuitUseGuard::fwd_queue),
+            tor_circuit_queue: circuit.map(|c| c.fwd_queue()),
             one_way_delay: delay,
             disconnect: &prepared.disconnect,
-            on_tx_started: Some(Box::new(move || {
-                net_tx.add_tx_bytes(from_host, bytes);
-            })),
+            cancel_tracker: prepared.lease.cancel_tracker(),
+            on_rx_started,
         };
         deliver_wire_frame(delivery).await?;
 
+        if circuit.is_some_and(|c| c.is_closed()) {
+            return Err(TransportError::Unreachable);
+        }
+
         if dropped {
             self.record_network_drop(prepared.from_host);
-            if prepared.path == ResolvedPath::Tor {
-                self.tear_down_tor_circuit(
-                    prepared.from_host,
-                    prepared.to_host,
-                    circuit_guard.map(CircuitUseGuard::circuit_id),
-                    "dropped",
-                );
+            if let Some(c) = circuit {
+                self.collapse_tor_circuit(c, "dropped");
             }
             return Err(TransportError::Unreachable);
         }
 
-        self.add_rx_bytes(prepared.to_host, bytes);
-        if let Some(guard) = circuit_guard {
-            guard.touch_activity();
+        if let Some(slot_guard) = rx_slot {
+            slot_guard.finish();
+        }
+        if let Some(c) = circuit {
+            c.touch_activity(self.scheduler.now());
         }
         Ok(())
     }
@@ -1913,6 +2454,7 @@ impl SimNetwork {
     #[allow(clippy::too_many_arguments)]
     async fn deliver_return_leg(
         self: &Arc<Self>,
+        transfer_id: u64,
         from_host: HostId,
         to_host: HostId,
         path: ResolvedPath,
@@ -1920,19 +2462,35 @@ impl SimNetwork {
         target_profile: &NetworkProfile,
         caller_queues: &HostLinkQueues,
         target_queues: &HostLinkQueues,
-        circuit_guard: Option<&CircuitUseGuard>,
+        circuit: Option<&Arc<TorCircuit>>,
         disconnect: &CancellationToken,
+        lease: &TransferLease,
         bytes: u64,
         mid_stream: bool,
         allow_drop: bool,
     ) -> Result<(), TransportError> {
-        self.check_return_path_live(from_host, to_host)?;
+        let _phase = TransferPhaseGuard::enter(self, transfer_id, TransferPhase::Return, circuit)?;
 
         let delay = self.sample_leg_delay(path, caller_profile, target_profile, false);
         let dropped =
             allow_drop && self.sample_drop(path, caller_profile, target_profile, mid_stream);
 
-        let net_tx = Arc::clone(self);
+        let rx_slot = if !dropped && bytes > 0 {
+            let slot = lease.alloc_rx_slot();
+            Some(RxSlotGuard::new(lease.clone(), slot))
+        } else {
+            None
+        };
+        let on_rx_started = rx_slot.as_ref().map(|slot_guard| {
+            let net = Arc::clone(self);
+            let lease_clone = lease.clone();
+            let slot = slot_guard.slot;
+            Box::new(move |effective_bps: u64| {
+                let guard = net.begin_rx_bytes(from_host, bytes, effective_bps);
+                lease_clone.store_rx_guard(slot, guard);
+            }) as Box<dyn FnOnce(u64) + Send + 'static>
+        });
+
         let delivery = WireDelivery {
             scheduler: self.scheduler.clone(),
             bytes,
@@ -1940,33 +2498,32 @@ impl SimNetwork {
             sender_uplink_bps: target_profile.access_link().uplink_bps,
             receiver_downlink: Arc::clone(&caller_queues.downlink),
             receiver_downlink_bps: caller_profile.access_link().downlink_bps,
-            tor_circuit_queue: circuit_guard.map(CircuitUseGuard::rev_queue),
+            tor_circuit_queue: circuit.map(|c| c.rev_queue()),
             one_way_delay: delay,
             disconnect,
-            on_tx_started: Some(Box::new(move || {
-                net_tx.add_tx_bytes(to_host, bytes);
-            })),
+            cancel_tracker: lease.cancel_tracker(),
+            on_rx_started,
         };
         deliver_wire_frame(delivery).await?;
 
         self.check_return_path_live(from_host, to_host)?;
+        if circuit.is_some_and(|c| c.is_closed()) {
+            return Err(TransportError::Unreachable);
+        }
 
         if dropped {
             self.record_network_drop(from_host);
-            if path == ResolvedPath::Tor {
-                self.tear_down_tor_circuit(
-                    from_host,
-                    to_host,
-                    circuit_guard.map(CircuitUseGuard::circuit_id),
-                    "collapsed",
-                );
+            if let Some(c) = circuit {
+                self.collapse_tor_circuit(c, "collapsed");
             }
             return Err(TransportError::Unreachable);
         }
 
-        self.add_rx_bytes(from_host, bytes);
-        if let Some(guard) = circuit_guard {
-            guard.touch_activity();
+        if let Some(slot_guard) = rx_slot {
+            slot_guard.finish();
+        }
+        if let Some(c) = circuit {
+            c.touch_activity(self.scheduler.now());
         }
         Ok(())
     }
@@ -2227,6 +2784,40 @@ impl PeerTransport for SimPeerTransport {
     }
 }
 
+async fn execute_silent_drop(
+    network: &Arc<SimNetwork>,
+    prepared: &PreparedCall,
+    circuit: Option<&Arc<TorCircuit>>,
+    payload_len: u64,
+) -> Result<(), TransportError> {
+    {
+        let _phase = TransferPhaseGuard::enter(
+            network,
+            prepared.transfer_id,
+            TransferPhase::Forward,
+            circuit,
+        )?;
+        let start_fut = pin!(prepared.caller_queues.uplink.start_tracked(
+            payload_len,
+            prepared.caller_profile.access_link().uplink_bps,
+            Some(prepared.lease.cancel_tracker()),
+        ));
+        let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
+            Either::First(()) => return Err(TransportError::Unreachable),
+            Either::Second(s) => s,
+        };
+        let finish_fut = pin!(started);
+        match select_biased(prepared.disconnect.cancelled(), finish_fut).await {
+            Either::First(()) => return Err(TransportError::Unreachable),
+            Either::Second(()) => {}
+        }
+    }
+    // Packet vanished after leaving the caller's uplink; wait silently until
+    // caller timeout, cancellation, or host/symmetric disconnect.
+    prepared.disconnect.cancelled().await;
+    Err(TransportError::Unreachable)
+}
+
 async fn execute_request(
     network: Arc<SimNetwork>,
     prepared: PreparedCall,
@@ -2239,38 +2830,27 @@ async fn execute_request(
         return Err(err);
     }
 
-    let circuit_guard = network.ensure_tor_circuit(&prepared).await?;
+    let circuit = network.ensure_tor_circuit(&prepared).await?;
 
     if matches!(fault, Some(SimFaultAction::SilentDrop)) {
-        // Transmit onto caller's uplink, then vanish silently until timeout or
-        // caller cancellation.
-        let payload_len = payload.len() as u64;
-        let start_fut = pin!(prepared.caller_queues.uplink.start(
-            payload_len,
-            prepared.caller_profile.access_link().uplink_bps
-        ));
-        let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
-            Either::First(()) => return Err(TransportError::Unreachable),
-            Either::Second(s) => s,
-        };
-        network.add_tx_bytes(prepared.from_host, payload_len);
-        let finish_fut = pin!(started);
-        match select_biased(prepared.disconnect.cancelled(), finish_fut).await {
-            Either::First(()) => return Err(TransportError::Unreachable),
-            Either::Second(()) => {}
-        }
-        core::future::pending::<()>().await;
-        unreachable!()
+        execute_silent_drop(&network, &prepared, circuit.as_ref(), payload.len() as u64).await?;
+        return Err(TransportError::Unreachable);
     }
 
-    // Receiver-side transport-edge request cap enforcement (ADR 0006): reject
-    // oversized requests with `Rejected` without invoking `PeerHandler`.
+    // Receiver-side transport-edge request cap enforcement (ADR 0006, ADR 0008):
+    // pace up to `max_request_bytes + 1` bytes on the wire before rejecting with
+    // `Rejected` without invoking `PeerHandler`, matching incremental
+    // response-cap accounting for hostile oversized traffic.
     if payload.len() > prepared.target_max_request_bytes {
+        let reject_wire_bytes = (prepared.target_max_request_bytes as u64)
+            .saturating_add(1)
+            .min(payload.len() as u64);
         network
-            .deliver_forward_leg(&prepared, circuit_guard.as_ref(), 0, true)
+            .deliver_forward_leg(&prepared, circuit.as_ref(), reject_wire_bytes, true)
             .await?;
         network
             .deliver_return_leg(
+                prepared.transfer_id,
                 prepared.from_host,
                 prepared.to_host,
                 prepared.path,
@@ -2278,8 +2858,9 @@ async fn execute_request(
                 &prepared.target_profile,
                 &prepared.caller_queues,
                 &prepared.target_queues,
-                circuit_guard.as_ref(),
+                circuit.as_ref(),
                 &prepared.disconnect,
+                &prepared.lease,
                 0,
                 false,
                 true,
@@ -2289,21 +2870,19 @@ async fn execute_request(
     }
 
     network
-        .deliver_forward_leg(
-            &prepared,
-            circuit_guard.as_ref(),
-            payload.len() as u64,
-            true,
-        )
+        .deliver_forward_leg(&prepared, circuit.as_ref(), payload.len() as u64, true)
         .await?;
 
-    // Acquire target inbound concurrency permit if configured.
-    let _inbound_permit = match &prepared.target_inbound_sem {
-        Some(sem) => match Arc::clone(sem).try_acquire_owned() {
-            Ok(p) => Some(p),
+    // Acquire target inbound concurrency permit if configured and attach it to
+    // the network-owned transfer lease so lifecycle disconnects release it
+    // immediately.
+    if let Some(sem) = &prepared.target_inbound_sem {
+        match Arc::clone(sem).try_acquire_owned() {
+            Ok(permit) => prepared.lease.set_inbound_permit(permit)?,
             Err(_) => {
                 network
                     .deliver_return_leg(
+                        prepared.transfer_id,
                         prepared.from_host,
                         prepared.to_host,
                         prepared.path,
@@ -2311,8 +2890,9 @@ async fn execute_request(
                         &prepared.target_profile,
                         &prepared.caller_queues,
                         &prepared.target_queues,
-                        circuit_guard.as_ref(),
+                        circuit.as_ref(),
                         &prepared.disconnect,
+                        &prepared.lease,
                         0,
                         false,
                         false,
@@ -2320,15 +2900,15 @@ async fn execute_request(
                     .await?;
                 return Err(TransportError::Overloaded);
             }
-        },
-        None => None,
-    };
+        }
+    }
 
     // Handle faults that synthesize or short-circuit the response directly.
     match &fault {
         Some(SimFaultAction::MalformedResponse) => {
             network
                 .deliver_return_leg(
+                    prepared.transfer_id,
                     prepared.from_host,
                     prepared.to_host,
                     prepared.path,
@@ -2336,8 +2916,9 @@ async fn execute_request(
                     &prepared.target_profile,
                     &prepared.caller_queues,
                     &prepared.target_queues,
-                    circuit_guard.as_ref(),
+                    circuit.as_ref(),
                     &prepared.disconnect,
+                    &prepared.lease,
                     0,
                     false,
                     false,
@@ -2346,11 +2927,14 @@ async fn execute_request(
             return Err(TransportError::MalformedResponse);
         }
         Some(SimFaultAction::OversizedResponse { extra_bytes }) => {
-            let cap_plus_one = max_response_bytes
+            let synthetic_len =
+                (max_response_bytes as u64).saturating_add((*extra_bytes).max(1) as u64);
+            let wire_bytes = (max_response_bytes as u64)
                 .saturating_add(1)
-                .min(max_response_bytes.saturating_add((*extra_bytes).max(1)));
+                .min(synthetic_len);
             network
                 .deliver_return_leg(
+                    prepared.transfer_id,
                     prepared.from_host,
                     prepared.to_host,
                     prepared.path,
@@ -2358,9 +2942,10 @@ async fn execute_request(
                     &prepared.target_profile,
                     &prepared.caller_queues,
                     &prepared.target_queues,
-                    circuit_guard.as_ref(),
+                    circuit.as_ref(),
                     &prepared.disconnect,
-                    cap_plus_one as u64,
+                    &prepared.lease,
+                    wire_bytes,
                     false,
                     false,
                 )
@@ -2369,13 +2954,8 @@ async fn execute_request(
         }
         Some(SimFaultAction::MidStreamDrop { .. }) => {
             network.record_network_drop(prepared.from_host);
-            if prepared.path == ResolvedPath::Tor {
-                network.tear_down_tor_circuit(
-                    prepared.from_host,
-                    prepared.to_host,
-                    circuit_guard.as_ref().map(CircuitUseGuard::circuit_id),
-                    "fault_mid_stream_drop",
-                );
+            if let Some(c) = circuit.as_ref() {
+                network.collapse_tor_circuit(c, "fault_mid_stream_drop");
             }
             return Err(TransportError::Unreachable);
         }
@@ -2384,7 +2964,7 @@ async fn execute_request(
             return send_request_response(
                 &network,
                 &prepared,
-                circuit_guard.as_ref(),
+                circuit.as_ref(),
                 bytes,
                 max_response_bytes,
             )
@@ -2397,7 +2977,11 @@ async fn execute_request(
             ..
         }) => {
             let total_delay = initial_delay.saturating_add(*per_chunk_delay);
-            let wait = pin!(NetworkDelay::new(network.scheduler.clone(), total_delay));
+            let wait = pin!(NetworkDelay::new_tracked(
+                network.scheduler.clone(),
+                total_delay,
+                Some(prepared.lease.cancel_tracker()),
+            ));
             if let Either::First(()) = select_biased(prepared.disconnect.cancelled(), wait).await {
                 return Err(TransportError::Unreachable);
             }
@@ -2406,7 +2990,7 @@ async fn execute_request(
             return send_request_response(
                 &network,
                 &prepared,
-                circuit_guard.as_ref(),
+                circuit.as_ref(),
                 bytes,
                 max_response_bytes,
             )
@@ -2421,8 +3005,11 @@ async fn execute_request(
 
     // Link inbound handler cancellation to BOTH target host lifecycle and
     // caller request drop/cancellation/timeout via `CancelFirstFuture` so
-    // `ctx.cancel()` always fires synchronously BEFORE `handler_fut` drops.
+    // `ctx.cancel()` always fires synchronously BEFORE `handler_fut` drops,
+    // and register it on `prepared.lease` so eager lifecycle disconnect cancels
+    // it immediately even if the caller's task is frozen in sleep.
     let handler_cancel = prepared.target_host_cancel.child_token();
+    prepared.lease.set_handler_cancel(handler_cancel.clone())?;
     let ctx = PeerContext::authenticated(
         prepared.from_peer.clone(),
         prepared.transport_kind,
@@ -2438,6 +3025,7 @@ async fn execute_request(
             Either::First(()) => return Err(TransportError::Unreachable),
             Either::Second(res) => res,
         };
+    prepared.lease.clear_handler_cancel();
     if let Some(guard) = guarded_handler.take_guard() {
         let _ = guard.disarm();
     }
@@ -2448,6 +3036,7 @@ async fn execute_request(
             // Propagate handler error back across the return leg.
             network
                 .deliver_return_leg(
+                    prepared.transfer_id,
                     prepared.from_host,
                     prepared.to_host,
                     prepared.path,
@@ -2455,8 +3044,9 @@ async fn execute_request(
                     &prepared.target_profile,
                     &prepared.caller_queues,
                     &prepared.target_queues,
-                    circuit_guard.as_ref(),
+                    circuit.as_ref(),
                     &prepared.disconnect,
+                    &prepared.lease,
                     0,
                     false,
                     true,
@@ -2478,7 +3068,7 @@ async fn execute_request(
     send_request_response(
         &network,
         &prepared,
-        circuit_guard.as_ref(),
+        circuit.as_ref(),
         response,
         max_response_bytes,
     )
@@ -2488,19 +3078,22 @@ async fn execute_request(
 async fn send_request_response(
     network: &Arc<SimNetwork>,
     prepared: &PreparedCall,
-    circuit_guard: Option<&CircuitUseGuard>,
+    circuit: Option<&Arc<TorCircuit>>,
     response: Bytes,
     max_response_bytes: usize,
 ) -> Result<Bytes, TransportError> {
     let oversized = response.len() > max_response_bytes;
     let wire_bytes = if oversized {
-        max_response_bytes.saturating_add(1).min(response.len()) as u64
+        (max_response_bytes as u64)
+            .saturating_add(1)
+            .min(response.len() as u64)
     } else {
         response.len() as u64
     };
 
     network
         .deliver_return_leg(
+            prepared.transfer_id,
             prepared.from_host,
             prepared.to_host,
             prepared.path,
@@ -2508,8 +3101,9 @@ async fn send_request_response(
             &prepared.target_profile,
             &prepared.caller_queues,
             &prepared.target_queues,
-            circuit_guard,
+            circuit,
             &prepared.disconnect,
+            &prepared.lease,
             wire_bytes,
             false,
             true,
@@ -2526,7 +3120,7 @@ async fn send_request_response(
 #[allow(clippy::too_many_arguments)]
 async fn execute_open_stream(
     network: Arc<SimNetwork>,
-    mut prepared: PreparedCall,
+    prepared: PreparedCall,
     op: OperationId,
     payload: Bytes,
     opts: StreamOptions,
@@ -2538,35 +3132,24 @@ async fn execute_open_stream(
         return Err(err);
     }
 
-    let circuit_guard = network.ensure_tor_circuit(&prepared).await?;
+    let circuit = network.ensure_tor_circuit(&prepared).await?;
 
     if matches!(fault, Some(SimFaultAction::SilentDrop)) {
-        let payload_len = payload.len() as u64;
-        let start_fut = pin!(prepared.caller_queues.uplink.start(
-            payload_len,
-            prepared.caller_profile.access_link().uplink_bps
-        ));
-        let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
-            Either::First(()) => return Err(TransportError::Unreachable),
-            Either::Second(s) => s,
-        };
-        network.add_tx_bytes(prepared.from_host, payload_len);
-        let finish_fut = pin!(started);
-        match select_biased(prepared.disconnect.cancelled(), finish_fut).await {
-            Either::First(()) => return Err(TransportError::Unreachable),
-            Either::Second(()) => {}
-        }
-        core::future::pending::<()>().await;
-        unreachable!()
+        execute_silent_drop(&network, &prepared, circuit.as_ref(), payload.len() as u64).await?;
+        return Err(TransportError::Unreachable);
     }
 
-    // Receiver-side transport-edge request cap enforcement (ADR 0006).
+    // Receiver-side transport-edge request cap enforcement (ADR 0006, ADR 0008).
     if payload.len() > prepared.target_max_request_bytes {
+        let reject_wire_bytes = (prepared.target_max_request_bytes as u64)
+            .saturating_add(1)
+            .min(payload.len() as u64);
         network
-            .deliver_forward_leg(&prepared, circuit_guard.as_ref(), 0, true)
+            .deliver_forward_leg(&prepared, circuit.as_ref(), reject_wire_bytes, true)
             .await?;
         network
             .deliver_return_leg(
+                prepared.transfer_id,
                 prepared.from_host,
                 prepared.to_host,
                 prepared.path,
@@ -2574,8 +3157,9 @@ async fn execute_open_stream(
                 &prepared.target_profile,
                 &prepared.caller_queues,
                 &prepared.target_queues,
-                circuit_guard.as_ref(),
+                circuit.as_ref(),
                 &prepared.disconnect,
+                &prepared.lease,
                 0,
                 false,
                 true,
@@ -2585,20 +3169,16 @@ async fn execute_open_stream(
     }
 
     network
-        .deliver_forward_leg(
-            &prepared,
-            circuit_guard.as_ref(),
-            payload.len() as u64,
-            true,
-        )
+        .deliver_forward_leg(&prepared, circuit.as_ref(), payload.len() as u64, true)
         .await?;
 
-    let inbound_permit = match &prepared.target_inbound_sem {
-        Some(sem) => match Arc::clone(sem).try_acquire_owned() {
-            Ok(p) => Some(p),
+    if let Some(sem) = &prepared.target_inbound_sem {
+        match Arc::clone(sem).try_acquire_owned() {
+            Ok(permit) => prepared.lease.set_inbound_permit(permit)?,
             Err(_) => {
                 network
                     .deliver_return_leg(
+                        prepared.transfer_id,
                         prepared.from_host,
                         prepared.to_host,
                         prepared.path,
@@ -2606,8 +3186,9 @@ async fn execute_open_stream(
                         &prepared.target_profile,
                         &prepared.caller_queues,
                         &prepared.target_queues,
-                        circuit_guard.as_ref(),
+                        circuit.as_ref(),
                         &prepared.disconnect,
+                        &prepared.lease,
                         0,
                         false,
                         false,
@@ -2615,9 +3196,8 @@ async fn execute_open_stream(
                     .await?;
                 return Err(TransportError::Overloaded);
             }
-        },
-        None => None,
-    };
+        }
+    }
 
     let handler_cancel = prepared.target_host_cancel.child_token();
 
@@ -2625,6 +3205,7 @@ async fn execute_open_stream(
         Some(SimFaultAction::MalformedResponse) => {
             network
                 .deliver_return_leg(
+                    prepared.transfer_id,
                     prepared.from_host,
                     prepared.to_host,
                     prepared.path,
@@ -2632,8 +3213,9 @@ async fn execute_open_stream(
                     &prepared.target_profile,
                     &prepared.caller_queues,
                     &prepared.target_queues,
-                    circuit_guard.as_ref(),
+                    circuit.as_ref(),
                     &prepared.disconnect,
+                    &prepared.lease,
                     0,
                     false,
                     false,
@@ -2647,26 +3229,17 @@ async fn execute_open_stream(
             handler_cancel.drop_guard(),
         ),
         Some(SimFaultAction::OversizedResponse { extra_bytes }) => {
-            let cap = opts.max_chunk_bytes;
-            let violation_len = cap
-                .saturating_add(1)
-                .min(cap.saturating_add(extra_bytes.max(1)));
-            // Synthesize `max_chunk_bytes + 1` bytes when reasonable so incremental
-            // wire pacing runs identically; avoid giant allocations if caller passed
-            // a huge `max_chunk_bytes`.
-            if violation_len > cap && violation_len <= 1024 * 1024 {
-                (
-                    BoxChunkStream::from_chunks([Ok(Bytes::from(vec![0xBBu8; violation_len]))]),
-                    StreamFault::None,
-                    handler_cancel.drop_guard(),
-                )
-            } else {
-                (
-                    BoxChunkStream::empty(),
-                    StreamFault::OversizedNextChunk,
-                    handler_cancel.drop_guard(),
-                )
-            }
+            // Represent the synthetic oversized chunk strictly by its wire
+            // length so incremental cap enforcement, bandwidth pacing,
+            // telemetry, and idle timeouts behave identically at every cap
+            // size with zero large allocations.
+            let synthetic_len =
+                (opts.max_chunk_bytes as u64).saturating_add(extra_bytes.max(1) as u64);
+            (
+                BoxChunkStream::empty(),
+                StreamFault::OversizedNextChunk { synthetic_len },
+                handler_cancel.drop_guard(),
+            )
         }
         Some(SimFaultAction::Tarpit {
             initial_delay,
@@ -2674,7 +3247,11 @@ async fn execute_open_stream(
             chunk_bytes,
             total_chunks,
         }) => {
-            let wait = pin!(NetworkDelay::new(network.scheduler.clone(), initial_delay));
+            let wait = pin!(NetworkDelay::new_tracked(
+                network.scheduler.clone(),
+                initial_delay,
+                Some(prepared.lease.cancel_tracker()),
+            ));
             if let Either::First(()) = select_biased(prepared.disconnect.cancelled(), wait).await {
                 return Err(TransportError::Unreachable);
             }
@@ -2685,12 +3262,14 @@ async fn execute_open_stream(
                 total_chunks,
                 emitted: 0,
                 delay_fut: None,
+                cancel_tracker: prepared.lease.cancel_tracker(),
             });
             (tarpit, StreamFault::None, handler_cancel.drop_guard())
         }
         other => {
             let handler = network.lookup_target_handler(prepared.to_host)?;
             network.record_stream_received(prepared.to_host);
+            prepared.lease.set_handler_cancel(handler_cancel.clone())?;
             let ctx = PeerContext::authenticated(
                 prepared.from_peer.clone(),
                 prepared.transport_kind,
@@ -2711,9 +3290,11 @@ async fn execute_open_stream(
             let stream = match opened {
                 Ok(s) => s,
                 Err(err) => {
+                    prepared.lease.clear_handler_cancel();
                     let _ = open_cancel_guard.disarm();
                     network
                         .deliver_return_leg(
+                            prepared.transfer_id,
                             prepared.from_host,
                             prepared.to_host,
                             prepared.path,
@@ -2721,8 +3302,9 @@ async fn execute_open_stream(
                             &prepared.target_profile,
                             &prepared.caller_queues,
                             &prepared.target_queues,
-                            circuit_guard.as_ref(),
+                            circuit.as_ref(),
                             &prepared.disconnect,
+                            &prepared.lease,
                             0,
                             false,
                             true,
@@ -2755,6 +3337,7 @@ async fn execute_open_stream(
     // Initial stream acceptance return propagation (1/2 RTT, 0 payload bytes).
     network
         .deliver_return_leg(
+            prepared.transfer_id,
             prepared.from_host,
             prepared.to_host,
             prepared.path,
@@ -2762,16 +3345,17 @@ async fn execute_open_stream(
             &prepared.target_profile,
             &prepared.caller_queues,
             &prepared.target_queues,
-            circuit_guard.as_ref(),
+            circuit.as_ref(),
             &prepared.disconnect,
+            &prepared.lease,
             0,
             false,
             true,
         )
         .await?;
 
-    let outbound_permit = prepared.outbound_permit.take();
     let call_id = prepared.call_id;
+    let transfer_id = prepared.transfer_id;
     let from_host = prepared.from_host;
     let to_host = prepared.to_host;
     let disconnect_fut = prepared.disconnect.cancelled();
@@ -2780,6 +3364,7 @@ async fn execute_open_stream(
     let resources = Arc::new(StreamResources {
         network: Arc::clone(&network),
         call_id,
+        transfer_id,
         from_host,
         to_host,
         path: prepared.path,
@@ -2788,15 +3373,14 @@ async fn execute_open_stream(
         caller_queues: prepared.caller_queues,
         target_queues: prepared.target_queues,
         disconnect: prepared.disconnect,
+        lease: prepared.lease,
         _transfer_guard: prepared.transfer_guard,
-        _outbound_permit: outbound_permit,
-        _inbound_permit: inbound_permit,
-        circuit_guard,
+        circuit,
     });
 
     let sim_stream = BoxChunkStream::new(SimChunkStream {
-        // `handler_cancel_guard` drops before `inner_stream` so the remote
-        // handler sees `ctx.is_cancelled() == true` immediately on early drop.
+        // `handler_cancel_guard` drops before `inner` so the remote handler
+        // sees `ctx.is_cancelled() == true` immediately on early drop.
         handler_cancel_guard: Some(handler_cancel_guard),
         inner: Some(inner_stream),
         resources: Some(resources),
@@ -2841,12 +3425,15 @@ enum StreamFault {
     MidStreamDrop {
         after_chunks: usize,
     },
-    OversizedNextChunk,
+    OversizedNextChunk {
+        synthetic_len: u64,
+    },
 }
 
 struct StreamResources {
     network: Arc<SimNetwork>,
     call_id: u64,
+    transfer_id: u64,
     from_host: HostId,
     to_host: HostId,
     path: ResolvedPath,
@@ -2855,19 +3442,19 @@ struct StreamResources {
     caller_queues: HostLinkQueues,
     target_queues: HostLinkQueues,
     disconnect: CancellationToken,
+    lease: TransferLease,
     _transfer_guard: TransferRegistrationGuard,
-    _outbound_permit: Option<OwnedSemaphorePermit>,
-    _inbound_permit: Option<OwnedSemaphorePermit>,
-    circuit_guard: Option<CircuitUseGuard>,
+    circuit: Option<Arc<TorCircuit>>,
 }
 
 struct SimChunkStream {
-    // Field drop order is significant: `handler_cancel_guard` drops BEFORE
-    // `inner` so any producer woken by `inner` dropping observes
-    // `ctx.is_cancelled() == true`, and `resources` drops last releasing
-    // permits, Tor circuit refcount, and transfer registration.
-    handler_cancel_guard: Option<DropGuard>,
+    // Field drop order is significant: `delivering` drops first, then
+    // `handler_cancel_guard` drops BEFORE `inner` so any producer woken by
+    // `inner` dropping observes `ctx.is_cancelled() == true`, and `resources`
+    // drops last releasing permits, Tor circuit refcount, and transfer
+    // registration.
     delivering: Option<BoxFuture<'static, Result<Bytes, TransportError>>>,
+    handler_cancel_guard: Option<DropGuard>,
     inner: Option<BoxChunkStream>,
     resources: Option<Arc<StreamResources>>,
     caller_host_cancel: CancellationToken,
@@ -2885,16 +3472,29 @@ impl SimChunkStream {
         self.delivering = None;
         drop(self.handler_cancel_guard.take());
         self.inner = None;
-        self.resources = None;
+        if let Some(res) = self.resources.take() {
+            res.lease.release_all();
+        }
     }
 
     fn clean_eof_cleanup(&mut self) {
         self.delivering = None;
+        if let Some(res) = &self.resources {
+            res.lease.clear_handler_cancel();
+        }
         if let Some(guard) = self.handler_cancel_guard.take() {
             let _ = guard.disarm();
         }
         self.inner = None;
-        self.resources = None;
+        if let Some(res) = self.resources.take() {
+            res.lease.release_all();
+        }
+    }
+}
+
+impl Drop for SimChunkStream {
+    fn drop(&mut self) {
+        self.abort_cleanup();
     }
 }
 
@@ -2918,19 +3518,14 @@ impl ChunkStream for SimChunkStream {
             return Poll::Ready(Some(Err(TransportError::Cancelled)));
         }
 
-        // Priority 2: remote host offline or network partition collapses the
-        // stream immediately with Unreachable (never MalformedResponse).
-        if Pin::new(&mut this.disconnect_fut).poll(cx).is_ready() {
-            if let Some(res) = &this.resources
-                && res.path == ResolvedPath::Tor
-            {
-                res.network.tear_down_tor_circuit(
-                    res.from_host,
-                    res.to_host,
-                    res.circuit_guard.as_ref().map(CircuitUseGuard::circuit_id),
-                    "stream_disconnected",
-                );
-            }
+        // Priority 2: remote host offline, Tor circuit collapse, or network
+        // partition collapses the stream immediately with Unreachable (never
+        // MalformedResponse).
+        let lease_disconnected = this
+            .resources
+            .as_ref()
+            .is_some_and(|res| res.lease.is_disconnected());
+        if lease_disconnected || Pin::new(&mut this.disconnect_fut).poll(cx).is_ready() {
             this.abort_cleanup();
             return Poll::Ready(Some(Err(TransportError::Unreachable)));
         }
@@ -2968,10 +3563,43 @@ impl ChunkStream for SimChunkStream {
                 };
             }
 
-            if matches!(this.fault, StreamFault::OversizedNextChunk) {
+            if let StreamFault::OversizedNextChunk { synthetic_len } = this.fault {
                 this.fault = StreamFault::None;
-                this.abort_cleanup();
-                return Poll::Ready(Some(Err(TransportError::MalformedResponse)));
+                let remaining_total = this
+                    .max_total_bytes
+                    .map(|limit| limit.saturating_sub(this.total_bytes_delivered))
+                    .unwrap_or(u64::MAX);
+                let effective_cap = (this.max_chunk_bytes as u64).min(remaining_total);
+                let wire_bytes = effective_cap.saturating_add(1).min(synthetic_len);
+
+                let res = Arc::clone(
+                    this.resources
+                        .as_ref()
+                        .expect("stream resources present while active"),
+                );
+                let deliver_fut = Box::pin(async move {
+                    res.network
+                        .deliver_return_leg(
+                            res.transfer_id,
+                            res.from_host,
+                            res.to_host,
+                            res.path,
+                            &res.caller_profile,
+                            &res.target_profile,
+                            &res.caller_queues,
+                            &res.target_queues,
+                            res.circuit.as_ref(),
+                            &res.disconnect,
+                            &res.lease,
+                            wire_bytes,
+                            true,
+                            false,
+                        )
+                        .await?;
+                    Err(TransportError::MalformedResponse)
+                });
+                this.delivering = Some(deliver_fut);
+                continue;
             }
 
             if let StreamFault::MidStreamDrop { after_chunks } = this.fault
@@ -2979,13 +3607,8 @@ impl ChunkStream for SimChunkStream {
             {
                 if let Some(res) = &this.resources {
                     res.network.record_network_drop(res.from_host);
-                    if res.path == ResolvedPath::Tor {
-                        res.network.tear_down_tor_circuit(
-                            res.from_host,
-                            res.to_host,
-                            res.circuit_guard.as_ref().map(CircuitUseGuard::circuit_id),
-                            "fault_mid_stream_drop",
-                        );
+                    if let Some(c) = res.circuit.as_ref() {
+                        res.network.collapse_tor_circuit(c, "fault_mid_stream_drop");
                     }
                 }
                 this.abort_cleanup();
@@ -3051,6 +3674,7 @@ impl ChunkStream for SimChunkStream {
                     let deliver_fut = Box::pin(async move {
                         res.network
                             .deliver_return_leg(
+                                res.transfer_id,
                                 res.from_host,
                                 res.to_host,
                                 res.path,
@@ -3058,8 +3682,9 @@ impl ChunkStream for SimChunkStream {
                                 &res.target_profile,
                                 &res.caller_queues,
                                 &res.target_queues,
-                                res.circuit_guard.as_ref(),
+                                res.circuit.as_ref(),
                                 &res.disconnect,
+                                &res.lease,
                                 wire_bytes,
                                 true,
                                 !oversized,
@@ -3085,6 +3710,7 @@ struct TarpitChunkStream {
     total_chunks: usize,
     emitted: usize,
     delay_fut: Option<NetworkDelay>,
+    cancel_tracker: CancelTracker,
 }
 
 impl ChunkStream for TarpitChunkStream {
@@ -3097,9 +3723,13 @@ impl ChunkStream for TarpitChunkStream {
             return Poll::Ready(None);
         }
 
-        let delay = this
-            .delay_fut
-            .get_or_insert_with(|| NetworkDelay::new(this.scheduler.clone(), this.per_chunk_delay));
+        let delay = this.delay_fut.get_or_insert_with(|| {
+            NetworkDelay::new_tracked(
+                this.scheduler.clone(),
+                this.per_chunk_delay,
+                Some(this.cancel_tracker.clone()),
+            )
+        });
         match Pin::new(delay).poll(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(()) => {

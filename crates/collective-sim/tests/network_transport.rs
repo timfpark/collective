@@ -15,7 +15,7 @@ use collective_sim::{
     DropRate, FaultCallContext, FaultDecision, HostConfig, HostId, LinkProfile, NetworkFaultHook,
     NetworkProfile, NetworkTelemetrySnapshot, SimConfig, SimFaultAction, Simulator,
     TieBreakingMode, TorCircuitProfile, TraceFingerprint, TraceMode, bytes_per_sec, gbps, mbps,
-    serialization_delay_ns,
+    serialization_delay_ns, serialized_bytes_in,
 };
 
 const OP_GET_OBJ: OperationId = OperationId::from_static("obj.get");
@@ -686,7 +686,7 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
         .add_host(
             HostConfig::new(16_384)
                 .with_link_profile(oak_link)
-                .with_max_concurrent_inbound(2),
+                .with_max_concurrent_inbound(3),
         )
         .unwrap();
     let c1 = sim
@@ -703,6 +703,13 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
                 .with_max_concurrent_outbound(1),
         )
         .unwrap();
+    let c3 = sim
+        .add_host(
+            HostConfig::new(16_384)
+                .with_link_profile(fiber_link)
+                .with_max_concurrent_outbound(1),
+        )
+        .unwrap();
 
     // 1.875 MB takes 1_000 ms on Oak's 15 Mbps uplink.
     let big = Bytes::from(vec![7u8; 1_875_000]);
@@ -710,8 +717,11 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
 
     let oak_peer = oak.peer_id().clone();
     let cancel_c1 = CancellationToken::new();
+    let cancel_c3 = CancellationToken::new();
     let c1_res = Arc::new(Mutex::new(None));
     let c2_done_at = Arc::new(Mutex::new(None));
+    let c3_res = Arc::new(Mutex::new(None));
+    let mid_flight_snap = Arc::new(Mutex::new(None));
 
     c1.spawn({
         let transport = c1.transport().clone();
@@ -748,6 +758,52 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
     })
     .unwrap();
 
+    // c3 queues behind c1 and c2 on Oak's uplink, then cancels before starting.
+    c3.spawn({
+        let transport = c3.transport().clone();
+        let peer = oak_peer.clone();
+        let token = cancel_c3.clone();
+        let slot = Arc::clone(&c3_res);
+        async move {
+            let res = transport
+                .request(
+                    &peer,
+                    OP_GET_OBJ,
+                    Bytes::new(),
+                    CallOptions::default().with_cancel(token),
+                )
+                .await;
+            *slot.lock().unwrap() = Some(res);
+        }
+    })
+    .unwrap();
+
+    // Cancel queued c3 at t = 100 ms before it ever reaches Oak's uplink head.
+    sim.schedule_action_at(
+        InstantNs::from_nanos(DurationNs::from_millis(100).as_nanos()),
+        move |_| {
+            cancel_c3.cancel();
+        },
+    )
+    .unwrap();
+
+    // Snapshot live telemetry mid-transfer at t = 107.5 ms (100 ms into c1's
+    // response on Oak's 15 Mbps uplink, 92.5 ms received by c1 after 7.5 ms prop).
+    let oak_id = oak.host_id();
+    let c1_id = c1.host_id();
+    let c2_id = c2.host_id();
+    let c3_id = c3.host_id();
+    sim.schedule_action_at(
+        InstantNs::from_nanos(DurationNs::from_micros(107_500).as_nanos()),
+        {
+            let snap_slot = Arc::clone(&mid_flight_snap);
+            move |s| {
+                *snap_slot.lock().unwrap() = Some(s.network_telemetry());
+            }
+        },
+    )
+    .unwrap();
+
     // Cancel c1 at t = 200 ms while c1 is occupying Oak's uplink and c2 is queued!
     sim.schedule_action_at(
         InstantNs::from_nanos(DurationNs::from_millis(200).as_nanos()),
@@ -763,6 +819,10 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
         c1_res.lock().unwrap().clone(),
         Some(Err(TransportError::Cancelled))
     );
+    assert_eq!(
+        c3_res.lock().unwrap().clone(),
+        Some(Err(TransportError::Cancelled))
+    );
     // Without cancellation, c2 would have finished at 2_015 ms.
     // Because cancelling c1 cancelled its queued uplink event at t = 200 ms,
     // c2 immediately took the uplink [200 ms, 1_200 ms] + 7.5 ms return prop = 1_207.5 ms!
@@ -770,9 +830,132 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
         c2_done_at.lock().unwrap().unwrap().as_nanos(),
         DurationNs::from_micros(1_207_500).as_nanos()
     );
+
+    // Verify live mid-flight snapshot at t = 107.5 ms (100 ms tx, 92.5 ms rx).
+    let snap = mid_flight_snap.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        snap.host(oak_id).unwrap().tx_bytes,
+        serialized_bytes_in(DurationNs::from_millis(100), mbps(15), 1_875_000)
+    );
+    assert_eq!(
+        snap.host(c1_id).unwrap().rx_bytes,
+        serialized_bytes_in(DurationNs::from_micros(92_500), mbps(15), 1_875_000)
+    );
+    assert_eq!(snap.host(c2_id).unwrap().rx_bytes, 0);
+    assert_eq!(snap.host(c3_id).unwrap().rx_bytes, 0);
+
+    // Verify exact final partial byte accounting:
+    // - c1 transmitted on Oak's uplink for 192.5 ms -> 360_937 bytes (not 1_875_000!)
+    // - c1 received for 185.0 ms after 7.5 ms propagation -> 346_875 bytes
+    // - c2 received full 1_875_000 bytes
+    // - c3 was cancelled while queued -> contributed 0 bytes to Oak and c3!
+    let expected_c1_tx = serialized_bytes_in(DurationNs::from_micros(192_500), mbps(15), 1_875_000);
+    let expected_c1_rx = serialized_bytes_in(DurationNs::from_micros(185_000), mbps(15), 1_875_000);
+    assert_eq!(expected_c1_tx, 360_937);
+    assert_eq!(expected_c1_rx, 346_875);
+    assert_eq!(
+        sim.host_network_telemetry(oak_id).unwrap().tx_bytes,
+        expected_c1_tx + 1_875_000
+    );
+    assert_eq!(
+        sim.host_network_telemetry(c1_id).unwrap().rx_bytes,
+        expected_c1_rx
+    );
+    assert_eq!(
+        sim.host_network_telemetry(c2_id).unwrap().rx_bytes,
+        1_875_000
+    );
+    assert_eq!(sim.host_network_telemetry(c3_id).unwrap().rx_bytes, 0);
+
+    // Verify partial tx/rx accounting on forward-leg cancellation and silent drop.
+    let big_req = Bytes::from(vec![0x5Au8; 1_875_000]);
+    let fiber_server = sim
+        .add_host(
+            HostConfig::new(16_384)
+                .with_link_profile(fiber_link)
+                .with_max_request_bytes(2_000_000),
+        )
+        .unwrap();
+    fiber_server.register_handler(StaticResponseHandler::new(Bytes::new(), Vec::new()));
+    let fs_peer = fiber_server.peer_id().clone();
+    let oak_tx_before = sim.host_network_telemetry(oak_id).unwrap().tx_bytes;
+
+    let fwd_err = sim
+        .block_on({
+            let t = oak.transport().clone();
+            let p = fs_peer.clone();
+            let payload = big_req.clone();
+            async move {
+                t.request(
+                    &p,
+                    OP_GET_OBJ,
+                    payload,
+                    CallOptions::default().with_timeout(DurationNs::from_millis(200)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(fwd_err, TransportError::TimedOut);
+    let expected_fwd_tx = serialized_bytes_in(DurationNs::from_millis(200), mbps(15), 1_875_000);
+    let expected_fwd_rx =
+        serialized_bytes_in(DurationNs::from_micros(192_500), mbps(15), 1_875_000);
+    assert_eq!(
+        sim.host_network_telemetry(oak_id).unwrap().tx_bytes - oak_tx_before,
+        expected_fwd_tx
+    );
+    assert_eq!(
+        sim.host_network_telemetry(fiber_server.host_id())
+            .unwrap()
+            .rx_bytes,
+        expected_fwd_rx
+    );
+
+    // SilentDrop interrupted mid-uplink serialization charges only partial tx_bytes and 0 rx_bytes.
+    let oak_tx_before_sd = sim.host_network_telemetry(oak_id).unwrap().tx_bytes;
+    let fs_rx_before_sd = sim
+        .host_network_telemetry(fiber_server.host_id())
+        .unwrap()
+        .rx_bytes;
+    sim.inject_next_fault(
+        Some(oak_id),
+        Some(fiber_server.host_id()),
+        Some(OP_GET_OBJ),
+        SimFaultAction::SilentDrop,
+    );
+    let sd_err = sim
+        .block_on({
+            let t = oak.transport().clone();
+            let p = fs_peer;
+            async move {
+                t.request(
+                    &p,
+                    OP_GET_OBJ,
+                    big_req,
+                    CallOptions::default().with_timeout(DurationNs::from_millis(100)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(sd_err, TransportError::TimedOut);
+    assert_eq!(
+        sim.host_network_telemetry(oak_id).unwrap().tx_bytes - oak_tx_before_sd,
+        serialized_bytes_in(DurationNs::from_millis(100), mbps(15), 1_875_000)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(fiber_server.host_id())
+            .unwrap()
+            .rx_bytes,
+        fs_rx_before_sd
+    );
+
     assert_eq!(c1.outbound_available_permits(), Some(1));
     assert_eq!(c2.outbound_available_permits(), Some(1));
-    assert_eq!(oak.inbound_available_permits(), Some(2));
+    assert_eq!(c3.outbound_available_permits(), Some(1));
+    assert_eq!(oak.inbound_available_permits(), Some(3));
     assert_eq!(sim.active_transfer_count(), 0);
 
     // Part 2: Pull-based backpressure & early drop of BoxChunkStream.
@@ -845,7 +1028,7 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
 
     // While the stream is open, both outbound and inbound permits are held!
     assert_eq!(c1.outbound_available_permits(), Some(0));
-    assert_eq!(oak.inbound_available_permits(), Some(1));
+    assert_eq!(oak.inbound_available_permits(), Some(2));
     assert_eq!(sim.active_transfer_count(), 1);
 
     // Backpressure: bounded channel(1) lets producer enqueue at most 1-2 items
@@ -870,7 +1053,7 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
     // Immediately after drop: permits on BOTH sides are freed and remote
     // PeerContext was cancelled synchronously!
     assert_eq!(c1.outbound_available_permits(), Some(1));
-    assert_eq!(oak.inbound_available_permits(), Some(2));
+    assert_eq!(oak.inbound_available_permits(), Some(3));
     assert_eq!(sim.active_transfer_count(), 0);
     sim.run_until_idle().unwrap();
     assert!(remote_cancelled.load(Ordering::SeqCst));
@@ -2155,4 +2338,1014 @@ fn identical_seed_produces_bit_identical_network_trace_fingerprints_and_telemetr
         NetworkProfile::tor_default()
     );
     assert_eq!(gbps(1), 1_000_000_000);
+}
+
+#[test]
+fn unpolled_stream_releases_permits_and_transfer_registration_across_crash_restart_and_caller_sleep()
+ {
+    let mut sim = Simulator::with_seed(20);
+    let server = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_name("server")
+                .with_link_profile(LinkProfile::ideal())
+                .with_max_concurrent_inbound(1),
+        )
+        .unwrap();
+    let caller_a = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_name("caller-a")
+                .with_link_profile(LinkProfile::ideal())
+                .with_max_concurrent_outbound(1),
+        )
+        .unwrap();
+    let caller_b = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_name("caller-b")
+                .with_link_profile(LinkProfile::ideal())
+                .with_max_concurrent_outbound(1),
+        )
+        .unwrap();
+
+    let handler = StaticResponseHandler::new(
+        Bytes::from_static(b"ok"),
+        vec![Bytes::from_static(b"c0"), Bytes::from_static(b"c1")],
+    );
+    server.register_handler(Arc::clone(&handler) as Arc<dyn PeerHandler>);
+    let server_peer = server.peer_id().clone();
+
+    // 1. Retain an unpolled stream across server crash + restart.
+    let mut retained_after_crash = sim
+        .block_on({
+            let t = caller_a.transport().clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(caller_a.outbound_available_permits(), Some(0));
+    assert_eq!(server.inbound_available_permits(), Some(0));
+    assert_eq!(sim.active_transfer_count(), 1);
+
+    // Crash and restart server WITHOUT polling or dropping `retained_after_crash`.
+    sim.crash_host(server.host_id()).unwrap();
+    assert_eq!(caller_a.outbound_available_permits(), Some(1));
+    assert_eq!(sim.active_transfer_count(), 0);
+
+    let server_boot1 = sim.restart_host(server.host_id()).unwrap();
+    assert!(server_boot1.register_handler(Arc::clone(&handler) as Arc<dyn PeerHandler>));
+    assert_eq!(server_boot1.inbound_available_permits(), Some(1));
+
+    // New-generation request from the SAME caller (1 outbound permit) to the
+    // restarted server (1 inbound permit) must succeed immediately, not Overloaded.
+    let new_gen_res = sim
+        .block_on({
+            let t = caller_a.transport().clone();
+            let p = server_peer.clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(new_gen_res, Ok(Bytes::from_static(b"ok")));
+
+    // Subsequent poll of the old retained stream still reports Unreachable, then EOF.
+    let old_poll = sim
+        .block_on(async move {
+            let first = retained_after_crash.next_chunk().await;
+            let second = retained_after_crash.next_chunk().await;
+            (first, second)
+        })
+        .unwrap();
+    assert_eq!(old_poll, (Some(Err(TransportError::Unreachable)), None));
+
+    // 2. Retain an unpolled stream across caller laptop sleep.
+    let mut retained_across_sleep = sim
+        .block_on({
+            let t = caller_a.transport().clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(caller_a.outbound_available_permits(), Some(0));
+    assert_eq!(server_boot1.inbound_available_permits(), Some(0));
+    assert_eq!(sim.active_transfer_count(), 1);
+
+    // Caller A goes to sleep: remote server's single inbound permit and active
+    // transfer registration must release immediately while Caller A is frozen!
+    sim.sleep_host(caller_a.host_id()).unwrap();
+    assert_eq!(server_boot1.inbound_available_permits(), Some(1));
+    assert_eq!(caller_a.outbound_available_permits(), Some(1));
+    assert_eq!(sim.active_transfer_count(), 0);
+
+    // Unrelated Caller B immediately succeeds against server while Caller A sleeps.
+    let b_res = sim
+        .block_on({
+            let t = caller_b.transport().clone();
+            let p = server_peer.clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(b_res, Ok(Bytes::from_static(b"ok")));
+
+    // Wake Caller A: next poll on its retained stream observes Unreachable cleanly.
+    sim.wake_host(caller_a.host_id()).unwrap();
+    let sleep_poll = sim
+        .block_on(async move { retained_across_sleep.next_chunk().await })
+        .unwrap();
+    assert_eq!(sleep_poll, Some(Err(TransportError::Unreachable)));
+    assert_eq!(caller_a.outbound_available_permits(), Some(1));
+    assert_eq!(server_boot1.inbound_available_permits(), Some(1));
+    assert_eq!(sim.active_transfer_count(), 0);
+}
+
+#[test]
+fn tor_circuit_collapse_terminates_all_concurrent_users_distinct_from_graceful_rotation() {
+    let mut sim = Simulator::with_seed(21);
+    let tor = TorCircuitProfile::standard()
+        .with_circuit_setup_delay(DurationNs::from_millis(400))
+        .with_circuit_setup_jitter(DurationNs::ZERO)
+        .with_base_rtt(DurationNs::from_millis(100))
+        .with_max_jitter(DurationNs::ZERO)
+        .with_idle_expiry(DurationNs::from_secs(60))
+        .with_max_lifetime(Some(DurationNs::from_secs(120)));
+
+    let client = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_tor_profile(LinkProfile::ideal(), tor)
+                .with_max_concurrent_outbound(3),
+        )
+        .unwrap();
+    let server = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_tor_profile(LinkProfile::ideal(), tor)
+                .with_max_concurrent_inbound(3),
+        )
+        .unwrap();
+
+    server.register_handler(StaticResponseHandler::new(
+        Bytes::from_static(b"ok"),
+        vec![
+            Bytes::from_static(b"chunk-0"),
+            Bytes::from_static(b"chunk-1"),
+            Bytes::from_static(b"chunk-2"),
+        ],
+    ));
+    let server_peer = server.peer_id().clone();
+    let t = client.transport().clone();
+
+    // 1. Two concurrent streams share Circuit #0. Stream 1 triggers a mid-stream
+    //    collapse after 1 chunk; Stream 2 MUST ALSO terminate with Unreachable,
+    //    both permits MUST release immediately, and the next call must rebuild!
+    sim.inject_next_fault(
+        Some(client.host_id()),
+        Some(server.host_id()),
+        Some(OP_STREAM_SHARD),
+        SimFaultAction::mid_stream_drop(1),
+    );
+    let mut s1 = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let mut s2 = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tor_circuits_opened,
+        1
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tor_circuits_reused,
+        1
+    );
+    assert_eq!(client.outbound_available_permits(), Some(1));
+    assert_eq!(server.inbound_available_permits(), Some(1));
+
+    // Both streams deliver chunk-0 cleanly on Circuit #0.
+    let c0_s1 = sim
+        .block_on(async move {
+            let c0 = s1.next_chunk().await;
+            let err = s1.next_chunk().await;
+            (c0, err)
+        })
+        .unwrap();
+    assert_eq!(c0_s1.0, Some(Ok(Bytes::from_static(b"chunk-0"))));
+    assert_eq!(c0_s1.1, Some(Err(TransportError::Unreachable)));
+
+    // Immediately upon collapse (before polling s2), circuit is gone, permits
+    // for BOTH streams are released, and active transfers == 0!
+    assert!(!sim.has_active_tor_circuit(client.host_id(), server.host_id()));
+    assert_eq!(client.outbound_available_permits(), Some(3));
+    assert_eq!(server.inbound_available_permits(), Some(3));
+    assert_eq!(sim.active_transfer_count(), 0);
+
+    // Polling s2 MUST fail with Unreachable, NEVER deliver chunk-0 over the collapsed circuit!
+    let s2_poll = sim.block_on(async move { s2.next_chunk().await }).unwrap();
+    assert_eq!(s2_poll, Some(Err(TransportError::Unreachable)));
+
+    // Next call requires a fresh 400 ms Tor circuit setup!
+    let t_rebuild = sim.now();
+    let res = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(res, Bytes::from_static(b"ok"));
+    let ser_2 = serialization_delay_ns(2, bytes_per_sec(2_000_000));
+    assert_eq!(
+        sim.now().saturating_duration_since(t_rebuild),
+        DurationNs::from_millis(400 + 100).saturating_add(ser_2)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tor_circuits_opened,
+        2
+    );
+
+    // 2. Graceful lifetime rotation is DISTINCT from collapse: an active stream
+    //    on Circuit #1 continues delivering all chunks cleanly after Circuit #1
+    //    rotates out of the pool for new calls!
+    let mut draining_stream = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default().with_idle_chunk_timeout(DurationNs::from_secs(300)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    // Advance past 120 s max_lifetime while draining_stream stays open.
+    sim.run_for(DurationNs::from_secs(125)).unwrap();
+
+    // A new call triggers graceful rotation and builds Circuit #2 (400 ms setup).
+    let t_rot = sim.now();
+    let rot_res = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(rot_res, Bytes::from_static(b"ok"));
+    assert_eq!(
+        sim.now().saturating_duration_since(t_rot),
+        DurationNs::from_millis(400 + 100).saturating_add(ser_2)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tor_circuits_opened,
+        3
+    );
+
+    // Draining stream on retired Circuit #1 still finishes all 3 chunks cleanly!
+    let drained = sim
+        .block_on(async move {
+            let mut out = Vec::new();
+            while let Some(item) = draining_stream.next_chunk().await {
+                out.push(item?);
+            }
+            Ok::<_, TransportError>(out)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        drained,
+        vec![
+            Bytes::from_static(b"chunk-0"),
+            Bytes::from_static(b"chunk-1"),
+            Bytes::from_static(b"chunk-2"),
+        ]
+    );
+    assert_eq!(sim.active_transfer_count(), 0);
+}
+
+#[test]
+fn one_way_partition_interrupts_only_blocked_direction_during_forward_and_return_delivery() {
+    let mut sim = Simulator::with_seed(22);
+
+    // Symmetric 15 Mbps up / 1 Gbps down, 10 ms base RTT (5 ms each leg), zero jitter.
+    // 187_500 bytes = exact 100 ms serialization on 15 Mbps uplink.
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let a = sim
+        .add_host(
+            HostConfig::new(16_384)
+                .with_name("host-a")
+                .with_link_profile(link)
+                .with_max_request_bytes(500_000),
+        )
+        .unwrap();
+    let b = sim
+        .add_host(
+            HostConfig::new(16_384)
+                .with_name("host-b")
+                .with_link_profile(link)
+                .with_max_request_bytes(500_000),
+        )
+        .unwrap();
+
+    let a_handler = StaticResponseHandler::new(Bytes::from(vec![0xAAu8; 187_500]), Vec::new());
+    let b_handler = StaticResponseHandler::new(Bytes::from(vec![0xBBu8; 187_500]), Vec::new());
+    a.register_handler(Arc::clone(&a_handler) as Arc<dyn PeerHandler>);
+    b.register_handler(Arc::clone(&b_handler) as Arc<dyn PeerHandler>);
+
+    let a_id = a.host_id();
+    let b_id = b.host_id();
+    let a_peer = a.peer_id().clone();
+    let b_peer = b.peer_id().clone();
+
+    // Case 1: B -> A request is in Forward phase (100 ms on B's 15 Mbps uplink).
+    // Cut A -> B (the RETURN direction!) at t = 50 ms.
+    // Forward delivery on B -> A MUST complete, A's handler MUST run, and the
+    // call MUST fail only on the blocked A -> B return leg with 0 return bytes!
+    let res_ba = Arc::new(Mutex::new(None));
+    b.spawn({
+        let t = b.transport().clone();
+        let p = a_peer.clone();
+        let slot = Arc::clone(&res_ba);
+        async move {
+            let r = t
+                .request(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![1u8; 187_500]),
+                    CallOptions::default(),
+                )
+                .await;
+            *slot.lock().unwrap() = Some(r);
+        }
+    })
+    .unwrap();
+    sim.schedule_action_after(DurationNs::from_millis(50), move |s| {
+        s.partition_one_way(a_id, b_id).unwrap();
+    });
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(
+        res_ba.lock().unwrap().clone(),
+        Some(Err(TransportError::Unreachable))
+    );
+    assert_eq!(
+        a_handler.call_count(),
+        1,
+        "opposite-direction one-way cut must NOT abort B -> A forward delivery before A's handler runs"
+    );
+    assert_eq!(sim.host_network_telemetry(b_id).unwrap().tx_bytes, 187_500);
+    assert_eq!(sim.host_network_telemetry(a_id).unwrap().rx_bytes, 187_500);
+    assert_eq!(sim.host_network_telemetry(a_id).unwrap().tx_bytes, 0);
+    assert_eq!(sim.host_network_telemetry(b_id).unwrap().rx_bytes, 0);
+
+    sim.heal_one_way_partition(a_id, b_id).unwrap();
+
+    // Case 2: A -> B request is in Forward phase (100 ms on A's 15 Mbps uplink).
+    // Cut A -> B (the ACTIVE forward direction!) at +50 ms.
+    // Delivery MUST abort immediately at +50 ms, B's handler MUST NOT run, and
+    // partial tx/rx bytes MUST be recorded!
+    let a_tx_before = sim.host_network_telemetry(a_id).unwrap().tx_bytes;
+    let b_rx_before = sim.host_network_telemetry(b_id).unwrap().rx_bytes;
+    let res_ab = Arc::new(Mutex::new(None));
+    a.spawn({
+        let t = a.transport().clone();
+        let p = b_peer.clone();
+        let slot = Arc::clone(&res_ab);
+        async move {
+            let r = t
+                .request(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![2u8; 187_500]),
+                    CallOptions::default(),
+                )
+                .await;
+            *slot.lock().unwrap() = Some(r);
+        }
+    })
+    .unwrap();
+    sim.schedule_action_after(DurationNs::from_millis(50), move |s| {
+        s.partition_one_way(a_id, b_id).unwrap();
+    });
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(
+        res_ab.lock().unwrap().clone(),
+        Some(Err(TransportError::Unreachable))
+    );
+    assert_eq!(
+        b_handler.call_count(),
+        0,
+        "forward-direction one-way cut must abort delivery before B's handler runs"
+    );
+    assert_eq!(
+        sim.host_network_telemetry(a_id).unwrap().tx_bytes - a_tx_before,
+        serialized_bytes_in(DurationNs::from_millis(50), mbps(15), 187_500)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(b_id).unwrap().rx_bytes - b_rx_before,
+        serialized_bytes_in(DurationNs::from_millis(45), mbps(15), 187_500)
+    );
+
+    sim.heal_one_way_partition(a_id, b_id).unwrap();
+
+    // Case 3: B -> A request is in Return phase (A sending 187_500 bytes along A -> B).
+    // Cut A -> B at +55 ms (50 ms into A's return serialization).
+    // Return delivery MUST abort with partial tx/rx bytes!
+    let a_tx_before_ret = sim.host_network_telemetry(a_id).unwrap().tx_bytes;
+    let b_rx_before_ret = sim.host_network_telemetry(b_id).unwrap().rx_bytes;
+    let a_calls_before = a_handler.call_count();
+    let res_ret_cut = Arc::new(Mutex::new(None));
+    b.spawn({
+        let t = b.transport().clone();
+        let p = a_peer.clone();
+        let slot = Arc::clone(&res_ret_cut);
+        async move {
+            let r = t
+                .request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                .await;
+            *slot.lock().unwrap() = Some(r);
+        }
+    })
+    .unwrap();
+    // Forward leg (0 bytes) takes 5 ms prop; A starts return tx at +5 ms.
+    // Cutting A -> B at +55 ms gives exact 50 ms tx on A and 45 ms rx on B!
+    sim.schedule_action_after(DurationNs::from_millis(55), move |s| {
+        s.partition_one_way(a_id, b_id).unwrap();
+    });
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(
+        res_ret_cut.lock().unwrap().clone(),
+        Some(Err(TransportError::Unreachable))
+    );
+    assert_eq!(a_handler.call_count(), a_calls_before + 1);
+    assert_eq!(
+        sim.host_network_telemetry(a_id).unwrap().tx_bytes - a_tx_before_ret,
+        serialized_bytes_in(DurationNs::from_millis(50), mbps(15), 187_500)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(b_id).unwrap().rx_bytes - b_rx_before_ret,
+        serialized_bytes_in(DurationNs::from_millis(45), mbps(15), 187_500)
+    );
+
+    sim.heal_one_way_partition(a_id, b_id).unwrap();
+
+    // Case 4: B -> A request is in Return phase (A sending 187_500 bytes along A -> B).
+    // Cut B -> A (the ALREADY-FINISHED forward direction!) at +55 ms.
+    // Return delivery along open A -> B MUST succeed cleanly with all 187_500 bytes!
+    let res_ret_open = Arc::new(Mutex::new(None));
+    b.spawn({
+        let t = b.transport().clone();
+        let p = a_peer;
+        let slot = Arc::clone(&res_ret_open);
+        async move {
+            let r = t
+                .request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                .await;
+            *slot.lock().unwrap() = Some(r);
+        }
+    })
+    .unwrap();
+    sim.schedule_action_after(DurationNs::from_millis(55), move |s| {
+        s.partition_one_way(b_id, a_id).unwrap();
+    });
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(
+        res_ret_open
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .len(),
+        187_500
+    );
+    assert_eq!(sim.active_transfer_count(), 0);
+}
+
+#[test]
+fn oversized_inbound_requests_and_stream_opens_pace_and_account_wire_bytes_before_rejection() {
+    let mut sim = Simulator::with_seed(23);
+
+    // 15 Mbps uplink / 1 Gbps downlink, 10 ms RTT (5 ms each leg), zero jitter.
+    // max_request_bytes = 18_749 -> incremental cap abort reads 18_750 bytes = exact 10 ms!
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let server = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_link_profile(link)
+                .with_max_request_bytes(18_749),
+        )
+        .unwrap();
+    let client = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+
+    let handler = StaticResponseHandler::new(Bytes::from_static(b"never"), Vec::new());
+    server.register_handler(Arc::clone(&handler) as Arc<dyn PeerHandler>);
+
+    let server_peer = server.peer_id().clone();
+    let oversized_payload = Bytes::from(vec![0xFFu8; 100_000]);
+
+    // 1. Oversized bounded request.
+    let t0 = sim.now();
+    let req_err = sim
+        .block_on({
+            let t = client.transport().clone();
+            let p = server_peer.clone();
+            let payload = oversized_payload.clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, payload, CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(req_err, TransportError::Rejected);
+    assert_eq!(handler.call_count(), 0);
+    // 10 ms serialization of 18_750 bytes + 10 ms RTT = 20 ms exact!
+    assert_eq!(
+        sim.now().saturating_duration_since(t0),
+        DurationNs::from_millis(20)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tx_bytes,
+        18_750
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .rx_bytes,
+        18_750
+    );
+
+    // 2. Oversized stream open.
+    let t1 = sim.now();
+    let stream_err = sim
+        .block_on({
+            let t = client.transport().clone();
+            let p = server_peer;
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    oversized_payload,
+                    StreamOptions::default(),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(stream_err, TransportError::Rejected);
+    assert_eq!(handler.call_count(), 0);
+    assert_eq!(
+        sim.now().saturating_duration_since(t1),
+        DurationNs::from_millis(20)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .tx_bytes,
+        37_500
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .rx_bytes,
+        37_500
+    );
+}
+
+#[test]
+fn synthetic_oversized_stream_chunk_paces_consistently_across_allocation_sizes() {
+    let mut sim = Simulator::with_seed(24);
+
+    // Server has 15 Mbps uplink, 10 ms RTT (5 ms each leg), zero jitter.
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let server = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    let client = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    server.register_handler(StaticResponseHandler::new(Bytes::new(), Vec::new()));
+
+    let server_peer = server.peer_id().clone();
+    let t = client.transport().clone();
+
+    // 1. Below 1 MiB (max_chunk_bytes = 187_499 -> 187_500 wire bytes = 100 ms):
+    //    succeeds in reaching MalformedResponse when idle timeout > 105 ms.
+    sim.inject_next_fault(
+        Some(client.host_id()),
+        Some(server.host_id()),
+        Some(OP_STREAM_SHARD),
+        SimFaultAction::oversized(64),
+    );
+    let mut stream_small = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default()
+                        .with_max_chunk_bytes(187_499)
+                        .with_idle_chunk_timeout(DurationNs::from_millis(500)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let t_small = sim.now();
+    let err_small = sim
+        .block_on(async move { stream_small.next_chunk().await.unwrap().unwrap_err() })
+        .unwrap();
+    assert_eq!(err_small, TransportError::MalformedResponse);
+    assert_eq!(
+        sim.now().saturating_duration_since(t_small),
+        DurationNs::from_millis(105)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .tx_bytes,
+        187_500
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .rx_bytes,
+        187_500
+    );
+
+    // 2. Above 1 MiB (max_chunk_bytes = 1_874_999 -> 1_875_000 wire bytes = 1_000 ms):
+    //    identical pacing & telemetry with zero large allocation!
+    let srv_tx_before = sim
+        .host_network_telemetry(server.host_id())
+        .unwrap()
+        .tx_bytes;
+    let cli_rx_before = sim
+        .host_network_telemetry(client.host_id())
+        .unwrap()
+        .rx_bytes;
+    sim.inject_next_fault(
+        Some(client.host_id()),
+        Some(server.host_id()),
+        Some(OP_STREAM_SHARD),
+        SimFaultAction::oversized(1024),
+    );
+    let mut stream_large = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default()
+                        .with_max_chunk_bytes(1_874_999)
+                        .with_idle_chunk_timeout(DurationNs::from_secs(2)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let t_large = sim.now();
+    let err_large = sim
+        .block_on(async move { stream_large.next_chunk().await.unwrap().unwrap_err() })
+        .unwrap();
+    assert_eq!(err_large, TransportError::MalformedResponse);
+    assert_eq!(
+        sim.now().saturating_duration_since(t_large),
+        DurationNs::from_millis(1_005)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .tx_bytes
+            - srv_tx_before,
+        1_875_000
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .rx_bytes
+            - cli_rx_before,
+        1_875_000
+    );
+
+    // 3. Above 1 MiB with short idle_chunk_timeout (200 ms < 1_005 ms):
+    //    MUST trigger TimedOut (not instant MalformedResponse!) with partial bytes!
+    let srv_tx_before_to = sim
+        .host_network_telemetry(server.host_id())
+        .unwrap()
+        .tx_bytes;
+    let cli_rx_before_to = sim
+        .host_network_telemetry(client.host_id())
+        .unwrap()
+        .rx_bytes;
+    sim.inject_next_fault(
+        Some(client.host_id()),
+        Some(server.host_id()),
+        Some(OP_STREAM_SHARD),
+        SimFaultAction::oversized(1024),
+    );
+    let mut stream_timeout = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default()
+                        .with_max_chunk_bytes(1_874_999)
+                        .with_idle_chunk_timeout(DurationNs::from_millis(200)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let t_to = sim.now();
+    let err_to = sim
+        .block_on(async move { stream_timeout.next_chunk().await.unwrap().unwrap_err() })
+        .unwrap();
+    assert_eq!(err_to, TransportError::TimedOut);
+    assert_eq!(
+        sim.now().saturating_duration_since(t_to),
+        DurationNs::from_millis(200)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .tx_bytes
+            - srv_tx_before_to,
+        serialized_bytes_in(DurationNs::from_millis(200), mbps(15), 1_875_000)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client.host_id())
+            .unwrap()
+            .rx_bytes
+            - cli_rx_before_to,
+        serialized_bytes_in(DurationNs::from_millis(195), mbps(15), 1_875_000)
+    );
+
+    // 4. Above 1 MiB chunk cap bounded by a tighter max_total_bytes (18_749 -> 18_750 wire bytes = 10 ms):
+    let srv_tx_before_cap = sim
+        .host_network_telemetry(server.host_id())
+        .unwrap()
+        .tx_bytes;
+    sim.inject_next_fault(
+        Some(client.host_id()),
+        Some(server.host_id()),
+        Some(OP_STREAM_SHARD),
+        SimFaultAction::oversized(1024),
+    );
+    let mut stream_total_cap = sim
+        .block_on({
+            let t = t.clone();
+            let p = server_peer;
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default()
+                        .with_max_chunk_bytes(2 * 1024 * 1024)
+                        .with_max_total_bytes(Some(18_749))
+                        .with_idle_chunk_timeout(DurationNs::from_millis(500)),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let t_cap = sim.now();
+    let err_cap = sim
+        .block_on(async move { stream_total_cap.next_chunk().await.unwrap().unwrap_err() })
+        .unwrap();
+    assert_eq!(err_cap, TransportError::MalformedResponse);
+    assert_eq!(
+        sim.now().saturating_duration_since(t_cap),
+        DurationNs::from_millis(15)
+    );
+    assert_eq!(
+        sim.host_network_telemetry(server.host_id())
+            .unwrap()
+            .tx_bytes
+            - srv_tx_before_cap,
+        18_750
+    );
+}
+
+#[test]
+fn tor_reachability_mode_and_endpoint_policy_agree_for_explicit_profiles_and_scenario_defaults() {
+    // 1. Scenario-wide Tor default promotes default PublicDirect -> TorEnabled
+    //    while preserving explicit NatRestricted outbound-only behavior.
+    let mut sim_tor = Simulator::new(
+        SimConfig::new(25).with_default_network_profile(NetworkProfile::tor_default()),
+    );
+    let default_host = sim_tor.add_host(HostConfig::new(4096)).unwrap();
+    let nat_host = sim_tor
+        .add_host(HostConfig::new(4096).with_reachability(ReachabilityMode::NatRestricted))
+        .unwrap();
+    // Explicit Tor profile paired with explicit PublicDirect MUST NOT accept
+    // inbound Tor because ReachabilityMode::PublicDirect forbids Tor endpoints!
+    let explicit_public_tor = sim_tor
+        .add_host(
+            HostConfig::new(4096)
+                .with_reachability(ReachabilityMode::PublicDirect)
+                .with_network_profile(NetworkProfile::tor_default()),
+        )
+        .unwrap();
+
+    let ok_handler = StaticResponseHandler::new(Bytes::from_static(b"tor-ok"), Vec::new());
+    default_host.register_handler(Arc::clone(&ok_handler) as Arc<dyn PeerHandler>);
+    nat_host.register_handler(Arc::clone(&ok_handler) as Arc<dyn PeerHandler>);
+    explicit_public_tor.register_handler(Arc::clone(&ok_handler) as Arc<dyn PeerHandler>);
+
+    // Reported reachability & inbound flags match TransportKind::Tor endpoint policy.
+    assert_eq!(
+        sim_tor
+            .host_reachability_mode(default_host.host_id())
+            .unwrap(),
+        ReachabilityMode::TorEnabled
+    );
+    assert!(
+        sim_tor
+            .host_reachability_mode(default_host.host_id())
+            .unwrap()
+            .allows_local_endpoint(TransportKind::Tor)
+    );
+    assert!(
+        sim_tor
+            .host_accepts_inbound(default_host.host_id())
+            .unwrap()
+    );
+
+    assert_eq!(
+        sim_tor.host_reachability_mode(nat_host.host_id()).unwrap(),
+        ReachabilityMode::NatRestricted
+    );
+    assert!(!sim_tor.host_accepts_inbound(nat_host.host_id()).unwrap());
+
+    assert_eq!(
+        sim_tor
+            .host_reachability_mode(explicit_public_tor.host_id())
+            .unwrap(),
+        ReachabilityMode::PublicDirect
+    );
+    assert!(
+        !sim_tor
+            .host_reachability_mode(explicit_public_tor.host_id())
+            .unwrap()
+            .allows_local_endpoint(TransportKind::Tor)
+    );
+    assert!(
+        !sim_tor
+            .host_accepts_inbound(explicit_public_tor.host_id())
+            .unwrap()
+    );
+
+    // Outbound Tor dials from both nat_host and explicit_public_tor to default_host SUCCEED.
+    let nat_to_default = sim_tor
+        .block_on({
+            let t = nat_host.transport().clone();
+            let p = default_host.peer_id().clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(nat_to_default, Ok(Bytes::from_static(b"tor-ok")));
+
+    let pub_tor_to_default = sim_tor
+        .block_on({
+            let t = explicit_public_tor.transport().clone();
+            let p = default_host.peer_id().clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(pub_tor_to_default, Ok(Bytes::from_static(b"tor-ok")));
+
+    // Inbound Tor dials to nat_host and explicit_public_tor FAIL with Unreachable!
+    let to_nat = sim_tor
+        .block_on({
+            let t = default_host.transport().clone();
+            let p = nat_host.peer_id().clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(to_nat, Err(TransportError::Unreachable));
+
+    let to_explicit_pub_tor = sim_tor
+        .block_on({
+            let t = default_host.transport().clone();
+            let p = explicit_public_tor.peer_id().clone();
+            async move {
+                t.request(&p, OP_GET_OBJ, Bytes::new(), CallOptions::default())
+                    .await
+            }
+        })
+        .unwrap();
+    assert_eq!(to_explicit_pub_tor, Err(TransportError::Unreachable));
+
+    // 2. Scenario-wide Dual default resolves PublicDirect -> TorEnabled and preserves NatRestricted.
+    let mut sim_dual = Simulator::new(
+        SimConfig::new(26).with_default_network_profile(NetworkProfile::dual_fiber_tor()),
+    );
+    let dual_default = sim_dual.add_host(HostConfig::new(4096)).unwrap();
+    let dual_nat = sim_dual
+        .add_host(HostConfig::new(4096).with_reachability(ReachabilityMode::NatRestricted))
+        .unwrap();
+    assert_eq!(
+        sim_dual
+            .host_reachability_mode(dual_default.host_id())
+            .unwrap(),
+        ReachabilityMode::TorEnabled
+    );
+    assert!(
+        sim_dual
+            .host_accepts_inbound(dual_default.host_id())
+            .unwrap()
+    );
+    assert_eq!(
+        sim_dual.host_reachability_mode(dual_nat.host_id()).unwrap(),
+        ReachabilityMode::NatRestricted
+    );
+    assert!(!sim_dual.host_accepts_inbound(dual_nat.host_id()).unwrap());
 }

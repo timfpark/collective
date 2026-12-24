@@ -9,7 +9,7 @@
 use std::fmt;
 
 use collective_runtime::{DeterministicRng, DurationNs};
-use collective_transport::ReachabilityMode;
+use collective_transport::{ReachabilityMode, TransportKind};
 
 /// Default quantization granularity for sampled link and circuit jitter
 /// (`1 microsecond = 1_000 ns`, ADR 0005).
@@ -131,6 +131,31 @@ pub const fn serialization_delay_ns(bytes: u64, bits_per_sec: u64) -> DurationNs
         DurationNs::MAX
     } else {
         DurationNs::from_nanos(nanos as u64)
+    }
+}
+
+/// Compute exact integer bytes serialized during `elapsed` over a link of
+/// `bits_per_sec`, clamped to `total_bytes` using floor `u128` arithmetic
+/// (zero floats).
+///
+/// Guarantees reported bytes never exceed the physical link capacity
+/// (`bits_per_sec`) and reach exact `total_bytes` once
+/// `elapsed >= serialization_delay_ns(total_bytes, bits_per_sec)`.
+/// When `bits_per_sec == 0` (unlimited), all `total_bytes` serialize
+/// instantaneously.
+#[must_use]
+pub const fn serialized_bytes_in(elapsed: DurationNs, bits_per_sec: u64, total_bytes: u64) -> u64 {
+    if total_bytes == 0 {
+        return 0;
+    }
+    if bits_per_sec == 0 {
+        return total_bytes;
+    }
+    let bytes = ((elapsed.as_nanos() as u128) * (bits_per_sec as u128)) / 8_000_000_000u128;
+    if bytes >= total_bytes as u128 {
+        total_bytes
+    } else {
+        bytes as u64
     }
 }
 
@@ -606,20 +631,38 @@ impl NetworkProfile {
     }
 
     /// Return `true` if a host with `(self, reachability)` accepts inbound
-    /// direct connections.
+    /// direct connections according to [`ReachabilityMode::allows_local_endpoint`].
     #[must_use]
     pub const fn accepts_direct_inbound(&self, reachability: ReachabilityMode) -> bool {
-        reachability.accepts_inbound() && matches!(self, Self::Direct(_) | Self::Dual { .. })
+        reachability.allows_local_endpoint(TransportKind::Sim)
+            && matches!(self, Self::Direct(_) | Self::Dual { .. })
     }
 
     /// Return `true` if a host with `(self, reachability)` accepts inbound
-    /// connections via a simulated Tor onion service.
+    /// connections via a simulated Tor onion service according to
+    /// [`ReachabilityMode::allows_local_endpoint`].
     #[must_use]
     pub const fn accepts_tor_inbound(&self, reachability: ReachabilityMode) -> bool {
-        match *self {
-            Self::Direct(_) => false,
-            Self::Tor { .. } => reachability.accepts_inbound(),
-            Self::Dual { .. } => matches!(reachability, ReachabilityMode::TorEnabled),
+        reachability.allows_local_endpoint(TransportKind::Tor)
+            && matches!(self, Self::Tor { .. } | Self::Dual { .. })
+    }
+
+    /// Resolve the effective [`ReachabilityMode`] when a host inherits `self`
+    /// from a scenario-wide default profile.
+    ///
+    /// Promotes the default [`ReachabilityMode::PublicDirect`] to
+    /// [`ReachabilityMode::TorEnabled`] when `self` supports Tor, while
+    /// preserving explicit [`ReachabilityMode::NatRestricted`] outbound-only
+    /// behavior.
+    #[must_use]
+    pub const fn resolve_default_reachability(
+        &self,
+        reachability: ReachabilityMode,
+    ) -> ReachabilityMode {
+        if self.can_dial_tor() && matches!(reachability, ReachabilityMode::PublicDirect) {
+            ReachabilityMode::TorEnabled
+        } else {
+            reachability
         }
     }
 

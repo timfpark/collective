@@ -351,15 +351,22 @@ impl Simulator {
         let store =
             SimLocalStore::new(host_id, config.storage_budget_bytes, Arc::clone(&self.core));
 
-        let profile = config
-            .network_profile
-            .or(self.default_network_profile)
-            .unwrap_or_else(|| NetworkProfile::default_for_reachability(config.reachability));
+        let (profile, reachability) = match (config.network_profile, self.default_network_profile) {
+            (Some(explicit), _) => (explicit, config.reachability),
+            (None, Some(default_profile)) => (
+                default_profile,
+                default_profile.resolve_default_reachability(config.reachability),
+            ),
+            (None, None) => (
+                NetworkProfile::default_for_reachability(config.reachability),
+                config.reachability,
+            ),
+        };
 
         self.network.register_host(RegisterHostNet {
             host_id,
             peer_id: peer_id.clone(),
-            reachability: config.reachability,
+            reachability,
             profile,
             max_request_bytes: config.max_request_bytes,
             max_concurrent_outbound: config.max_concurrent_outbound,
@@ -385,8 +392,8 @@ impl Simulator {
             Some(host_id),
             TraceEventKind::HostAdded,
             format!(
-                "peer_id={peer_id} budget={} reachability={} profile={profile}{name_detail}",
-                config.storage_budget_bytes, config.reachability
+                "peer_id={peer_id} budget={} reachability={reachability} profile={profile}{name_detail}",
+                config.storage_budget_bytes
             ),
         );
         self.core.record_trace(
@@ -399,7 +406,7 @@ impl Simulator {
             host_id,
             name: config.name,
             peer_id: peer_id.clone(),
-            reachability: config.reachability,
+            reachability,
             state: HostState::Running,
             boot_generation,
             rng,
@@ -438,14 +445,21 @@ impl Simulator {
         Ok(self.host_state(host_id)? == HostState::Running)
     }
 
-    /// Return `true` if `host_id` is both `Running` and configured with an
-    /// inbound-accepting [`ReachabilityMode`].
+    /// Return `true` if `host_id` is both `Running` and eligible to accept
+    /// inbound connections under its resolved [`NetworkProfile`] and
+    /// [`ReachabilityMode`].
     pub fn host_accepts_inbound(&self, host_id: HostId) -> Result<bool, SimError> {
         let host = self
             .hosts
             .get(&host_id)
             .ok_or(SimError::UnknownHost(host_id))?;
-        Ok(host.state == HostState::Running && host.reachability.accepts_inbound())
+        let profile = self
+            .network
+            .host_profile(host_id)
+            .expect("registered host must have network profile");
+        Ok(host.state == HostState::Running
+            && (profile.accepts_direct_inbound(host.reachability)
+                || profile.accepts_tor_inbound(host.reachability)))
     }
 
     /// Return the configured [`ReachabilityMode`] for `host_id`.
