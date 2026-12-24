@@ -4,6 +4,7 @@ members = [
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
+    "crates/collective-sim-cli",
     "crates/collective-storage",
     "crates/collective-transport",
 ]
@@ -12,6 +13,7 @@ default-members = [
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
+    "crates/collective-sim-cli",
     "crates/collective-storage",
     "crates/collective-transport",
 ]
