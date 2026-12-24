@@ -5,7 +5,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use collective_object::{Cid, FormatPolicy, ObjectBounds, ObjectError};
+use collective_object::{
+    Cid, EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectError, verify_and_decode_envelope,
+};
 use collective_runtime::{BoxFuture, DurationNs};
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
@@ -18,13 +20,20 @@ use crate::wire::{
     encode_get_object_request_with_policy, encode_get_object_response_from_arc,
 };
 
-/// Typed error returned by [`PeerClient`] operations (ADR 0006, ADR 0009).
+/// Typed error returned by [`PeerClient`] operations (ADR 0003, ADR 0006,
+/// ADR 0009).
 ///
-/// Explicitly separates peer transport failures ([`Self::Transport`]) from
-/// core content-address verification failures ([`Self::IntegrityMismatch`],
-/// raised above `PeerTransport` whenever a peer delivers wire-valid bytes whose
-/// recomputed digest disagrees with the requested [`Cid`]) and locally
-/// unverifiable CIDs ([`Self::UnverifiableCid`]).
+/// Explicitly separates:
+/// - peer transport failures ([`Self::Transport`]),
+/// - Step 1 core content-address verification failures
+///   ([`Self::IntegrityMismatch`], raised above `PeerTransport` whenever a peer
+///   delivers wire-valid bytes whose recomputed digest disagrees with the
+///   requested [`Cid`]),
+/// - pre-flight local rejections ([`Self::UnverifiableCid`] and
+///   [`Self::IncompatibleResponseCap`]), and
+/// - Step 2 post-CID host-envelope results ([`Self::UnknownEnvelopeVersion`]
+///   and [`Self::InvalidEnvelope`], which implicate format support or the
+///   object writer — never the serving peer).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PeerClientError {
     /// Underlying peer transport error (below CID verification).
@@ -43,6 +52,36 @@ pub enum PeerClientError {
     /// version or hash algorithm, so received bytes could not be verified
     /// (ADR 0002, ADR 0003, ADR 0009).
     UnverifiableCid(ObjectError),
+    /// Caller supplied a `CallOptions::max_response_bytes` cap strictly smaller
+    /// than the configured normative [`ObjectBounds::max_raw_object_bytes`].
+    ///
+    /// Rejected locally before dialing because `GetObject` does not advertise
+    /// per-call byte caps to the serving peer; dialing with a sub-normative
+    /// transport cap would cause the transport to abort honest spec-valid
+    /// objects with [`TransportError::MalformedResponse`] (ADR 0009).
+    IncompatibleResponseCap {
+        /// Caller-supplied `CallOptions::max_response_bytes`.
+        requested: usize,
+        /// Normative [`ObjectBounds::max_raw_object_bytes`] required for `GetObject`.
+        normative_limit: usize,
+    },
+    /// Post-CID host-envelope result: the peer served intact bytes matching the
+    /// requested [`Cid`], but the object declares an unfamiliar or
+    /// policy-disallowed [`EnvelopeVersion`] (intact bytes with unknown
+    /// children — never treated as empty links and never blamed on the serving
+    /// peer; ADR 0003, ADR 0009).
+    UnknownEnvelopeVersion {
+        /// The unrecognized or policy-disallowed envelope version identifier.
+        version: EnvelopeVersion,
+    },
+    /// Post-CID writer fault: the peer served intact bytes matching the
+    /// requested [`Cid`], but the known-version host-visible envelope is
+    /// malformed, non-canonical (unsorted or duplicate links), or exceeds
+    /// normative [`ObjectBounds`] (for example, `max_links`).
+    ///
+    /// Implicates the object writer — never penalizes the serving peer and
+    /// never triggers blind retries or failover (ADR 0003, ADR 0009).
+    InvalidEnvelope(ObjectError),
 }
 
 impl PeerClientError {
@@ -65,46 +104,92 @@ impl PeerClientError {
         matches!(self, Self::Transport(TransportError::Cancelled))
     }
 
+    /// Return `true` if the request was rejected locally because
+    /// `CallOptions::max_response_bytes` was below the normative object bound.
+    #[must_use]
+    pub const fn is_incompatible_response_cap(&self) -> bool {
+        matches!(self, Self::IncompatibleResponseCap { .. })
+    }
+
+    /// Return `true` if the peer served intact CID-verified bytes whose
+    /// envelope version is unfamiliar or disallowed by policy.
+    #[must_use]
+    pub const fn is_unknown_envelope_version(&self) -> bool {
+        matches!(self, Self::UnknownEnvelopeVersion { .. })
+    }
+
+    /// Return `true` if the peer served intact CID-verified bytes whose
+    /// known-version host-visible envelope failed canonical or bound checks
+    /// (writer fault).
+    #[must_use]
+    pub const fn is_invalid_envelope(&self) -> bool {
+        matches!(self, Self::InvalidEnvelope(_))
+    }
+
+    /// Return `true` if raw-byte CID verification succeeded and failure
+    /// occurred during post-CID host-envelope validation (never a peer fault).
+    #[must_use]
+    pub const fn is_post_cid_error(&self) -> bool {
+        matches!(
+            self,
+            Self::UnknownEnvelopeVersion { .. } | Self::InvalidEnvelope(_)
+        )
+    }
+
     /// Return `true` if a caller should fail over and try another peer
-    /// (ADR 0006).
+    /// (ADR 0006, ADR 0009).
     ///
     /// Returns `true` for [`Self::IntegrityMismatch`] and for transport errors
     /// where [`TransportError::should_try_another_peer`] is `true`. Returns
-    /// `false` for [`Self::UnverifiableCid`], [`TransportError::Cancelled`],
-    /// and [`TransportError::Rejected`].
+    /// `false` for local pre-flight rejections ([`Self::UnverifiableCid`],
+    /// [`Self::IncompatibleResponseCap`]), post-CID envelope results
+    /// ([`Self::UnknownEnvelopeVersion`], [`Self::InvalidEnvelope`]),
+    /// [`TransportError::Cancelled`], and [`TransportError::Rejected`].
     #[must_use]
     pub const fn should_try_another_peer(&self) -> bool {
         match self {
             Self::IntegrityMismatch { .. } => true,
             Self::Transport(err) => err.should_try_another_peer(),
-            Self::UnverifiableCid(_) => false,
+            Self::UnverifiableCid(_)
+            | Self::IncompatibleResponseCap { .. }
+            | Self::UnknownEnvelopeVersion { .. }
+            | Self::InvalidEnvelope(_) => false,
         }
     }
 
     /// Return `true` if this error reflects a provable peer protocol or
     /// integrity violation warranting peer-reputation penalties (ADR 0006,
-    /// ADR 0012).
+    /// ADR 0009, ADR 0012).
     ///
     /// Returns `true` strictly for [`Self::IntegrityMismatch`] and
-    /// [`TransportError::MalformedResponse`].
+    /// [`TransportError::MalformedResponse`]. Post-CID envelope faults and
+    /// local option rejections never penalize the serving peer.
     #[must_use]
     pub const fn should_penalize_peer(&self) -> bool {
         match self {
             Self::IntegrityMismatch { .. } => true,
             Self::Transport(err) => err.should_penalize_peer(),
-            Self::UnverifiableCid(_) => false,
+            Self::UnverifiableCid(_)
+            | Self::IncompatibleResponseCap { .. }
+            | Self::UnknownEnvelopeVersion { .. }
+            | Self::InvalidEnvelope(_) => false,
         }
     }
 
     /// Return `true` if retrying the same peer after bounded backoff is
     /// appropriate for an operation with the given `idempotent` flag.
     ///
-    /// Never retries [`Self::IntegrityMismatch`] or [`Self::UnverifiableCid`].
+    /// Never retries [`Self::IntegrityMismatch`], pre-flight local rejections,
+    /// or post-CID envelope errors.
     #[must_use]
     pub const fn should_retry_same_peer(&self, idempotent: bool) -> bool {
         match self {
             Self::Transport(err) => err.should_retry_same_peer(idempotent),
-            Self::IntegrityMismatch { .. } | Self::UnverifiableCid(_) => false,
+            Self::IntegrityMismatch { .. }
+            | Self::UnverifiableCid(_)
+            | Self::IncompatibleResponseCap { .. }
+            | Self::UnknownEnvelopeVersion { .. }
+            | Self::InvalidEnvelope(_) => false,
         }
     }
 }
@@ -124,6 +209,21 @@ impl fmt::Display for PeerClientError {
                 "integrity mismatch: peer returned bytes with CID {actual}, expected {expected}"
             ),
             Self::UnverifiableCid(err) => write!(f, "unverifiable CID: {err}"),
+            Self::IncompatibleResponseCap {
+                requested,
+                normative_limit,
+            } => write!(
+                f,
+                "incompatible response cap: caller max_response_bytes ({requested}) is below normative max_raw_object_bytes ({normative_limit})"
+            ),
+            Self::UnknownEnvelopeVersion { version } => write!(
+                f,
+                "unknown object envelope version 0x{:02x} (intact bytes, unknown children)",
+                version.as_u8()
+            ),
+            Self::InvalidEnvelope(err) => {
+                write!(f, "invalid object envelope (writer fault): {err}")
+            }
         }
     }
 }
@@ -132,8 +232,10 @@ impl std::error::Error for PeerClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::IntegrityMismatch { .. } => None,
-            Self::UnverifiableCid(err) => Some(err),
+            Self::IntegrityMismatch { .. }
+            | Self::IncompatibleResponseCap { .. }
+            | Self::UnknownEnvelopeVersion { .. } => None,
+            Self::UnverifiableCid(err) | Self::InvalidEnvelope(err) => Some(err),
         }
     }
 }
@@ -142,12 +244,43 @@ impl std::error::Error for PeerClientError {
 /// [`PeerClient::get_object_into_store_with_options`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FetchAndStoreError {
-    /// Fetching or verifying the object from the remote peer failed; nothing
-    /// was written to [`LocalStore`].
+    /// Fetching, CID verification, or host-visible envelope validation failed;
+    /// nothing was written to [`LocalStore`].
     Peer(PeerClientError),
-    /// The object passed raw-byte CID verification, but storing it in
-    /// [`LocalStore`] failed (for example, [`LocalStoreError::CapacityExceeded`]).
+    /// The object passed raw-byte CID verification and host-visible envelope
+    /// validation, but storing it in [`LocalStore`] failed (for example,
+    /// [`LocalStoreError::CapacityExceeded`]).
     LocalStore(LocalStoreError),
+}
+
+impl FetchAndStoreError {
+    /// Return `true` if a caller should fail over and try another peer.
+    #[must_use]
+    pub const fn should_try_another_peer(&self) -> bool {
+        match self {
+            Self::Peer(err) => err.should_try_another_peer(),
+            Self::LocalStore(_) => false,
+        }
+    }
+
+    /// Return `true` if this error warrants penalizing the serving peer.
+    #[must_use]
+    pub const fn should_penalize_peer(&self) -> bool {
+        match self {
+            Self::Peer(err) => err.should_penalize_peer(),
+            Self::LocalStore(_) => false,
+        }
+    }
+
+    /// Return `true` if retrying the same peer after bounded backoff is
+    /// appropriate for an operation with the given `idempotent` flag.
+    #[must_use]
+    pub const fn should_retry_same_peer(&self, idempotent: bool) -> bool {
+        match self {
+            Self::Peer(err) => err.should_retry_same_peer(idempotent),
+            Self::LocalStore(_) => false,
+        }
+    }
 }
 
 impl From<PeerClientError> for FetchAndStoreError {
@@ -197,15 +330,21 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 }
 
 /// Outbound typed peer client wrapping [`PeerTransport`] with mandatory
-/// raw-byte [`Cid`] verification (ADRs 0002, 0003, 0006, and 0009).
+/// raw-byte [`Cid`] verification and host-visible envelope validation
+/// (ADRs 0002, 0003, 0006, and 0009).
 ///
 /// Every `GetObject` call:
-/// - rejects locally unverifiable CIDs before hitting the network,
+/// - rejects locally unverifiable CIDs and sub-normative response byte caps
+///   before hitting the network,
 /// - enforces [`CallOptions`] (`timeout`, normative
-///   `ObjectBounds::max_raw_object_bytes`, `idempotent = true`, `cancel`), and
+///   `ObjectBounds::max_raw_object_bytes`, `idempotent = true`, `cancel`),
 /// - hashes the exact received raw bytes against the requested [`Cid`] before
-///   returning or storing them, discarding tampered bytes and returning
-///   [`PeerClientError::IntegrityMismatch`].
+///   parsing or storing them, discarding tampered bytes and returning
+///   [`PeerClientError::IntegrityMismatch`], and
+/// - validates the host-visible object envelope (keeping `payload_section`
+///   strictly opaque), surfacing [`PeerClientError::UnknownEnvelopeVersion`]
+///   and [`PeerClientError::InvalidEnvelope`] without penalizing the serving
+///   peer.
 #[derive(Clone)]
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
     transport: T,
@@ -294,8 +433,8 @@ impl<T: PeerTransport> PeerClient<T> {
             .with_idempotent(true)
     }
 
-    /// Fetch and verify raw stored object bytes for bare `cid` from `peer`
-    /// using [`Self::default_call_options`].
+    /// Fetch, CID-verify, and envelope-validate raw stored object bytes for
+    /// bare `cid` from `peer` using [`Self::default_call_options`].
     ///
     /// # Errors
     ///
@@ -306,16 +445,26 @@ impl<T: PeerTransport> PeerClient<T> {
     ///   `Rejected`, or `MalformedResponse`).
     /// - [`PeerClientError::UnverifiableCid`] if `cid` uses an unsupported or
     ///   policy-disallowed CID version or hash algorithm.
+    /// - [`PeerClientError::IncompatibleResponseCap`] if `opts.max_response_bytes`
+    ///   is strictly below `self.bounds.max_raw_object_bytes`.
+    /// - [`PeerClientError::UnknownEnvelopeVersion`] if CID-verified bytes
+    ///   declare an unfamiliar or policy-disallowed envelope version (no peer
+    ///   penalty).
+    /// - [`PeerClientError::InvalidEnvelope`] if CID-verified bytes contain a
+    ///   malformed, non-canonical, or over-limit known-version envelope (writer
+    ///   fault; no peer penalty).
     pub async fn get_object(&self, peer: &PeerId, cid: &Cid) -> Result<Bytes, PeerClientError> {
         self.get_object_with_options(peer, cid, self.default_call_options())
             .await
     }
 
-    /// Fetch and verify raw stored object bytes for bare `cid` from `peer`
-    /// using explicit `opts`.
+    /// Fetch, CID-verify, and envelope-validate raw stored object bytes for
+    /// bare `cid` from `peer` using explicit `opts`.
     ///
-    /// Always clamps `opts.max_response_bytes` to at most
-    /// `self.bounds.max_raw_object_bytes` and marks `idempotent = true`.
+    /// Rejects `opts.max_response_bytes < self.bounds.max_raw_object_bytes`
+    /// locally before dialing (ADR 0009: transport caps must never penalize
+    /// honest peers), clamps larger caps to `self.bounds.max_raw_object_bytes`,
+    /// and marks `idempotent = true`.
     ///
     /// # Errors
     ///
@@ -330,6 +479,17 @@ impl<T: PeerTransport> PeerClient<T> {
             return Err(PeerClientError::Transport(TransportError::Cancelled));
         }
 
+        // Reject sub-normative response caps locally before dialing: GetObject
+        // does not advertise a per-call cap to the peer, so dialing with a
+        // tighter cap would cause the transport to misclassify an honest peer's
+        // spec-valid object as MalformedResponse (ADR 0009).
+        if opts.max_response_bytes < self.bounds.max_raw_object_bytes {
+            return Err(PeerClientError::IncompatibleResponseCap {
+                requested: opts.max_response_bytes,
+                normative_limit: self.bounds.max_raw_object_bytes,
+            });
+        }
+
         // Step 1a pre-flight: avoid dialing the network for a CID we cannot
         // verify under the active format policy.
         check_cid_verifiable(cid, self.policy)?;
@@ -338,11 +498,9 @@ impl<T: PeerTransport> PeerClient<T> {
         let request_bytes = encode_get_object_request_with_policy(&request, self.policy)
             .map_err(|_| PeerClientError::Transport(TransportError::Rejected))?;
 
-        let effective_max_bytes = opts
-            .max_response_bytes
-            .min(self.bounds.max_raw_object_bytes);
+        let normative_max_bytes = self.bounds.max_raw_object_bytes;
         let effective_opts = opts
-            .with_max_response_bytes(effective_max_bytes)
+            .with_max_response_bytes(normative_max_bytes)
             .with_idempotent(true);
 
         let raw_bytes = self
@@ -353,39 +511,48 @@ impl<T: PeerTransport> PeerClient<T> {
 
         // Defense-in-depth byte cap check before hashing in case a transport
         // backend failed to enforce `opts.max_response_bytes`.
-        if raw_bytes.len() > effective_max_bytes {
+        if raw_bytes.len() > normative_max_bytes {
             return Err(PeerClientError::Transport(
                 TransportError::MalformedResponse,
             ));
         }
 
-        // Step 1b/1c mandatory raw-byte CID verification before returning or
-        // trusting any byte received from the peer.
-        match cid.verify_raw_bytes_within_bounds(&raw_bytes, &self.bounds, self.policy) {
-            Ok(()) => Ok(raw_bytes),
+        // Step 1 (mandatory raw-byte CID verification) followed by Step 2
+        // (host-visible envelope validation with opaque payload_section).
+        match verify_and_decode_envelope(cid, &raw_bytes, &self.bounds, self.policy) {
+            Ok(_envelope) => Ok(raw_bytes),
             Err(ObjectError::CidMismatch { expected, actual }) => {
                 Err(PeerClientError::IntegrityMismatch { expected, actual })
             }
             Err(ObjectError::RawObjectTooLarge { .. }) => Err(PeerClientError::Transport(
                 TransportError::MalformedResponse,
             )),
-            Err(err) => Err(PeerClientError::UnverifiableCid(err)),
+            Err(
+                err @ (ObjectError::UnsupportedCidVersion { .. }
+                | ObjectError::UnsupportedHashAlgorithm { .. }),
+            ) => Err(PeerClientError::UnverifiableCid(err)),
+            Err(ObjectError::UnknownEnvelopeVersion { version }) => {
+                Err(PeerClientError::UnknownEnvelopeVersion { version })
+            }
+            Err(err) => Err(PeerClientError::InvalidEnvelope(err)),
         }
     }
 
     /// Fetch raw object bytes for `cid` from `peer`, perform mandatory raw-byte
-    /// CID verification, and — **only if verification succeeds** — store the
-    /// verified bytes in `store` (volatile until the caller calls
+    /// CID verification and host-visible envelope validation (leaving the
+    /// payload section opaque), and — **only if both checks succeed** — store
+    /// the verified bytes in `store` (volatile until the caller calls
     /// [`LocalStore::flush`]).
     ///
-    /// On [`PeerClientError::IntegrityMismatch`] or any transport error, the
-    /// received bytes are discarded and `store` is never written to.
+    /// On [`PeerClientError::IntegrityMismatch`], any post-CID envelope error,
+    /// or any transport/option error, the received bytes are discarded and
+    /// `store` is never written to.
     ///
     /// # Errors
     ///
-    /// Returns [`FetchAndStoreError::Peer`] if fetching or CID verification
-    /// fails, or [`FetchAndStoreError::LocalStore`] if storing verified bytes
-    /// fails.
+    /// Returns [`FetchAndStoreError::Peer`] if fetching, CID verification, or
+    /// host-visible envelope validation fails, or
+    /// [`FetchAndStoreError::LocalStore`] if storing verified bytes fails.
     pub async fn get_object_into_store<S: LocalStore + ?Sized>(
         &self,
         store: &S,
@@ -396,8 +563,8 @@ impl<T: PeerTransport> PeerClient<T> {
             .await
     }
 
-    /// Fetch, verify, and store raw object bytes for `cid` from `peer` using
-    /// explicit `opts`.
+    /// Fetch, CID-verify, envelope-validate, and store raw object bytes for
+    /// `cid` from `peer` using explicit `opts`.
     ///
     /// The write to `store` remains volatile until the caller explicitly calls
     /// [`LocalStore::flush`] (ADR 0005, ADR 0006).

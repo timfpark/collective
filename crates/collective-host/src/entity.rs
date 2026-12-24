@@ -901,6 +901,18 @@ pub fn decode_library_entity(
     }
 }
 
+fn reject_unencrypted_keyed_children<'a>(
+    refs: impl IntoIterator<Item = &'a ObjectRef>,
+    encryption: WriteEncryption<'_>,
+) -> Result<(), ObjectError> {
+    if matches!(encryption, WriteEncryption::None) && refs.into_iter().any(ObjectRef::is_keyed) {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "unencrypted parent object cannot contain keyed child references",
+        });
+    }
+    Ok(())
+}
+
 /// Construct a complete content-addressed `collective-object` stored object
 /// for a [`Page`] (with zero visible `links`).
 ///
@@ -923,9 +935,15 @@ pub fn encode_page_object(
 /// `links` strictly from `book.pages()` via `ObjectRef::cid()` (excluding
 /// non-required `book.mentions()`).
 ///
+/// Preserves ADR 0010's blind-host boundary by rejecting
+/// [`WriteEncryption::None`] whenever any required page reference is
+/// [`ObjectRef::Keyed`] before serializing payload bytes.
+///
 /// # Errors
 ///
-/// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+/// Returns [`ObjectError::MalformedEncoding`] if `encryption` is
+/// [`WriteEncryption::None`] while any page reference is [`ObjectRef::Keyed`],
+/// or another [`ObjectError`] if bounds, codec, or policy checks fail.
 pub fn encode_book_object(
     book: &Book,
     compression: CompressionCodec,
@@ -933,6 +951,7 @@ pub fn encode_book_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
+    reject_unencrypted_keyed_children(book.pages().values(), encryption)?;
     let links = book.required_links();
     let payload = encode_book(book);
     encode_object(&links, &payload, compression, encryption, bounds, policy)
@@ -942,9 +961,15 @@ pub fn encode_book_object(
 /// for a [`Collection`], populating canonically sorted, duplicate-free visible
 /// `links` from `collection.books()` via `ObjectRef::cid()`.
 ///
+/// Preserves ADR 0010's blind-host boundary by rejecting
+/// [`WriteEncryption::None`] whenever any required book reference is
+/// [`ObjectRef::Keyed`] before serializing payload bytes.
+///
 /// # Errors
 ///
-/// Returns [`ObjectError`] if bounds, codec, or policy checks fail.
+/// Returns [`ObjectError::MalformedEncoding`] if `encryption` is
+/// [`WriteEncryption::None`] while any book reference is [`ObjectRef::Keyed`],
+/// or another [`ObjectError`] if bounds, codec, or policy checks fail.
 pub fn encode_collection_object(
     collection: &Collection,
     compression: CompressionCodec,
@@ -952,6 +977,7 @@ pub fn encode_collection_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
+    reject_unencrypted_keyed_children(collection.books().values(), encryption)?;
     let links = collection.required_links();
     let payload = encode_collection(collection);
     encode_object(&links, &payload, compression, encryption, bounds, policy)

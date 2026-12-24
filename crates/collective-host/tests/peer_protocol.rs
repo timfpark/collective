@@ -12,8 +12,8 @@ use collective_host::{
     encode_get_object_request_with_policy, encode_get_object_response,
 };
 use collective_object::{
-    Cid, CidVersion, FormatPolicy, HashAlgorithm, ObjectBounds, ObjectError, ObjectKey,
-    WriteEncryption,
+    BoundKind, Cid, CidVersion, EnvelopeVersion, FormatPolicy, HashAlgorithm, LinkOrderViolation,
+    ObjectBounds, ObjectError, ObjectKey, WriteEncryption, canonicalize_links, encode_uvarint,
 };
 use collective_runtime::{BoxFuture, CancellationToken, Clock, DurationNs, ManualClock};
 use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore};
@@ -468,7 +468,8 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     assert_eq!(recorder.observed_ops(), vec![OP_GET_OBJECT]);
 
     // Caller requesting larger max_response_bytes is clamped to normative bound;
-    // caller requesting tighter max_response_bytes keeps the tighter cap.
+    // caller requesting a cap below the normative bound is rejected locally before
+    // dialing so honest peers serving valid objects are never penalized.
     let loose = CallOptions::new(DurationNs::from_secs(3), usize::MAX).with_idempotent(false);
     block_on_ready(client.get_object_with_options(&peer, page.cid(), loose)).unwrap();
     let loose_seen = recorder.last_opts();
@@ -476,9 +477,22 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     assert_eq!(loose_seen.timeout, DurationNs::from_secs(3));
     assert_eq!(loose_seen.max_response_bytes, 1024);
 
+    let calls_before_tight = recorder.observed_ops().len();
     let tight = CallOptions::new(DurationNs::from_secs(2), 256);
-    block_on_ready(client.get_object_with_options(&peer, page.cid(), tight)).unwrap();
-    assert_eq!(recorder.last_opts().max_response_bytes, 256);
+    let tight_err =
+        block_on_ready(client.get_object_with_options(&peer, page.cid(), tight)).unwrap_err();
+    assert_eq!(
+        tight_err,
+        PeerClientError::IncompatibleResponseCap {
+            requested: 256,
+            normative_limit: 1024,
+        }
+    );
+    assert!(tight_err.is_incompatible_response_cap());
+    assert!(!tight_err.should_penalize_peer());
+    assert!(!tight_err.should_try_another_peer());
+    assert!(!tight_err.should_retry_same_peer(true));
+    assert_eq!(recorder.observed_ops().len(), calls_before_tight);
 
     // Timeout enforcement via ManualClock on a stalling peer.
     let clock = Arc::new(ManualClock::new());
@@ -704,4 +718,270 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
         block_on_ready(transport.request(&cedar, OP_GET_OBJECT, valid_req, opts)),
         Err(TransportError::NotFound)
     );
+}
+
+#[test]
+fn sub_normative_response_cap_never_penalizes_honest_peer() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock));
+    let cedar = PeerId::from_static(b"cedar");
+    let cedar_store = Arc::new(MemoryLocalStore::unlimited());
+    let pine_store = MemoryLocalStore::unlimited();
+
+    // Valid ~1 KiB object well within the 2 KiB normative raw-object bound.
+    let normative_bounds = ObjectBounds {
+        max_raw_object_bytes: 2048,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let page = Page::new(vec![b'x'; 1024])
+        .encode_object(
+            collective_object::CompressionCodec::NONE,
+            WriteEncryption::None,
+            &normative_bounds,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap();
+    assert!(page.raw_bytes().len() > 256);
+    assert!(page.raw_bytes().len() <= normative_bounds.max_raw_object_bytes);
+
+    store_raw(&cedar_store, page.cid(), page.raw_bytes());
+    transport.register_peer(
+        cedar.clone(),
+        Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store))),
+    );
+
+    let client = PeerClient::new(Arc::clone(&transport)).with_bounds(normative_bounds);
+
+    // Requesting the valid 1 KiB object with a 256-byte cap MUST fail locally
+    // before dialing with a non-penalizing error (never classifying honest
+    // Cedar as MalformedResponse).
+    let tight_opts = CallOptions::new(DurationNs::from_secs(5), 256);
+    let err = block_on_ready(client.get_object_into_store_with_options(
+        &pine_store,
+        &cedar,
+        page.cid(),
+        tight_opts,
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err,
+        FetchAndStoreError::Peer(PeerClientError::IncompatibleResponseCap {
+            requested: 256,
+            normative_limit: normative_bounds.max_raw_object_bytes,
+        })
+    );
+    assert!(!err.should_penalize_peer());
+    assert!(!err.should_try_another_peer());
+    assert!(!err.should_retry_same_peer(true));
+    assert!(transport.recorded_calls().is_empty());
+    assert!(!block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+
+    // Fetching the exact same object with normative options succeeds cleanly.
+    let stored =
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, page.cid())).unwrap();
+    assert_eq!(stored.as_ref(), page.raw_bytes());
+    assert!(block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+
+    // Genuine protocol violations (exceeding the normative bound or transport
+    // framing failure) retain peer penalization.
+    let hostile = PeerId::from_static(b"hostile");
+    let over_normative = vec![0xABu8; normative_bounds.max_raw_object_bytes + 1];
+    let over_cid = Cid::from_draft_sha256(&over_normative);
+    transport.inject_next_fault(
+        Some(hostile.clone()),
+        Some(OP_GET_OBJECT),
+        FaultAction::ReturnBytes(Bytes::from(over_normative)),
+    );
+    let violation = block_on_ready(client.get_object(&hostile, &over_cid)).unwrap_err();
+    assert_eq!(
+        violation,
+        PeerClientError::Transport(TransportError::MalformedResponse)
+    );
+    assert!(violation.should_penalize_peer());
+}
+
+#[test]
+fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_penalty() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock));
+    let cedar = PeerId::from_static(b"cedar");
+    let cedar_store = Arc::new(MemoryLocalStore::unlimited());
+    let pine_store = MemoryLocalStore::unlimited();
+
+    let bounds = ObjectBounds {
+        max_links: 2,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let client = PeerClient::new(Arc::clone(&transport)).with_bounds(bounds);
+
+    let cid_a = Cid::from_draft_sha256(b"child-a");
+    let cid_b = Cid::from_draft_sha256(b"child-b");
+    let cid_c = Cid::from_draft_sha256(b"child-c");
+    let sorted_three = canonicalize_links([cid_a, cid_b, cid_c]);
+
+    // 1. CID-matching known-version envelope with duplicate links.
+    let mut dup_raw = vec![EnvelopeVersion::DRAFT_V1.as_u8()];
+    encode_uvarint(2, &mut dup_raw);
+    dup_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
+    dup_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
+    dup_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    let dup_cid = Cid::from_draft_sha256(&dup_raw);
+
+    // 2. CID-matching known-version envelope with unsorted links.
+    let mut unsorted_raw = vec![EnvelopeVersion::DRAFT_V1.as_u8()];
+    encode_uvarint(2, &mut unsorted_raw);
+    unsorted_raw.extend_from_slice(sorted_three[1].as_canonical_bytes());
+    unsorted_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
+    unsorted_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    let unsorted_cid = Cid::from_draft_sha256(&unsorted_raw);
+
+    // 3. CID-matching known-version envelope exceeding max_links (3 > 2).
+    let mut over_links_raw = vec![EnvelopeVersion::DRAFT_V1.as_u8()];
+    encode_uvarint(3, &mut over_links_raw);
+    for link in &sorted_three {
+        over_links_raw.extend_from_slice(link.as_canonical_bytes());
+    }
+    over_links_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    let over_links_cid = Cid::from_draft_sha256(&over_links_raw);
+
+    // 4. CID-matching known-version envelope with truncated link list / empty object.
+    let truncated_raw = vec![EnvelopeVersion::DRAFT_V1.as_u8(), 0x01, 0x81, 0x81];
+    let truncated_cid = Cid::from_draft_sha256(&truncated_raw);
+    let empty_raw: Vec<u8> = Vec::new();
+    let empty_cid = Cid::from_draft_sha256(&empty_raw);
+
+    // 5. CID-matching object with unfamiliar envelope version (0x82).
+    let future_ver = EnvelopeVersion::from_u8(0x82);
+    let future_raw = vec![future_ver.as_u8(), 0x00, 0x81, 0x81, 0x00, 0x00];
+    let future_cid = Cid::from_draft_sha256(&future_raw);
+
+    // 6. CID-matching valid DRAFT_V1 envelope with unfamiliar / malformed opaque
+    //    payload_codec header (host MUST keep payload_section opaque and store it).
+    let mut opaque_codec_raw = vec![EnvelopeVersion::DRAFT_V1.as_u8(), 0x00];
+    opaque_codec_raw.extend_from_slice(&[0x99, 0x98, 0x97, 0x96, 0xDE, 0xAD]);
+    let opaque_codec_cid = Cid::from_draft_sha256(&opaque_codec_raw);
+
+    // Seed Cedar's store with all CID-matching objects (MemoryLocalStore only
+    // checks raw-byte CID integrity, simulating a peer serving writer-authored bytes).
+    for (cid, raw) in [
+        (&dup_cid, &dup_raw),
+        (&unsorted_cid, &unsorted_raw),
+        (&over_links_cid, &over_links_raw),
+        (&truncated_cid, &truncated_raw),
+        (&empty_cid, &empty_raw),
+        (&future_cid, &future_raw),
+        (&opaque_codec_cid, &opaque_codec_raw),
+    ] {
+        store_raw(&cedar_store, cid, raw);
+    }
+    transport.register_peer(
+        cedar.clone(),
+        Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store))),
+    );
+
+    // Duplicate links -> post-CID InvalidEnvelope, not stored, no peer penalty or retry.
+    let err =
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, &dup_cid)).unwrap_err();
+    assert_eq!(
+        err,
+        FetchAndStoreError::Peer(PeerClientError::InvalidEnvelope(
+            ObjectError::UnsortedOrDuplicateLinks {
+                index: 1,
+                kind: LinkOrderViolation::Duplicate,
+            }
+        ))
+    );
+    assert!(!err.should_penalize_peer());
+    assert!(!err.should_try_another_peer());
+    assert!(!err.should_retry_same_peer(true));
+    if let FetchAndStoreError::Peer(peer_err) = err {
+        assert!(peer_err.is_invalid_envelope());
+        assert!(peer_err.is_post_cid_error());
+        assert!(!peer_err.is_unknown_envelope_version());
+    }
+    assert!(!block_on_ready(pine_store.contains_object(&dup_cid)).unwrap());
+
+    // Unsorted links -> post-CID InvalidEnvelope, not stored, no peer penalty.
+    let err = block_on_ready(client.get_object_into_store(&pine_store, &cedar, &unsorted_cid))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        FetchAndStoreError::Peer(PeerClientError::InvalidEnvelope(
+            ObjectError::UnsortedOrDuplicateLinks {
+                index: 1,
+                kind: LinkOrderViolation::Unsorted,
+            }
+        ))
+    );
+    assert!(!err.should_penalize_peer());
+    assert!(!err.should_try_another_peer());
+    assert!(!block_on_ready(pine_store.contains_object(&unsorted_cid)).unwrap());
+
+    // Over-limit link count -> post-CID InvalidEnvelope, not stored, no peer penalty.
+    let err = block_on_ready(client.get_object_into_store(&pine_store, &cedar, &over_links_cid))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        FetchAndStoreError::Peer(PeerClientError::InvalidEnvelope(
+            ObjectError::BoundsExceeded {
+                kind: BoundKind::LinkCount,
+                actual: 3,
+                limit: 2,
+            }
+        ))
+    );
+    assert!(!err.should_penalize_peer());
+    assert!(!err.should_try_another_peer());
+    assert!(!err.should_retry_same_peer(true));
+    assert!(!block_on_ready(pine_store.contains_object(&over_links_cid)).unwrap());
+
+    // Truncated known-version envelope & empty object -> InvalidEnvelope, not stored.
+    for cid in [&truncated_cid, &empty_cid] {
+        let err =
+            block_on_ready(client.get_object_into_store(&pine_store, &cedar, cid)).unwrap_err();
+        assert!(matches!(
+            err,
+            FetchAndStoreError::Peer(PeerClientError::InvalidEnvelope(
+                ObjectError::MalformedEncoding { .. }
+            ))
+        ));
+        assert!(!err.should_penalize_peer());
+        assert!(!err.should_try_another_peer());
+        assert!(!block_on_ready(pine_store.contains_object(cid)).unwrap());
+    }
+
+    // Unfamiliar envelope version -> distinct UnknownEnvelopeVersion, not stored, no peer penalty.
+    let err =
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, &future_cid)).unwrap_err();
+    assert_eq!(
+        err,
+        FetchAndStoreError::Peer(PeerClientError::UnknownEnvelopeVersion {
+            version: future_ver,
+        })
+    );
+    assert!(!err.should_penalize_peer());
+    assert!(!err.should_try_another_peer());
+    assert!(!err.should_retry_same_peer(true));
+    if let FetchAndStoreError::Peer(peer_err) = err {
+        assert!(peer_err.is_unknown_envelope_version());
+        assert!(peer_err.is_post_cid_error());
+        assert!(!peer_err.is_invalid_envelope());
+    }
+    assert!(!block_on_ready(pine_store.contains_object(&future_cid)).unwrap());
+
+    // Nothing invalid was written to Pine's store.
+    assert_eq!(
+        block_on_ready(pine_store.storage_usage())
+            .unwrap()
+            .live_bytes(),
+        0
+    );
+
+    // Valid DRAFT_V1 envelope with unfamiliar/opaque payload codec IS accepted
+    // and stored verbatim (hosts never inspect payload_codec per ADR 0009).
+    let stored =
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, &opaque_codec_cid))
+            .unwrap();
+    assert_eq!(stored.as_ref(), opaque_codec_raw.as_slice());
+    assert!(block_on_ready(pine_store.contains_object(&opaque_codec_cid)).unwrap());
 }

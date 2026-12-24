@@ -9,8 +9,8 @@ use collective_host::{
     DRAFT_COLLECTION_ENTITY_TYPE, DRAFT_COLLECTION_SCHEMA_VERSION_V1, DRAFT_PAGE_ENTITY_TYPE,
     DRAFT_PAGE_SCHEMA_VERSION_V1, HostPeerHandler, LibraryEntity, Page, PeerClient, decode_book,
     decode_book_object, decode_collection, decode_collection_object, decode_library_entity,
-    decode_library_entity_object, decode_page, decode_page_object, encode_book, encode_collection,
-    encode_page,
+    decode_library_entity_object, decode_page, decode_page_object, encode_book, encode_book_object,
+    encode_collection, encode_collection_object, encode_library_entity_object, encode_page,
 };
 use collective_object::{
     BoundKind, Cid, CompressionCodec, DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, DRAFT_AEAD_NONCE_LEN,
@@ -702,4 +702,188 @@ fn end_to_end_encrypted_library_traversal_over_peer_transport_without_host_keys(
 
     block_on_ready(pine_store.flush()).unwrap();
     assert_eq!(pine_store.durable_object_cids().len(), 3);
+}
+
+#[test]
+fn unencrypted_book_and_collection_reject_keyed_children_preserving_blind_host_boundary() {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    let rng_source = ChaCha20RngSource::new(0x000A_D010_0001);
+    let mut rng = rng_source.crypto_stream("blind-host-boundary");
+
+    let (k_page, n_page) = next_key_and_nonce(&mut rng);
+    let (k_book, n_book) = next_key_and_nonce(&mut rng);
+    let (k_coll, n_coll) = next_key_and_nonce(&mut rng);
+
+    let public_page = Page::from_text("public appendix")
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
+    let private_page = Page::from_text("private page")
+        .encode_draft_object(WriteEncryption::DraftAeadV1 {
+            key: &k_page,
+            nonce: n_page,
+        })
+        .unwrap();
+    let public_page_ref = public_page.public_ref();
+    let keyed_page_ref = ObjectRef::keyed(private_page.cid().clone(), k_page);
+
+    // 1. Book with mixed Public + Keyed children MUST be rejected when written
+    //    with WriteEncryption::None via every Book and LibraryEntity entry point.
+    let mixed_book = Book::new("Mixed Book", BTreeMap::new())
+        .with_page(1, public_page_ref.clone())
+        .with_page(2, keyed_page_ref);
+    assert!(matches!(
+        mixed_book.encode_draft_object(WriteEncryption::None),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        mixed_book.encode_object(
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        encode_book_object(
+            &mixed_book,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    let mixed_book_entity = LibraryEntity::Book(mixed_book.clone());
+    assert!(matches!(
+        mixed_book_entity.encode_draft_object(WriteEncryption::None),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        encode_library_entity_object(
+            &mixed_book_entity,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+
+    // Encrypted parent Book with mixed Public + Keyed children succeeds and round-trips.
+    let enc_mixed_book = mixed_book
+        .encode_draft_object(WriteEncryption::DraftAeadV1 {
+            key: &k_book,
+            nonce: n_book,
+        })
+        .unwrap();
+    let enc_mixed_book_ref = ObjectRef::keyed(enc_mixed_book.cid().clone(), k_book);
+    let (_, decoded_book) = decode_book_object(
+        &enc_mixed_book_ref,
+        enc_mixed_book.raw_bytes(),
+        &bounds,
+        policy,
+    )
+    .unwrap();
+    assert_eq!(decoded_book, mixed_book);
+
+    // Plaintext Book with strictly Public children (and bare-Cid mention) succeeds.
+    let public_book = Book::new("Public Book", BTreeMap::new())
+        .with_page(1, public_page_ref)
+        .with_mention(private_page.cid().clone());
+    let plain_book = public_book
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
+    let (_, decoded_plain_book) = decode_book_object(
+        &plain_book.public_ref(),
+        plain_book.raw_bytes(),
+        &bounds,
+        policy,
+    )
+    .unwrap();
+    assert_eq!(decoded_plain_book, public_book);
+    let plain_book_via_entity = LibraryEntity::Book(public_book.clone())
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
+    assert_eq!(plain_book_via_entity.cid(), plain_book.cid());
+
+    // 2. Collection with mixed Public + Keyed books MUST be rejected when written
+    //    with WriteEncryption::None via every Collection and LibraryEntity entry point.
+    let mixed_coll = Collection::empty()
+        .with_book("Public Book", plain_book.public_ref())
+        .with_book("Mixed Book", enc_mixed_book_ref);
+    assert!(matches!(
+        mixed_coll.encode_draft_object(WriteEncryption::None),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        mixed_coll.encode_object(
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        encode_collection_object(
+            &mixed_coll,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    let mixed_coll_entity = LibraryEntity::Collection(mixed_coll.clone());
+    assert!(matches!(
+        mixed_coll_entity.encode_draft_object(WriteEncryption::None),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    assert!(matches!(
+        encode_library_entity_object(
+            &mixed_coll_entity,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+
+    // Encrypted parent Collection with mixed Public + Keyed children succeeds and round-trips.
+    let enc_mixed_coll = mixed_coll_entity
+        .encode_draft_object(WriteEncryption::DraftAeadV1 {
+            key: &k_coll,
+            nonce: n_coll,
+        })
+        .unwrap();
+    let enc_mixed_coll_ref = ObjectRef::keyed(enc_mixed_coll.cid().clone(), k_coll);
+    let (_, decoded_coll) = decode_library_entity_object(
+        &enc_mixed_coll_ref,
+        enc_mixed_coll.raw_bytes(),
+        &bounds,
+        policy,
+    )
+    .unwrap();
+    assert_eq!(decoded_coll, LibraryEntity::Collection(mixed_coll));
+
+    // Plaintext Collection with strictly Public children succeeds directly and via LibraryEntity.
+    let public_coll = Collection::empty().with_book("Public Book", plain_book.public_ref());
+    let plain_coll = public_coll
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
+    let (_, decoded_plain_coll) = decode_collection_object(
+        &plain_coll.public_ref(),
+        plain_coll.raw_bytes(),
+        &bounds,
+        policy,
+    )
+    .unwrap();
+    assert_eq!(decoded_plain_coll, public_coll);
+    let plain_coll_via_entity = LibraryEntity::Collection(public_coll)
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
+    assert_eq!(plain_coll_via_entity.cid(), plain_coll.cid());
 }

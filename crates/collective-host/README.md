@@ -38,10 +38,15 @@ deterministic simulator and production binaries.
 - **Typed peer facade (`peer`):**
   - `PeerClient`: wraps `PeerTransport`, enforces `CallOptions` (`timeout`,
     normative `ObjectBounds::max_raw_object_bytes`, `idempotent = true`,
-    `cancel`), rejects unverifiable CIDs before dialing, performs mandatory
-    raw-byte CID verification on every `Ok(bytes)` response, surfaces distinct
-    `PeerClientError::IntegrityMismatch` above `TransportError`, and provides
-    `get_object_into_store` helpers that never write unverified bytes to
+    `cancel`), rejects unverifiable CIDs and sub-normative response byte caps
+    (`PeerClientError::IncompatibleResponseCap`) locally before dialing so
+    transport caps never penalize honest peers, performs mandatory raw-byte CID
+    verification (`PeerClientError::IntegrityMismatch`) followed by
+    host-visible envelope validation (distinguishing
+    `PeerClientError::UnknownEnvelopeVersion` from post-CID writer fault
+    `PeerClientError::InvalidEnvelope` without penalizing the serving peer,
+    while keeping payload codecs opaque), and provides `get_object_into_store`
+    helpers that never write unverified or invalid-envelope objects to
     `LocalStore`.
   - `HostPeerHandler`: implements `PeerHandler` strictly read-only over
     `LocalStore`, serving `OP_GET_OBJECT` from `LocalStore::get_object`,
@@ -54,6 +59,9 @@ deterministic simulator and production binaries.
   decoders, and complete `collective-object` object builders/verifiers for
   `Page`, `Book` (with ordered page numbers and optional non-required bare-`Cid`
   mentions excluded from visible links), `Collection` (ordered catalog of title
-  to `ObjectRef`), and `LibraryEntity`. Every entity object enforces ADR 0003
+  to `ObjectRef`), and `LibraryEntity`. Object writers preserve ADR 0010's
+  blind-host boundary by rejecting `WriteEncryption::None` on `Book` and
+  `Collection` (including via `LibraryEntity` dispatch) whenever any required
+  child reference is `ObjectRef::Keyed`. Every entity object enforces ADR 0003
   required-link vs. visible-link cross-checks and ADR 0009/0010 six-step
   decoding and `ObjectRef` vs. `payload_codec.encryption` agreement.
