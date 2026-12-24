@@ -554,6 +554,31 @@ impl LocalStore for SimLocalStore {
         })
     }
 
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().expect("sim local store lock poisoned");
+            state.take_injected_io_error()?;
+
+            let (Some(live_bytes), Some(durable_bytes)) =
+                (state.live.objects.get(cid), state.durable.objects.get(cid))
+            else {
+                return Ok(false);
+            };
+            if state.live.corrupt_objects.contains(cid)
+                || state.durable.corrupt_objects.contains(cid)
+            {
+                return Ok(false);
+            }
+            if live_bytes.as_ref() != durable_bytes.as_ref() {
+                return Ok(false);
+            }
+            Ok(cid.verify_raw_bytes(durable_bytes).is_ok())
+        })
+    }
+
     fn put_object<'a>(
         &'a self,
         cid: &'a Cid,

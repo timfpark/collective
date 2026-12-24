@@ -638,6 +638,14 @@ pub enum EditError<E = ObjectError> {
         /// Failed rollback cleanup steps.
         cleanup_errors: Vec<RollbackFailure>,
     },
+    /// Automatic root tracking could not accept the root because the host's
+    /// tracked-root table is already at capacity (`limit`).
+    TrackedRootsFull {
+        /// Bare root [`Cid`] that could not be tracked.
+        root_cid: Cid,
+        /// Enforced tracked-root capacity ceiling.
+        limit: usize,
+    },
 }
 
 impl<E> EditError<E> {
@@ -675,7 +683,8 @@ impl<E> EditError<E> {
             | Self::IncompletePreviousEdition { .. }
             | Self::InvalidPreviousEditionMembers { .. }
             | Self::LocalStore(_)
-            | Self::IncompleteRollback { .. } => None,
+            | Self::IncompleteRollback { .. }
+            | Self::TrackedRootsFull { .. } => None,
         }
     }
 }
@@ -693,6 +702,9 @@ impl<E> From<PublishError> for EditError<E> {
                 source,
                 cleanup_errors,
             },
+            PublishError::TrackedRootsFull { root_cid, limit } => {
+                Self::TrackedRootsFull { root_cid, limit }
+            }
         }
     }
 }
@@ -754,6 +766,10 @@ impl<E: fmt::Display> fmt::Display for EditError<E> {
                 "local store error while editing DAG ({source}); rollback incomplete with {} cleanup failure(s)",
                 cleanup_errors.len()
             ),
+            Self::TrackedRootsFull { root_cid, limit } => write!(
+                f,
+                "cannot track edited root {root_cid}: tracked root table is full (limit {limit})"
+            ),
         }
     }
 }
@@ -772,7 +788,8 @@ impl<E: std::error::Error + 'static> std::error::Error for EditError<E> {
             | Self::MissingPathSegment { .. }
             | Self::UnavailableNewObject { .. }
             | Self::IncompletePreviousEdition { .. }
-            | Self::InvalidPreviousEditionMembers { .. } => None,
+            | Self::InvalidPreviousEditionMembers { .. }
+            | Self::TrackedRootsFull { .. } => None,
         }
     }
 }

@@ -1781,6 +1781,12 @@ fn edit_and_retire_roll_back_cleanly_on_storage_failure() {
         ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
             self.inner.contains_object(cid)
         }
+        fn is_object_durable<'a>(
+            &'a self,
+            cid: &'a Cid,
+        ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.is_object_durable(cid)
+        }
         fn put_object<'a>(
             &'a self,
             cid: &'a Cid,
@@ -2554,6 +2560,12 @@ impl LocalStore for RecordingLocalStore {
     }
     fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         self.inner.contains_object(cid)
+    }
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
     }
     fn put_object<'a>(
         &'a self,

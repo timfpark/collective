@@ -27,15 +27,21 @@ use collective_object::{
 };
 use collective_runtime::{
     CancellationToken, ChaCha20Rng, Clock, CryptoRng, CryptoRngStream, DeterministicRng,
-    DeterministicRngExt, DurationNs, Either, RngSource, RngStream, Semaphore, SemaphorePermit,
-    SpawnError, TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture, select_biased, timeout,
+    DeterministicRngExt, DurationNs, Either, Receiver, RngSource, RngStream, Semaphore,
+    SemaphorePermit, SpawnError, TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture,
+    bounded_channel, select_biased, timeout,
 };
-use collective_storage::{LocalStore, LocalStoreError};
+use collective_storage::{CompletenessStatus, LocalStore, LocalStoreError};
 use collective_transport::{
     Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, PeerHandler, PeerId, PeerTransport, TransportError,
 };
 
 use crate::peer::{HostPeerHandler, PeerClient, PeerClientError, validate_cid_verifiable};
+use crate::replication::{
+    AnnounceRootOutcome, CompletenessCheckError, HostControlState, HostProtocolStateDiagnostics,
+    ReconciliationReport, ReplicationCancel, ReplicationConfig, ReplicationEngine,
+    ReplicationError, ReplicationStats, evaluate_durable_completeness,
+};
 
 /// Default maximum same-peer retries on transient [`TransportError::TimedOut`]
 /// or [`TransportError::Overloaded`] responses before failing over.
@@ -50,6 +56,7 @@ pub const DEFAULT_RETRY_BACKOFF_MAX: DurationNs = DurationNs::from_secs(2);
 const RNG_TAG_PEER_ORDER: &str = "collective-host:peer-order";
 const RNG_TAG_RETRY_BACKOFF: &str = "collective-host:retry-backoff";
 const RNG_TAG_PUBLISH_CRYPTO: &str = "collective-host:publish";
+const RNG_TAG_REPLICATION: &str = "collective-host:replication";
 const DRAFT_ACCESS_SLOT_AD_DOMAIN: &[u8] = b"collective-draft-access-slot-v1\x00";
 
 /// Policy governing opportunistic caching of verified remotely fetched objects
@@ -114,6 +121,10 @@ pub struct HostConfig {
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
     /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
+    /// Optional Stage 2 background Merkle DAG replication and repair
+    /// configuration. `None` disables the periodic background replication loop
+    /// (preserving Stage 1 behavior with zero background network traffic).
+    pub replication: Option<ReplicationConfig>,
 }
 
 impl HostConfig {
@@ -133,6 +144,7 @@ impl HostConfig {
             pin_published_roots: true,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
+            replication: None,
         }
     }
 
@@ -197,6 +209,15 @@ impl HostConfig {
     #[must_use]
     pub const fn with_policy(mut self, policy: FormatPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Enable and configure the Stage 2 periodic background Merkle DAG
+    /// replication and repair loop.
+    #[must_use]
+    pub fn with_replication(mut self, mut replication: ReplicationConfig) -> Self {
+        replication.max_tracked_roots = replication.effective_max_tracked_roots();
+        self.replication = Some(replication);
         self
     }
 }
@@ -606,6 +627,16 @@ pub enum PublishError {
         /// Failed cleanup steps encountered during rollback.
         cleanup_errors: Vec<RollbackFailure>,
     },
+    /// Automatic root tracking (`ReplicationConfig::auto_track_published_roots`)
+    /// could not accept the published root because the host's tracked-root
+    /// table is already at capacity (`limit`); [`LocalStore`] was not modified.
+    TrackedRootsFull {
+        /// Bare root [`Cid`] (or outer [`AccessEnvelope`] CID) that could not
+        /// be tracked for `OP_LIST_ROOTS` discovery.
+        root_cid: Cid,
+        /// Enforced tracked-root capacity ceiling (`<= MAX_TRACKED_ROOTS_LIMIT`).
+        limit: usize,
+    },
 }
 
 impl PublishError {
@@ -642,6 +673,10 @@ impl fmt::Display for PublishError {
                 "local store error while publishing ({source}); rollback incomplete with {} cleanup failure(s)",
                 cleanup_errors.len()
             ),
+            Self::TrackedRootsFull { root_cid, limit } => write!(
+                f,
+                "cannot auto-track published root {root_cid}: tracked-root table is full (limit {limit})"
+            ),
         }
     }
 }
@@ -649,7 +684,7 @@ impl fmt::Display for PublishError {
 impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ShutDown => None,
+            Self::ShutDown | Self::TrackedRootsFull { .. } => None,
             Self::Object(err) => Some(err),
             Self::LocalStore(err) | Self::IncompleteRollback { source: err, .. } => Some(err),
         }
@@ -1050,6 +1085,7 @@ impl<E: std::error::Error + 'static> std::error::Error for DagTraversalError<E> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LifecycleState {
     Idle,
+    Starting,
     Running,
     ShutDown,
 }
@@ -1283,11 +1319,15 @@ pub struct Host {
     publish_crypto_rng: Mutex<CryptoRngStream>,
     pub(crate) tasks: TaskGroup,
     pub(crate) store: Arc<dyn LocalStore>,
-    pub(crate) storage_write_gate: Semaphore,
+    pub(crate) storage_write_gate: Arc<Semaphore>,
+    reconcile_gate: Arc<Semaphore>,
     pub(crate) reachability: Mutex<ReachabilityIndex>,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
-    known_peers: Mutex<Vec<PeerId>>,
+    known_peers: Arc<Mutex<Vec<PeerId>>>,
+    pub(crate) control_state: Arc<HostControlState>,
+    replication_engine: Arc<ReplicationEngine>,
+    replication_wake_rx: Mutex<Option<Receiver<()>>>,
     lifecycle: Mutex<LifecycleState>,
 }
 
@@ -1296,8 +1336,10 @@ impl fmt::Debug for Host {
         f.debug_struct("Host")
             .field("local_peer_id", &self.config.local_peer_id)
             .field("known_peers", &self.known_peers().len())
+            .field("tracked_roots", &self.tracked_roots().len())
             .field("cache_policy", &self.config.cache_policy)
             .field("peer_order", &self.config.peer_order)
+            .field("replication_enabled", &self.config.replication.is_some())
             .field("active_tasks", &self.tasks.active_tasks())
             .field("shut_down", &self.is_shut_down())
             .finish_non_exhaustive()
@@ -1312,18 +1354,38 @@ impl Host {
         let normalized_peers =
             normalize_known_peers(&config.local_peer_id, config.known_peers.iter().cloned());
         config.known_peers = normalized_peers.clone();
+        if let Some(ref mut rep) = config.replication {
+            rep.max_tracked_roots = rep.effective_max_tracked_roots();
+        }
 
         let peer_order_rng = capabilities.rng.substream(RNG_TAG_PEER_ORDER);
         let retry_backoff_rng = capabilities.rng.substream(RNG_TAG_RETRY_BACKOFF);
         let publish_crypto_rng = capabilities.rng.crypto_stream(RNG_TAG_PUBLISH_CRYPTO);
+        let replication_rng = capabilities.rng.substream(RNG_TAG_REPLICATION);
 
         let peer_client = PeerClient::new(capabilities.transport)
             .with_bounds(config.bounds)
             .with_policy(config.policy)
             .with_default_timeout(config.request_timeout);
 
+        let (wake_tx, wake_rx) = if config.replication.is_some() {
+            let (tx, rx) = bounded_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+
+        let control_state = Arc::new(HostControlState::new(
+            config.policy,
+            config.replication.as_ref(),
+            wake_tx,
+        ));
+
         let peer_handler = Arc::new(
-            HostPeerHandler::new(Arc::clone(&capabilities.store)).with_policy(config.policy),
+            HostPeerHandler::new(Arc::clone(&capabilities.store))
+                .with_bounds(config.bounds)
+                .with_policy(config.policy)
+                .with_control_state(Arc::clone(&control_state)),
         );
 
         let initial_lifecycle = if capabilities.tasks.is_closed() {
@@ -1331,10 +1393,33 @@ impl Host {
         } else {
             LifecycleState::Idle
         };
-        let storage_write_gate = Semaphore::new(1);
+        let storage_write_gate = Arc::new(Semaphore::new(1));
+        let reconcile_gate = Arc::new(Semaphore::new(1));
         if capabilities.tasks.is_closed() {
             storage_write_gate.close();
+            reconcile_gate.close();
         }
+
+        let known_peers = Arc::new(Mutex::new(normalized_peers));
+        let replication_cfg = config.replication.clone().unwrap_or_default();
+        let replication_engine = Arc::new(ReplicationEngine::new(
+            replication_cfg,
+            config.request_timeout,
+            config.max_retries_per_peer,
+            config.retry_backoff_base,
+            config.retry_backoff_max,
+            config.peer_order,
+            config.bounds,
+            config.policy,
+            Arc::clone(&capabilities.clock),
+            replication_rng,
+            Arc::clone(&capabilities.store),
+            Arc::clone(&storage_write_gate),
+            Arc::clone(&reconcile_gate),
+            peer_client.clone(),
+            Arc::clone(&known_peers),
+            Arc::clone(&control_state),
+        ));
 
         Self {
             config,
@@ -1346,10 +1431,14 @@ impl Host {
             tasks: capabilities.tasks,
             store: capabilities.store,
             storage_write_gate,
+            reconcile_gate,
             reachability: Mutex::new(ReachabilityIndex::default()),
             peer_client,
             peer_handler,
-            known_peers: Mutex::new(normalized_peers),
+            known_peers,
+            control_state,
+            replication_engine,
+            replication_wake_rx: Mutex::new(wake_rx),
             lifecycle: Mutex::new(initial_lifecycle),
         }
     }
@@ -1470,7 +1559,9 @@ impl Host {
             .remove_cids(cids);
     }
 
-    /// Start the host lifecycle by spawning its structured lifecycle task in
+    /// Start the host lifecycle by spawning its structured lifecycle task
+    /// (and, when [`HostConfig::replication`] is configured, the periodic
+    /// background Stage 2 Merkle DAG replication and repair loop) into
     /// [`TaskGroup`].
     ///
     /// Calling `start` more than once while running is idempotent and returns
@@ -1488,14 +1579,35 @@ impl Host {
                 *state = LifecycleState::ShutDown;
                 return Err(SpawnError::Closed);
             }
-            if *state == LifecycleState::Running {
+            if *state == LifecycleState::Running || *state == LifecycleState::Starting {
                 return Ok(());
             }
+            *state = LifecycleState::Starting;
         }
 
-        let handle = self
-            .tasks
-            .spawn_with_token(|token| async move { token.cancelled().await })?;
+        let wake_rx = self
+            .replication_wake_rx
+            .lock()
+            .expect("host replication_wake_rx lock poisoned")
+            .take();
+
+        let spawn_result = if let Some(rx) = wake_rx {
+            let engine = Arc::clone(&self.replication_engine);
+            self.tasks
+                .spawn_with_token(move |token| async move { engine.run_loop(token, rx).await })
+        } else {
+            self.tasks
+                .spawn_with_token(|token| async move { token.cancelled().await })
+        };
+
+        let handle = match spawn_result {
+            Ok(handle) => handle,
+            Err(err) => {
+                let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
+                *state = LifecycleState::ShutDown;
+                return Err(err);
+            }
+        };
 
         let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
         if self.tasks.is_closed() || *state == LifecycleState::ShutDown {
@@ -1503,11 +1615,6 @@ impl Host {
             drop(state);
             handle.abort();
             return Err(SpawnError::Closed);
-        }
-        if *state == LifecycleState::Running {
-            drop(state);
-            handle.abort();
-            return Ok(());
         }
         *state = LifecycleState::Running;
         Ok(())
@@ -1580,6 +1687,7 @@ impl Host {
             *state = LifecycleState::ShutDown;
         }
         self.storage_write_gate.close();
+        self.reconcile_gate.close();
         self.tasks.shutdown();
     }
 
@@ -1588,6 +1696,212 @@ impl Host {
     #[must_use]
     pub fn wait_idle(&self) -> WaitIdleFuture {
         self.tasks.wait_idle()
+    }
+
+    // -----------------------------------------------------------------------
+    // Stage 2 generic Merkle DAG replication, root tracking, and diagnostics
+    // -----------------------------------------------------------------------
+
+    /// Track bare `root_cid` for Stage 2 replication, repair, and
+    /// `OP_LIST_ROOTS` advertisement, waking the background reconciliation loop
+    /// when newly added.
+    ///
+    /// Returns `true` if `root_cid` is now tracked (or was already tracked),
+    /// or `false` if `root_cid` is unverifiable under the active
+    /// [`FormatPolicy`] or the configured `max_tracked_roots` ceiling is full.
+    pub fn track_root(&self, root_cid: Cid) -> bool {
+        self.control_state.track_root(root_cid, true)
+    }
+
+    /// Stop tracking bare `root_cid` (and clear any volunteer flag for it).
+    ///
+    /// Returns `true` if `root_cid` was previously tracked.
+    pub fn untrack_root(&self, root_cid: &Cid) -> bool {
+        self.control_state.untrack_root(root_cid)
+    }
+
+    /// Return all currently tracked bare root [`Cid`]s in canonical sorted
+    /// unsigned-byte lexicographic order.
+    #[must_use]
+    pub fn tracked_roots(&self) -> Vec<Cid> {
+        self.control_state.tracked_roots_snapshot()
+    }
+
+    /// Return the enforced tracked-root capacity ceiling for this host
+    /// (`<= MAX_TRACKED_ROOTS_LIMIT`), guaranteeing every accepted tracked
+    /// root is advertised in `OP_LIST_ROOTS`.
+    #[must_use]
+    pub fn max_tracked_roots(&self) -> usize {
+        self.control_state.max_tracked_roots()
+    }
+
+    /// Volunteer spare local storage capacity for bare `root_cid` (also adding
+    /// `root_cid` to [`Self::tracked_roots`] and waking the background
+    /// reconciliation loop).
+    ///
+    /// Volunteered roots are pulled and flushed to durable storage within
+    /// budget even when `>= k_target` remote peers already hold copies.
+    ///
+    /// Returns `true` if accepted, or `false` if unverifiable or at capacity.
+    pub fn volunteer_root(&self, root_cid: Cid) -> bool {
+        self.control_state.volunteer_root(root_cid, true)
+    }
+
+    /// Remove spare-capacity volunteering for `root_cid` while leaving it in
+    /// [`Self::tracked_roots`].
+    ///
+    /// Returns `true` if `root_cid` was previously volunteered.
+    pub fn unvolunteer_root(&self, root_cid: &Cid) -> bool {
+        self.control_state.unvolunteer_root(root_cid)
+    }
+
+    /// Return all currently volunteered bare root [`Cid`]s in canonical sorted
+    /// unsigned-byte lexicographic order.
+    #[must_use]
+    pub fn volunteered_roots(&self) -> Vec<Cid> {
+        self.control_state.volunteered_roots_snapshot()
+    }
+
+    /// Track bare `root_cid` locally and broadcast advisory
+    /// `OP_ANNOUNCE_ROOT(root_cid)` notifications to all configured remote
+    /// peers so online hosts promptly discover new editions (e.g. `R2`) and
+    /// pull only missing objects (ADR 0006, ADR 0008).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplicationError::ShutDown`] if the host is shut down,
+    /// [`ReplicationError::Object`] if `root_cid` is unverifiable under the
+    /// active [`FormatPolicy`], or [`ReplicationError::Cancelled`] on
+    /// cancellation.
+    pub async fn announce_root(
+        &self,
+        root_cid: &Cid,
+    ) -> Result<AnnounceRootOutcome, ReplicationError> {
+        if self.is_shut_down() {
+            return Err(ReplicationError::ShutDown);
+        }
+        let cancel = ReplicationCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.replication_engine
+            .announce_root(root_cid, &cancel)
+            .await
+    }
+
+    /// Track and announce bare `root_cid` bound to both [`Host::shutdown`] and
+    /// an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReplicationError`] variants as
+    /// [`Self::announce_root`].
+    pub async fn announce_root_with_cancel(
+        &self,
+        root_cid: &Cid,
+        caller_cancel: CancellationToken,
+    ) -> Result<AnnounceRootOutcome, ReplicationError> {
+        if self.is_shut_down() {
+            return Err(ReplicationError::ShutDown);
+        }
+        let cancel = ReplicationCancel::combined(
+            self.tasks.cancellation_token().child_token(),
+            caller_cancel,
+        );
+        self.replication_engine
+            .announce_root(root_cid, &cancel)
+            .await
+    }
+
+    /// Execute one synchronous Stage 2 blind Merkle DAG replication and repair
+    /// pass across tracked roots (and peer root discovery when enabled),
+    /// serialized against any running background pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplicationError::ShutDown`], [`ReplicationError::Cancelled`],
+    /// [`ReplicationError::Object`], or [`ReplicationError::LocalStore`].
+    pub async fn reconcile_once(&self) -> Result<ReconciliationReport, ReplicationError> {
+        if self.is_shut_down() {
+            return Err(ReplicationError::ShutDown);
+        }
+        let cancel = ReplicationCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.replication_engine.reconcile_once(&cancel).await
+    }
+
+    /// Execute one Stage 2 replication and repair pass bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReplicationError`] variants as
+    /// [`Self::reconcile_once`].
+    pub async fn reconcile_once_with_cancel(
+        &self,
+        caller_cancel: CancellationToken,
+    ) -> Result<ReconciliationReport, ReplicationError> {
+        if self.is_shut_down() {
+            return Err(ReplicationError::ShutDown);
+        }
+        let cancel = ReplicationCancel::combined(
+            self.tasks.cancellation_token().child_token(),
+            caller_cancel,
+        );
+        self.replication_engine.reconcile_once(&cancel).await
+    }
+
+    /// Evaluate whether this host currently holds a verified, **crash-durable
+    /// (flushed)** complete copy of the Merkle DAG rooted at bare `root_cid`,
+    /// walking strictly visible [`ObjectEnvelope::links`] without decryption
+    /// keys (ADR 0003, ADR 0005, ADR 0009).
+    ///
+    /// Returns [`CompletenessStatus::UnknownChildren`] whenever an intact
+    /// reachable object declares an unfamiliar [`EnvelopeVersion`] (refusing
+    /// to claim a complete copy per ADR 0003).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on local I/O failure.
+    pub async fn root_completeness(
+        &self,
+        root_cid: &Cid,
+    ) -> Result<CompletenessStatus, LocalStoreError> {
+        match evaluate_durable_completeness(
+            &*self.store,
+            root_cid,
+            &self.config.bounds,
+            self.config.policy,
+            None,
+        )
+        .await
+        {
+            Ok(status) => Ok(status),
+            Err(CompletenessCheckError::LocalStore(err)) => Err(err),
+            Err(CompletenessCheckError::Cancelled) => {
+                unreachable!("root_completeness does not pass a cancellation token")
+            }
+        }
+    }
+
+    /// Return exact deterministic per-host in-memory protocol state
+    /// diagnostics (`state_bytes`, `index_entries`) for ADR 0008 Hosting Cost
+    /// reporting.
+    #[must_use]
+    pub fn protocol_state_diagnostics(&self) -> HostProtocolStateDiagnostics {
+        let known = self.known_peers();
+        self.control_state.diagnostics(&known)
+    }
+
+    /// Return cumulative Stage 2 replication and repair telemetry recorded on
+    /// this host.
+    #[must_use]
+    pub fn replication_stats(&self) -> ReplicationStats {
+        self.control_state.stats_snapshot()
+    }
+
+    /// Return the most recent non-cancellation [`ReplicationError`] recorded
+    /// by a manual or background reconciliation pass, or `None` if no pass has
+    /// failed since the last successful pass.
+    #[must_use]
+    pub fn last_replication_error(&self) -> Option<ReplicationError> {
+        self.control_state.last_error_snapshot()
     }
 
     /// Encode one schema-agnostic Merkle DAG object (canonically sorted,
@@ -1848,8 +2162,35 @@ impl Host {
             Some(permit) => permit,
             None => self.acquire_storage_write_permit().await?,
         };
+
+        let auto_track = self
+            .config
+            .replication
+            .as_ref()
+            .is_some_and(|r| r.auto_track_published_roots);
+        let advertised_root = published_envelope
+            .as_ref()
+            .map_or(root_ref.cid(), |env| &env.cid)
+            .clone();
+        let track_reservation = if auto_track {
+            Some(
+                self.control_state
+                    .reserve_tracked_root(&advertised_root)
+                    .map_err(|limit| PublishError::TrackedRootsFull {
+                        root_cid: advertised_root.clone(),
+                        limit,
+                    })?,
+            )
+        } else {
+            None
+        };
+
         self.write_pin_and_flush_locked(&ordered_objects, &roots_to_pin)
             .await?;
+
+        if let Some(reservation) = track_reservation {
+            reservation.commit(true);
+        }
 
         Ok(PublishedDag {
             root_ref,
@@ -1864,7 +2205,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Returns [`PublishError`] on shutdown, encoding, or storage failure.
+    /// Returns [`PublishError`] on shutdown, encoding, tracked-root capacity
+    /// exhaustion (when `auto_track_published_roots` is enabled), or storage
+    /// failure.
     pub async fn publish_access_envelope(
         &self,
         envelope: &AccessEnvelope,
@@ -1881,7 +2224,30 @@ impl Host {
         )?;
         let cid = encoded.cid().clone();
         let pins = if pin { vec![cid.clone()] } else { Vec::new() };
-        self.write_pin_and_flush(&[encoded], &pins).await?;
+
+        let _write_permit = self.acquire_storage_write_permit().await?;
+        let auto_track = self
+            .config
+            .replication
+            .as_ref()
+            .is_some_and(|r| r.auto_track_published_roots);
+        let track_reservation = if auto_track {
+            Some(
+                self.control_state
+                    .reserve_tracked_root(&cid)
+                    .map_err(|limit| PublishError::TrackedRootsFull {
+                        root_cid: cid.clone(),
+                        limit,
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        self.write_pin_and_flush_locked(&[encoded], &pins).await?;
+        if let Some(reservation) = track_reservation {
+            reservation.commit(true);
+        }
         Ok(PublishedAccessEnvelope {
             cid,
             envelope: envelope.clone(),
@@ -2970,6 +3336,9 @@ impl Host {
                 telemetry: state.telemetry,
             });
         }
+        // Track as unflushed BEFORE put_object so OP_HAS_OBJECT never claims
+        // durability for an opportunistic volatile cache entry (ADR 0005).
+        self.control_state.mark_unflushed(cid.clone());
         let put_result = match select_biased(
             pin!(cancel.cancelled()),
             pin!(self.store.put_object(cid, raw_bytes)),
@@ -2988,12 +3357,18 @@ impl Host {
                 state.cached_any = true;
                 Ok(())
             }
-            Err(LocalStoreError::CapacityExceeded { .. }) => Ok(()),
-            Err(source) => Err(ReadError::LocalStore {
-                cid: cid.clone(),
-                source,
-                telemetry: state.telemetry,
-            }),
+            Err(LocalStoreError::CapacityExceeded { .. }) => {
+                self.control_state.unmark_unflushed(cid);
+                Ok(())
+            }
+            Err(source) => {
+                self.control_state.unmark_unflushed(cid);
+                Err(ReadError::LocalStore {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })
+            }
         }
     }
 
@@ -3033,7 +3408,10 @@ impl Host {
             Either::First(()) => Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             }),
-            Either::Second(Ok(())) => Ok(()),
+            Either::Second(Ok(())) => {
+                self.control_state.clear_unflushed();
+                Ok(())
+            }
             Either::Second(Err(source)) => Err(ReadError::LocalStore {
                 cid: cid.clone(),
                 source,
@@ -3430,7 +3808,13 @@ impl Host {
                         .await);
                 }
             };
+            if !existed_before {
+                self.control_state.mark_unflushed(cid.clone());
+            }
             if let Err(err) = self.store.put_object(cid, Arc::from(obj.raw_bytes())).await {
+                if !existed_before {
+                    self.control_state.unmark_unflushed(cid);
+                }
                 return Err(self
                     .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
                     .await);
@@ -3480,16 +3864,19 @@ impl Host {
                 if existed_before {
                     continue;
                 }
+                self.control_state.mark_unflushed(cid.clone());
                 match self.store.put_object(cid, Arc::clone(raw_bytes)).await {
                     Ok(()) => {
                         written_cids.insert(cid.clone());
                         newly_inserted_objects.push(cid.clone());
                     }
                     Err(LocalStoreError::CapacityExceeded { .. }) => {
+                        self.control_state.unmark_unflushed(cid);
                         // Opportunistic cache must never fail a valid edit or
                         // evict pinned objects under budget pressure.
                     }
                     Err(err) => {
+                        self.control_state.unmark_unflushed(cid);
                         return Err(self
                             .fail_publish_with_rollback(
                                 err,
@@ -3507,6 +3894,7 @@ impl Host {
                 .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
                 .await);
         }
+        self.control_state.clear_unflushed();
 
         // Update verified reachability index strictly after durable flush.
         let mut link_entries: Vec<(Cid, Arc<[Cid]>)> =
@@ -3548,12 +3936,17 @@ impl Host {
             }
         }
         for cid in newly_inserted_objects.iter().rev() {
-            if let Err(error) = self.store.delete_object(cid).await {
-                cleanup_errors.push(RollbackFailure {
-                    cid: cid.clone(),
-                    operation: RollbackOperation::DeleteObject,
-                    error,
-                });
+            match self.store.delete_object(cid).await {
+                Ok(()) => {
+                    self.control_state.unmark_unflushed(cid);
+                }
+                Err(error) => {
+                    cleanup_errors.push(RollbackFailure {
+                        cid: cid.clone(),
+                        operation: RollbackOperation::DeleteObject,
+                        error,
+                    });
+                }
             }
         }
         if cleanup_errors.is_empty() {

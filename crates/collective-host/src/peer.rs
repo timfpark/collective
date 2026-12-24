@@ -15,9 +15,19 @@ use collective_transport::{
     PeerHandler, PeerId, PeerTransport, TransportError,
 };
 
+use crate::replication::{CompletenessCheckError, HostControlState, evaluate_has_object_durable};
 use crate::wire::{
-    GetObjectRequest, OP_GET_OBJECT, decode_get_object_request_with_policy,
-    encode_get_object_request_with_policy, encode_get_object_response_from_arc,
+    ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, GetObjectRequest,
+    HAS_OBJECT_RESPONSE_BYTES, HasObjectRequest, HasObjectResponse, ListRootsResponse,
+    MAX_LIST_ROOTS_RESPONSE_BYTES, OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS,
+    decode_announce_root_request_with_policy, decode_announce_root_response_with_policy,
+    decode_get_object_request_with_policy, decode_has_object_request_with_policy,
+    decode_has_object_response_with_policy, decode_list_roots_request_with_policy,
+    decode_list_roots_response_with_policy, encode_announce_root_request_with_policy,
+    encode_announce_root_response_with_policy, encode_get_object_request_with_policy,
+    encode_get_object_response_from_arc, encode_has_object_request_with_policy,
+    encode_has_object_response_with_policy, encode_list_roots_request_with_policy,
+    encode_list_roots_response_with_policy,
 };
 
 /// Typed error returned by [`PeerClient`] operations (ADR 0003, ADR 0006,
@@ -584,46 +594,266 @@ impl<T: PeerTransport> PeerClient<T> {
         store.put_object(cid, Arc::clone(&stored)).await?;
         Ok(stored)
     }
+
+    /// Build default [`CallOptions`] for Stage 2 `HasObject(Cid)` control
+    /// queries (`idempotent = true`, response cap [`HAS_OBJECT_RESPONSE_BYTES`]).
+    #[must_use]
+    pub fn default_has_object_call_options(&self) -> CallOptions {
+        CallOptions::new(self.default_timeout, HAS_OBJECT_RESPONSE_BYTES).with_idempotent(true)
+    }
+
+    /// Build default [`CallOptions`] for Stage 2 `ListRoots()` control queries
+    /// (`idempotent = true`, response cap [`MAX_LIST_ROOTS_RESPONSE_BYTES`]).
+    #[must_use]
+    pub fn default_list_roots_call_options(&self) -> CallOptions {
+        CallOptions::new(self.default_timeout, MAX_LIST_ROOTS_RESPONSE_BYTES).with_idempotent(true)
+    }
+
+    /// Build default [`CallOptions`] for Stage 2 `AnnounceRoot(Cid)` control
+    /// announcements (`idempotent = true`, response cap
+    /// [`ANNOUNCE_ROOT_RESPONSE_BYTES`]).
+    #[must_use]
+    pub fn default_announce_root_call_options(&self) -> CallOptions {
+        CallOptions::new(self.default_timeout, ANNOUNCE_ROOT_RESPONSE_BYTES).with_idempotent(true)
+    }
+
+    /// Query `peer` via `OP_HAS_OBJECT` to check whether it holds a verified
+    /// durable (flushed) copy of bare `cid` and whether its reachable link
+    /// subtree is complete (ADR 0003, ADR 0005, ADR 0008).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::UnverifiableCid`] if `cid` is unverifiable
+    /// under `self.policy`, or [`PeerClientError::Transport`] on transport or
+    /// malformed-response failures.
+    pub async fn has_object(
+        &self,
+        peer: &PeerId,
+        cid: &Cid,
+    ) -> Result<HasObjectResponse, PeerClientError> {
+        self.has_object_with_options(peer, cid, self.default_has_object_call_options())
+            .await
+    }
+
+    /// Query `peer` via `OP_HAS_OBJECT` with explicit `opts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::IncompatibleResponseCap`] if
+    /// `opts.max_response_bytes < HAS_OBJECT_RESPONSE_BYTES`,
+    /// [`PeerClientError::UnverifiableCid`] if `cid` is unverifiable under
+    /// `self.policy`, or [`PeerClientError::Transport`] on transport or
+    /// malformed-response failures.
+    pub async fn has_object_with_options(
+        &self,
+        peer: &PeerId,
+        cid: &Cid,
+        opts: CallOptions,
+    ) -> Result<HasObjectResponse, PeerClientError> {
+        if opts.cancel.is_cancelled() {
+            return Err(PeerClientError::Transport(TransportError::Cancelled));
+        }
+        if opts.max_response_bytes < HAS_OBJECT_RESPONSE_BYTES {
+            return Err(PeerClientError::IncompatibleResponseCap {
+                requested: opts.max_response_bytes,
+                normative_limit: HAS_OBJECT_RESPONSE_BYTES,
+            });
+        }
+        check_cid_verifiable(cid, self.policy)?;
+
+        let request = HasObjectRequest::new(cid.clone());
+        let request_bytes = encode_has_object_request_with_policy(&request, self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::Rejected))?;
+
+        let effective_opts = opts
+            .with_max_response_bytes(HAS_OBJECT_RESPONSE_BYTES)
+            .with_idempotent(true);
+
+        let raw = self
+            .transport
+            .request(peer, OP_HAS_OBJECT, request_bytes, effective_opts)
+            .await
+            .map_err(PeerClientError::Transport)?;
+
+        decode_has_object_response_with_policy(&raw, self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::MalformedResponse))
+    }
+
+    /// Query `peer` via `OP_LIST_ROOTS` for its canonically sorted list of
+    /// tracked bare root [`Cid`]s (ADR 0008).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::Transport`] on transport or
+    /// malformed/non-canonical response failures.
+    pub async fn list_roots(&self, peer: &PeerId) -> Result<Vec<Cid>, PeerClientError> {
+        self.list_roots_with_options(peer, self.default_list_roots_call_options())
+            .await
+    }
+
+    /// Query `peer` via `OP_LIST_ROOTS` with explicit `opts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::IncompatibleResponseCap`] if
+    /// `opts.max_response_bytes < MAX_LIST_ROOTS_RESPONSE_BYTES`, or
+    /// [`PeerClientError::Transport`] on transport or malformed/non-canonical
+    /// response failures.
+    pub async fn list_roots_with_options(
+        &self,
+        peer: &PeerId,
+        opts: CallOptions,
+    ) -> Result<Vec<Cid>, PeerClientError> {
+        if opts.cancel.is_cancelled() {
+            return Err(PeerClientError::Transport(TransportError::Cancelled));
+        }
+        if opts.max_response_bytes < MAX_LIST_ROOTS_RESPONSE_BYTES {
+            return Err(PeerClientError::IncompatibleResponseCap {
+                requested: opts.max_response_bytes,
+                normative_limit: MAX_LIST_ROOTS_RESPONSE_BYTES,
+            });
+        }
+
+        let request_bytes = encode_list_roots_request_with_policy(self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::Rejected))?;
+
+        let effective_opts = opts
+            .with_max_response_bytes(MAX_LIST_ROOTS_RESPONSE_BYTES)
+            .with_idempotent(true);
+
+        let raw = self
+            .transport
+            .request(peer, OP_LIST_ROOTS, request_bytes, effective_opts)
+            .await
+            .map_err(PeerClientError::Transport)?;
+
+        let response = decode_list_roots_response_with_policy(&raw, self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::MalformedResponse))?;
+        Ok(response.into_roots())
+    }
+
+    /// Send an advisory `OP_ANNOUNCE_ROOT` bare-[`Cid`] notification to
+    /// `peer`, returning whether `peer` accepted the hint into its bounded
+    /// tracked-root table (ADR 0006, ADR 0008).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::UnverifiableCid`] if `root_cid` is
+    /// unverifiable under `self.policy`, or [`PeerClientError::Transport`] on
+    /// transport or malformed-response failures.
+    pub async fn announce_root(
+        &self,
+        peer: &PeerId,
+        root_cid: &Cid,
+    ) -> Result<bool, PeerClientError> {
+        self.announce_root_with_options(peer, root_cid, self.default_announce_root_call_options())
+            .await
+    }
+
+    /// Send an advisory `OP_ANNOUNCE_ROOT` bare-[`Cid`] notification to
+    /// `peer` with explicit `opts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PeerClientError::IncompatibleResponseCap`] if
+    /// `opts.max_response_bytes < ANNOUNCE_ROOT_RESPONSE_BYTES`,
+    /// [`PeerClientError::UnverifiableCid`] if `root_cid` is unverifiable, or
+    /// [`PeerClientError::Transport`] on transport or malformed-response
+    /// failures.
+    pub async fn announce_root_with_options(
+        &self,
+        peer: &PeerId,
+        root_cid: &Cid,
+        opts: CallOptions,
+    ) -> Result<bool, PeerClientError> {
+        if opts.cancel.is_cancelled() {
+            return Err(PeerClientError::Transport(TransportError::Cancelled));
+        }
+        if opts.max_response_bytes < ANNOUNCE_ROOT_RESPONSE_BYTES {
+            return Err(PeerClientError::IncompatibleResponseCap {
+                requested: opts.max_response_bytes,
+                normative_limit: ANNOUNCE_ROOT_RESPONSE_BYTES,
+            });
+        }
+        check_cid_verifiable(root_cid, self.policy)?;
+
+        let request = AnnounceRootRequest::new(root_cid.clone());
+        let request_bytes = encode_announce_root_request_with_policy(&request, self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::Rejected))?;
+
+        let effective_opts = opts
+            .with_max_response_bytes(ANNOUNCE_ROOT_RESPONSE_BYTES)
+            .with_idempotent(true);
+
+        let raw = self
+            .transport
+            .request(peer, OP_ANNOUNCE_ROOT, request_bytes, effective_opts)
+            .await
+            .map_err(PeerClientError::Transport)?;
+
+        let response = decode_announce_root_response_with_policy(&raw, self.policy)
+            .map_err(|_| PeerClientError::Transport(TransportError::MalformedResponse))?;
+        Ok(response.accepted())
+    }
 }
 
-/// Read-only inbound [`PeerHandler`] serving Stage 1 `GetObject` requests
-/// strictly from [`LocalStore`] (ADR 0006).
+/// Inbound [`PeerHandler`] serving Stage 1 `GetObject` and Stage 2
+/// control-plane operations (`HasObject`, `ListRoots`, advisory
+/// `AnnounceRoot`) strictly without permitting remote mutation or deletion of
+/// [`LocalStore`] (ADR 0006, ADR 0008).
 ///
 /// Security invariants:
 /// - Never mutates, deletes, pins, unpins, or flushes [`LocalStore`] on behalf
-///   of remote peers.
-/// - Rejects unknown operations, all Stage 1 stream opens, oversized requests,
-///   and malformed wire frames with [`TransportError::Rejected`].
+///   of remote peers (`OP_ANNOUNCE_ROOT` updates only a bounded in-memory hint
+///   set when enabled on a [`crate::Host`], and is rejected on standalone
+///   handlers or hosts with announcement intake disabled).
+/// - Rejects unknown operations, all Stage 1/2 stream opens, oversized
+///   requests, and malformed wire frames with [`TransportError::Rejected`].
 /// - Maps [`LocalStoreError::UnavailableLocally`] (and local bit-rot
-///   [`LocalStoreError::CorruptLocalData`], never serving corrupt bytes) to
-///   [`TransportError::NotFound`] so callers cleanly fail over to another peer.
+///   [`LocalStoreError::CorruptLocalData`], never serving corrupt bytes or
+///   claiming corrupt copies are present) to [`TransportError::NotFound`] on
+///   `OP_GET_OBJECT` and `absent` on `OP_HAS_OBJECT`.
 /// - Maps transient local [`LocalStoreError::Io`] failures to
 ///   [`TransportError::Overloaded`].
-/// - Returns raw stored object bytes directly in the response body without
-///   redundant outer framing.
+/// - Returns raw stored object bytes directly in `OP_GET_OBJECT` responses
+///   without redundant outer framing.
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
     store: S,
+    bounds: ObjectBounds,
     policy: FormatPolicy,
+    control: Option<Arc<HostControlState>>,
 }
 
 impl<S> fmt::Debug for HostPeerHandler<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostPeerHandler")
+            .field("bounds", &self.bounds)
             .field("policy", &self.policy)
+            .field("has_control_state", &self.control.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl<S: LocalStore> HostPeerHandler<S> {
     /// Construct a read-only [`HostPeerHandler`] backed by `store` using
-    /// [`FormatPolicy::AllowDraft`].
+    /// [`ObjectBounds::DRAFT_DEFAULT`] and [`FormatPolicy::AllowDraft`].
     #[must_use]
     pub const fn new(store: S) -> Self {
         Self {
             store,
+            bounds: ObjectBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
+            control: None,
         }
+    }
+
+    /// Override the normative [`ObjectBounds`] used when inspecting local
+    /// envelopes for `OP_HAS_OBJECT` completeness checks.
+    #[must_use]
+    pub const fn with_bounds(mut self, bounds: ObjectBounds) -> Self {
+        self.bounds = bounds;
+        self
     }
 
     /// Override the [`FormatPolicy`] enforced on inbound wire requests.
@@ -631,6 +861,17 @@ impl<S: LocalStore> HostPeerHandler<S> {
     pub const fn with_policy(mut self, policy: FormatPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    pub(crate) fn with_control_state(mut self, control: Arc<HostControlState>) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// Return the configured normative [`ObjectBounds`].
+    #[must_use]
+    pub const fn bounds(&self) -> &ObjectBounds {
+        &self.bounds
     }
 
     /// Return the active [`FormatPolicy`].
@@ -669,24 +910,94 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
                 return Err(TransportError::Cancelled);
             }
 
-            if op != OP_GET_OBJECT {
-                return Err(TransportError::Rejected);
+            if op == OP_GET_OBJECT {
+                let request = decode_get_object_request_with_policy(&payload, self.policy)
+                    .map_err(|_| TransportError::Rejected)?;
+
+                let raw_bytes = self
+                    .store
+                    .get_object(request.cid())
+                    .await
+                    .map_err(map_local_store_read_error)?;
+
+                if ctx.is_cancelled() {
+                    return Err(TransportError::Cancelled);
+                }
+
+                return Ok(encode_get_object_response_from_arc(raw_bytes));
             }
 
-            let request = decode_get_object_request_with_policy(&payload, self.policy)
-                .map_err(|_| TransportError::Rejected)?;
+            if op == OP_HAS_OBJECT {
+                let request = decode_has_object_request_with_policy(&payload, self.policy)
+                    .map_err(|_| TransportError::Rejected)?;
 
-            let raw_bytes = self
-                .store
-                .get_object(request.cid())
+                let response = evaluate_has_object_durable(
+                    &self.store,
+                    request.cid(),
+                    &self.bounds,
+                    self.policy,
+                    ctx.cancel(),
+                )
                 .await
-                .map_err(map_local_store_read_error)?;
+                .map_err(|err| match err {
+                    CompletenessCheckError::Cancelled => TransportError::Cancelled,
+                    CompletenessCheckError::LocalStore(local_err) => {
+                        map_local_store_read_error(local_err)
+                    }
+                })?;
 
-            if ctx.is_cancelled() {
-                return Err(TransportError::Cancelled);
+                if ctx.is_cancelled() {
+                    return Err(TransportError::Cancelled);
+                }
+
+                return encode_has_object_response_with_policy(response, self.policy)
+                    .map_err(|_| TransportError::Rejected);
             }
 
-            Ok(encode_get_object_response_from_arc(raw_bytes))
+            if op == OP_LIST_ROOTS {
+                let _request = decode_list_roots_request_with_policy(&payload, self.policy)
+                    .map_err(|_| TransportError::Rejected)?;
+
+                let roots = match &self.control {
+                    Some(control) => control.advertised_roots_for_wire(),
+                    None => Vec::new(),
+                };
+                let response = ListRootsResponse::from_canonical(roots)
+                    .map_err(|_| TransportError::Rejected)?;
+
+                if ctx.is_cancelled() {
+                    return Err(TransportError::Cancelled);
+                }
+
+                return encode_list_roots_response_with_policy(&response, self.policy)
+                    .map_err(|_| TransportError::Rejected);
+            }
+
+            if op == OP_ANNOUNCE_ROOT {
+                let request = decode_announce_root_request_with_policy(&payload, self.policy)
+                    .map_err(|_| TransportError::Rejected)?;
+
+                let Some(control) = &self.control else {
+                    return Err(TransportError::Rejected);
+                };
+                if !control.accepts_announced_roots() {
+                    return Err(TransportError::Rejected);
+                }
+
+                let accepted = control.receive_remote_announcement(request.into_root_cid());
+
+                if ctx.is_cancelled() {
+                    return Err(TransportError::Cancelled);
+                }
+
+                return encode_announce_root_response_with_policy(
+                    AnnounceRootResponse::new(accepted),
+                    self.policy,
+                )
+                .map_err(|_| TransportError::Rejected);
+            }
+
+            Err(TransportError::Rejected)
         })
     }
 
@@ -700,7 +1011,7 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
             if ctx.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
-            // Stage 1 exposes only read-only bounded GetObject requests;
+            // Stage 1/2 exposes only bounded request-response operations;
             // remote stream opens are explicitly rejected.
             Err(TransportError::Rejected)
         })

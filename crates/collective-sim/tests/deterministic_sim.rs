@@ -799,6 +799,9 @@ fn abrupt_crash_discards_volatile_state_while_graceful_restart_flushes_it() {
                 .put_metadata(&ns, b"k2", Arc::from(b"volatile".as_slice()))
                 .await
                 .unwrap();
+            assert!(store.is_object_durable(&cid_a).await.unwrap());
+            assert!(!store.is_object_durable(&cid_b).await.unwrap());
+            assert!(!store.is_object_durable(&cid_d).await.unwrap());
         })
         .unwrap();
     }
