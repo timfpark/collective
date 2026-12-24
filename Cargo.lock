@@ -40,6 +40,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "collective-sim"
+version = "0.1.0"
+dependencies = [
+ "collective-object",
+ "collective-runtime",
+ "collective-storage",
+ "collective-transport",
+ "sha2",
+]
+
+[[package]]
 name = "collective-storage"
 version = "0.1.0"
 dependencies = [
