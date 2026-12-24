@@ -589,6 +589,21 @@ describe("tools/check-workspace-deps", () => {
           "",
         ].join("\n"),
       });
+      addCrate("pending-ref-commented-meta", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# pending-ref-commented-meta",
+          "",
+          "[id]:",
+          "<!--",
+          "",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `no_std`",
+          "-->",
+          "",
+        ].join("\n"),
+      });
       addCrate("inline-commented-meta", {
         kind: "kit",
         runtime: "deterministic",
@@ -638,6 +653,7 @@ describe("tools/check-workspace-deps", () => {
       const members = [
         "crates/missing-meta",
         "crates/commented-meta",
+        "crates/pending-ref-commented-meta",
         "crates/inline-commented-meta",
         "crates/noncanonical-meta",
         "crates/mismatched-meta",
@@ -661,6 +677,14 @@ describe("tools/check-workspace-deps", () => {
       assertFailsWith(
         res,
         /commented-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
+      );
+      assertFailsWith(
+        res,
+        /pending-ref-commented-meta.*missing metadata line "- \*\*Kind:\*\* `contract`"/
+      );
+      assertFailsWith(
+        res,
+        /pending-ref-commented-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
       );
       assertFailsWith(
         res,
@@ -787,6 +811,38 @@ describe("tools/check-workspace-deps", () => {
         `${commentedRes.stdout}\n${commentedRes.stderr}`,
         /collective-removed|collective-example/,
         "commented-out and list-fenced stale links must not trigger false failures"
+      );
+
+      // An incomplete reference label followed by a multiline HTML comment with
+      // a blank line must still mask hidden member/stale links, while a valid
+      // indented reference destination continues to satisfy membership.
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "[runtime-ref]:",
+          "    ./crates/collective-runtime/README.md",
+          "",
+          "[id]:",
+          "<!--",
+          "",
+          "[`collective-object`](crates/collective-object/README.md)",
+          "[`collective-removed`](crates/collective-removed/README.md)",
+          "-->",
+          "",
+        ].join("\n")
+      );
+      const pendingRefRes = runChecker();
+      assertFailsWith(
+        pendingRefRes,
+        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
+        "hidden link inside multiline comment after pending ref label must not satisfy AGENTS.md membership"
+      );
+      assert.doesNotMatch(
+        `${pendingRefRes.stdout}\n${pendingRefRes.stderr}`,
+        /collective-runtime|collective-removed/,
+        "valid indented reference destination satisfies membership and hidden stale link is ignored"
       );
     });
   });

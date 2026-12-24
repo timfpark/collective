@@ -359,6 +359,29 @@ describe("tools/check-markdown-links", () => {
           ">",
           "> [real-after-quoted-nested-cont](./missing-after-quoted-nested-cont.md)",
           "",
+          "1. First item",
+          "2. ~~~markdown",
+          "   [ignored-sibling-ordered](./missing-sibling-ordered.md)",
+          "   ~~~",
+          "   [real-after-sibling-ordered](./missing-after-sibling-ordered.md)",
+          "",
+          "> 10. Quoted first item",
+          "> 11. ~~~markdown",
+          ">     [ignored-quoted-sibling-ordered](./missing-quoted-sibling-ordered.md)",
+          ">     ~~~",
+          ">     [real-after-quoted-sibling-ordered](./missing-after-quoted-sibling-ordered.md)",
+          "",
+          "- Outer item",
+          "  1. Nested first item",
+          "  2. ```markdown",
+          "     [ignored-nested-sibling-ordered](./missing-nested-sibling-ordered.md)",
+          "     ```",
+          "     [real-after-nested-sibling-ordered](./missing-after-nested-sibling-ordered.md)",
+          "",
+          "Ordinary paragraph",
+          "2. ~~~markdown",
+          "   [real-paragraph-non-list](./missing-paragraph-non-list.md)",
+          "",
         ].join("\n")
       );
 
@@ -378,6 +401,9 @@ describe("tools/check-markdown-links", () => {
         "missing-unclosed-list.md",
         "missing-quoted-ordered-cont.md",
         "missing-quoted-nested-cont.md",
+        "missing-sibling-ordered.md",
+        "missing-quoted-sibling-ordered.md",
+        "missing-nested-sibling-ordered.md",
       ]) {
         assert.doesNotMatch(
           combined,
@@ -432,7 +458,27 @@ describe("tools/check-markdown-links", () => {
         /docs\/list-fences\.md:56: broken link '\.\/missing-after-quoted-nested-cont\.md'/,
         "link after quoted nested list continuation tilde fence"
       );
-      assert.match(combined, /9 broken links/);
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:62: broken link '\.\/missing-after-sibling-ordered\.md'/,
+        "link after consecutive numbered sibling item tilde fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:68: broken link '\.\/missing-after-quoted-sibling-ordered\.md'/,
+        "link after quoted consecutive numbered sibling item tilde fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:75: broken link '\.\/missing-after-nested-sibling-ordered\.md'/,
+        "link after nested consecutive numbered sibling item fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:79: broken link '\.\/missing-paragraph-non-list\.md'/,
+        "link after non-1 ordered marker interrupting ordinary paragraph"
+      );
+      assert.match(combined, /13 broken links/);
     });
   });
 
@@ -593,6 +639,27 @@ describe("tools/check-markdown-links", () => {
           "[indented-ref]:",
           "    ./missing-indented-ref-dest.md",
           "",
+          "[indented-angle-ref]:",
+          "    <./missing-indented-angle-ref-dest.md>",
+          "",
+          "[pending-comment-ref]:",
+          "<!--",
+          "",
+          "[ignored-pending-ref-comment](./missing-pending-ref-comment.md)",
+          "-->",
+          "[real-after-pending-ref-comment](./missing-after-pending-ref-comment.md)",
+          "",
+          "[pending-fence-ref]:",
+          "```markdown",
+          "[ignored-pending-ref-fence](./missing-pending-ref-fence.md)",
+          "```",
+          "[real-after-pending-ref-fence](./missing-after-pending-ref-fence.md)",
+          "",
+          "[pending-indented-comment-ref]:",
+          "    <!--",
+          "",
+          "[real-after-pending-ref-indented-comment](./missing-after-pending-ref-indented-comment.md)",
+          "",
         ].join("\n")
       );
 
@@ -603,11 +670,13 @@ describe("tools/check-markdown-links", () => {
       for (const ignored of [
         "missing-in-indented-code.md",
         "missing-in-list-indented.md",
+        "missing-pending-ref-comment.md",
+        "missing-pending-ref-fence.md",
       ]) {
         assert.doesNotMatch(
           combined,
           new RegExp(ignored.replace(/\./g, "\\.")),
-          `expected ${ignored} inside indented code block to be ignored`
+          `expected ${ignored} inside ignored block to be skipped`
         );
       }
 
@@ -651,7 +720,27 @@ describe("tools/check-markdown-links", () => {
         /docs\/indented-code\.md:40: broken link '\.\/missing-indented-ref-dest\.md'/,
         "4-space indented destination on next line of reference definition"
       );
-      assert.match(combined, /8 broken links/);
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:43: broken link '\.\/missing-indented-angle-ref-dest\.md'/,
+        "4-space indented angle-bracket destination on next line of reference definition"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:50: broken link '\.\/missing-after-pending-ref-comment\.md'/,
+        "visible link after pending ref label followed by multiline HTML comment with blank line"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:56: broken link '\.\/missing-after-pending-ref-fence\.md'/,
+        "visible link after pending ref label followed by fenced code block"
+      );
+      assertFailsWith(
+        res,
+        /docs\/indented-code\.md:61: broken link '\.\/missing-after-pending-ref-indented-comment\.md'/,
+        "visible link after pending ref label followed by 4-space indented literal <!--"
+      );
+      assert.match(combined, /12 broken links/);
     });
   });
 

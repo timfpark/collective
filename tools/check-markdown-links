@@ -559,45 +559,6 @@ function isClosingFence(rest, char, minLen) {
   return true;
 }
 
-function isPendingRefDefOpener(rest) {
-  if (!rest.startsWith("[") || rest.startsWith("[^")) {
-    return false;
-  }
-  let i = 1;
-  let hasNonWs = false;
-  while (i < rest.length && i - 1 <= 999) {
-    const ch = rest[i];
-    if (
-      ch === "\\" &&
-      i + 1 < rest.length &&
-      isAsciiPunctuation(rest[i + 1])
-    ) {
-      hasNonWs = true;
-      i += 2;
-      continue;
-    }
-    if (ch === "[") {
-      return false;
-    }
-    if (ch === "]") {
-      break;
-    }
-    if (ch !== " " && ch !== "\t") {
-      hasNonWs = true;
-    }
-    i += 1;
-  }
-  if (!hasNonWs || i >= rest.length || rest[i] !== "]" || rest[i + 1] !== ":") {
-    return false;
-  }
-  for (let j = i + 2; j < rest.length; j += 1) {
-    if (rest[j] !== " " && rest[j] !== "\t") {
-      return false;
-    }
-  }
-  return true;
-}
-
 function findHtmlCommentCloseOnLine(line, commentStart) {
   if (line.startsWith("<!-->", commentStart)) {
     return commentStart + 5;
@@ -711,10 +672,6 @@ function maskBlockIgnoredRegions(
           continue;
         }
         leaf = null;
-      } else if (leaf.kind === "ref-def-pending") {
-        leaf = null;
-        pos = nextPos;
-        continue;
       }
     }
 
@@ -738,6 +695,11 @@ function maskBlockIgnoredRegions(
 
     // 5. Open any new nested container markers (blockquotes and list items).
     let wasInParagraph = leaf !== null && leaf.kind === "paragraph";
+    // List paragraph-interruption restrictions apply only when all owning
+    // containers matched (the current line is directly inside the paragraph),
+    // not when starting a sibling item or closing an unmatched container.
+    let listInterruptsParagraph =
+      wasInParagraph && matchedCount === containers.length;
     let openedContainer = false;
 
     while (true) {
@@ -755,6 +717,7 @@ function maskBlockIgnoredRegions(
         containers.push({ type: "blockquote" });
         leaf = null;
         wasInParagraph = false;
+        listInterruptsParagraph = false;
         openedContainer = true;
         continue;
       }
@@ -767,7 +730,7 @@ function maskBlockIgnoredRegions(
       const listMarker = tryConsumeListMarker(
         lineContent,
         cursor,
-        wasInParagraph
+        listInterruptsParagraph
       );
       if (listMarker !== null) {
         if (!openedContainer && matchedCount < containers.length) {
@@ -780,6 +743,7 @@ function maskBlockIgnoredRegions(
         });
         leaf = null;
         wasInParagraph = false;
+        listInterruptsParagraph = false;
         openedContainer = true;
         continue;
       }
@@ -880,15 +844,6 @@ function maskBlockIgnoredRegions(
         });
         leaf = trailingBlank ? null : { kind: "paragraph" };
       }
-      pos = nextPos;
-      continue;
-    }
-
-    if (!wasInParagraph && isPendingRefDefOpener(rest)) {
-      if (!openedContainer && matchedCount < containers.length) {
-        containers.length = matchedCount;
-      }
-      leaf = { kind: "ref-def-pending" };
       pos = nextPos;
       continue;
     }
