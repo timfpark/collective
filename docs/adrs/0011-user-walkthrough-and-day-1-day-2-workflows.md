@@ -149,7 +149,8 @@ signed heads, OS-specific FUSE/FSKit/WinFsp driver internals, and formal
 threat-model proofs are separate decisions.
 
 Status: Accepted; amended 2026-12-23 by
-[ADR 0012](./0012-threat-model-and-privacy-goals.md)
+[ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
+[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)
 
 ## Problem and constraints
 
