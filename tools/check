@@ -20,6 +20,8 @@ require_tool rustfmt --version
 require_tool cargo fmt --version
 require_tool cargo clippy --version
 
+./tools/check-markdown-links
+
 if [ -d tools/tests ]; then
     node --test tools/tests/*.test.js
 fi

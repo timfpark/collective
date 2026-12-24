@@ -1,5 +1,34 @@
 //! `collective-sim-cli`: deterministic simulation composition root and ADR 0008
-//! Stage 1 scorecard runner wiring `collective-host` into `collective-sim`.
+//! Stage 1 scorecard runner wiring `collective-host` into `collective-sim`
+//! (ADRs 0005, 0007, and 0008).
+//!
+//! `collective-sim-cli` (`kind = "binary"`, `runtime = "io"`) composes the
+//! independent `collective-host` and `collective-sim` implementation crates
+//! without depending on `runtime = "io"` or `runtime = "isolated"`
+//! implementation crates.
+//!
+//! Core modules:
+//! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
+//!   output for the `run`, `smoke`, and `compare` subcommands.
+//! - `compare`: ADR 0008 scorecard comparison, provenance enforcement,
+//!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
+//!   bootstrap confidence intervals, separate `direct`/`tor` floor evaluation,
+//!   and Markdown diff reporting.
+//! - `config`: versioned (`schema_version: 1`) JSON scenario manifest and
+//!   network link profile loader with SHA-256 provenance hashing.
+//! - `fixture`: internal Stage 1 library workload fixture
+//!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
+//!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
+//!   DAG APIs.
+//! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
+//!   canonical UTF-8 JSON serializer preserving exact 64-bit integer counters.
+//! - `runner`: composition root wiring `collective-host::Host` instances into
+//!   `collective-sim::Simulator` capabilities, executing single scenarios and
+//!   the paired `direct`/`tor` Stage 1 PR smoke suite with duplicate-seed trace
+//!   repeatability checks.
+//! - `scorecard`: Stage 1 Dimension 1 (Opening Speed) and zero-tolerance
+//!   safety-invariant scorer using exact integer-nanosecond arithmetic and
+//!   canonical JSON output.
 
 mod cli;
 mod compare;
