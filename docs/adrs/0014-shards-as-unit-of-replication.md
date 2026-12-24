@@ -86,38 +86,46 @@ Merkle manifest), and **how the community protects against losing those bytes**
      union(stop_boundaries)`, every shard is reachable from `R` in the directed
      shard-handoff graph, and that handoff graph is explicitly verified acyclic.
 3. **Separate four verification claims and enforce clear fault attribution.**
-   - Hosts distinguish **inventory complete** (every manifest entry's CID hash
-     and `raw_byte_length` verified locally), **structurally complete**
-     (inventory-complete *and* verified `ObjectEnvelope::links` agree with
-     `entry_roots` and `stop_boundaries` with zero `UnknownChildren` and zero
-     omitted children), **edition covered** (boundary-handoff closure across
-     valid shard headers), and **durably retained** (verified manifest, owned
-     objects, and retention metadata persisted across `LocalStore::flush()`).
+   - Hosts distinguish **inventory complete** (every manifest page passes CID
+     verification, bounded canonical tree-layout checks, and subtotal
+     summation, and every manifest entry's CID hash and `raw_byte_length` are
+     verified locally), **structurally complete** (inventory-complete *and*
+     verified `ObjectEnvelope::links` agree with `entry_roots` and
+     `stop_boundaries` with zero `UnknownChildren` and zero omitted children),
+     **edition covered** (boundary-handoff closure across valid shard headers),
+     and **durably retained** (verified manifest, owned objects, and retention
+     metadata persisted across `LocalStore::flush()`).
    - Only **structurally complete** and **durably retained** shards may be
      advertised as complete shard replicas. A missing `stop_boundary` object is
-     expected; a missing owned object or unverifiable non-entry owned CID
-     yields `Incomplete`; an unverifiable entry root causes immediate
-     rejection; an intact owned object with an unfamiliar `envelope_version`
-     may be inventory-complete yet yields structural status `UnknownChildren`
-     (never assumed empty and never quarantined).
+     expected; a missing or locally corrupted (`CorruptLocalData`) owned object
+     or unverifiable non-entry owned CID yields `Incomplete` (with local
+     corruption queued for in-place repair and never blamed on the publisher);
+     an unverifiable entry root causes immediate rejection; an intact owned
+     object with an unfamiliar `envelope_version` may be inventory-complete yet
+     yields structural status `UnknownChildren` (never assumed empty and never
+     quarantined).
    - Raw-byte CID hash failures blame the **serving peer**. Once `ShardId`,
      manifest page CIDs, and object CIDs verify, any mismatch in
-     `raw_byte_length`, totals, manifest ordering, omitted children, dead
-     boundaries, redundant `entry_roots`, or malformed `ObjectEnvelope` blames
-     the **publisher** and permanently quarantines `ShardId` without penalizing
-     honest serving peers
+     `raw_byte_length`, totals, manifest ordering, canonical manifest tree
+     layout or traversal bounds, omitted children, dead boundaries, redundant
+     `entry_roots`, or malformed `ObjectEnvelope` blames the **publisher** and
+     permanently quarantines `ShardId` without penalizing honest serving peers
      ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
      [ADR 0012](./0012-threat-model-and-privacy-goals.md)).
 4. **Admit shards using deduplication-aware incremental storage reservation.**
-   - After verifying the descriptor and manifest, a host checks `LocalStore`
-     for already-retained objects (shared **DAG diamonds** — objects reachable
-     along two or more paths — or unchanged objects from prior editions) and
-     reserves only the exact incremental storage delta (`delta_bytes` for
-     missing objects plus unheld manifest and metadata bytes) rather than
-     requiring free budget equal to full `total_bytes`, while enforcing strict
-     progressive fetch ceilings so `busiest_storage_utilization <= 100%` and
-     `pinned_eviction_count == 0` always hold
-     ([ADR 0008](./0008-scorecard-for-evaluating-changes.md)).
+   - After verifying the descriptor and canonical manifest, a host CID-verifies
+     already-retained local objects in `LocalStore` (shared **DAG diamonds** —
+     objects reachable along two or more paths — or unchanged objects from
+     prior editions), excludes only intact verified objects from fetching,
+     queues locally corrupted objects for in-place repair at their net
+     additional byte cost, and reserves only the exact incremental storage
+     delta (`delta_bytes` for missing objects, net repair growth, and unheld
+     manifest/metadata bytes) rather than requiring free budget equal to full
+     `total_bytes`. Hosts separate bounded wire-intake and retry caps from
+     incremental storage accounting — discarding CID-valid length mismatches
+     before storage without penalizing serving peers — so
+     `busiest_storage_utilization <= 100%` and `pinned_eviction_count == 0`
+     always hold ([ADR 0008](./0008-scorecard-for-evaluating-changes.md)).
 5. **Preserve cross-edition reuse, controlled DAG-diamond overlap, and
    zero ancestor duplication.**
    - Deterministic manifest construction over bare-CID entries ensures that
@@ -469,8 +477,10 @@ version, hash algorithm, and the immutable object set `M(S)`:
 Hosts distinguish **four separate claims** and never conflate them:
 
 1. **Inventory complete:** `ShardId` verifies over `ShardDescriptor` bytes;
-   every manifest page from `manifest_root` passes CID verification, bounds,
-   canonical sorting/uniqueness, and subtotal summation matching
+   every manifest page from `manifest_root` passes CID verification, bounded
+   traversal limits, `descriptor_version`-specific canonical tree-layout rules
+   (canonical fanout, split rules, uniform tree shape, and the single-leaf fast
+   path), canonical sorting/uniqueness, and subtotal summation matching
    `(total_objects, total_bytes)`; and every `ManifestEntry`
    `(object_cid, raw_byte_length)` exists locally with raw bytes passing both
    its `object_cid` hash check and exact `raw_byte_length`. *(Authenticates the
@@ -507,38 +517,97 @@ five-stage admission and verification protocol:
    canonical ordering/uniqueness/disjointness of `entry_roots` and
    `stop_boundaries`, `total_objects >= entry_roots.len()`, `total_bytes > 0`,
    and host per-shard acceptance caps.
-2. **Manifest verification and incremental budget reservation:** Fetch and
-   verify manifest pages from `manifest_root` (enforcing bounded page size,
-   canonical ordering, non-overlapping ranges, `0 < raw_byte_length <=
-   max_raw_object_bytes`, every `entry_root` present in `M(S)`, no
-   `stop_boundary` present in `M(S)`, and exact subtotal summation to
-   `total_objects` and `total_bytes`). Check `LocalStore::contains_object`
-   across `M(S)` (and verify cached sizes match `raw_byte_length`), compute the
-   exact incremental byte need:
+2. **Canonical manifest verification and CID-verified incremental budget
+   reservation:** Fetch and verify manifest pages from `manifest_root` under
+   explicit `descriptor_version` **bounded manifest traversal** — checking
+   normative caps on tree depth, total manifest page count, and total manifest
+   metadata bytes (derived from `total_objects` and active `spec/formats/`
+   ceilings; concrete numerical limits remain deferred to `spec/formats/` and
+   `#79`) *before* following additional child page references so a noncanonical
+   internal-page chain cannot cause unbounded pre-admission traversal. Verify
+   each page's raw-byte CID hash (failure -> serving **peer** fault), per-page
+   byte size, and the `descriptor_version`-specific **canonical tree layout**:
+   canonical page fanout, deterministic split/fill rules, uniform tree shape,
+   and the **single-leaf fast path** (when `total_objects` fits in one leaf
+   page, `manifest_root` must be a leaf page directly rather than wrapped in an
+   internal node). Verify canonical ordering, non-overlapping sibling ranges,
+   `0 < raw_byte_length <= max_raw_object_bytes`, every `entry_root` present in
+   `M(S)`, no `stop_boundary` present in `M(S)`, and exact subtotal summation
+   to `total_objects` and `total_bytes`. Classify any CID-valid manifest page
+   or tree violating canonical tree layout, traversal bounds, ordering,
+   membership, or totals as a **publisher** fault and permanently quarantine
+   `ShardId` without penalizing honest serving peers.
+
+   Next, inspect `LocalStore` across `M(S)` by **CID-verifying locally cached
+   bytes** (for example via `LocalStore::get_object`, which verifies raw bytes
+   against `object_cid` and surfaces `LocalStoreError::CorruptLocalData`)
+   rather than trusting unverified presence or cached length
+   (`LocalStore::contains_object` and `LocalStore::object_size` report presence
+   and length even for corrupted local bytes):
+   - **Verified intact locally:** If `len(raw_bytes) == entry.raw_byte_length`,
+     exclude `entry.object_cid` from the fetch set (`0` incremental object
+     bytes). If `len(raw_bytes) != entry.raw_byte_length`, the CID-verified
+     local bytes prove a **publisher** length contradiction -> abort admission
+     and permanently quarantine `ShardId`.
+   - **Absent locally (`UnavailableLocally`):** Add `entry.object_cid` to the
+     fetch set with incremental cost `entry.raw_byte_length`.
+   - **Locally corrupted (`CorruptLocalData`):** Classify strictly as **local
+     storage corruption** (never a publisher fault and never a reason to
+     quarantine `ShardId`), include `entry.object_cid` in the **repair fetch
+     set**, and reserve only its **net additional storage cost**
+     `entry.raw_byte_length.saturating_sub(corrupt_local_bytes)` (where
+     `corrupt_local_bytes` is the corrupted entry's current stored size from
+     `LocalStore::object_size`, or `0` conservatively if unavailable) so
+     same-length (or oversized) corrupted local copies remain eligible for
+     zero-growth in-place repair via `LocalStore::put_object`.
+
+   Compute the exact incremental storage reservation:
 
    ```text
-   delta_bytes = sum(entry.raw_byte_length for entry in M(S) not held locally)
-               + unheld_manifest_and_retention_metadata_bytes
+   delta_bytes = sum(entry.raw_byte_length for entry in M(S) absent locally)
+               + sum(entry.raw_byte_length.saturating_sub(corrupt_local_bytes(entry.object_cid))
+                     for entry in M(S) with CorruptLocalData)
+               + unheld_or_repaired_manifest_and_retention_metadata_bytes
    ```
 
    Decline immediately if `delta_bytes` exceeds remaining `LocalStore` budget;
    otherwise reserve `delta_bytes` against concurrent shard admissions.
-3. **Targeted fetch with progressive ceilings and honest-peer protection:**
-   Fetch only the missing `object_cid`s (via single lookups or resumable
-   manifest-indexed chunked streams). Enforce progressive ceilings
-   (`fetched_bytes <= delta_bytes`, `seen_objects <= total_objects`,
-   `seen_bytes <= total_bytes`, and `LocalStore::put_object` budget checks),
-   rejecting any streamed object whose CID is not in `M(S)` (a **peer** fault).
-   Cap per-object wire responses at `max_raw_object_bytes` (not below it to the
-   manifest's untrusted `raw_byte_length` claim) so a malicious publisher
-   under-reporting `raw_byte_length` cannot cause an honest serving peer's
-   valid object to look like `MalformedResponse`:
-   - If raw bytes fail CID hash verification -> **serving peer** fault
-     (`IntegrityMismatch`), discard and retry another peer.
-   - If raw bytes **pass** CID hash verification yet
-     `len(raw_bytes) != entry.raw_byte_length` -> **publisher** fault! Abort
-     immediately, clean up unreferenced uncommitted writes, and permanently
-     quarantine `ShardId` without penalizing the serving peer.
+3. **Targeted fetch separating bounded wire intake from incremental storage
+   accounting:** Fetch only the missing and locally corrupted `object_cid`s
+   (via single lookups or resumable manifest-indexed chunked streams), keeping
+   **wire intake and retry accounting** strictly separate from **incremental
+   storage accounting**:
+   - **Bounded wire intake and retries:** Cap each per-object wire response at
+     the format's normative `max_raw_object_bytes` (never below it to the
+     manifest's untrusted `raw_byte_length` or remaining `delta_bytes`),
+     buffering the response in bounded intake memory so an honest serving
+     peer's complete valid bytes finish CID verification *before* the manifest
+     `raw_byte_length` check runs. Bound cumulative wire bytes and retry
+     attempts across failed transfers and rejected corrupt peer responses using
+     dedicated per-admission wire/retry ceilings separate from `delta_bytes`,
+     so a failed transfer followed by an honest retry does not exhaust the
+     storage reservation. Reject any streamed object whose CID is absent from
+     `M(S)` (or is an unsolicited duplicate of an already-accepted object) as a
+     **serving peer** fault (`MalformedResponse`).
+   - **CID verification and fault attribution before storage:**
+     - If raw bytes fail CID hash verification -> **serving peer** fault
+       (`IntegrityMismatch`); discard the buffered bytes without writing to
+       `LocalStore` or charging `delta_bytes`, and retry another peer within
+       wire/retry bounds.
+     - If raw bytes **pass** CID hash verification yet
+       `len(raw_bytes) != entry.raw_byte_length` -> **publisher** fault!
+       Explicitly discard the buffered bytes **without storing them in
+       `LocalStore` or penalizing the honest serving peer**, abort admission
+       immediately, clean up unreferenced uncommitted writes, and permanently
+       quarantine `ShardId`.
+   - **Incremental storage accounting:** Pass only distinct, CID-verified,
+     length-matching objects (and verified manifest/retention metadata) to
+     `LocalStore::put_object` and charge only their net accepted storage growth
+     against the reservation (`entry.raw_byte_length` for absent objects, and
+     `entry.raw_byte_length.saturating_sub(corrupt_local_bytes)` for in-place
+     repair), enforcing `accepted_storage_delta_bytes <= delta_bytes`,
+     `verified_shard_objects <= total_objects`, `verified_shard_bytes <=
+     total_bytes`, and `LocalStore::put_object` capacity checks.
 4. **Structural link audit before `flush`:** Once inventory-complete, parse and
    verify every owned object's `ObjectEnvelope` under active `FormatPolicy`,
    verifying acyclicity, antichain `entry_roots`, exact reachability of `M(S)`,
@@ -554,11 +623,12 @@ five-stage admission and verification protocol:
 | Streamed object CID is absent from `M(S)` | Rejected on stream | Rejected | No | Serving **peer** (`MalformedResponse`) |
 | Object in `S.stop_boundaries` absent locally | Complete (boundaries excluded from `M(S)`) | Complete (`WholeShard { boundaries }`) | Yes (after all `M(S)` pass and flush) | None — boundary objects belong to other shards |
 | Any object in `M(S)` absent locally | `Incomplete { missing }` | `Incomplete { missing }` | No | Local availability gap (eligible for targeted repair fetch) |
+| Any object in `M(S)` locally corrupted (`LocalStoreError::CorruptLocalData`) | `Incomplete { missing_or_corrupt }` | `Incomplete { missing_or_corrupt }` | No (do not quarantine `ShardId`) | Local storage corruption (include in repair fetch set for in-place repair at net storage delta; never blame publisher) |
 | Entry root CID (or `manifest_root`) has unsupported CID version or hash algorithm under active `FormatPolicy` | Rejected immediately (unverifiable) | Rejected immediately | No (do not quarantine `ShardId`) | Host software/policy gap |
 | Non-entry owned CID or non-boundary child CID has unsupported CID version or hash algorithm under active `FormatPolicy` | `Incomplete` (unverifiable) | `Incomplete` (unverifiable) | No | Host software/policy gap |
 | Intact owned object passes CID and `raw_byte_length`, but has unfamiliar `envelope_version` | Inventory-complete (bytes match manifest) | `UnknownChildren { at }` | No (never assume empty links; do not quarantine) | Host software upgrade required |
 | Intact owned object has unfamiliar `payload_codec` or entity schema | Complete | Complete (hosts ignore `payload_section`) | Yes (after flush) | None — reader-only concern ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) |
-| Post-CID mismatch in `raw_byte_length`, manifest totals/order, omitted non-boundary child, unreachable manifest member, dead `stop_boundaries`, redundant `entry_roots`, internal cycle, or malformed `ObjectEnvelope` | Invalid (if manifest/length fault) or Inventory-complete (if structural-only fault) | Hard rejection (descriptor/manifest invalid) | No; quarantine `ShardId` permanently | **Publisher / shard writer** (never penalize honest serving peers) |
+| Post-CID mismatch in `raw_byte_length`, manifest totals/order, noncanonical manifest tree layout / single-leaf violation / excessive manifest depth, omitted non-boundary child, unreachable manifest member, dead `stop_boundaries`, redundant `entry_roots`, internal cycle, or malformed `ObjectEnvelope` | Invalid (if manifest/length fault) or Inventory-complete (if structural-only fault) | Hard rejection (descriptor/manifest invalid) | No; quarantine `ShardId` permanently | **Publisher / shard writer** (never penalize honest serving peers) |
 
 ## Concrete walkthrough: two shards, a DAG diamond, and edit `R1 -> R2`
 
@@ -637,11 +707,15 @@ graph (`S1 -> S2` via `N2`) is acyclic with every shard reachable from `S1`.
 
 **Deduplication-aware incremental admission (Oak also acquiring `S2`):**
 If Host Oak later agrees to retain `S2`, Oak verifies `M2` (`[(D, 1000),
-(L3, 3000), (N2, 400)]`), checks `LocalStore::contains_object`, sees `D`
-(`1000` B) is already held locally from `S1`, and reserves only **`3,400`
-additional object bytes** (`N2` + `L3`, plus `S2`'s descriptor/manifest
-metadata) rather than `4,400` — fetching only `N2` and `L3` while storing `D`
-once (`9,300` total object bytes on disk).
+(L3, 3000), (N2, 400)]`), CID-verifies locally present entries via
+`LocalStore::get_object`, confirms `D` (`1000` B) is intact locally from `S1`
+and matches `M2`'s `raw_byte_length`, and reserves only **`3,400` additional
+object bytes** (`N2` + `L3`, plus `S2`'s descriptor/manifest metadata) rather
+than `4,400` — fetching only `N2` and `L3` while storing `D` once (`9,300`
+total object bytes on disk). Had `D` suffered local bit-rot
+(`CorruptLocalData`), Oak would classify it as local corruption (never blaming
+the publisher), include `D` in the repair fetch set, and reserve `0` net
+additional bytes for its in-place replacement.
 
 **Catching a dishonest manifest that silently omits `L3` (`S2_bad`):**
 Suppose a faulty or malicious publisher crafts `S2_bad` with manifest
@@ -682,10 +756,11 @@ Edition R2 (only S1 changes to S1'; S2 and M2 are byte-for-byte identical):
 - **Shard `S1'`:** `manifest_root = M1'` (`[(D, 1000), (L1', 2100), (L2, 2000),
   (N1', 400), (R2, 500)]`), `entry_roots = [R2]`, `stop_boundaries = [N2]`,
   `total_objects = 5`, `total_bytes = 6000` -> new `ShardId(S1')`. Host Oak
-  inspects `M1'`, sees `D` and `L2` are already local, reserves only **`3,000`
-  incremental object bytes** (`R2`, `N1'`, `L1'`) plus metadata, and fetches
-  only those three objects. If Oak later retires `S1`, blind garbage collection
-  deletes `R1`, `N1`, `L1`, and `M1` while preserving `L2` and `D`.
+  verifies `M1'`, confirms `D` and `L2` are intact locally via CID-verified
+  `LocalStore::get_object`, reserves only **`3,000` incremental object bytes**
+  (`R2`, `N1'`, `L1'`) plus metadata, and fetches only those three objects. If
+  Oak later retires `S1`, blind garbage collection deletes `R1`, `N1`, `L1`,
+  and `M1` while preserving `L2` and `D`.
 - **Shard `S2`:** Exact same sorted entries `[(D, 1000), (L3, 3000),
   (N2, 400)]` -> identical `M2`, identical `ShardDescriptor` bytes, and
   **identical `ShardId(S2)`**. Host Cedar performs zero re-sharding, zero
@@ -785,7 +860,7 @@ plus downstream transport/discovery protocols:
 | **ADR 0014 (this record, `#67`) — Shard identity and completeness** | `ShardDescriptor`, canonical paged Merkle manifests, derived/link-verified graph boundaries, four-claim verification, incremental deduplicating admission, fault attribution, cross-edition reuse, and redundancy independence. | Compact bare `ShardId`, canonical `ManifestEntry` tree, derived `(entry_roots, stop_boundaries)`, and strict exclusion of edition roots, keys, and redundancy parameters. |
 | **Follow-up ADR (`#79`) — Shard partitioning and edition indexes** | Partitioning algorithms (tree-size vs. content-defined cuts), single-root (simplest baseline) vs. multi-root packing, normative shard and manifest-page byte bounds, DAG-diamond overlap vs. splitting thresholds, incremental re-sharding across `R1 -> R2`, edition-to-shard indexes, and empirical re-evaluation of whether optional Bloom-filter routing hints or shard prefix trees remain warranted alongside Merkle manifests. | Any partitioner emits a valid covering set of `ShardDescriptor`s satisfying header-only boundary-handoff closure and deterministic manifest construction without `edition_root_cid`. |
 | **Follow-up ADR (`#78`) — Redundancy, placement, and recovery** | Full-copy replication (`k_target`) vs. tiered hybrid systematic Reed-Solomon archival coding, external recovery records, Sybil-resistant placement and replica independence ([ADR 0012](./0012-threat-model-and-privacy-goals.md)), randomized proof-of-storage challenges over `manifest_root` and fragments, churn/sleeping-laptop repair policies, and any companion ADR 0008 durability-metric amendment. | Operates strictly over bare `ShardId`s (never mutating `ShardId`), respects incremental admission budgets, and counts complete replicas durable only after structural completeness and `LocalStore::flush()`. |
-| **Downstream discovery & transfer ADRs** | Provider discovery under Public Commons vs. Private Community pool isolation ([ADR 0012](./0012-threat-model-and-privacy-goals.md)), and chunked shard transfer framing over `PeerTransport::open_stream` ([ADR 0006](./0006-transport-independent-service-interfaces.md)) using manifest-indexed resume cursors and missing-object filters. | Announcements carry bare `ShardId`s only; stream receivers verify raw CIDs and `raw_byte_length` against `M(S)`, enforce progressive ceilings, and audit structural links before flushing. |
+| **Downstream discovery & transfer ADRs** | Provider discovery under Public Commons vs. Private Community pool isolation ([ADR 0012](./0012-threat-model-and-privacy-goals.md)), and chunked shard transfer framing over `PeerTransport::open_stream` ([ADR 0006](./0006-transport-independent-service-interfaces.md)) using manifest-indexed resume cursors and missing-object filters. | Announcements carry bare `ShardId`s only; stream receivers verify raw CIDs and `raw_byte_length` against `M(S)`, enforce separate bounded wire-intake/retry and incremental-storage ceilings, and audit structural links before flushing. |
 
 **Required paired simulator measurements before locking downstream designs:**
 No downstream parameter or mechanism in `#79` or `#78` may be locked in without
@@ -847,12 +922,18 @@ independent axes rather than mutually exclusive architectures:
   metadata overhead on tiny-object and large-shard workloads must be verified
   against the implicit graph-cut baseline in `#79`.
 - **Two-part verification cost and bounded worst-case publisher DoS:** Hosts
-  verify both manifest inventory and visible `ObjectEnvelope::links` before
-  claiming structural completeness. While manifest verification rejects
-  malformed totals and oversized `raw_byte_length` claims before fetching data,
-  detecting a subtly dishonest `raw_byte_length` or an omitted non-boundary
-  child still requires fetching up to the pre-approved incremental budget
-  before aborting and permanently quarantining `ShardId`.
+  verify both canonical manifest inventory and visible `ObjectEnvelope::links`
+  before claiming structural completeness. Bounded manifest verification
+  rejects noncanonical tree layouts, excessive traversal depth or page counts,
+  malformed totals, and oversized `raw_byte_length` claims before fetching data
+  objects. Detecting a subtly dishonest `raw_byte_length` or an omitted
+  non-boundary child can still incur bounded wire intake — up to the missing or
+  repaired objects in the incremental fetch set plus up to one bounded
+  `max_raw_object_bytes` wire response for an under-reported object (and
+  bounded peer retries on transient or peer-integrity errors) — while never
+  breaching the pre-reserved `LocalStore` capacity delta because CID-valid
+  length mismatches are discarded before storage, before aborting and
+  permanently quarantining `ShardId`.
 - **Bounded boundary lists constrain cut shapes:** Normative caps on
   `entry_roots` and `stop_boundaries` keep `ShardDescriptor` compact for
   header-only coverage checks, requiring partitioners (`#79`) to select
