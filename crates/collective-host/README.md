@@ -43,19 +43,29 @@ deterministic simulator and production binaries.
   - Local-first publish API (`publish_collection`, `publish_public_collection`,
     `publish_keyed_collection`, `publish_access_envelope`, `CollectionDraft`,
     `BookDraft`, `PublishOptions`, `PublishMode`, `PublishAccessEnvelope`,
-    `PublishedCollection`, `PublishError`): encodes pages, books, collection
-    root, and optional recipient-anonymous `AccessEnvelope` bottom-up, persists
-    them into `LocalStore` (with clean rollback on mid-publish errors), pins
-    published roots when configured, and calls `LocalStore::flush()` before
-    returning the trusted root `ObjectRef`.
+    `AccessGrantBuilder`, `AccessGrantResolver`, `DraftAccessGrantBuilder`,
+    `DraftAccessGrantResolver`, `PublishedCollection`, `PublishError`,
+    `RollbackFailure`, `RollbackOperation`): encodes pages, books, collection
+    root, and optional recipient-anonymous `AccessEnvelope` (constructing
+    wrapped slots after generating `root_ref` via `AccessGrantBuilder`),
+    serializes write/flush transactions against concurrent publishes and read
+    cache writes/flushes, pins published roots when configured, calls
+    `LocalStore::flush()` before returning the trusted root `ObjectRef`, and
+    preserves pre-existing pins while reporting any incomplete rollback
+    explicitly via `PublishError::IncompleteRollback`.
   - Local-first verified page-read API (`read_page`, `read_page_with_cancel`,
-    `read_public_page`, `read_public_page_with_cancel`, `PageReadOutcome`,
-    `ReadTelemetry`, `ReadPageError`, `ReadStage`): resolves `R1 -> B1 -> P1`
-    from `LocalStore` first (`0` peer bytes offline), returns
-    `ReadPageError::UnavailableLocally` when unretained and no peers are
-    configured or reachable, falls back one object at a time across known peers
-    using deterministic/seeded peer ordering, bounded backoff retries on
-    `TimedOut`/`Overloaded`, immediate failover on
+    `read_public_page`, `read_public_page_with_cancel`,
+    `resolve_access_envelope`, `resolve_access_envelope_with_cancel`,
+    `read_page_via_envelope`, `read_page_via_envelope_with_cancel`,
+    `PageReadOutcome`, `ReadTelemetry`, `ReadPageError`, `ReadStage`): resolves
+    `E1 -> R1 -> B1 -> P1` from `LocalStore` first (`0` peer bytes offline),
+    awaits caller cancellation and host shutdown across all asynchronous
+    network, timer, and `LocalStore` operations (`get_object`, cache
+    `put_object`, durable `flush`), returns `ReadPageError::UnavailableLocally`
+    when unretained and no peers are configured or reachable, falls back one
+    object at a time across known peers using deterministic/seeded peer
+    ordering, bounded backoff retries on `TimedOut`/`Overloaded`, immediate
+    failover on
     `NotFound`/`Unreachable`/`MalformedResponse`/`IntegrityMismatch`, per-read
     quarantine of corrupt peers, full ADR 0009/0010 six-step verification,
     budget-safe opportunistic caching (ignoring `CapacityExceeded` without

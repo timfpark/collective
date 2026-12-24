@@ -18,12 +18,13 @@ use std::sync::{Arc, Mutex};
 use collective_object::{
     AccessEnvelope, AccessSlot, Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject,
     FormatPolicy, ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption,
-    canonicalize_links, encode_access_envelope_object,
+    canonicalize_links, decode_access_envelope_object, decode_object_ref, decrypt_draft_aead_v1,
+    encode_access_envelope_object, encode_object_ref, encrypt_draft_aead_v1,
 };
 use collective_runtime::{
-    CancellationToken, Clock, CryptoRngStream, DeterministicRng, DeterministicRngExt, DurationNs,
-    Either, RngSource, RngStream, SpawnError, TaskGroup, TaskGroupHandle, TaskHandle,
-    WaitIdleFuture, select_biased, timeout,
+    CancellationToken, ChaCha20Rng, Clock, CryptoRng, CryptoRngStream, DeterministicRng,
+    DeterministicRngExt, DurationNs, Either, RngSource, RngStream, Semaphore, SpawnError,
+    TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture, select_biased, timeout,
 };
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
@@ -49,6 +50,7 @@ pub const DEFAULT_RETRY_BACKOFF_MAX: DurationNs = DurationNs::from_secs(2);
 const RNG_TAG_PEER_ORDER: &str = "collective-host:peer-order";
 const RNG_TAG_RETRY_BACKOFF: &str = "collective-host:retry-backoff";
 const RNG_TAG_PUBLISH_CRYPTO: &str = "collective-host:publish";
+const DRAFT_ACCESS_SLOT_AD_DOMAIN: &[u8] = b"collective-draft-access-slot-v1\x00";
 
 /// Policy governing opportunistic caching of verified remotely fetched objects
 /// into [`LocalStore`] during page reads (ADRs 0001, 0005, and 0008).
@@ -328,14 +330,165 @@ impl CollectionDraft {
     }
 }
 
+/// Runtime-neutral grant builder invoked by [`Host::publish_collection`]
+/// **after** generating the fresh keyed collection root (`root_ref`), so
+/// wrapped [`AccessSlot`] entries commit to the actual published
+/// `(target_cid, target_key)` capability (ADR 0010).
+pub trait AccessGrantBuilder: fmt::Debug + Send + Sync {
+    /// Build recipient-anonymous wrapped [`AccessSlot`] entries for `root_ref`
+    /// using injected cryptographic randomness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError`] if `root_ref` is not keyed or slot wrapping
+    /// fails.
+    fn build_slots(
+        &self,
+        root_ref: &ObjectRef,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<Vec<AccessSlot>, ObjectError>;
+}
+
+/// Runtime-neutral grant resolver that attempts to unwrap an
+/// [`AccessEnvelope`] into an authorized reader's [`ObjectRef::Keyed`]
+/// capability (ADR 0010).
+pub trait AccessGrantResolver: fmt::Debug + Send + Sync {
+    /// Attempt to unwrap `envelope` for this recipient.
+    ///
+    /// Returns `Ok(Some(root_ref))` when a slot unwraps cleanly to a keyed
+    /// capability matching `envelope.target_cid()`, `Ok(None)` when no slot is
+    /// addressed to this recipient, or `Err(ObjectError)` when an unwrapped
+    /// grant is malformed or targets a different CID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ObjectError`] on a malformed or mismatched unwrapped grant.
+    fn resolve_envelope(&self, envelope: &AccessEnvelope)
+    -> Result<Option<ObjectRef>, ObjectError>;
+}
+
+fn draft_access_slot_ad(target_cid: &Cid) -> Vec<u8> {
+    let cid_bytes = target_cid.as_canonical_bytes();
+    let mut ad = Vec::with_capacity(DRAFT_ACCESS_SLOT_AD_DOMAIN.len() + cid_bytes.len());
+    ad.extend_from_slice(DRAFT_ACCESS_SLOT_AD_DOMAIN);
+    ad.extend_from_slice(cid_bytes);
+    ad
+}
+
+/// Stage 1 deterministic in-memory [`AccessGrantBuilder`] stand-in that wraps
+/// the published keyed root [`ObjectRef`] to each recipient's [`ObjectKey`]
+/// using `DRAFT_AEAD_V1` with a fresh random nonce and `target_cid` bound as
+/// associated data (ADR 0010).
+///
+/// **Non-durable stand-in:** Step 3 replaces this with audited key-private
+/// public-key wrapping; slot bytes already carry no cleartext recipient
+/// identity and bind `target_cid` to prevent slot transplantation.
+#[derive(Clone, Debug, Default)]
+pub struct DraftAccessGrantBuilder {
+    recipient_keys: Vec<ObjectKey>,
+}
+
+impl DraftAccessGrantBuilder {
+    /// Construct a [`DraftAccessGrantBuilder`] for `recipient_keys`.
+    #[must_use]
+    pub fn new(recipient_keys: impl IntoIterator<Item = ObjectKey>) -> Self {
+        Self {
+            recipient_keys: recipient_keys.into_iter().collect(),
+        }
+    }
+
+    /// Append an authorized recipient wrapping key.
+    #[must_use]
+    pub fn with_recipient(mut self, recipient_key: ObjectKey) -> Self {
+        self.recipient_keys.push(recipient_key);
+        self
+    }
+
+    /// Return the number of configured recipients.
+    #[must_use]
+    pub fn recipient_count(&self) -> usize {
+        self.recipient_keys.len()
+    }
+}
+
+impl AccessGrantBuilder for DraftAccessGrantBuilder {
+    fn build_slots(
+        &self,
+        root_ref: &ObjectRef,
+        rng: &mut dyn CryptoRng,
+    ) -> Result<Vec<AccessSlot>, ObjectError> {
+        if !root_ref.is_keyed() {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "access envelope grants require a keyed ObjectRef",
+            });
+        }
+        let plaintext = encode_object_ref(root_ref);
+        let ad = draft_access_slot_ad(root_ref.cid());
+        let mut slots = Vec::with_capacity(self.recipient_keys.len());
+        for recipient_key in &self.recipient_keys {
+            let nonce = rng.fill_array::<DRAFT_AEAD_NONCE_LEN>();
+            let wrapped = encrypt_draft_aead_v1(recipient_key, nonce, &ad, &plaintext)?;
+            slots.push(AccessSlot::new(wrapped)?);
+        }
+        Ok(AccessEnvelope::canonicalize_slots(slots))
+    }
+}
+
+/// Stage 1 deterministic in-memory [`AccessGrantResolver`] matching
+/// [`DraftAccessGrantBuilder`] (ADR 0010).
+#[derive(Clone, Debug)]
+pub struct DraftAccessGrantResolver {
+    recipient_key: ObjectKey,
+}
+
+impl DraftAccessGrantResolver {
+    /// Construct a [`DraftAccessGrantResolver`] holding one recipient's draft
+    /// wrapping key.
+    #[must_use]
+    pub const fn new(recipient_key: ObjectKey) -> Self {
+        Self { recipient_key }
+    }
+}
+
+impl AccessGrantResolver for DraftAccessGrantResolver {
+    fn resolve_envelope(
+        &self,
+        envelope: &AccessEnvelope,
+    ) -> Result<Option<ObjectRef>, ObjectError> {
+        let ad = draft_access_slot_ad(envelope.target_cid());
+        for slot in envelope.slots() {
+            match decrypt_draft_aead_v1(&self.recipient_key, &ad, slot.as_bytes()) {
+                Ok(plaintext) => {
+                    let recovered = decode_object_ref(&plaintext)?;
+                    if !recovered.is_keyed() {
+                        return Err(ObjectError::MalformedEncoding {
+                            detail: "access envelope slot decoded to non-keyed ObjectRef",
+                        });
+                    }
+                    if recovered.cid() != envelope.target_cid() {
+                        return Err(ObjectError::MalformedEncoding {
+                            detail: "access envelope slot target CID does not match envelope target_cid",
+                        });
+                    }
+                    return Ok(Some(recovered));
+                }
+                Err(ObjectError::DecryptionFailed) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Specification for publishing an optional recipient-anonymous
 /// [`AccessEnvelope`] (`E1`) alongside a keyed collection root (`R1`)
 /// (ADR 0010).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PublishAccessEnvelope {
-    /// Opaque recipient-anonymous wrapped grant slots (sorted and deduplicated
-    /// canonically before encoding).
-    pub slots: Vec<AccessSlot>,
+    /// Runtime-neutral grant builder invoked after generating the fresh keyed
+    /// root [`ObjectRef`] (`R1`) to produce recipient-anonymous [`AccessSlot`]
+    /// entries.
+    pub grant_builder: Arc<dyn AccessGrantBuilder>,
     /// Optional subgroup/role envelope CIDs (sorted and deduplicated
     /// canonically before encoding).
     pub subgroup_links: Vec<Cid>,
@@ -344,21 +497,22 @@ pub struct PublishAccessEnvelope {
 }
 
 impl PublishAccessEnvelope {
-    /// Construct a [`PublishAccessEnvelope`] with initial opaque `slots`.
+    /// Construct a [`PublishAccessEnvelope`] using a runtime-neutral
+    /// [`AccessGrantBuilder`].
     #[must_use]
-    pub fn new(slots: impl IntoIterator<Item = AccessSlot>) -> Self {
+    pub fn new(grant_builder: Arc<dyn AccessGrantBuilder>) -> Self {
         Self {
-            slots: slots.into_iter().collect(),
+            grant_builder,
             subgroup_links: Vec::new(),
             roster: None,
         }
     }
 
-    /// Append an opaque [`AccessSlot`].
+    /// Convenience constructor for Stage 1 draft recipient-anonymous slot
+    /// wrapping using [`DraftAccessGrantBuilder`].
     #[must_use]
-    pub fn with_slot(mut self, slot: AccessSlot) -> Self {
-        self.slots.push(slot);
-        self
+    pub fn for_draft_recipients(recipient_keys: impl IntoIterator<Item = ObjectKey>) -> Self {
+        Self::new(Arc::new(DraftAccessGrantBuilder::new(recipient_keys)))
     }
 
     /// Attach optional subgroup/role envelope CIDs.
@@ -378,7 +532,7 @@ impl PublishAccessEnvelope {
 
 /// Encryption and access-envelope mode for local Stage 1 collection publishing
 /// (ADR 0009, ADR 0010).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub enum PublishMode {
     /// Public-domain plaintext collection (`encryption = none`,
     /// `ObjectRef::Public`, no access envelope).
@@ -395,7 +549,7 @@ pub enum PublishMode {
 }
 
 /// Options controlling [`Host::publish_collection`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PublishOptions {
     /// Public or keyed encryption mode.
     pub mode: PublishMode,
@@ -496,6 +650,44 @@ pub struct PublishedCollection {
     pub bytes_written: u64,
 }
 
+/// Cleanup operation attempted while rolling back a failed publish
+/// transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollbackOperation {
+    /// Removing a newly added pin via [`LocalStore::unpin_object`].
+    Unpin,
+    /// Deleting a newly inserted volatile object via
+    /// [`LocalStore::delete_object`].
+    DeleteObject,
+}
+
+impl fmt::Display for RollbackOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unpin => f.write_str("unpin"),
+            Self::DeleteObject => f.write_str("delete object"),
+        }
+    }
+}
+
+/// A single cleanup failure recorded during rollback of a failed publish
+/// transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollbackFailure {
+    /// Bare [`Cid`] whose cleanup step failed.
+    pub cid: Cid,
+    /// Cleanup operation that failed.
+    pub operation: RollbackOperation,
+    /// Underlying [`LocalStoreError`] returned by the cleanup step.
+    pub error: LocalStoreError,
+}
+
+impl fmt::Display for RollbackFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}: {}", self.operation, self.cid, self.error)
+    }
+}
+
 /// Typed error returned by local [`Host`] publish operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublishError {
@@ -505,8 +697,31 @@ pub enum PublishError {
     /// failed (for example, [`ObjectBounds`] or [`FormatPolicy`] violation).
     Object(ObjectError),
     /// Writing, pinning, or flushing to [`LocalStore`] failed (for example,
-    /// [`LocalStoreError::CapacityExceeded`] or [`LocalStoreError::Io`]).
+    /// [`LocalStoreError::CapacityExceeded`] or [`LocalStoreError::Io`]), and
+    /// all newly inserted volatile objects and pins were cleanly rolled back.
     LocalStore(LocalStoreError),
+    /// Writing, pinning, or flushing to [`LocalStore`] failed, and one or more
+    /// rollback cleanup steps also failed (for example, an initially absent
+    /// pre-pinned object could not be deleted without violating pin
+    /// protection, or cleanup hit an I/O error).
+    ///
+    /// Pre-existing pins are preserved, and both the original publish error
+    /// (`source`) and every failed cleanup step (`cleanup_errors`) are
+    /// reported explicitly.
+    IncompleteRollback {
+        /// Original [`LocalStoreError`] that caused publication to fail.
+        source: LocalStoreError,
+        /// Failed cleanup steps encountered during rollback.
+        cleanup_errors: Vec<RollbackFailure>,
+    },
+}
+
+impl PublishError {
+    /// Return `true` if rollback left partial writes or pins behind.
+    #[must_use]
+    pub const fn is_incomplete_rollback(&self) -> bool {
+        matches!(self, Self::IncompleteRollback { .. })
+    }
 }
 
 impl From<ObjectError> for PublishError {
@@ -527,6 +742,14 @@ impl fmt::Display for PublishError {
             Self::ShutDown => f.write_str("cannot publish collection: host is shut down"),
             Self::Object(err) => write!(f, "failed to encode collection object: {err}"),
             Self::LocalStore(err) => write!(f, "local store error while publishing: {err}"),
+            Self::IncompleteRollback {
+                source,
+                cleanup_errors,
+            } => write!(
+                f,
+                "local store error while publishing ({source}); rollback incomplete with {} cleanup failure(s)",
+                cleanup_errors.len()
+            ),
         }
     }
 }
@@ -536,14 +759,16 @@ impl std::error::Error for PublishError {
         match self {
             Self::ShutDown => None,
             Self::Object(err) => Some(err),
-            Self::LocalStore(err) => Some(err),
+            Self::LocalStore(err) | Self::IncompleteRollback { source: err, .. } => Some(err),
         }
     }
 }
 
-/// DAG traversal stage during a Stage 1 `R1 -> B1 -> P1` page read.
+/// DAG traversal stage during a Stage 1 `E1 -> R1 -> B1 -> P1` read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadStage {
+    /// Recipient-anonymous access envelope (`E1`).
+    AccessEnvelope,
     /// Collection root object (`R1`).
     CollectionRoot,
     /// Book object (`B1`).
@@ -555,6 +780,7 @@ pub enum ReadStage {
 impl fmt::Display for ReadStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::AccessEnvelope => f.write_str("access envelope"),
             Self::CollectionRoot => f.write_str("collection root"),
             Self::Book => f.write_str("book"),
             Self::Page => f.write_str("page"),
@@ -856,6 +1082,7 @@ pub struct Host {
     publish_crypto_rng: Mutex<CryptoRngStream>,
     tasks: TaskGroup,
     store: Arc<dyn LocalStore>,
+    storage_write_gate: Semaphore,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
     known_peers: Mutex<Vec<PeerId>>,
@@ -902,6 +1129,10 @@ impl Host {
         } else {
             LifecycleState::Idle
         };
+        let storage_write_gate = Semaphore::new(1);
+        if capabilities.tasks.is_closed() {
+            storage_write_gate.close();
+        }
 
         Self {
             config,
@@ -912,6 +1143,7 @@ impl Host {
             publish_crypto_rng: Mutex::new(publish_crypto_rng),
             tasks: capabilities.tasks,
             store: capabilities.store,
+            storage_write_gate,
             peer_client,
             peer_handler,
             known_peers: Mutex::new(normalized_peers),
@@ -1105,6 +1337,7 @@ impl Host {
             let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
             *state = LifecycleState::ShutDown;
         }
+        self.storage_write_gate.close();
         self.tasks.shutdown();
     }
 
@@ -1128,8 +1361,12 @@ impl Host {
     ///   envelope violates [`ObjectBounds`] or [`FormatPolicy`] (leaves
     ///   [`LocalStore`] completely untouched).
     /// - [`PublishError::LocalStore`] if writing, pinning, or flushing fails
-    ///   (rolling back newly inserted live objects and pins so durable state
-    ///   and pre-existing entries remain intact).
+    ///   and all newly inserted volatile objects and pins were cleanly rolled
+    ///   back.
+    /// - [`PublishError::IncompleteRollback`] if writing, pinning, or flushing
+    ///   fails and one or more rollback cleanup steps also fail (preserving
+    ///   pre-existing pins and reporting both the original error and cleanup
+    ///   failures explicitly).
     pub async fn publish_collection(
         &self,
         draft: &CollectionDraft,
@@ -1193,14 +1430,19 @@ impl Host {
         push_unique_object(&mut ordered_objects, &mut seen_cids, encoded_root);
 
         let published_envelope = match &options.mode {
-            PublishMode::Public => None,
-            PublishMode::Keyed {
+            PublishMode::Public
+            | PublishMode::Keyed {
                 access_envelope: None,
             } => None,
             PublishMode::Keyed {
                 access_envelope: Some(spec),
             } => {
-                let slots = AccessEnvelope::canonicalize_slots(spec.slots.iter().cloned());
+                let raw_slots = {
+                    let seed = self.generate_slot_rng_seed();
+                    let mut slot_rng = ChaCha20Rng::from_seed(seed);
+                    spec.grant_builder.build_slots(&root_ref, &mut slot_rng)?
+                };
+                let slots = AccessEnvelope::canonicalize_slots(raw_slots);
                 let subgroup_links = canonicalize_links(spec.subgroup_links.iter().cloned());
                 let envelope = AccessEnvelope::new(
                     root_ref.cid().clone(),
@@ -1392,6 +1634,186 @@ impl Host {
             .await
     }
 
+    /// Fetch (local-first) and verify an [`AccessEnvelope`] (`E1`), then
+    /// unwrap the authorized reader's [`ObjectRef::Keyed`] capability using
+    /// `resolver` (ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadPageError`] on unavailability, fetch failure, envelope
+    /// validation failure, [`ObjectError::MissingPermission`] when no slot
+    /// unwraps for `resolver`, local storage error, or cancellation.
+    pub async fn resolve_access_envelope(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+    ) -> Result<ObjectRef, ReadPageError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.resolve_access_envelope_inner(envelope_cid, resolver, &cancel)
+            .await
+    }
+
+    /// Fetch (local-first) and unwrap an [`AccessEnvelope`] (`E1`) bound to
+    /// both [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadPageError`] variants as
+    /// [`Self::resolve_access_envelope`].
+    pub async fn resolve_access_envelope_with_cancel(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        caller_cancel: CancellationToken,
+    ) -> Result<ObjectRef, ReadPageError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.resolve_access_envelope_inner(envelope_cid, resolver, &cancel)
+            .await
+    }
+
+    /// Local-first verified page read starting from an [`AccessEnvelope`] CID
+    /// (`E1 -> R1 -> B1 -> P1`), resolving the root capability with `resolver`
+    /// before traversing the collection (ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadPageError`] on envelope or page resolution failure,
+    /// missing permission, local storage error, or cancellation.
+    pub async fn read_page_via_envelope(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        book_title: &str,
+        page_number: u64,
+    ) -> Result<PageReadOutcome, ReadPageError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.read_page_via_envelope_inner(envelope_cid, resolver, book_title, page_number, &cancel)
+            .await
+    }
+
+    /// Local-first verified page read starting from an [`AccessEnvelope`] CID
+    /// bound to both [`Host::shutdown`] and an explicit caller
+    /// [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadPageError`] variants as
+    /// [`Self::read_page_via_envelope`].
+    pub async fn read_page_via_envelope_with_cancel(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        book_title: &str,
+        page_number: u64,
+        caller_cancel: CancellationToken,
+    ) -> Result<PageReadOutcome, ReadPageError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.read_page_via_envelope_inner(envelope_cid, resolver, book_title, page_number, &cancel)
+            .await
+    }
+
+    async fn resolve_access_envelope_inner(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        cancel: &ReadCancel,
+    ) -> Result<ObjectRef, ReadPageError> {
+        let mut state = ReadState::default();
+        let root_ref = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(ReadStage::AccessEnvelope, envelope_cid, cancel, &state)
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(ReadPageError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(root_ref)
+    }
+
+    async fn read_page_via_envelope_inner(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        book_title: &str,
+        page_number: u64,
+        cancel: &ReadCancel,
+    ) -> Result<PageReadOutcome, ReadPageError> {
+        let mut state = ReadState::default();
+        let root_ref = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
+            .await?;
+        self.read_page_with_state(&root_ref, book_title, page_number, cancel, &mut state)
+            .await
+    }
+
+    async fn fetch_and_unwrap_envelope(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<ObjectRef, ReadPageError> {
+        let envelope_ref = ObjectRef::public(envelope_cid.clone());
+        let envelope = self
+            .resolve_and_decode(
+                ReadStage::AccessEnvelope,
+                &envelope_ref,
+                cancel,
+                state,
+                |r, raw, bounds, policy| {
+                    decode_access_envelope_object(r.cid(), raw, 1, bounds, policy)
+                        .map(|(_, env)| env)
+                },
+            )
+            .await?;
+
+        let resolved =
+            resolver
+                .resolve_envelope(&envelope)
+                .map_err(|source| ReadPageError::Object {
+                    stage: ReadStage::AccessEnvelope,
+                    cid: envelope_cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+
+        match resolved {
+            Some(root_ref) => {
+                if !root_ref.is_keyed() {
+                    return Err(ReadPageError::Object {
+                        stage: ReadStage::AccessEnvelope,
+                        cid: envelope_cid.clone(),
+                        source: ObjectError::MalformedEncoding {
+                            detail: "access envelope resolver returned non-keyed ObjectRef",
+                        },
+                        telemetry: state.telemetry,
+                    });
+                }
+                if root_ref.cid() != envelope.target_cid() {
+                    return Err(ReadPageError::Object {
+                        stage: ReadStage::AccessEnvelope,
+                        cid: envelope_cid.clone(),
+                        source: ObjectError::MalformedEncoding {
+                            detail: "access envelope resolver returned ObjectRef for wrong target CID",
+                        },
+                        telemetry: state.telemetry,
+                    });
+                }
+                Ok(root_ref)
+            }
+            None => Err(ReadPageError::Object {
+                stage: ReadStage::AccessEnvelope,
+                cid: envelope_cid.clone(),
+                source: ObjectError::MissingPermission,
+                telemetry: state.telemetry,
+            }),
+        }
+    }
+
     async fn read_page_inner(
         &self,
         root: &ObjectRef,
@@ -1400,14 +1822,25 @@ impl Host {
         cancel: &ReadCancel,
     ) -> Result<PageReadOutcome, ReadPageError> {
         let mut state = ReadState::default();
+        self.read_page_with_state(root, book_title, page_number, cancel, &mut state)
+            .await
+    }
 
+    async fn read_page_with_state(
+        &self,
+        root: &ObjectRef,
+        book_title: &str,
+        page_number: u64,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<PageReadOutcome, ReadPageError> {
         // Step 1: resolve and verify Collection root (R1).
         let collection = self
             .resolve_and_decode(
                 ReadStage::CollectionRoot,
                 root,
                 cancel,
-                &mut state,
+                state,
                 |r, raw, bounds, policy| {
                     decode_collection_object(r, raw, bounds, policy).map(|(_, c)| c)
                 },
@@ -1429,7 +1862,7 @@ impl Host {
                 ReadStage::Book,
                 &book_ref,
                 cancel,
-                &mut state,
+                state,
                 |r, raw, bounds, policy| decode_book_object(r, raw, bounds, policy).map(|(_, b)| b),
             )
             .await?;
@@ -1450,21 +1883,18 @@ impl Host {
                 ReadStage::Page,
                 &page_ref,
                 cancel,
-                &mut state,
+                state,
                 |r, raw, bounds, policy| decode_page_object(r, raw, bounds, policy).map(|(_, p)| p),
             )
             .await?;
 
-        if state.cached_any && self.config.cache_policy == CachePolicy::OpportunisticDurable {
-            self.store
-                .flush()
-                .await
-                .map_err(|source| ReadPageError::LocalStore {
-                    stage: ReadStage::Page,
-                    cid: page_ref.cid().clone(),
-                    source,
-                    telemetry: state.telemetry,
-                })?;
+        self.flush_cached_reads(ReadStage::Page, page_ref.cid(), cancel, state)
+            .await?;
+
+        if cancel.is_cancelled() {
+            return Err(ReadPageError::Cancelled {
+                telemetry: state.telemetry,
+            });
         }
 
         Ok(PageReadOutcome {
@@ -1474,6 +1904,53 @@ impl Host {
             page_cid: page_ref.cid().clone(),
             telemetry: state.telemetry,
         })
+    }
+
+    async fn flush_cached_reads(
+        &self,
+        stage: ReadStage,
+        cid: &Cid,
+        cancel: &ReadCancel,
+        state: &ReadState,
+    ) -> Result<(), ReadPageError> {
+        if !(state.cached_any && self.config.cache_policy == CachePolicy::OpportunisticDurable) {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err(ReadPageError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => {
+                return Err(ReadPageError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(Ok(permit)) => permit,
+        };
+        if cancel.is_cancelled() {
+            return Err(ReadPageError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
+            Either::First(()) => Err(ReadPageError::Cancelled {
+                telemetry: state.telemetry,
+            }),
+            Either::Second(Ok(())) => Ok(()),
+            Either::Second(Err(source)) => Err(ReadPageError::LocalStore {
+                stage,
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            }),
+        }
     }
 
     async fn resolve_and_decode<T, F>(
@@ -1507,8 +1984,18 @@ impl Host {
             });
         }
 
-        // 1. Always check LocalStore first (ADR 0001).
-        match self.store.get_object(cid).await {
+        // 1. Always check LocalStore first (ADR 0001), awaiting cancellation
+        // alongside the asynchronous storage lookup.
+        let local_lookup =
+            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+                Either::First(()) => {
+                    return Err(ReadPageError::Cancelled {
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(res) => res,
+            };
+        match local_lookup {
             Ok(raw_bytes) => {
                 state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
                 return decode_fn(
@@ -1635,13 +2122,46 @@ impl Host {
 
                         // Opportunistically cache verified raw bytes without
                         // failing the read on CapacityExceeded or evicting
-                        // pinned data.
+                        // pinned data, serialized against publish transactions
+                        // and responsive to cancellation.
                         if self.config.cache_policy != CachePolicy::Disabled {
-                            match self
-                                .store
-                                .put_object(cid, Arc::from(raw_bytes.as_ref()))
-                                .await
+                            if cancel.is_cancelled() {
+                                return Err(ReadPageError::Cancelled {
+                                    telemetry: state.telemetry,
+                                });
+                            }
+                            let _write_permit = match select_biased(
+                                pin!(cancel.cancelled()),
+                                pin!(self.storage_write_gate.acquire()),
+                            )
+                            .await
                             {
+                                Either::First(()) | Either::Second(Err(_)) => {
+                                    return Err(ReadPageError::Cancelled {
+                                        telemetry: state.telemetry,
+                                    });
+                                }
+                                Either::Second(Ok(permit)) => permit,
+                            };
+                            if cancel.is_cancelled() {
+                                return Err(ReadPageError::Cancelled {
+                                    telemetry: state.telemetry,
+                                });
+                            }
+                            let put_result = match select_biased(
+                                pin!(cancel.cancelled()),
+                                pin!(self.store.put_object(cid, Arc::from(raw_bytes.as_ref()))),
+                            )
+                            .await
+                            {
+                                Either::First(()) => {
+                                    return Err(ReadPageError::Cancelled {
+                                        telemetry: state.telemetry,
+                                    });
+                                }
+                                Either::Second(res) => res,
+                            };
+                            match put_result {
                                 Ok(()) => {
                                     state.cached_any = true;
                                 }
@@ -1845,11 +2365,33 @@ impl Host {
         (ObjectKey::from_array(key_bytes), nonce)
     }
 
+    fn generate_slot_rng_seed(&self) -> [u8; 32] {
+        let mut rng = self
+            .publish_crypto_rng
+            .lock()
+            .expect("host publish_crypto_rng lock poisoned");
+        rng.fill_array::<32>()
+    }
+
     async fn write_pin_and_flush(
         &self,
         objects: &[EncodedObject],
         pins: &[Cid],
     ) -> Result<(), PublishError> {
+        let host_cancel = self.tasks.cancellation_token();
+        let _write_permit = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => return Err(PublishError::ShutDown),
+            Either::Second(Ok(permit)) => permit,
+        };
+        if self.is_shut_down() {
+            return Err(PublishError::ShutDown);
+        }
+
         let mut newly_inserted_objects: Vec<Cid> = Vec::new();
         let mut newly_added_pins: Vec<Cid> = Vec::new();
 
@@ -1858,15 +2400,15 @@ impl Host {
             let existed_before = match self.store.contains_object(cid).await {
                 Ok(present) => present,
                 Err(err) => {
-                    self.rollback_publish(&newly_added_pins, &newly_inserted_objects)
-                        .await;
-                    return Err(PublishError::LocalStore(err));
+                    return Err(self
+                        .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                        .await);
                 }
             };
             if let Err(err) = self.store.put_object(cid, Arc::from(obj.raw_bytes())).await {
-                self.rollback_publish(&newly_added_pins, &newly_inserted_objects)
-                    .await;
-                return Err(PublishError::LocalStore(err));
+                return Err(self
+                    .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                    .await);
             }
             if !existed_before {
                 newly_inserted_objects.push(cid.clone());
@@ -1877,15 +2419,15 @@ impl Host {
             let already_pinned = match self.store.is_pinned(cid).await {
                 Ok(pinned) => pinned,
                 Err(err) => {
-                    self.rollback_publish(&newly_added_pins, &newly_inserted_objects)
-                        .await;
-                    return Err(PublishError::LocalStore(err));
+                    return Err(self
+                        .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                        .await);
                 }
             };
             if let Err(err) = self.store.pin_object(cid).await {
-                self.rollback_publish(&newly_added_pins, &newly_inserted_objects)
-                    .await;
-                return Err(PublishError::LocalStore(err));
+                return Err(self
+                    .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                    .await);
             }
             if !already_pinned {
                 newly_added_pins.push(cid.clone());
@@ -1893,20 +2435,46 @@ impl Host {
         }
 
         if let Err(err) = self.store.flush().await {
-            self.rollback_publish(&newly_added_pins, &newly_inserted_objects)
-                .await;
-            return Err(PublishError::LocalStore(err));
+            return Err(self
+                .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                .await);
         }
 
         Ok(())
     }
 
-    async fn rollback_publish(&self, newly_added_pins: &[Cid], newly_inserted_objects: &[Cid]) {
+    async fn fail_publish_with_rollback(
+        &self,
+        source: LocalStoreError,
+        newly_added_pins: &[Cid],
+        newly_inserted_objects: &[Cid],
+    ) -> PublishError {
+        let mut cleanup_errors = Vec::new();
         for cid in newly_added_pins.iter().rev() {
-            let _ = self.store.unpin_object(cid).await;
+            if let Err(error) = self.store.unpin_object(cid).await {
+                cleanup_errors.push(RollbackFailure {
+                    cid: cid.clone(),
+                    operation: RollbackOperation::Unpin,
+                    error,
+                });
+            }
         }
         for cid in newly_inserted_objects.iter().rev() {
-            let _ = self.store.delete_object(cid).await;
+            if let Err(error) = self.store.delete_object(cid).await {
+                cleanup_errors.push(RollbackFailure {
+                    cid: cid.clone(),
+                    operation: RollbackOperation::DeleteObject,
+                    error,
+                });
+            }
+        }
+        if cleanup_errors.is_empty() {
+            PublishError::LocalStore(source)
+        } else {
+            PublishError::IncompleteRollback {
+                source,
+                cleanup_errors,
+            }
         }
     }
 }

@@ -43,10 +43,12 @@ pub use entity::{
     encode_library_entity_object, encode_page, encode_page_object,
 };
 pub use host::{
-    BookDraft, CachePolicy, CollectionDraft, DEFAULT_MAX_RETRIES_PER_PEER,
-    DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX, Host, HostCapabilities, HostConfig,
+    AccessGrantBuilder, AccessGrantResolver, BookDraft, CachePolicy, CollectionDraft,
+    DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX,
+    DraftAccessGrantBuilder, DraftAccessGrantResolver, Host, HostCapabilities, HostConfig,
     PageReadOutcome, PeerOrder, PublishAccessEnvelope, PublishError, PublishMode, PublishOptions,
     PublishedAccessEnvelope, PublishedCollection, ReadPageError, ReadStage, ReadTelemetry,
+    RollbackFailure, RollbackOperation,
 };
 pub use peer::{FetchAndStoreError, HostPeerHandler, PeerClient, PeerClientError};
 pub use wire::{
