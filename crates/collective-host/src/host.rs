@@ -27,8 +27,8 @@ use collective_object::{
 };
 use collective_runtime::{
     CancellationToken, ChaCha20Rng, Clock, CryptoRng, CryptoRngStream, DeterministicRng,
-    DeterministicRngExt, DurationNs, Either, RngSource, RngStream, Semaphore, SpawnError,
-    TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture, select_biased, timeout,
+    DeterministicRngExt, DurationNs, Either, RngSource, RngStream, Semaphore, SemaphorePermit,
+    SpawnError, TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture, select_biased, timeout,
 };
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
@@ -1542,22 +1542,34 @@ impl Host {
 
     /// Local-first DAG root publish: validate a batch of pre-encoded DAG
     /// objects against this host's [`ObjectBounds`] and [`FormatPolicy`]
-    /// (keeping payloads opaque), optionally wrap a keyed `root_ref` in a
-    /// recipient-anonymous [`AccessEnvelope`] via [`AccessGrantBuilder`],
-    /// persist all distinct objects into [`LocalStore`], pin published roots
-    /// if configured, and call [`LocalStore::flush`] before returning the
-    /// trusted [`PublishedDag`] (ADRs 0001, 0002, 0003, 0005, 0009, and 0010).
+    /// (keeping non-root payloads opaque), verify that `root_ref` refers to an
+    /// object either in `objects` or already retained in [`LocalStore`] and
+    /// passes ADR 0009/0010 decoding (`decode_object_for_ref`) before building
+    /// grants, optionally wrap a keyed `root_ref` in a recipient-anonymous
+    /// [`AccessEnvelope`] via [`AccessGrantBuilder`], persist all distinct
+    /// objects into [`LocalStore`], pin published roots if configured, and
+    /// call [`LocalStore::flush`] before returning the trusted
+    /// [`PublishedDag`] (ADRs 0001, 0002, 0003, 0005, 0009, and 0010).
+    ///
+    /// When `root_ref` is not included in `objects`, the [`LocalStore`] lookup
+    /// is coordinated under the host's write serialization gate so a
+    /// concurrent publish rollback cannot invalidate an existing root.
     ///
     /// # Errors
     ///
     /// - [`PublishError::ShutDown`] if the host has been shut down.
     /// - [`PublishError::Object`] if any object or access envelope violates
-    ///   [`ObjectBounds`] or [`FormatPolicy`], or if `options.access_envelope`
-    ///   is provided for a non-keyed `root_ref` (leaves [`LocalStore`]
-    ///   completely untouched).
-    /// - [`PublishError::LocalStore`] if writing, pinning, or flushing fails
-    ///   and all newly inserted volatile objects and pins were cleanly rolled
-    ///   back.
+    ///   [`ObjectBounds`] or [`FormatPolicy`], if `root_ref` fails
+    ///   ADR 0009/0010 decoding against the root object's bytes (such as a
+    ///   public/keyed mismatch or wrong decryption key), or if
+    ///   `options.access_envelope` is provided for a non-keyed `root_ref`
+    ///   (leaves [`LocalStore`] completely untouched).
+    /// - [`PublishError::LocalStore`] if `root_ref` is absent from both
+    ///   `objects` and [`LocalStore`] ([`LocalStoreError::UnavailableLocally`]),
+    ///   if a locally retained root fails integrity checks
+    ///   ([`LocalStoreError::CorruptLocalData`]), or if writing, pinning, or
+    ///   flushing fails and all newly inserted volatile objects and pins were
+    ///   cleanly rolled back.
     /// - [`PublishError::IncompleteRollback`] if writing, pinning, or flushing
     ///   fails and one or more rollback cleanup steps also fail (preserving
     ///   pre-existing pins and reporting both the original error and cleanup
@@ -1576,6 +1588,43 @@ impl Host {
         let mut ordered_objects = self.dedup_and_validate_objects(objects)?;
         let mut seen_cids: BTreeSet<Cid> =
             ordered_objects.iter().map(|o| o.cid().clone()).collect();
+
+        // Validate `root_ref` against either the batch's root object or an
+        // existing locally retained object (looked up under the write gate so
+        // concurrent rollbacks cannot invalidate it) before building grants or
+        // mutating LocalStore.
+        let write_permit = if let Some(root_obj) = ordered_objects
+            .iter()
+            .find(|obj| obj.cid() == root_ref.cid())
+        {
+            decode_object_for_ref(
+                &root_ref,
+                root_obj.raw_bytes(),
+                &self.config.bounds,
+                self.config.policy,
+            )?;
+            None
+        } else {
+            let permit = self.acquire_storage_write_permit().await?;
+            let host_cancel = self.tasks.cancellation_token();
+            let existing_root_bytes = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.get_object(root_ref.cid())),
+            )
+            .await
+            {
+                Either::First(()) => return Err(PublishError::ShutDown),
+                Either::Second(res) => res?,
+            };
+            decode_object_for_ref(
+                &root_ref,
+                &existing_root_bytes,
+                &self.config.bounds,
+                self.config.policy,
+            )
+            .map_err(map_local_publish_decode_error)?;
+            Some(permit)
+        };
 
         let published_envelope = match &options.access_envelope {
             None => None,
@@ -1599,7 +1648,11 @@ impl Host {
         let objects_written = ordered_objects.len();
         let bytes_written = sum_object_bytes(&ordered_objects);
 
-        self.write_pin_and_flush(&ordered_objects, &roots_to_pin)
+        let _write_permit = match write_permit {
+            Some(permit) => permit,
+            None => self.acquire_storage_write_permit().await?,
+        };
+        self.write_pin_and_flush_locked(&ordered_objects, &roots_to_pin)
             .await?;
 
         Ok(PublishedDag {
@@ -2341,51 +2394,91 @@ impl Host {
     where
         F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Vec<ObjectRef>, StepError<E>>,
     {
-        let mut queue: VecDeque<(usize, ObjectRef)> = VecDeque::new();
-        let mut visited: BTreeMap<Cid, ObjectRef> = BTreeMap::new();
+        enum SeenRef {
+            Pending {
+                first: ObjectRef,
+                conflict: Option<(usize, ObjectRef)>,
+            },
+            Verified(ObjectRef),
+        }
+
+        let mut queue: VecDeque<(usize, Cid)> = VecDeque::new();
+        let mut seen: BTreeMap<Cid, SeenRef> = BTreeMap::new();
         let mut visited_cids: Vec<Cid> = Vec::new();
         let mut last_depth = 0usize;
 
-        queue.push_back((0, root.clone()));
+        let root_cid = root.cid().clone();
+        seen.insert(
+            root_cid.clone(),
+            SeenRef::Pending {
+                first: root.clone(),
+                conflict: None,
+            },
+        );
+        queue.push_back((0, root_cid));
 
-        while let Some((depth, current_ref)) = queue.pop_front() {
-            let cid = current_ref.cid().clone();
-            if let Some(prev_ref) = visited.get(&cid) {
-                if prev_ref == &current_ref {
-                    continue;
-                }
-                let mismatch = match (prev_ref, &current_ref) {
-                    (ObjectRef::Public { .. }, ObjectRef::Keyed { .. }) => {
-                        ObjectError::ReferenceCodecMismatch
-                    }
-                    (ObjectRef::Keyed { .. }, ObjectRef::Public { .. }) => {
-                        ObjectError::MissingPermission
-                    }
-                    (ObjectRef::Keyed { .. }, ObjectRef::Keyed { .. }) => {
-                        ObjectError::DecryptionFailed
-                    }
-                    (ObjectRef::Public { .. }, ObjectRef::Public { .. }) => unreachable!(),
+        while let Some((depth, cid)) = queue.pop_front() {
+            let current_ref = match seen.get(&cid) {
+                Some(SeenRef::Pending { first, .. }) => first.clone(),
+                _ => unreachable!("queued CID must be in Pending state"),
+            };
+
+            let children = self
+                .resolve_and_run_step(depth, &current_ref, cancel, state, &mut visit)
+                .await?;
+
+            let pending_conflict =
+                match seen.insert(cid.clone(), SeenRef::Verified(current_ref.clone())) {
+                    Some(SeenRef::Pending { conflict, .. }) => conflict,
+                    _ => None,
                 };
+            if let Some((conflict_depth, conflicting_ref)) = pending_conflict {
                 return Err(DagTraversalError::Read {
-                    depth,
+                    depth: conflict_depth,
                     source: ReadError::Object {
                         cid,
-                        source: mismatch,
+                        source: object_ref_conflict_error(&current_ref, &conflicting_ref),
                         telemetry: state.telemetry,
                     },
                 });
             }
 
-            let children = self
-                .resolve_and_run_step(depth, &current_ref, cancel, state, &mut visit)
-                .await?;
-            visited.insert(cid.clone(), current_ref);
             visited_cids.push(cid);
             last_depth = depth;
 
             let child_depth = depth.saturating_add(1);
             for child in children {
-                queue.push_back((child_depth, child));
+                let child_cid = child.cid();
+                match seen.get_mut(child_cid) {
+                    None => {
+                        let child_cid = child_cid.clone();
+                        seen.insert(
+                            child_cid.clone(),
+                            SeenRef::Pending {
+                                first: child,
+                                conflict: None,
+                            },
+                        );
+                        queue.push_back((child_depth, child_cid));
+                    }
+                    Some(SeenRef::Pending { first, conflict }) => {
+                        if first != &child && conflict.is_none() {
+                            *conflict = Some((child_depth, child));
+                        }
+                    }
+                    Some(SeenRef::Verified(verified_ref)) => {
+                        if verified_ref != &child {
+                            return Err(DagTraversalError::Read {
+                                depth: child_depth,
+                                source: ReadError::Object {
+                                    cid: child_cid.clone(),
+                                    source: object_ref_conflict_error(verified_ref, &child),
+                                    telemetry: state.telemetry,
+                                },
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -2427,32 +2520,42 @@ impl Host {
             });
         }
 
+        if max_objects == Some(0) {
+            return Ok(DagSubtreeBytesOutcome {
+                visited_cids: Vec::new(),
+                complete: false,
+                telemetry: state.telemetry,
+            });
+        }
+
         let mut queue: VecDeque<Cid> = VecDeque::new();
-        let mut visited: BTreeSet<Cid> = BTreeSet::new();
+        let mut discovered: BTreeSet<Cid> = BTreeSet::new();
         let mut visited_cids: Vec<Cid> = Vec::new();
         let mut complete = true;
 
+        discovered.insert(root_cid.clone());
         queue.push_back(root_cid.clone());
 
         while let Some(cid) = queue.pop_front() {
-            if visited.contains(&cid) {
-                continue;
-            }
-            if max_objects.is_some_and(|limit| visited_cids.len() >= limit) {
-                complete = false;
-                break;
-            }
-
             let (_raw, envelope) = self
                 .resolve_verified_envelope_bytes(&cid, cancel, &mut state)
                 .await?;
-            visited.insert(cid.clone());
             visited_cids.push(cid);
 
+            if !complete {
+                continue;
+            }
+
             for link in envelope.links() {
-                if !visited.contains(link) {
-                    queue.push_back(link.clone());
+                if discovered.contains(link) {
+                    continue;
                 }
+                if max_objects.is_some_and(|limit| discovered.len() >= limit) {
+                    complete = false;
+                    break;
+                }
+                discovered.insert(link.clone());
+                queue.push_back(link.clone());
             }
         }
 
@@ -3064,13 +3167,9 @@ impl Host {
         rng.fill_array::<32>()
     }
 
-    async fn write_pin_and_flush(
-        &self,
-        objects: &[EncodedObject],
-        pins: &[Cid],
-    ) -> Result<(), PublishError> {
+    async fn acquire_storage_write_permit(&self) -> Result<SemaphorePermit<'_>, PublishError> {
         let host_cancel = self.tasks.cancellation_token();
-        let _write_permit = match select_biased(
+        let permit = match select_biased(
             pin!(host_cancel.cancelled()),
             pin!(self.storage_write_gate.acquire()),
         )
@@ -3082,7 +3181,23 @@ impl Host {
         if self.is_shut_down() {
             return Err(PublishError::ShutDown);
         }
+        Ok(permit)
+    }
 
+    async fn write_pin_and_flush(
+        &self,
+        objects: &[EncodedObject],
+        pins: &[Cid],
+    ) -> Result<(), PublishError> {
+        let _write_permit = self.acquire_storage_write_permit().await?;
+        self.write_pin_and_flush_locked(objects, pins).await
+    }
+
+    async fn write_pin_and_flush_locked(
+        &self,
+        objects: &[EncodedObject],
+        pins: &[Cid],
+    ) -> Result<(), PublishError> {
         let mut newly_inserted_objects: Vec<Cid> = Vec::new();
         let mut newly_added_pins: Vec<Cid> = Vec::new();
 
@@ -3167,6 +3282,28 @@ impl Host {
                 cleanup_errors,
             }
         }
+    }
+}
+
+fn object_ref_conflict_error(verified_ref: &ObjectRef, conflicting_ref: &ObjectRef) -> ObjectError {
+    match (verified_ref, conflicting_ref) {
+        (ObjectRef::Public { .. }, ObjectRef::Keyed { .. }) => ObjectError::ReferenceCodecMismatch,
+        (ObjectRef::Keyed { .. }, ObjectRef::Public { .. }) => ObjectError::MissingPermission,
+        (ObjectRef::Keyed { .. }, ObjectRef::Keyed { .. }) => ObjectError::DecryptionFailed,
+        (ObjectRef::Public { .. }, ObjectRef::Public { .. }) => {
+            unreachable!("conflicting ObjectRefs for the same CID cannot both be Public")
+        }
+    }
+}
+
+fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
+    match source {
+        ObjectError::CidMismatch { expected, actual } => {
+            PublishError::LocalStore(LocalStoreError::CorruptLocalData(format!(
+                "local object CID mismatch: expected {expected}, actual {actual}"
+            )))
+        }
+        other => PublishError::Object(other),
     }
 }
 
