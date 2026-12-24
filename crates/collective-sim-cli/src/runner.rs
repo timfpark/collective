@@ -13,9 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use collective_host::{
-    BookDraft, CollectionDraft, DraftAccessGrantResolver, Host, HostCapabilities,
-    HostConfig as CoreHostConfig, OP_GET_OBJECT, PublishAccessEnvelope, PublishOptions,
-    PublishedCollection, ReadPageError, ReadTelemetry,
+    DagTraversalError, DraftAccessGrantResolver, Host, HostCapabilities,
+    HostConfig as CoreHostConfig, OP_GET_OBJECT, PublishAccessEnvelope, ReadError, ReadTelemetry,
 };
 use collective_object::{Cid, ObjectKey, ObjectRef};
 use collective_runtime::{
@@ -36,6 +35,10 @@ use sha2::{Digest, Sha256};
 use crate::config::{
     FixturePublishMode, HostilePeerPlacement, LinkProfileConfig, LoadedLinkProfile, LoadedScenario,
     ReaderInitialCache, ScenarioManifest, TargetSelection,
+};
+use crate::fixture::{
+    BookDraft, CollectionDraft, CollectionPublishOptions, PublishedCollection, publish_collection,
+    read_page_via_envelope_with_cancel, read_page_with_cancel,
 };
 use crate::scorecard::{
     DuplicateSeedTraceCheck, HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance,
@@ -974,13 +977,13 @@ pub fn run_single_seed(
 
     let (publish_options, envelope_resolvers) = match manifest.collection.publish_mode {
         FixturePublishMode::Public => (
-            PublishOptions::public()
+            CollectionPublishOptions::public()
                 .with_page_compression(manifest.collection.page_compression)
                 .with_pin_roots(manifest.collection.pin_published_roots),
             None,
         ),
         FixturePublishMode::Keyed => (
-            PublishOptions::keyed()
+            CollectionPublishOptions::keyed()
                 .with_page_compression(manifest.collection.page_compression)
                 .with_pin_roots(manifest.collection.pin_published_roots),
             None,
@@ -996,7 +999,7 @@ pub fn run_single_seed(
             }
             let spec = PublishAccessEnvelope::for_draft_recipients(recipient_keys);
             (
-                PublishOptions::keyed_with_envelope(spec)
+                CollectionPublishOptions::keyed_with_envelope(spec)
                     .with_page_compression(manifest.collection.page_compression)
                     .with_pin_roots(manifest.collection.pin_published_roots),
                 Some(resolvers),
@@ -1007,9 +1010,7 @@ pub fn run_single_seed(
     let draft_for_pub = fixture.draft.clone();
     let published: PublishedCollection = sim
         .block_on(async move {
-            primary_pub
-                .publish_collection(&draft_for_pub, &publish_options)
-                .await
+            publish_collection(&primary_pub, &draft_for_pub, &publish_options).await
         })?
         .map_err(|err| {
             RunError::new(format!(
@@ -1201,7 +1202,8 @@ pub fn run_single_seed(
 
                 let read_result = match &root_target {
                     ReadRootTarget::Direct(root_ref) => {
-                        let inner_read = pin!(reader_host.read_page_with_cancel(
+                        let inner_read = pin!(read_page_with_cancel(
+                            &reader_host,
                             root_ref,
                             &book_title,
                             page_num,
@@ -1223,7 +1225,8 @@ pub fn run_single_seed(
                         envelope_cid,
                         resolver,
                     } => {
-                        let inner_read = pin!(reader_host.read_page_via_envelope_with_cancel(
+                        let inner_read = pin!(read_page_via_envelope_with_cancel(
+                            &reader_host,
                             envelope_cid,
                             resolver.as_ref(),
                             &book_title,
@@ -1273,10 +1276,16 @@ pub fn run_single_seed(
                         let telemetry: ReadTelemetry = *err.telemetry();
                         let local_corrupt = matches!(
                             err,
-                            ReadPageError::LocalStore {
+                            DagTraversalError::Read {
+                                source: ReadError::LocalStore {
+                                    source: LocalStoreError::CorruptLocalData(_),
+                                    ..
+                                },
+                                ..
+                            } | DagTraversalError::AccessEnvelope(ReadError::LocalStore {
                                 source: LocalStoreError::CorruptLocalData(_),
                                 ..
-                            }
+                            })
                         );
                         ReadAttemptOutcome::Failed {
                             remote_fetches: telemetry.remote_fetches,

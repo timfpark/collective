@@ -7,11 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use collective_host::{
-    Book, Collection, GetObjectRequest, Page, encode_book_object, encode_collection_object,
-    encode_get_object_request, encode_page_object,
-};
+#[allow(dead_code)]
+#[path = "../src/fixture.rs"]
+mod fixture;
+
+use collective_host::{GetObjectRequest, encode_get_object_request};
 use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
+use fixture::{
+    Book, Collection, Page, encode_book_object, encode_collection_object, encode_page_object,
+};
 use sha2::{Digest, Sha256};
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_collective-sim-cli");
@@ -323,8 +327,8 @@ struct ExpectedOakPineWire {
 }
 
 /// Independently compute exact canonical wire-byte totals for the 3-read
-/// Oak/Pine fixture (`page 7`, `page 3`, `page 7`) from `collective-host`
-/// entity and `GetObject` request encoders.
+/// Oak/Pine fixture (`page 7`, `page 3`, `page 7`) from the Stage 1 library
+/// fixture and `GetObject` request encoders.
 fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
     let bounds = ObjectBounds::DRAFT_DEFAULT;
     let policy = FormatPolicy::AllowDraft;

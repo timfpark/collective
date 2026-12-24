@@ -8,12 +8,12 @@
 ## Responsibility
 
 `collective-host` owns Collective's core runtime-neutral host protocol
-orchestration: the Stage 1 `Host` local control and page-read orchestrator,
-canonical peer wire codecs, typed outbound peer clients with mandatory raw-byte
-content identifier (CID) verification (`IntegrityMismatch`), read-only inbound
-`PeerHandler` dispatch over `LocalStore`, and Stage 1 library application
-entities (`Collection`, `Book`, `Page`) carrying tagged `ObjectRef`
-capabilities, as specified in
+orchestration and schema-agnostic Merkle directed acyclic graph (DAG)
+operations: the `Host` local-first object writer, DAG root publisher,
+verified object reader, generic DAG path/subtree traverser, canonical peer wire
+codecs, typed outbound peer clients with mandatory raw-byte content identifier
+(CID) verification (`IntegrityMismatch`), and read-only inbound `PeerHandler`
+dispatch over `LocalStore`, as specified in
 [ADR 0001](../../docs/adrs/0001-decentralized-local-first-storage.md),
 [ADR 0002](../../docs/adrs/0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md),
@@ -25,14 +25,17 @@ capabilities, as specified in
 and
 [ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md).
 
-Under ADR 0007's zero-sibling-`implementation` rule, `collective-host` depends
-strictly on `contract` and `kit` crates — never on `collective-sim`, Tokio,
-Hyper, HTTP, or Tor — so host protocol logic runs identically inside the
-deterministic simulator and production binaries.
+Per ADR 0003, `collective-host` is strictly schema-agnostic and embeds no
+application entity schemas: all public APIs operate strictly on generic Merkle
+DAG objects, bare `Cid`s, opaque payloads, tagged `ObjectRef` capabilities, and
+`AccessEnvelope`s. Under ADR 0007's zero-sibling-`implementation` rule,
+`collective-host` depends strictly on `contract` and `kit` crates — never on
+`collective-sim`, Tokio, Hyper, HTTP, or Tor — so host protocol logic runs
+identically inside the deterministic simulator and production binaries.
 
 ## Public boundary
 
-- **Stage 1 host orchestration (`host`):**
+- **Schema-agnostic host orchestration (`host`):**
   - `Host`, `HostConfig`, `HostCapabilities`, `CachePolicy`, and `PeerOrder`:
     constructs a host strictly from injected configuration and the five
     runtime-neutral capabilities (`Clock`, `RngSource`, `TaskGroup`,
@@ -40,36 +43,51 @@ deterministic simulator and production binaries.
     `peer_handler() -> Arc<dyn PeerHandler>` for transport-agnostic wiring, and
     manages structured startup, background tasks, and synchronous shutdown via
     `TaskGroup`.
-  - Local-first publish API (`publish_collection`, `publish_public_collection`,
-    `publish_keyed_collection`, `publish_access_envelope`, `CollectionDraft`,
-    `BookDraft`, `PublishOptions`, `PublishMode`, `PublishAccessEnvelope`,
-    `AccessGrantBuilder`, `AccessGrantResolver`, `DraftAccessGrantBuilder`,
-    `DraftAccessGrantResolver`, `PublishedCollection`, `PublishError`,
-    `RollbackFailure`, `RollbackOperation`): encodes pages, books, collection
-    root, and optional recipient-anonymous `AccessEnvelope` (constructing
-    wrapped slots after generating `root_ref` via `AccessGrantBuilder`),
-    serializes write/flush transactions against concurrent publishes and read
-    cache writes/flushes, pins published roots when configured, calls
-    `LocalStore::flush()` before returning the trusted root `ObjectRef`, and
-    preserves pre-existing pins while reporting any incomplete rollback
-    explicitly via `PublishError::IncompleteRollback`.
-  - Local-first verified page-read API (`read_page`, `read_page_with_cancel`,
-    `read_public_page`, `read_public_page_with_cancel`,
-    `resolve_access_envelope`, `resolve_access_envelope_with_cancel`,
-    `read_page_via_envelope`, `read_page_via_envelope_with_cancel`,
-    `PageReadOutcome`, `ReadTelemetry`, `ReadPageError`, `ReadStage`): resolves
-    `E1 -> R1 -> B1 -> P1` from `LocalStore` first (`0` peer bytes offline),
-    awaits caller cancellation and host shutdown across all asynchronous
-    network, timer, and `LocalStore` operations (`get_object`, cache
-    `put_object`, durable `flush`), returns `ReadPageError::UnavailableLocally`
-    when unretained and no peers are configured or reachable, falls back one
-    object at a time across known peers using deterministic/seeded peer
-    ordering, bounded backoff retries on `TimedOut`/`Overloaded`, immediate
-    failover on
+  - Generic local-first object write & DAG root publish API (`encode_object`,
+    `encode_access_envelope`, `write_object`, `write_objects`, `publish_dag`,
+    `publish_access_envelope`, `ObjectEncryption`, `PublishOptions`,
+    `PublishAccessEnvelope`, `PublishedAccessEnvelope`, `PublishedObject`,
+    `PublishedBatch`, `PublishedDag`, `AccessGrantBuilder`,
+    `AccessGrantResolver`, `DraftAccessGrantBuilder`,
+    `DraftAccessGrantResolver`, `PublishError`, `RollbackFailure`,
+    `RollbackOperation`): encodes arbitrary sorted-link objects and opaque
+    payloads with injected crypto randomness, validates normative bounds and
+    format policy before writing, optionally wraps a keyed root `ObjectRef` in
+    a recipient-anonymous `AccessEnvelope` via `AccessGrantBuilder`, serializes
+    write/flush transactions against concurrent publishes and read cache
+    writes/flushes, pins roots when configured, calls `LocalStore::flush()`
+    before returning, and preserves pre-existing pins while reporting any
+    incomplete rollback explicitly via `PublishError::IncompleteRollback`.
+  - Generic local-first verified object fetch & decode API
+    (`fetch_object_bytes`, `fetch_object_bytes_with_cancel`, `read_object`,
+    `read_object_with_cancel`, `resolve_access_envelope`,
+    `resolve_access_envelope_with_cancel`, `read_object_via_envelope`,
+    `read_object_via_envelope_with_cancel`, `FetchedObjectBytes`,
+    `ObjectReadOutcome`, `ResolvedAccessEnvelope`, `ReadTelemetry`,
+    `ReadError`): checks `LocalStore` first (`0` peer bytes offline), awaits
+    caller cancellation and host shutdown across all asynchronous network,
+    timer, and `LocalStore` operations (`get_object`, cache `put_object`,
+    durable `flush`), returns `ReadError::UnavailableLocally` when unretained
+    and no peers are configured or reachable, falls back across known peers
+    using deterministic/seeded peer ordering, bounded backoff retries on
+    `TimedOut`/`Overloaded`, immediate failover on
     `NotFound`/`Unreachable`/`MalformedResponse`/`IntegrityMismatch`, per-read
-    quarantine of corrupt peers, full ADR 0009/0010 six-step verification,
-    budget-safe opportunistic caching (ignoring `CapacityExceeded` without
-    evicting pinned data), and strict failure on partial-path reads.
+    quarantine of corrupt peers, full ADR 0009/0010 decoding and
+    `ObjectRef`/codec cross-checks, and budget-safe opportunistic caching
+    (ignoring `CapacityExceeded` without evicting pinned data).
+  - Generic Merkle DAG path & subtree resolution API (`resolve_dag_path`,
+    `resolve_dag_path_with_cancel`, `resolve_dag_path_via_envelope`,
+    `resolve_dag_path_via_envelope_with_cancel`, `traverse_dag_subtree`,
+    `traverse_dag_subtree_with_cancel`, `traverse_dag_subtree_via_envelope`,
+    `traverse_dag_subtree_via_envelope_with_cancel`, `fetch_dag_subtree_bytes`,
+    `fetch_dag_subtree_bytes_with_cancel`, `DagPathStep`, `StepError`,
+    `DagPathOutcome`, `DagSubtreeOutcome`, `DagSubtreeBytesOutcome`,
+    `DagTraversalError`): traverses arbitrary hop sequences or subtrees over
+    verified DAG objects using caller-supplied opaque-payload decoding and
+    child-selection callbacks (or bare-`Cid` visible links for blind host
+    subtree fetches), keeping per-read peer quarantine, telemetry, cycle/key
+    consistency checks, pre-cache Step 6 writer-fault rejection, and single
+    durable cache flushes intact across the entire traversal.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 peer `OperationId` constants
   (`OP_GET_OBJECT`), draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`),
@@ -98,13 +116,3 @@ deterministic simulator and production binaries.
     `TransportError::Overloaded`, rejecting malformed, oversized, unknown,
     mutating, or streaming peer requests with `TransportError::Rejected`, and
     never allowing remote peers to mutate or delete local storage.
-- **Stage 1 library entities (`entity`):** Explicit canonical wire encoders,
-  decoders, and complete `collective-object` object builders/verifiers for
-  `Page`, `Book` (with ordered page numbers and optional non-required bare-`Cid`
-  mentions excluded from visible links), `Collection` (ordered catalog of title
-  to `ObjectRef`), and `LibraryEntity`. Object writers preserve ADR 0010's
-  blind-host boundary by rejecting `WriteEncryption::None` on `Book` and
-  `Collection` (including via `LibraryEntity` dispatch) whenever any required
-  child reference is `ObjectRef::Keyed`. Every entity object enforces ADR 0003
-  required-link vs. visible-link cross-checks and ADR 0009/0010 six-step
-  decoding and `ObjectRef` vs. `payload_codec.encryption` agreement.

@@ -6,14 +6,15 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
     FetchAndStoreError, GetObjectRequest, HostPeerHandler, MAX_GET_OBJECT_REQUEST_BYTES,
-    MIN_GET_OBJECT_REQUEST_BYTES, OP_GET_OBJECT, PEER_WIRE_VERSION_DRAFT_V1, Page, PeerClient,
+    MIN_GET_OBJECT_REQUEST_BYTES, OP_GET_OBJECT, PEER_WIRE_VERSION_DRAFT_V1, PeerClient,
     PeerClientError, PeerWireError, decode_get_object_request,
     decode_get_object_request_with_policy, encode_get_object_request,
     encode_get_object_request_with_policy, encode_get_object_response,
 };
 use collective_object::{
-    BoundKind, Cid, CidVersion, EnvelopeVersion, FormatPolicy, HashAlgorithm, LinkOrderViolation,
-    ObjectBounds, ObjectError, ObjectKey, WriteEncryption, canonicalize_links, encode_uvarint,
+    BoundKind, Cid, CidVersion, CompressionCodec, EncodedObject, EnvelopeVersion, FormatPolicy,
+    HashAlgorithm, LinkOrderViolation, ObjectBounds, ObjectError, ObjectKey, WriteEncryption,
+    canonicalize_links, encode_object, encode_uvarint,
 };
 use collective_runtime::{BoxFuture, CancellationToken, Clock, DurationNs, ManualClock};
 use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore};
@@ -51,6 +52,18 @@ fn assert_send_sync<T: Send + Sync>() {}
 fn store_raw(store: &MemoryLocalStore, cid: &Cid, raw: &[u8]) {
     block_on_ready(store.put_object(cid, Arc::from(raw))).expect("put_object must succeed");
     block_on_ready(store.flush()).expect("flush must succeed");
+}
+
+fn encode_leaf_object(payload: &[u8], encryption: WriteEncryption<'_>) -> EncodedObject {
+    encode_object(
+        &[],
+        payload,
+        CompressionCodec::NONE,
+        encryption,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode opaque leaf object")
 }
 
 struct StallingHandler;
@@ -136,7 +149,7 @@ fn send_sync_and_get_object_wire_codec_canonicality() {
     assert_send_sync::<HostPeerHandler<Arc<MemoryLocalStore>>>();
     assert_send_sync::<HostPeerHandler>();
 
-    let cid = Cid::from_draft_sha256(b"page-7-1890");
+    let cid = Cid::from_draft_sha256(b"opaque-node-1890");
     let req = GetObjectRequest::new(cid.clone());
     let encoded = encode_get_object_request(&req);
     assert_eq!(encoded[0], PEER_WIRE_VERSION_DRAFT_V1);
@@ -206,23 +219,18 @@ fn valid_get_object_round_trip_public_and_encrypted_without_outer_framing() {
     let cedar_store = Arc::new(MemoryLocalStore::unlimited());
     let pine_store = MemoryLocalStore::unlimited();
 
-    let public_page = Page::from_text("1890")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+    let public_obj = encode_leaf_object(b"opaque-public-bytes", WriteEncryption::None);
     let key = ObjectKey::from_array([0x42; 32]);
-    let encrypted_page = Page::from_text("restricted manuscript")
-        .encode_draft_object(WriteEncryption::DraftAeadV1 {
+    let encrypted_obj = encode_leaf_object(
+        b"opaque-private-bytes",
+        WriteEncryption::DraftAeadV1 {
             key: &key,
             nonce: [0x11; 16],
-        })
-        .unwrap();
-
-    store_raw(&cedar_store, public_page.cid(), public_page.raw_bytes());
-    store_raw(
-        &cedar_store,
-        encrypted_page.cid(),
-        encrypted_page.raw_bytes(),
+        },
     );
+
+    store_raw(&cedar_store, public_obj.cid(), public_obj.raw_bytes());
+    store_raw(&cedar_store, encrypted_obj.cid(), encrypted_obj.raw_bytes());
 
     transport.register_peer(
         cedar.clone(),
@@ -232,24 +240,24 @@ fn valid_get_object_round_trip_public_and_encrypted_without_outer_framing() {
     let client = PeerClient::new(Arc::clone(&transport));
 
     // Fetch public object: exact raw stored bytes returned with no outer framing.
-    let fetched_pub = block_on_ready(client.get_object(&cedar, public_page.cid())).unwrap();
-    assert_eq!(fetched_pub.as_ref(), public_page.raw_bytes());
+    let fetched_pub = block_on_ready(client.get_object(&cedar, public_obj.cid())).unwrap();
+    assert_eq!(fetched_pub.as_ref(), public_obj.raw_bytes());
 
     // Fetch encrypted object directly into Pine's LocalStore (Cedar never had the key).
     let stored_enc =
-        block_on_ready(client.get_object_into_store(&pine_store, &cedar, encrypted_page.cid()))
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, encrypted_obj.cid()))
             .unwrap();
-    assert_eq!(stored_enc.as_ref(), encrypted_page.raw_bytes());
-    assert!(block_on_ready(pine_store.contains_object(encrypted_page.cid())).unwrap());
+    assert_eq!(stored_enc.as_ref(), encrypted_obj.raw_bytes());
+    assert!(block_on_ready(pine_store.contains_object(encrypted_obj.cid())).unwrap());
     assert_eq!(
-        block_on_ready(pine_store.get_object(encrypted_page.cid())).unwrap(),
+        block_on_ready(pine_store.get_object(encrypted_obj.cid())).unwrap(),
         stored_enc
     );
 
     // Verified object exceeding local storage budget surfaces FetchAndStoreError::LocalStore.
     let tiny_store = MemoryLocalStore::new(1);
     let cap_err =
-        block_on_ready(client.get_object_into_store(&tiny_store, &cedar, public_page.cid()))
+        block_on_ready(client.get_object_into_store(&tiny_store, &cedar, public_obj.cid()))
             .unwrap_err();
     assert!(matches!(
         cap_err,
@@ -313,10 +321,8 @@ fn integrity_mismatch_on_single_bit_flip_never_writes_local_store_and_fails_over
     let cedar_store = Arc::new(MemoryLocalStore::unlimited());
     let pine_store = MemoryLocalStore::unlimited();
 
-    let page = Page::from_text("1890")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    store_raw(&cedar_store, page.cid(), page.raw_bytes());
+    let leaf = encode_leaf_object(b"opaque-verified-leaf", WriteEncryption::None);
+    store_raw(&cedar_store, leaf.cid(), leaf.raw_bytes());
     transport.register_peer(
         cedar.clone(),
         Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store))),
@@ -325,7 +331,7 @@ fn integrity_mismatch_on_single_bit_flip_never_writes_local_store_and_fails_over
     let client = PeerClient::new(Arc::clone(&transport));
 
     // Flip 1 bit in the envelope, codec header, and payload bytes respectively.
-    let raw = page.raw_bytes();
+    let raw = leaf.raw_bytes();
     for &flip_idx in &[0usize, 2, raw.len() - 1] {
         let mut tampered = raw.to_vec();
         tampered[flip_idx] ^= 0x01;
@@ -337,12 +343,12 @@ fn integrity_mismatch_on_single_bit_flip_never_writes_local_store_and_fails_over
             FaultAction::ReturnBytes(Bytes::from(tampered)),
         );
 
-        let err = block_on_ready(client.get_object_into_store(&pine_store, &hostile, page.cid()))
+        let err = block_on_ready(client.get_object_into_store(&pine_store, &hostile, leaf.cid()))
             .unwrap_err();
         assert_eq!(
             err,
             FetchAndStoreError::Peer(PeerClientError::IntegrityMismatch {
-                expected: page.cid().clone(),
+                expected: leaf.cid().clone(),
                 actual: expected_actual.clone(),
             })
         );
@@ -354,7 +360,7 @@ fn integrity_mismatch_on_single_bit_flip_never_writes_local_store_and_fails_over
         }
 
         // Corrupt bytes MUST never enter LocalStore under either expected or actual CID.
-        assert!(!block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+        assert!(!block_on_ready(pine_store.contains_object(leaf.cid())).unwrap());
         assert!(!block_on_ready(pine_store.contains_object(&expected_actual)).unwrap());
         assert_eq!(
             block_on_ready(pine_store.storage_usage())
@@ -366,9 +372,9 @@ fn integrity_mismatch_on_single_bit_flip_never_writes_local_store_and_fails_over
 
     // Fail over to honest peer Cedar -> succeeds and stores verified object.
     let verified =
-        block_on_ready(client.get_object_into_store(&pine_store, &cedar, page.cid())).unwrap();
-    assert_eq!(verified.as_ref(), page.raw_bytes());
-    assert!(block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, leaf.cid())).unwrap();
+    assert_eq!(verified.as_ref(), leaf.raw_bytes());
+    assert!(block_on_ready(pine_store.contains_object(leaf.cid())).unwrap());
 }
 
 #[test]
@@ -441,14 +447,12 @@ fn malformed_response_and_oversized_response_rejected_without_storing() {
 
 #[test]
 fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
-    let page = Page::from_text("options-check")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
+    let leaf = encode_leaf_object(b"options-check", WriteEncryption::None);
     let peer = PeerId::from_static(b"oak");
 
     // Verify idempotent = true and normative max_response_bytes clamping.
     let recorder = Arc::new(RecordingNonEnforcingTransport::new(Bytes::copy_from_slice(
-        page.raw_bytes(),
+        leaf.raw_bytes(),
     )));
     let custom_bounds = ObjectBounds {
         max_raw_object_bytes: 1024,
@@ -459,8 +463,8 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
         .with_bounds(custom_bounds)
         .with_default_timeout(custom_timeout);
 
-    let fetched = block_on_ready(client.get_object(&peer, page.cid())).unwrap();
-    assert_eq!(fetched.as_ref(), page.raw_bytes());
+    let fetched = block_on_ready(client.get_object(&peer, leaf.cid())).unwrap();
+    assert_eq!(fetched.as_ref(), leaf.raw_bytes());
     let opts = recorder.last_opts();
     assert!(opts.idempotent);
     assert_eq!(opts.timeout, custom_timeout);
@@ -471,7 +475,7 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     // caller requesting a cap below the normative bound is rejected locally before
     // dialing so honest peers serving valid objects are never penalized.
     let loose = CallOptions::new(DurationNs::from_secs(3), usize::MAX).with_idempotent(false);
-    block_on_ready(client.get_object_with_options(&peer, page.cid(), loose)).unwrap();
+    block_on_ready(client.get_object_with_options(&peer, leaf.cid(), loose)).unwrap();
     let loose_seen = recorder.last_opts();
     assert!(loose_seen.idempotent);
     assert_eq!(loose_seen.timeout, DurationNs::from_secs(3));
@@ -480,7 +484,7 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     let calls_before_tight = recorder.observed_ops().len();
     let tight = CallOptions::new(DurationNs::from_secs(2), 256);
     let tight_err =
-        block_on_ready(client.get_object_with_options(&peer, page.cid(), tight)).unwrap_err();
+        block_on_ready(client.get_object_with_options(&peer, leaf.cid(), tight)).unwrap_err();
     assert_eq!(
         tight_err,
         PeerClientError::IncompatibleResponseCap {
@@ -507,7 +511,7 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     let woken = Arc::new(AtomicBool::new(false));
     let waker = flag_waker(&woken);
     let mut cx = Context::from_waker(&waker);
-    let mut fut = pin!(timed_client.get_object(&maple, page.cid()));
+    let mut fut = pin!(timed_client.get_object(&maple, leaf.cid()));
     assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
 
     clock.advance(DurationNs::from_millis(499));
@@ -525,7 +529,7 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
     pre_cancel.cancel();
     let cancel_opts = timed_client.default_call_options().with_cancel(pre_cancel);
     assert_eq!(
-        block_on_ready(timed_client.get_object_with_options(&maple, page.cid(), cancel_opts)),
+        block_on_ready(timed_client.get_object_with_options(&maple, leaf.cid(), cancel_opts)),
         Err(PeerClientError::Transport(TransportError::Cancelled))
     );
     assert!(loopback.recorded_calls().is_empty());
@@ -536,7 +540,7 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
         .default_call_options()
         .with_cancel(inflight_cancel.clone());
     let mut inflight_fut =
-        pin!(timed_client.get_object_with_options(&maple, page.cid(), inflight_opts));
+        pin!(timed_client.get_object_with_options(&maple, leaf.cid(), inflight_opts));
     assert!(matches!(inflight_fut.as_mut().poll(&mut cx), Poll::Pending));
     inflight_cancel.cancel();
     assert_eq!(
@@ -604,10 +608,8 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
     let cedar = PeerId::from_static(b"cedar");
     let cedar_store = Arc::new(MemoryLocalStore::unlimited());
 
-    let page = Page::from_text("immutable-local-copy")
-        .encode_draft_object(WriteEncryption::None)
-        .unwrap();
-    store_raw(&cedar_store, page.cid(), page.raw_bytes());
+    let leaf = encode_leaf_object(b"immutable-local-copy", WriteEncryption::None);
+    store_raw(&cedar_store, leaf.cid(), leaf.raw_bytes());
 
     let handler = Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store)));
     transport.register_peer(cedar.clone(), Arc::clone(&handler) as Arc<dyn PeerHandler>);
@@ -633,7 +635,7 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
     );
 
     // 2. Malformed GetObject payloads.
-    let valid_req = GetObjectRequest::new(page.cid().clone()).encode();
+    let valid_req = GetObjectRequest::new(leaf.cid().clone()).encode();
     let mut trailing = valid_req.to_vec();
     trailing.push(0xFF);
     for malformed in [
@@ -671,12 +673,12 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
             Err(TransportError::Rejected)
         );
     }
-    assert!(block_on_ready(cedar_store.contains_object(page.cid())).unwrap());
+    assert!(block_on_ready(cedar_store.contains_object(leaf.cid())).unwrap());
     assert_eq!(
         block_on_ready(cedar_store.storage_usage())
             .unwrap()
             .live_bytes(),
-        page.raw_bytes().len() as u64
+        leaf.raw_bytes().len() as u64
     );
 
     // 4. Stage 1 inbound streams are rejected.
@@ -713,7 +715,7 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
     );
 
     // 7. Local bit-rot (CorruptLocalData) never serves corrupt bytes and maps to NotFound.
-    assert!(cedar_store.corrupt_stored_object(page.cid()));
+    assert!(cedar_store.corrupt_stored_object(leaf.cid()));
     assert_eq!(
         block_on_ready(transport.request(&cedar, OP_GET_OBJECT, valid_req, opts)),
         Err(TransportError::NotFound)
@@ -733,18 +735,19 @@ fn sub_normative_response_cap_never_penalizes_honest_peer() {
         max_raw_object_bytes: 2048,
         ..ObjectBounds::DRAFT_DEFAULT
     };
-    let page = Page::new(vec![b'x'; 1024])
-        .encode_object(
-            collective_object::CompressionCodec::NONE,
-            WriteEncryption::None,
-            &normative_bounds,
-            FormatPolicy::AllowDraft,
-        )
-        .unwrap();
-    assert!(page.raw_bytes().len() > 256);
-    assert!(page.raw_bytes().len() <= normative_bounds.max_raw_object_bytes);
+    let leaf = encode_object(
+        &[],
+        &vec![b'x'; 1024],
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &normative_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert!(leaf.raw_bytes().len() > 256);
+    assert!(leaf.raw_bytes().len() <= normative_bounds.max_raw_object_bytes);
 
-    store_raw(&cedar_store, page.cid(), page.raw_bytes());
+    store_raw(&cedar_store, leaf.cid(), leaf.raw_bytes());
     transport.register_peer(
         cedar.clone(),
         Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store))),
@@ -759,7 +762,7 @@ fn sub_normative_response_cap_never_penalizes_honest_peer() {
     let err = block_on_ready(client.get_object_into_store_with_options(
         &pine_store,
         &cedar,
-        page.cid(),
+        leaf.cid(),
         tight_opts,
     ))
     .unwrap_err();
@@ -774,13 +777,13 @@ fn sub_normative_response_cap_never_penalizes_honest_peer() {
     assert!(!err.should_try_another_peer());
     assert!(!err.should_retry_same_peer(true));
     assert!(transport.recorded_calls().is_empty());
-    assert!(!block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+    assert!(!block_on_ready(pine_store.contains_object(leaf.cid())).unwrap());
 
     // Fetching the exact same object with normative options succeeds cleanly.
     let stored =
-        block_on_ready(client.get_object_into_store(&pine_store, &cedar, page.cid())).unwrap();
-    assert_eq!(stored.as_ref(), page.raw_bytes());
-    assert!(block_on_ready(pine_store.contains_object(page.cid())).unwrap());
+        block_on_ready(client.get_object_into_store(&pine_store, &cedar, leaf.cid())).unwrap();
+    assert_eq!(stored.as_ref(), leaf.raw_bytes());
+    assert!(block_on_ready(pine_store.contains_object(leaf.cid())).unwrap());
 
     // Genuine protocol violations (exceeding the normative bound or transport
     // framing failure) retain peer penalization.

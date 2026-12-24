@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Core runtime-neutral host protocol orchestration, peer wire facade, mandatory CID verification, and Stage 1 library entities for Collective."
+description = "Core runtime-neutral host protocol orchestration, peer wire facade, mandatory CID verification, and generic Merkle DAG operations for Collective."
 
 [package.metadata.collective]
 kind = "implementation"

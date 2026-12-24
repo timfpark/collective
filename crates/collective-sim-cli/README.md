@@ -16,12 +16,14 @@ command-line binary, as specified in
 
 Under ADR 0007's zero-sibling-`implementation` rule, `collective-host` and
 `collective-sim` compile independently against `contract` and `kit` crates.
-`collective-sim-cli` wires real `collective-host::Host` instances into
-`collective-sim::Simulator` capabilities (`Clock`, `RngSource`, `TaskGroup`,
-`SimPeerTransport`, `SimLocalStore`), loads versioned JSON scenario manifests
-and network link profiles (`direct` and `tor`), runs deterministic multi-seed
-evaluations, computes Stage 1 Opening Speed scorecard metrics, enforces
-zero-tolerance safety invariants, and emits canonical sorted-key JSON.
+`collective-sim-cli` wires real schema-agnostic `collective-host::Host`
+instances into `collective-sim::Simulator` capabilities (`Clock`, `RngSource`,
+`TaskGroup`, `SimPeerTransport`, `SimLocalStore`), owns the internal Stage 1
+library workload fixture (`src/fixture.rs`) layered on top of
+`collective-host`'s generic Merkle DAG APIs, loads versioned JSON scenario
+manifests and network link profiles (`direct` and `tor`), runs deterministic
+multi-seed evaluations, computes Stage 1 Opening Speed scorecard metrics,
+enforces zero-tolerance safety invariants, and emits canonical sorted-key JSON.
 
 `collective-sim-cli` never depends on `runtime = "io"` or
 `runtime = "isolated"` `implementation` crates (`collective-tokio`,
