@@ -3349,3 +3349,414 @@ fn tor_reachability_mode_and_endpoint_policy_agree_for_explicit_profiles_and_sce
     );
     assert!(!sim_dual.host_accepts_inbound(dual_nat.host_id()).unwrap());
 }
+
+#[test]
+fn shared_tor_circuit_rx_accounting_waits_for_circuit_admission_and_commits_zero_on_queued_cancel()
+{
+    let mut sim = Simulator::with_seed(27);
+
+    // Ideal access links (0 bps = unlimited) and zero propagation delay,
+    // sharing a 1,000 byte/s Tor circuit (8,000 bps) so 1,000 bytes takes
+    // exactly 1,000 ms on the circuit.
+    let zero_delay_ideal = LinkProfile::new(0, 0, DurationNs::ZERO);
+    let tor = TorCircuitProfile::standard()
+        .with_circuit_setup_delay(DurationNs::ZERO)
+        .with_circuit_setup_jitter(DurationNs::ZERO)
+        .with_base_rtt(DurationNs::ZERO)
+        .with_max_jitter(DurationNs::ZERO)
+        .with_per_circuit_bps(bytes_per_sec(1_000))
+        .with_idle_expiry(DurationNs::from_secs(60));
+
+    let client = sim
+        .add_host(HostConfig::new(8192).with_tor_profile(zero_delay_ideal, tor))
+        .unwrap();
+    let server = sim
+        .add_host(HostConfig::new(8192).with_tor_profile(zero_delay_ideal, tor))
+        .unwrap();
+
+    let chunk = Bytes::from(vec![0x5Au8; 1_000]);
+    server.register_handler(StaticResponseHandler::new(
+        Bytes::new(),
+        vec![chunk.clone()],
+    ));
+
+    let client_id = client.host_id();
+    let server_peer = server.peer_id().clone();
+    let transport = client.transport().clone();
+
+    // 1. Open two concurrent streams sharing the single 1,000 B/s Tor circuit.
+    let mut s1 = sim
+        .block_on({
+            let t = transport.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let cancel_s2 = CancellationToken::new();
+    let mut s2 = sim
+        .block_on({
+            let t = transport.clone();
+            let p = server_peer.clone();
+            let cancel = cancel_s2.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default().with_cancel(cancel),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        sim.host_network_telemetry(client_id)
+            .unwrap()
+            .tor_circuits_opened,
+        1
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client_id)
+            .unwrap()
+            .tor_circuits_reused,
+        1
+    );
+    assert_eq!(sim.host_network_telemetry(client_id).unwrap().rx_bytes, 0);
+
+    // Pull 1,000-byte chunks concurrently on both streams over the shared circuit.
+    let s1_out = Arc::new(Mutex::new(None));
+    let s2_out = Arc::new(Mutex::new(None));
+    client
+        .spawn({
+            let slot = Arc::clone(&s1_out);
+            async move {
+                let first = s1.next_chunk().await;
+                let eof = s1.next_chunk().await;
+                *slot.lock().unwrap() = Some((first, eof));
+            }
+        })
+        .unwrap();
+    client
+        .spawn({
+            let slot = Arc::clone(&s2_out);
+            async move {
+                let first = s2.next_chunk().await;
+                *slot.lock().unwrap() = Some(first);
+            }
+        })
+        .unwrap();
+
+    // At t = 500 ms: s1 has serialized 500 bytes on the circuit while s2 has
+    // not even reached the head of the circuit queue. Receiver rx_bytes MUST
+    // be 500 (not 1,000), and cancelling s2 MUST commit 0 received bytes for s2.
+    let mid_rx = Arc::new(Mutex::new(None));
+    let post_cancel_rx = Arc::new(Mutex::new(None));
+    sim.schedule_action_after(DurationNs::from_millis(500), {
+        let mid_rx = Arc::clone(&mid_rx);
+        let post_cancel_rx = Arc::clone(&post_cancel_rx);
+        let cancel_s2 = cancel_s2.clone();
+        move |s| {
+            *mid_rx.lock().unwrap() = Some(s.host_network_telemetry(client_id).unwrap().rx_bytes);
+            cancel_s2.cancel();
+            *post_cancel_rx.lock().unwrap() =
+                Some(s.host_network_telemetry(client_id).unwrap().rx_bytes);
+        }
+    });
+
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(
+        *mid_rx.lock().unwrap(),
+        Some(500),
+        "only the admitted head-of-circuit chunk may report rx progress at 500 ms"
+    );
+    assert_eq!(
+        *post_cancel_rx.lock().unwrap(),
+        Some(500),
+        "cancelling a still-queued chunk must not alter rx_bytes"
+    );
+    assert_eq!(
+        s1_out.lock().unwrap().clone(),
+        Some((Some(Ok(chunk.clone())), None))
+    );
+    assert_eq!(
+        s2_out.lock().unwrap().clone(),
+        Some(Some(Err(TransportError::Cancelled)))
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client_id).unwrap().rx_bytes,
+        1_000,
+        "cancelled queued chunk must permanently record 0 received bytes"
+    );
+    assert_eq!(sim.active_transfer_count(), 0);
+
+    // 2. Verify a queued second chunk DOES begin accumulating exact rx_bytes
+    //    once it reaches the head of the circuit after the first finishes, and
+    //    commits only its exact partial bytes if cancelled mid-circuit.
+    let rx_before = sim.host_network_telemetry(client_id).unwrap().rx_bytes;
+    let mut s3 = sim
+        .block_on({
+            let t = transport.clone();
+            let p = server_peer.clone();
+            async move {
+                t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                    .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let cancel_s4 = CancellationToken::new();
+    let mut s4 = sim
+        .block_on({
+            let t = transport;
+            let p = server_peer;
+            let cancel = cancel_s4.clone();
+            async move {
+                t.open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::new(),
+                    StreamOptions::default().with_cancel(cancel),
+                )
+                .await
+            }
+        })
+        .unwrap()
+        .unwrap();
+
+    let s3_out = Arc::new(Mutex::new(None));
+    let s4_out = Arc::new(Mutex::new(None));
+    client
+        .spawn({
+            let slot = Arc::clone(&s3_out);
+            async move {
+                let first = s3.next_chunk().await;
+                let eof = s3.next_chunk().await;
+                *slot.lock().unwrap() = Some((first, eof));
+            }
+        })
+        .unwrap();
+    client
+        .spawn({
+            let slot = Arc::clone(&s4_out);
+            async move {
+                let first = s4.next_chunk().await;
+                *slot.lock().unwrap() = Some(first);
+            }
+        })
+        .unwrap();
+
+    // s3 finishes at +1,000 ms; s4 is admitted at +1,000 ms and serializes
+    // 250 bytes by +1,250 ms before cancellation.
+    let mid_rx_second = Arc::new(Mutex::new(None));
+    sim.schedule_action_after(DurationNs::from_millis(1_250), {
+        let mid_rx_second = Arc::clone(&mid_rx_second);
+        let cancel_s4 = cancel_s4.clone();
+        move |s| {
+            *mid_rx_second.lock().unwrap() =
+                Some(s.host_network_telemetry(client_id).unwrap().rx_bytes - rx_before);
+            cancel_s4.cancel();
+        }
+    });
+
+    sim.run_until_idle().unwrap();
+
+    assert_eq!(*mid_rx_second.lock().unwrap(), Some(1_250));
+    assert_eq!(
+        s3_out.lock().unwrap().clone(),
+        Some((Some(Ok(chunk)), None))
+    );
+    assert_eq!(
+        s4_out.lock().unwrap().clone(),
+        Some(Some(Err(TransportError::Cancelled)))
+    );
+    assert_eq!(
+        sim.host_network_telemetry(client_id).unwrap().rx_bytes - rx_before,
+        1_250
+    );
+    assert_eq!(sim.active_transfer_count(), 0);
+}
+
+#[test]
+fn one_way_partition_enforces_return_path_for_delayed_stream_eof_and_remote_errors() {
+    struct DelayedTerminalHandler {
+        clock: collective_sim::SimClock,
+        delay: DurationNs,
+        terminal: Mutex<Option<TransportError>>,
+        producer_tasks: Mutex<Vec<BoxFuture<'static, ()>>>,
+    }
+
+    impl PeerHandler for DelayedTerminalHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+            Box::pin(async { Err(TransportError::Rejected) })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            let clock = self.clock.clone();
+            let delay = self.delay;
+            let terminal = *self.terminal.lock().unwrap();
+            let cancel = ctx.cancel().clone();
+            let (tx, rx) = bounded_channel::<Result<Bytes, TransportError>>(2);
+            let producer = Box::pin(async move {
+                if tx.send(Ok(Bytes::from_static(b"initial"))).await.is_err() {
+                    return;
+                }
+                clock.sleep(delay).await;
+                if let Some(err) = terminal {
+                    let _ = tx.send(Err(err)).await;
+                }
+                drop(tx);
+            });
+            self.producer_tasks.lock().unwrap().push(producer);
+            Box::pin(async move { Ok(BoxChunkStream::from_channel(rx, cancel)) })
+        }
+    }
+
+    let mut sim = Simulator::with_seed(28);
+    let a = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_name("caller-a")
+                .with_link_profile(LinkProfile::ideal())
+                .with_max_concurrent_outbound(1),
+        )
+        .unwrap();
+    let b = sim
+        .add_host(
+            HostConfig::new(8192)
+                .with_name("producer-b")
+                .with_link_profile(LinkProfile::ideal())
+                .with_max_concurrent_inbound(1),
+        )
+        .unwrap();
+
+    let handler = Arc::new(DelayedTerminalHandler {
+        clock: b.clock().clone(),
+        delay: DurationNs::from_millis(100),
+        terminal: Mutex::new(None),
+        producer_tasks: Mutex::new(Vec::new()),
+    });
+    b.register_handler(Arc::clone(&handler) as Arc<dyn PeerHandler>);
+
+    let a_id = a.host_id();
+    let b_id = b.host_id();
+    let b_peer = b.peer_id().clone();
+
+    struct Case {
+        label: &'static str,
+        terminal_err: Option<TransportError>,
+        cut: (HostId, HostId),
+        expected: Option<Result<Bytes, TransportError>>,
+    }
+
+    let cases = [
+        Case {
+            label: "blocked return direction hides delayed remote error behind Unreachable",
+            terminal_err: Some(TransportError::Rejected),
+            cut: (b_id, a_id),
+            expected: Some(Err(TransportError::Unreachable)),
+        },
+        Case {
+            label: "blocked return direction hides delayed clean EOF behind Unreachable",
+            terminal_err: None,
+            cut: (b_id, a_id),
+            expected: Some(Err(TransportError::Unreachable)),
+        },
+        Case {
+            label: "opposite-direction cut leaves delayed remote error delivery unaffected",
+            terminal_err: Some(TransportError::Rejected),
+            cut: (a_id, b_id),
+            expected: Some(Err(TransportError::Rejected)),
+        },
+        Case {
+            label: "opposite-direction cut leaves delayed clean EOF delivery unaffected",
+            terminal_err: None,
+            cut: (a_id, b_id),
+            expected: None,
+        },
+    ];
+
+    for Case {
+        label,
+        terminal_err,
+        cut: (cut_from, cut_to),
+        expected,
+    } in cases
+    {
+        *handler.terminal.lock().unwrap() = terminal_err;
+
+        let mut stream = sim
+            .block_on({
+                let t = a.transport().clone();
+                let p = b_peer.clone();
+                async move {
+                    t.open_stream(&p, OP_STREAM_SHARD, Bytes::new(), StreamOptions::default())
+                        .await
+                }
+            })
+            .unwrap()
+            .unwrap();
+
+        let producer = handler
+            .producer_tasks
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("handler must stage producer task");
+        b.spawn(producer).unwrap();
+
+        // Receive initial chunk so the stream transitions into Idle between chunks
+        // while B's producer sleeps for 100 ms before emitting its terminal result.
+        let (first, mut stream) = sim
+            .block_on(async move {
+                let first = stream.next_chunk().await;
+                (first, stream)
+            })
+            .unwrap();
+        assert_eq!(first, Some(Ok(Bytes::from_static(b"initial"))), "{label}");
+
+        // Poll for the delayed terminal result on A while installing the one-way
+        // partition at +50 ms (halfway through B's 100 ms producer delay).
+        let terminal_out = Arc::new(Mutex::new(None));
+        a.spawn({
+            let slot = Arc::clone(&terminal_out);
+            async move {
+                let res = stream.next_chunk().await;
+                *slot.lock().unwrap() = Some(res);
+            }
+        })
+        .unwrap();
+        sim.schedule_action_after(DurationNs::from_millis(50), move |s| {
+            s.partition_one_way(cut_from, cut_to).unwrap();
+        });
+
+        sim.run_until_idle().unwrap();
+
+        assert_eq!(
+            *terminal_out.lock().unwrap(),
+            Some(expected),
+            "case failed: {label}"
+        );
+        assert_eq!(a.outbound_available_permits(), Some(1), "{label}");
+        assert_eq!(b.inbound_available_permits(), Some(1), "{label}");
+        assert_eq!(sim.active_transfer_count(), 0, "{label}");
+
+        sim.heal_one_way_partition(cut_from, cut_to).unwrap();
+    }
+}

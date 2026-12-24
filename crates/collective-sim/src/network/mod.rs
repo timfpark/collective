@@ -35,7 +35,8 @@ use crate::network::profile::{
     tor_setup_bounds,
 };
 use crate::network::queue::{
-    CancelTracker, HostLinkQueues, LinkQueue, NetworkDelay, WireDelivery, deliver_wire_frame,
+    CancelTracker, HostLinkQueues, LinkQueue, NetworkDelay, RxProgress, WireDelivery,
+    deliver_wire_frame,
 };
 use crate::trace::TraceEventKind;
 
@@ -49,22 +50,6 @@ pub use telemetry::{HostNetworkTelemetry, NetworkTelemetrySnapshot};
 // ---------------------------------------------------------------------------
 // Per-host network state, live rx accounting & active transfer tracking
 // ---------------------------------------------------------------------------
-
-struct ActiveRx {
-    started_at: InstantNs,
-    effective_bps: u64,
-    total_bytes: u64,
-}
-
-impl ActiveRx {
-    fn bytes_at(&self, now: InstantNs) -> u64 {
-        serialized_bytes_in(
-            now.saturating_duration_since(self.started_at),
-            self.effective_bps,
-            self.total_bytes,
-        )
-    }
-}
 
 struct RxByteGuard {
     network: Arc<SimNetwork>,
@@ -105,7 +90,7 @@ struct HostNetEntry {
     inbound_sem: Option<Arc<Semaphore>>,
     handler: Option<Arc<dyn PeerHandler>>,
     telemetry: HostNetworkTelemetry,
-    active_rx: BTreeMap<u64, ActiveRx>,
+    active_rx: BTreeMap<u64, RxProgress>,
 }
 
 impl HostNetEntry {
@@ -2223,13 +2208,7 @@ impl SimNetwork {
         Ok(())
     }
 
-    fn begin_rx_bytes(
-        self: &Arc<Self>,
-        host_id: HostId,
-        total_bytes: u64,
-        effective_bps: u64,
-    ) -> RxByteGuard {
-        let now = self.scheduler.now();
+    fn begin_rx_bytes(self: &Arc<Self>, host_id: HostId, progress: RxProgress) -> RxByteGuard {
         let rx_id = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let id = state.next_rx_id;
@@ -2238,14 +2217,7 @@ impl SimNetwork {
                 .checked_add(1)
                 .expect("sim network rx tracker id exhausted");
             if let Some(host) = state.hosts.get_mut(&host_id) {
-                host.active_rx.insert(
-                    id,
-                    ActiveRx {
-                        started_at: now,
-                        effective_bps,
-                        total_bytes,
-                    },
-                );
+                host.active_rx.insert(id, progress);
             }
             id
         };
@@ -2409,10 +2381,13 @@ impl SimNetwork {
             let to_host = prepared.to_host;
             let lease = prepared.lease.clone();
             let slot = slot_guard.slot;
-            Box::new(move |effective_bps: u64| {
-                let guard = net.begin_rx_bytes(to_host, bytes, effective_bps);
+            Box::new(move |progress: RxProgress| {
+                if lease.is_disconnected() {
+                    return;
+                }
+                let guard = net.begin_rx_bytes(to_host, progress);
                 lease.store_rx_guard(slot, guard);
-            }) as Box<dyn FnOnce(u64) + Send + 'static>
+            }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
 
         let delivery = WireDelivery {
@@ -2485,10 +2460,13 @@ impl SimNetwork {
             let net = Arc::clone(self);
             let lease_clone = lease.clone();
             let slot = slot_guard.slot;
-            Box::new(move |effective_bps: u64| {
-                let guard = net.begin_rx_bytes(from_host, bytes, effective_bps);
+            Box::new(move |progress: RxProgress| {
+                if lease_clone.is_disconnected() {
+                    return;
+                }
+                let guard = net.begin_rx_bytes(from_host, progress);
                 lease_clone.store_rx_guard(slot, guard);
-            }) as Box<dyn FnOnce(u64) + Send + 'static>
+            }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
 
         let delivery = WireDelivery {
@@ -3468,6 +3446,20 @@ struct SimChunkStream {
 }
 
 impl SimChunkStream {
+    fn check_return_path_live(&self) -> Result<(), TransportError> {
+        let Some(res) = &self.resources else {
+            return Err(TransportError::Unreachable);
+        };
+        if res.lease.is_disconnected() || res.disconnect.is_cancelled() {
+            return Err(TransportError::Unreachable);
+        }
+        if res.circuit.as_ref().is_some_and(|c| c.is_closed()) {
+            return Err(TransportError::Unreachable);
+        }
+        res.network
+            .check_return_path_live(res.from_host, res.to_host)
+    }
+
     fn abort_cleanup(&mut self) {
         self.delivering = None;
         drop(self.handler_cancel_guard.take());
@@ -3616,6 +3608,10 @@ impl ChunkStream for SimChunkStream {
             }
 
             let Some(inner) = this.inner.as_mut() else {
+                if let Err(err) = this.check_return_path_live() {
+                    this.abort_cleanup();
+                    return Poll::Ready(Some(Err(err)));
+                }
                 this.clean_eof_cleanup();
                 return Poll::Ready(None);
             };
@@ -3623,12 +3619,20 @@ impl ChunkStream for SimChunkStream {
             match inner.poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => {
+                    if let Err(err) = this.check_return_path_live() {
+                        this.abort_cleanup();
+                        return Poll::Ready(Some(Err(err)));
+                    }
                     this.clean_eof_cleanup();
                     return Poll::Ready(None);
                 }
                 Poll::Ready(Some(Err(err))) => {
+                    let result_err = match this.check_return_path_live() {
+                        Ok(()) => err,
+                        Err(unreachable) => unreachable,
+                    };
                     this.abort_cleanup();
-                    return Poll::Ready(Some(Err(err)));
+                    return Poll::Ready(Some(Err(result_err)));
                 }
                 Poll::Ready(Some(Ok(mut chunk))) => {
                     if let StreamFault::CorruptChunk {

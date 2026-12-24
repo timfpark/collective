@@ -7,7 +7,7 @@
 //! scheduled [`EventId`] and advances the next queued transfer with zero ghost
 //! reservations.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
@@ -171,8 +171,8 @@ struct LinkQueueState {
     completed_bytes: u64,
     active: Option<ActiveTx>,
     waiting: VecDeque<WaitingTx>,
-    finished: BTreeSet<u64>,
-    zero_delay_ready: BTreeSet<u64>,
+    finished: BTreeMap<u64, InstantNs>,
+    zero_delay_ready: BTreeMap<u64, InstantNs>,
 }
 
 /// Deterministic, strictly FIFO directional serialization queue backed by
@@ -191,8 +191,8 @@ impl LinkQueue {
                 completed_bytes: 0,
                 active: None,
                 waiting: VecDeque::new(),
-                finished: BTreeSet::new(),
-                zero_delay_ready: BTreeSet::new(),
+                finished: BTreeMap::new(),
+                zero_delay_ready: BTreeMap::new(),
             }),
         })
     }
@@ -237,18 +237,6 @@ impl LinkQueue {
         }
     }
 
-    /// Wait in FIFO order and complete serialization of `bytes` at
-    /// `bits_per_sec`.
-    pub(crate) async fn transmit_tracked(
-        self: &Arc<Self>,
-        bytes: u64,
-        bits_per_sec: u64,
-        tracker: Option<CancelTracker>,
-    ) {
-        let started = self.start_tracked(bytes, bits_per_sec, tracker).await;
-        started.await;
-    }
-
     fn schedule_completion(self: &Arc<Self>, tx_id: u64, delay: DurationNs) -> EventId {
         let queue = Arc::clone(self);
         self.scheduler.schedule_after(delay, move || {
@@ -266,7 +254,7 @@ impl LinkQueue {
                 // Defer committing `next.bytes` until `StartTxFuture::poll`
                 // observes readiness so a simultaneous cancellation before poll
                 // contributes zero bytes.
-                state.zero_delay_ready.insert(next.id);
+                state.zero_delay_ready.insert(next.id, now);
                 wakers.push(next.start_waker);
             } else {
                 let event_id = self.schedule_completion(next.id, next.delay);
@@ -292,7 +280,7 @@ impl LinkQueue {
             }
             let active = state.active.take().expect("checked active tx must exist");
             state.completed_bytes = state.completed_bytes.saturating_add(active.bytes);
-            state.finished.insert(tx_id);
+            state.finished.insert(tx_id, active.started_at);
             let mut wakers = Vec::new();
             if let Some(waker) = active.finish_waker {
                 wakers.push(waker);
@@ -312,7 +300,9 @@ impl LinkQueue {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            if state.finished.remove(&tx_id) || state.zero_delay_ready.remove(&tx_id) {
+            if state.finished.remove(&tx_id).is_some()
+                || state.zero_delay_ready.remove(&tx_id).is_some()
+            {
                 (None, None, Vec::new())
             } else if state.active.as_ref().is_some_and(|a| a.id == tx_id) {
                 let active = state.active.take().expect("checked active tx must exist");
@@ -369,27 +359,29 @@ impl Future for StartTxFuture {
         let (result, displaced_waker, register_tx_id) = {
             let mut state = this.queue.state.lock().expect("link queue lock poisoned");
             if let Some(id) = this.tx_id {
-                if state.zero_delay_ready.remove(&id) {
+                if let Some(started_at) = state.zero_delay_ready.remove(&id) {
                     state.completed_bytes = state.completed_bytes.saturating_add(this.bytes);
                     this.tx_id = None;
                     (
-                        Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue))),
+                        Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue), started_at)),
                         None,
                         None,
                     )
-                } else if state.finished.remove(&id) {
+                } else if let Some(started_at) = state.finished.remove(&id) {
                     this.tx_id = None;
                     (
-                        Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue))),
+                        Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue), started_at)),
                         None,
                         None,
                     )
-                } else if state.active.as_ref().is_some_and(|a| a.id == id) {
+                } else if let Some(active) = state.active.as_ref().filter(|a| a.id == id) {
+                    let started_at = active.started_at;
                     this.tx_id = None;
                     (
                         Poll::Ready(StartedTx::active(
                             Arc::clone(&this.queue),
                             id,
+                            started_at,
                             this.tracker.clone(),
                             this.tracker_id.take(),
                         )),
@@ -402,7 +394,7 @@ impl Future for StartTxFuture {
                 } else {
                     this.tx_id = None;
                     (
-                        Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue))),
+                        Poll::Ready(StartedTx::cancelled(Arc::clone(&this.queue), now)),
                         None,
                         None,
                     )
@@ -418,7 +410,7 @@ impl Future for StartTxFuture {
                     if this.delay.is_zero() {
                         state.completed_bytes = state.completed_bytes.saturating_add(this.bytes);
                         (
-                            Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue))),
+                            Poll::Ready(StartedTx::already_done(Arc::clone(&this.queue), now)),
                             None,
                             None,
                         )
@@ -436,6 +428,7 @@ impl Future for StartTxFuture {
                             Poll::Ready(StartedTx::active(
                                 Arc::clone(&this.queue),
                                 id,
+                                now,
                                 this.tracker.clone(),
                                 None,
                             )),
@@ -469,7 +462,12 @@ impl Future for StartTxFuture {
             let registered = tracker.register_tx(handle);
             match result {
                 Poll::Ready(mut started) => {
-                    started.tracker_id = registered;
+                    if registered.is_none() {
+                        started.done = true;
+                        started.cancelled = true;
+                    } else {
+                        started.tracker_id = registered;
+                    }
                     return Poll::Ready(started);
                 }
                 Poll::Pending => {
@@ -505,17 +503,33 @@ impl Drop for StartTxFuture {
 pub(crate) struct StartedTx {
     queue: Arc<LinkQueue>,
     tx_id: u64,
+    started_at: InstantNs,
     done: bool,
+    cancelled: bool,
     tracker: Option<CancelTracker>,
     tracker_id: Option<u64>,
 }
 
 impl StartedTx {
-    fn already_done(queue: Arc<LinkQueue>) -> Self {
+    fn already_done(queue: Arc<LinkQueue>, started_at: InstantNs) -> Self {
         Self {
             queue,
             tx_id: 0,
+            started_at,
             done: true,
+            cancelled: false,
+            tracker: None,
+            tracker_id: None,
+        }
+    }
+
+    fn cancelled(queue: Arc<LinkQueue>, now: InstantNs) -> Self {
+        Self {
+            queue,
+            tx_id: 0,
+            started_at: now,
+            done: true,
+            cancelled: true,
             tracker: None,
             tracker_id: None,
         }
@@ -524,16 +538,27 @@ impl StartedTx {
     fn active(
         queue: Arc<LinkQueue>,
         tx_id: u64,
+        started_at: InstantNs,
         tracker: Option<CancelTracker>,
         tracker_id: Option<u64>,
     ) -> Self {
         Self {
             queue,
             tx_id,
+            started_at,
             done: false,
+            cancelled: false,
             tracker,
             tracker_id,
         }
+    }
+
+    pub(crate) fn started_at(&self) -> InstantNs {
+        self.started_at
+    }
+
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.cancelled
     }
 
     fn unregister_tracker(&mut self) {
@@ -554,7 +579,7 @@ impl Future for StartedTx {
         }
         let (result, displaced_waker) = {
             let mut state = this.queue.state.lock().expect("link queue lock poisoned");
-            if state.finished.remove(&this.tx_id) {
+            if state.finished.remove(&this.tx_id).is_some() {
                 this.done = true;
                 (Poll::Ready(()), None)
             } else if let Some(active) = state.active.as_mut()
@@ -757,51 +782,50 @@ where
     }
 }
 
-/// Deterministic ordered join of three `()` futures.
-struct Join3<A, B, C> {
-    a: Option<A>,
-    b: Option<B>,
-    c: Option<C>,
+/// Exact integer-nanosecond pipeline parameters for a frame's live receive
+/// byte accounting once it has been admitted to every upstream queue
+/// (sender uplink, optional Tor circuit, and receiver downlink).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RxProgress {
+    pub(crate) total_bytes: u64,
+    pub(crate) one_way_delay: DurationNs,
+    pub(crate) uplink_started_at: InstantNs,
+    pub(crate) uplink_bps: u64,
+    pub(crate) tor_stage: Option<(InstantNs, u64)>,
+    pub(crate) downlink_started_at: InstantNs,
+    pub(crate) downlink_bps: u64,
 }
 
-impl<A, B, C> Future for Join3<A, B, C>
-where
-    A: Future<Output = ()> + Unpin,
-    B: Future<Output = ()> + Unpin,
-    C: Future<Output = ()> + Unpin,
-{
-    type Output = ();
+impl RxProgress {
+    pub(crate) fn bytes_at(&self, now: InstantNs) -> u64 {
+        if self.total_bytes == 0 {
+            return 0;
+        }
+        let Some(down_elapsed) = now.checked_duration_since(self.downlink_started_at) else {
+            return 0;
+        };
+        let down_bytes = serialized_bytes_in(down_elapsed, self.downlink_bps, self.total_bytes);
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        if let Some(a) = this.a.as_mut()
-            && Pin::new(a).poll(cx).is_ready()
-        {
-            this.a = None;
-        }
-        if let Some(b) = this.b.as_mut()
-            && Pin::new(b).poll(cx).is_ready()
-        {
-            this.b = None;
-        }
-        if let Some(c) = this.c.as_mut()
-            && Pin::new(c).poll(cx).is_ready()
-        {
-            this.c = None;
-        }
-        if this.a.is_none() && this.b.is_none() && this.c.is_none() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }
-}
+        let Some(arrival_cutoff) = now.checked_sub(self.one_way_delay) else {
+            return 0;
+        };
+        let Some(up_elapsed) = arrival_cutoff.checked_duration_since(self.uplink_started_at) else {
+            return 0;
+        };
+        let mut bytes = down_bytes.min(serialized_bytes_in(
+            up_elapsed,
+            self.uplink_bps,
+            self.total_bytes,
+        ));
 
-fn min_nonzero_bps(a: u64, b: u64) -> u64 {
-    match (a, b) {
-        (0, other) | (other, 0) => other,
-        (x, y) if x <= y => x,
-        (_, y) => y,
+        if let Some((tor_started_at, tor_bps)) = self.tor_stage {
+            let Some(tor_elapsed) = arrival_cutoff.checked_duration_since(tor_started_at) else {
+                return 0;
+            };
+            bytes = bytes.min(serialized_bytes_in(tor_elapsed, tor_bps, self.total_bytes));
+        }
+
+        bytes
     }
 }
 
@@ -817,7 +841,7 @@ pub(crate) struct WireDelivery<'a> {
     pub(crate) one_way_delay: DurationNs,
     pub(crate) disconnect: &'a CancellationToken,
     pub(crate) cancel_tracker: CancelTracker,
-    pub(crate) on_rx_started: Option<Box<dyn FnOnce(u64) + Send + 'static>>,
+    pub(crate) on_rx_started: Option<Box<dyn FnOnce(RxProgress) + Send + 'static>>,
 }
 
 /// Pace `bytes` across the sender's uplink queue, optional Tor circuit queue,
@@ -826,9 +850,9 @@ pub(crate) struct WireDelivery<'a> {
 /// `disconnect` fires mid-flight.
 ///
 /// The transfer pipelines sender uplink, Tor circuit, and receiver downlink
-/// once byte 0 acquires the head of the sender's uplink queue, avoiding
-/// artificial double-counting of serialization while saturating whichever
-/// directional queue is the true bottleneck.
+/// once byte 0 acquires each upstream queue head in order, avoiding artificial
+/// double-counting of serialization while ensuring downstream queues and
+/// receive accounting never advance ahead of upstream queue admission.
 pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(), TransportError> {
     let WireDelivery {
         scheduler,
@@ -848,24 +872,24 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
         return Err(TransportError::Unreachable);
     }
 
-    let mut effective_rx_bps = min_nonzero_bps(sender_uplink_bps, receiver_downlink_bps);
-    if let Some((_, circuit_bps)) = &tor_circuit_queue {
-        effective_rx_bps = min_nonzero_bps(effective_rx_bps, *circuit_bps);
-    }
-
     // Step 1: Acquire the head of the sender's uplink queue (byte 0 enters the
     // wire at this exact nanosecond).
     let start_fut =
-        pin!(sender_uplink.start_tracked(bytes, sender_uplink_bps, Some(cancel_tracker.clone()),));
+        pin!(sender_uplink.start_tracked(bytes, sender_uplink_bps, Some(cancel_tracker.clone())));
     let started_up = match select_biased(disconnect.cancelled(), start_fut).await {
         Either::First(()) => return Err(TransportError::Unreachable),
         Either::Second(started) => started,
     };
+    if started_up.was_cancelled() || disconnect.is_cancelled() {
+        return Err(TransportError::Unreachable);
+    }
+    let uplink_started_at = started_up.started_at();
 
-    // Step 2: Pipeline uplink serialization + propagation, receiver propagation
-    // + downlink serialization, and optional Tor circuit serialization +
-    // propagation. Dropping this future or triggering `cancel_tracker`
-    // immediately cancels all active queues and scheduled propagation events.
+    // Step 2: Pipeline uplink serialization + propagation with either direct
+    // propagation + receiver downlink, or Tor circuit admission followed by
+    // pipelined circuit serialization + propagation + receiver downlink.
+    // Dropping this future or triggering `cancel_tracker` immediately cancels
+    // all active queues and scheduled propagation events.
     let sched_up = scheduler.clone();
     let tracker_up = cancel_tracker.clone();
     let branch_up = Box::pin(async move {
@@ -873,35 +897,90 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
         NetworkDelay::new_tracked(sched_up, one_way_delay, Some(tracker_up)).await;
     });
 
-    let sched_down = scheduler.clone();
-    let tracker_down = cancel_tracker.clone();
-    let branch_down = Box::pin(async move {
-        NetworkDelay::new_tracked(sched_down, one_way_delay, Some(tracker_down.clone())).await;
-        let started_down = receiver_downlink
-            .start_tracked(bytes, receiver_downlink_bps, Some(tracker_down))
-            .await;
-        if let Some(callback) = on_rx_started {
-            callback(effective_rx_bps);
-        }
-        started_down.await;
-    });
-
     let wire_fut: Pin<Box<dyn Future<Output = ()> + Send>> =
         if let Some((circuit_queue, circuit_bps)) = tor_circuit_queue {
-            let sched_tor = scheduler;
-            let tracker_tor = cancel_tracker;
-            let branch_tor = Box::pin(async move {
-                circuit_queue
-                    .transmit_tracked(bytes, circuit_bps, Some(tracker_tor.clone()))
+            let sched_tor = scheduler.clone();
+            let sched_down = scheduler;
+            let tracker_tor = cancel_tracker.clone();
+            let tracker_down = cancel_tracker;
+            let branch_tor_and_down = Box::pin(async move {
+                let started_tor = circuit_queue
+                    .start_tracked(bytes, circuit_bps, Some(tracker_tor.clone()))
                     .await;
-                NetworkDelay::new_tracked(sched_tor, one_way_delay, Some(tracker_tor)).await;
+                if started_tor.was_cancelled() {
+                    return;
+                }
+                let tor_started_at = started_tor.started_at();
+
+                let branch_tor_finish = Box::pin(async move {
+                    started_tor.await;
+                    NetworkDelay::new_tracked(sched_tor, one_way_delay, Some(tracker_tor)).await;
+                });
+
+                let branch_down = Box::pin(async move {
+                    NetworkDelay::new_tracked(
+                        sched_down,
+                        one_way_delay,
+                        Some(tracker_down.clone()),
+                    )
+                    .await;
+                    let started_down = receiver_downlink
+                        .start_tracked(bytes, receiver_downlink_bps, Some(tracker_down))
+                        .await;
+                    if started_down.was_cancelled() {
+                        return;
+                    }
+                    let downlink_started_at = started_down.started_at();
+                    if let Some(callback) = on_rx_started {
+                        callback(RxProgress {
+                            total_bytes: bytes,
+                            one_way_delay,
+                            uplink_started_at,
+                            uplink_bps: sender_uplink_bps,
+                            tor_stage: Some((tor_started_at, circuit_bps)),
+                            downlink_started_at,
+                            downlink_bps: receiver_downlink_bps,
+                        });
+                    }
+                    started_down.await;
+                });
+
+                Join2 {
+                    a: Some(branch_tor_finish),
+                    b: Some(branch_down),
+                }
+                .await;
             });
-            Box::pin(Join3 {
+            Box::pin(Join2 {
                 a: Some(branch_up),
-                b: Some(branch_down),
-                c: Some(branch_tor),
+                b: Some(branch_tor_and_down),
             })
         } else {
+            let sched_down = scheduler;
+            let tracker_down = cancel_tracker;
+            let branch_down = Box::pin(async move {
+                NetworkDelay::new_tracked(sched_down, one_way_delay, Some(tracker_down.clone()))
+                    .await;
+                let started_down = receiver_downlink
+                    .start_tracked(bytes, receiver_downlink_bps, Some(tracker_down))
+                    .await;
+                if started_down.was_cancelled() {
+                    return;
+                }
+                let downlink_started_at = started_down.started_at();
+                if let Some(callback) = on_rx_started {
+                    callback(RxProgress {
+                        total_bytes: bytes,
+                        one_way_delay,
+                        uplink_started_at,
+                        uplink_bps: sender_uplink_bps,
+                        tor_stage: None,
+                        downlink_started_at,
+                        downlink_bps: receiver_downlink_bps,
+                    });
+                }
+                started_down.await;
+            });
             Box::pin(Join2 {
                 a: Some(branch_up),
                 b: Some(branch_down),
