@@ -6,8 +6,19 @@ links, and host churn — shared across simulation scenarios
 ([ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md),
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)).
 
-## Status
+## Profiles
 
-Directory skeleton initialized per
-[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-profiles are committed yet.
+- [`direct.json`](./direct.json) — direct clearnet profile covering asymmetric
+  home broadband (100 Mbps down / 15 Mbps up), symmetric institutional fiber
+  (1 Gbps), lossy mobile cellular behind carrier-grade NAT, and residential
+  NAT-restricted outbound-only branches.
+- [`tor.json`](./tor.json) — 6-hop Tor onion-service profile modeling initial
+  circuit setup delay amortized by circuit reuse, 60 s idle expiry and
+  10-minute lifetime rotation, 250 ms base RTT, 2 MB/s per-circuit throughput
+  cap, and NAT-crossing inbound reachability across all cohorts.
+
+Each profile embeds documented real-world parameter sources per
+[ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md). Any
+parameter recalibration updates `link_profile_sha256` and requires a
+standalone re-baseline PR per
+[ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md).

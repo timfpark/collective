@@ -9,6 +9,9 @@ separately rather than collapsing them into one composite score
 
 ## Layout
 
+- [`thresholds.json`](./thresholds.json) — active rollout stage (`active_stage
+  = 1`), zero-tolerance safety invariant rules, and per-`(scenario, profile,
+  metric)` targets, floors, and worst-seed bounds.
 - [`baselines/`](./baselines/README.md) — authoritative canonical JSON
   baselines for each scenario tier.
 - [`records/`](./records/README.md) — permanent before/after comparison
@@ -16,7 +19,8 @@ separately rather than collapsing them into one composite score
 
 ## Status
 
-Directory skeleton initialized per
-[ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-`thresholds.json`, baselines, or comparison records are committed yet; they
-will be added when the first runnable simulator stage lands.
+Stage 1 ("First score") is active: [`thresholds.json`](./thresholds.json) and
+[`baselines/smoke-stage1.json`](./baselines/smoke-stage1.json) govern PR smoke
+Opening Speed evaluations across `direct` and `tor` profiles via
+[`./tools/check`](../tools/check). Stage 2–4 dimensions stay explicitly marked
+`status: "not_yet_active"` until their rollout stages land.
