@@ -11,13 +11,17 @@ use collective_runtime::{
     ChaCha20Rng, ChaCha20RngSource, DurationNs, InstantNs, SpawnError, TaskGroup, TaskHandle,
     TaskSpawner, WallClockEpoch, WallTimeNs,
 };
-use collective_transport::{PeerId, ReachabilityMode};
+use collective_transport::{OperationId, PeerHandler, PeerId, ReachabilityMode};
 
 use crate::error::SimError;
 use crate::executor::{
     EventId, PoppedWork, SimClock, SimCore, SimScheduler, SimTaskSpawner, TieBreakingMode,
 };
 use crate::host::{DEFAULT_SCENARIO_EPOCH, HostConfig, HostContext, HostId, HostState};
+use crate::network::{
+    HostNetworkTelemetry, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
+    RegisterHostNet, SimFaultAction, SimNetwork, SimPeerTransport,
+};
 use crate::store::SimLocalStore;
 use crate::trace::{TraceEvent, TraceEventKind, TraceFingerprint, TraceMode};
 
@@ -27,7 +31,7 @@ type ScenarioAction = Box<dyn FnOnce(&mut Simulator) + Send + 'static>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SimConfig {
     /// Master 64-bit scenario seed driving all per-host ChaCha20 sub-streams,
-    /// scenario RNG, and optional chaos tie-breaking.
+    /// scenario RNG, isolated network RNG, and optional chaos tie-breaking.
     pub seed: u64,
     /// Tie-breaking policy for same-nanosecond ready events.
     pub tie_breaking: TieBreakingMode,
@@ -38,6 +42,10 @@ pub struct SimConfig {
     pub trace_mode: TraceMode,
     /// Optional total step ceiling guarding against infinite zero-delay loops.
     pub max_steps: Option<u64>,
+    /// Optional default [`NetworkProfile`] applied to hosts whose
+    /// [`HostConfig::network_profile`] is `None` (enabling single-switch
+    /// `direct` vs. `tor` scorecard runs per ADR 0008).
+    pub default_network_profile: Option<NetworkProfile>,
 }
 
 impl SimConfig {
@@ -51,6 +59,7 @@ impl SimConfig {
             wall_clock_epoch: Some(DEFAULT_SCENARIO_EPOCH),
             trace_mode: TraceMode::Full,
             max_steps: None,
+            default_network_profile: None,
         }
     }
 
@@ -96,6 +105,14 @@ impl SimConfig {
         self.max_steps = Some(max_steps);
         self
     }
+
+    /// Configure a scenario-wide default [`NetworkProfile`] for hosts that do
+    /// not specify an explicit [`HostConfig::network_profile`].
+    #[must_use]
+    pub const fn with_default_network_profile(mut self, profile: NetworkProfile) -> Self {
+        self.default_network_profile = Some(profile);
+        self
+    }
 }
 
 struct HostEntry {
@@ -110,6 +127,7 @@ struct HostEntry {
     clock: SimClock,
     task_group: Option<TaskGroup>,
     store: SimLocalStore,
+    transport: SimPeerTransport,
 }
 
 impl HostEntry {
@@ -130,6 +148,7 @@ impl HostEntry {
                     Arc::clone(&self.boot_rng),
                     tasks,
                     self.store.clone(),
+                    self.transport.clone(),
                 ))
             }
             HostState::Stopped => Err(SimError::HostNotRunning {
@@ -145,11 +164,15 @@ impl HostEntry {
 ///
 /// Manages virtual monotonic time, the `(virtual_time_ns, seq)` discrete-event
 /// executor, isolated per-host ChaCha20 RNG sources, per-host [`TaskGroup`]s,
+/// simulated [`SimPeerTransport`] networking (directional bandwidth queues,
+/// NAT, Tor circuits, partitions, faults, and wire telemetry),
 /// crash-consistent [`SimLocalStore`]s, host lifecycle transitions, and the
 /// canonical ordered trace log.
 pub struct Simulator {
     seed: u64,
+    default_network_profile: Option<NetworkProfile>,
     core: Arc<SimCore>,
+    network: Arc<SimNetwork>,
     scenario_rng: Arc<ChaCha20RngSource>,
     scenario_tasks: TaskGroup,
     next_host_id: u64,
@@ -182,6 +205,8 @@ impl Simulator {
             config.trace_mode,
             config.max_steps,
         );
+        let scheduler = SimScheduler::new(Arc::clone(&core));
+        let network = SimNetwork::new(config.seed, Arc::clone(&core), scheduler);
         let root_rng = ChaCha20RngSource::new(config.seed);
         let scenario_rng = Arc::new(root_rng.derive_scope("scenario"));
         let scenario_spawner: Arc<dyn TaskSpawner> =
@@ -190,7 +215,9 @@ impl Simulator {
 
         Self {
             seed: config.seed,
+            default_network_profile: config.default_network_profile,
             core,
+            network,
             scenario_rng,
             scenario_tasks,
             next_host_id: 0,
@@ -320,8 +347,41 @@ impl Simulator {
         let spawner: Arc<dyn TaskSpawner> =
             Arc::new(SimTaskSpawner::new(Arc::clone(&self.core), owner));
         let task_group = TaskGroup::new(spawner);
+        let host_cancel = task_group.cancellation_token();
         let store =
             SimLocalStore::new(host_id, config.storage_budget_bytes, Arc::clone(&self.core));
+
+        let (profile, reachability) = match (config.network_profile, self.default_network_profile) {
+            (Some(explicit), _) => (explicit, config.reachability),
+            (None, Some(default_profile)) => (
+                default_profile,
+                default_profile.resolve_default_reachability(config.reachability),
+            ),
+            (None, None) => (
+                NetworkProfile::default_for_reachability(config.reachability),
+                config.reachability,
+            ),
+        };
+
+        self.network.register_host(RegisterHostNet {
+            host_id,
+            peer_id: peer_id.clone(),
+            reachability,
+            profile,
+            max_request_bytes: config.max_request_bytes,
+            max_concurrent_outbound: config.max_concurrent_outbound,
+            max_concurrent_inbound: config.max_concurrent_inbound,
+            boot_generation,
+            host_cancel: host_cancel.clone(),
+        });
+
+        let transport = SimPeerTransport::new(
+            host_id,
+            boot_generation,
+            clock.clone(),
+            host_cancel,
+            Arc::clone(&self.network),
+        );
 
         let name_detail = config
             .name
@@ -332,8 +392,8 @@ impl Simulator {
             Some(host_id),
             TraceEventKind::HostAdded,
             format!(
-                "peer_id={peer_id} budget={} reachability={}{name_detail}",
-                config.storage_budget_bytes, config.reachability
+                "peer_id={peer_id} budget={} reachability={reachability} profile={profile}{name_detail}",
+                config.storage_budget_bytes
             ),
         );
         self.core.record_trace(
@@ -346,7 +406,7 @@ impl Simulator {
             host_id,
             name: config.name,
             peer_id: peer_id.clone(),
-            reachability: config.reachability,
+            reachability,
             state: HostState::Running,
             boot_generation,
             rng,
@@ -354,6 +414,7 @@ impl Simulator {
             clock,
             task_group: Some(task_group),
             store,
+            transport,
         };
         let ctx = entry.build_context()?;
         self.peer_to_host.insert(peer_id, host_id);
@@ -384,14 +445,21 @@ impl Simulator {
         Ok(self.host_state(host_id)? == HostState::Running)
     }
 
-    /// Return `true` if `host_id` is both `Running` and configured with an
-    /// inbound-accepting [`ReachabilityMode`].
+    /// Return `true` if `host_id` is both `Running` and eligible to accept
+    /// inbound connections under its resolved [`NetworkProfile`] and
+    /// [`ReachabilityMode`].
     pub fn host_accepts_inbound(&self, host_id: HostId) -> Result<bool, SimError> {
         let host = self
             .hosts
             .get(&host_id)
             .ok_or(SimError::UnknownHost(host_id))?;
-        Ok(host.state == HostState::Running && host.reachability.accepts_inbound())
+        let profile = self
+            .network
+            .host_profile(host_id)
+            .expect("registered host must have network profile");
+        Ok(host.state == HostState::Running
+            && (profile.accepts_direct_inbound(host.reachability)
+                || profile.accepts_tor_inbound(host.reachability)))
     }
 
     /// Return the configured [`ReachabilityMode`] for `host_id`.
@@ -468,6 +536,262 @@ impl Simulator {
         self.hosts.keys().copied().collect()
     }
 
+    // -----------------------------------------------------------------------
+    // Simulated network registration, partitions, faults, and telemetry
+    // -----------------------------------------------------------------------
+
+    /// Register (or replace) the inbound [`PeerHandler`] for a running or
+    /// sleeping host.
+    pub fn register_handler(
+        &self,
+        host_id: HostId,
+        handler: Arc<dyn PeerHandler>,
+    ) -> Result<(), SimError> {
+        let state = self.host_state(host_id)?;
+        match state {
+            HostState::Running | HostState::Sleeping => {
+                let _ = self.network.register_handler(host_id, None, handler);
+                Ok(())
+            }
+            HostState::Stopped => Err(SimError::HostNotRunning { host_id, state }),
+            HostState::Departed => Err(SimError::HostDeparted(host_id)),
+        }
+    }
+
+    /// Remove any registered inbound [`PeerHandler`] for `host_id`.
+    pub fn clear_handler(&self, host_id: HostId) -> Result<bool, SimError> {
+        let state = self.host_state(host_id)?;
+        if state == HostState::Departed {
+            return Err(SimError::HostDeparted(host_id));
+        }
+        Ok(self.network.clear_handler(host_id, None))
+    }
+
+    /// Return the active [`SimPeerTransport`] for a running or sleeping host.
+    pub fn host_transport(&self, host_id: HostId) -> Result<SimPeerTransport, SimError> {
+        let host = self
+            .hosts
+            .get(&host_id)
+            .ok_or(SimError::UnknownHost(host_id))?;
+        match host.state {
+            HostState::Running | HostState::Sleeping => Ok(host.transport.clone()),
+            HostState::Stopped => Err(SimError::HostNotRunning {
+                host_id,
+                state: host.state,
+            }),
+            HostState::Departed => Err(SimError::HostDeparted(host_id)),
+        }
+    }
+
+    /// Return the resolved [`NetworkProfile`] assigned to `host_id`.
+    pub fn host_network_profile(&self, host_id: HostId) -> Result<NetworkProfile, SimError> {
+        self.network
+            .host_profile(host_id)
+            .ok_or(SimError::UnknownHost(host_id))
+    }
+
+    /// Return exact per-host integer wire telemetry (`tx_bytes`, `rx_bytes`,
+    /// request/stream/circuit/error counts) for `host_id` (ADR 0008).
+    pub fn host_network_telemetry(
+        &self,
+        host_id: HostId,
+    ) -> Result<HostNetworkTelemetry, SimError> {
+        self.network
+            .host_telemetry(host_id)
+            .ok_or(SimError::UnknownHost(host_id))
+    }
+
+    /// Return a complete snapshot of exact network telemetry across all
+    /// simulated hosts (ADR 0008).
+    #[must_use]
+    pub fn network_telemetry(&self) -> NetworkTelemetrySnapshot {
+        self.network.telemetry_snapshot()
+    }
+
+    /// Return available outbound concurrency permits for `host_id` (`None` if
+    /// uncapped).
+    pub fn host_outbound_available_permits(
+        &self,
+        host_id: HostId,
+    ) -> Result<Option<usize>, SimError> {
+        self.network
+            .host_outbound_available_permits(host_id)
+            .ok_or(SimError::UnknownHost(host_id))
+    }
+
+    /// Return available inbound concurrency permits for `host_id` (`None` if
+    /// uncapped).
+    pub fn host_inbound_available_permits(
+        &self,
+        host_id: HostId,
+    ) -> Result<Option<usize>, SimError> {
+        self.network
+            .host_inbound_available_permits(host_id)
+            .ok_or(SimError::UnknownHost(host_id))
+    }
+
+    /// Return the number of cached or building simulated Tor circuits across
+    /// all peer pairs.
+    #[must_use]
+    pub fn active_tor_circuit_count(&self) -> usize {
+        self.network.active_tor_circuit_count()
+    }
+
+    /// Return `true` if `(from, to)` currently holds an unexpired simulated
+    /// Tor circuit.
+    #[must_use]
+    pub fn has_active_tor_circuit(&self, from: HostId, to: HostId) -> bool {
+        self.network.has_active_tor_circuit(from, to)
+    }
+
+    /// Return the number of currently active in-flight network requests and
+    /// open streams across all hosts.
+    #[must_use]
+    pub fn active_transfer_count(&self) -> usize {
+        self.network.active_transfer_count()
+    }
+
+    /// Install a symmetric network partition blocking traffic in both
+    /// directions between `a` and `b`, immediately collapsing active transfers
+    /// and Tor circuits across the cut with `TransportError::Unreachable`.
+    pub fn partition_hosts(&mut self, a: HostId, b: HostId) -> Result<(), SimError> {
+        if !self.hosts.contains_key(&a) {
+            return Err(SimError::UnknownHost(a));
+        }
+        if !self.hosts.contains_key(&b) {
+            return Err(SimError::UnknownHost(b));
+        }
+        self.network.install_symmetric_partition(a, b);
+        Ok(())
+    }
+
+    /// Heal a symmetric network partition between `a` and `b`.
+    pub fn heal_partition(&mut self, a: HostId, b: HostId) -> Result<(), SimError> {
+        if !self.hosts.contains_key(&a) {
+            return Err(SimError::UnknownHost(a));
+        }
+        if !self.hosts.contains_key(&b) {
+            return Err(SimError::UnknownHost(b));
+        }
+        self.network.heal_symmetric_partition(a, b);
+        Ok(())
+    }
+
+    /// Install a one-way network partition blocking traffic strictly from
+    /// `from` to `to` (leaving `to -> from` unaffected).
+    pub fn partition_one_way(&mut self, from: HostId, to: HostId) -> Result<(), SimError> {
+        if !self.hosts.contains_key(&from) {
+            return Err(SimError::UnknownHost(from));
+        }
+        if !self.hosts.contains_key(&to) {
+            return Err(SimError::UnknownHost(to));
+        }
+        self.network.install_one_way_partition(from, to);
+        Ok(())
+    }
+
+    /// Heal a one-way network partition from `from` to `to`.
+    pub fn heal_one_way_partition(&mut self, from: HostId, to: HostId) -> Result<(), SimError> {
+        if !self.hosts.contains_key(&from) {
+            return Err(SimError::UnknownHost(from));
+        }
+        if !self.hosts.contains_key(&to) {
+            return Err(SimError::UnknownHost(to));
+        }
+        self.network.heal_one_way_partition(from, to);
+        Ok(())
+    }
+
+    /// Install symmetric partitions between every host in `group_a` and every
+    /// host in `group_b` (skipping identical host pairs).
+    pub fn partition_groups(
+        &mut self,
+        group_a: &[HostId],
+        group_b: &[HostId],
+    ) -> Result<(), SimError> {
+        for &a in group_a {
+            if !self.hosts.contains_key(&a) {
+                return Err(SimError::UnknownHost(a));
+            }
+        }
+        for &b in group_b {
+            if !self.hosts.contains_key(&b) {
+                return Err(SimError::UnknownHost(b));
+            }
+        }
+        for &a in group_a {
+            for &b in group_b {
+                if a != b {
+                    self.network.install_symmetric_partition(a, b);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Heal all active symmetric and one-way network partitions.
+    pub fn heal_all_partitions(&mut self) {
+        self.network.heal_all_partitions();
+    }
+
+    /// Return `true` if directional traffic from `from` to `to` is currently
+    /// partitioned.
+    #[must_use]
+    pub fn is_partitioned(&self, from: HostId, to: HostId) -> bool {
+        self.network.is_partitioned(from, to)
+    }
+
+    /// Register a custom pluggable [`NetworkFaultHook`] evaluated at the
+    /// simulated `PeerTransport` seam and return its handle ID.
+    pub fn add_fault_hook(&mut self, hook: Arc<dyn NetworkFaultHook>) -> u64 {
+        self.network.add_fault_hook(hook)
+    }
+
+    /// Remove a previously registered [`NetworkFaultHook`] by ID.
+    pub fn remove_fault_hook(&mut self, hook_id: u64) -> bool {
+        self.network.remove_fault_hook(hook_id)
+    }
+
+    /// Queue a one-shot [`SimFaultAction`] matching optional `(from, to, op)`
+    /// filters (evaluated in FIFO order).
+    pub fn inject_next_fault(
+        &mut self,
+        from: Option<HostId>,
+        to: Option<HostId>,
+        op: Option<OperationId>,
+        action: SimFaultAction,
+    ) {
+        self.network.inject_next_fault(from, to, op, action);
+    }
+
+    /// Install (or replace) a persistent [`SimFaultAction`] matching optional
+    /// `(from, to, op)` filters (most-specific match wins deterministically).
+    pub fn set_persistent_fault(
+        &mut self,
+        from: Option<HostId>,
+        to: Option<HostId>,
+        op: Option<OperationId>,
+        action: SimFaultAction,
+    ) {
+        self.network.set_persistent_fault(from, to, op, action);
+    }
+
+    /// Remove a specific persistent fault rule matching `(from, to, op)`.
+    pub fn clear_persistent_fault(
+        &mut self,
+        from: Option<HostId>,
+        to: Option<HostId>,
+        op: Option<OperationId>,
+    ) -> bool {
+        self.network.clear_persistent_fault(from, to, op)
+    }
+
+    /// Clear all custom fault hooks, queued one-shot faults, and persistent
+    /// fault rules.
+    pub fn clear_faults(&mut self) {
+        self.network.clear_faults();
+    }
+
     /// Stop `host_id` gracefully: synchronously shut down its [`TaskGroup`],
     /// flush all volatile storage writes to crash-durable state, and leave the
     /// host in [`HostState::Stopped`] ready for [`Self::restart_host`].
@@ -484,6 +808,7 @@ impl Simulator {
         }
 
         self.stop_host_tasks(host_id);
+        self.network.on_host_stopped(host_id);
 
         let store = self
             .hosts
@@ -534,6 +859,7 @@ impl Simulator {
         }
 
         self.stop_host_tasks(host_id);
+        self.network.on_host_stopped(host_id);
 
         let store = self
             .hosts
@@ -576,6 +902,7 @@ impl Simulator {
         }
 
         self.stop_host_tasks(host_id);
+        self.network.on_host_stopped(host_id);
 
         let summary = {
             let host = self
@@ -654,6 +981,7 @@ impl Simulator {
         }
 
         self.core.sleep_host(host_id);
+        self.network.on_host_slept(host_id);
         let host = self
             .hosts
             .get_mut(&host_id)
@@ -691,6 +1019,7 @@ impl Simulator {
             host.state = HostState::Running;
             host.boot_generation
         };
+        self.network.on_host_woke(host_id);
         self.core.record_trace(
             Some(host_id),
             TraceEventKind::HostWoke,
@@ -711,6 +1040,7 @@ impl Simulator {
         }
 
         self.stop_host_tasks(host_id);
+        self.network.on_host_departed(host_id);
 
         let host = self
             .hosts
@@ -1007,7 +1337,18 @@ impl Simulator {
         host.clock = SimClock::new(Arc::clone(&self.core), owner);
         let spawner: Arc<dyn TaskSpawner> =
             Arc::new(SimTaskSpawner::new(Arc::clone(&self.core), owner));
-        host.task_group = Some(TaskGroup::new(spawner));
+        let task_group = TaskGroup::new(spawner);
+        let host_cancel = task_group.cancellation_token();
+        self.network
+            .on_host_restarted(host_id, next_gen, host_cancel.clone());
+        host.transport = SimPeerTransport::new(
+            host_id,
+            next_gen,
+            host.clock.clone(),
+            host_cancel,
+            Arc::clone(&self.network),
+        );
+        host.task_group = Some(task_group);
         host.state = HostState::Running;
         host.build_context()
     }

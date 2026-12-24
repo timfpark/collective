@@ -10,9 +10,12 @@ use collective_runtime::{
     SpawnError, TaskGroupHandle, TaskHandle, WallClockEpoch,
 };
 use collective_storage::LocalStore;
-use collective_transport::{PeerId, ReachabilityMode};
+use collective_transport::{
+    DEFAULT_MAX_REQUEST_BYTES, PeerHandler, PeerId, PeerTransport, ReachabilityMode,
+};
 
 use crate::executor::SimClock;
+use crate::network::{LinkProfile, NetworkProfile, SimPeerTransport, TorCircuitProfile};
 use crate::store::SimLocalStore;
 
 /// Default fixed scenario wall-clock epoch in Unix seconds
@@ -129,6 +132,25 @@ pub struct HostConfig {
     pub storage_budget_bytes: u64,
     /// Coarse network reachability mode (ADR 0005, ADR 0006).
     pub reachability: ReachabilityMode,
+    /// Optional explicit simulated network profile (access-link bitrates, RTT,
+    /// jitter, drop rates, and optional 6-hop Tor circuit profile).
+    ///
+    /// When `None`, inherits [`crate::SimConfig::default_network_profile`] if
+    /// configured, or otherwise derives a sensible default from
+    /// [`Self::reachability`].
+    pub network_profile: Option<NetworkProfile>,
+    /// Receiver-side maximum inbound request payload length in bytes enforced
+    /// before invoking [`PeerHandler`] (defaults to
+    /// [`DEFAULT_MAX_REQUEST_BYTES`], 64 KiB, per ADR 0006).
+    pub max_request_bytes: usize,
+    /// Optional bounded outbound concurrency limit (requests + open streams);
+    /// excess outbound calls fail immediately with
+    /// [`collective_transport::TransportError::Overloaded`].
+    pub max_concurrent_outbound: Option<usize>,
+    /// Optional bounded inbound concurrency limit (requests + open streams);
+    /// excess inbound calls fail with
+    /// [`collective_transport::TransportError::Overloaded`].
+    pub max_concurrent_inbound: Option<usize>,
 }
 
 impl HostConfig {
@@ -141,6 +163,10 @@ impl HostConfig {
             peer_id: None,
             storage_budget_bytes,
             reachability: ReachabilityMode::PublicDirect,
+            network_profile: None,
+            max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
+            max_concurrent_outbound: None,
+            max_concurrent_inbound: None,
         }
     }
 
@@ -164,14 +190,96 @@ impl HostConfig {
         self.reachability = reachability;
         self
     }
+
+    /// Set an explicit [`NetworkProfile`] without altering [`Self::reachability`].
+    #[must_use]
+    pub const fn with_network_profile(mut self, profile: NetworkProfile) -> Self {
+        self.network_profile = Some(profile);
+        self
+    }
+
+    /// Set a direct [`LinkProfile`] for this host.
+    #[must_use]
+    pub const fn with_link_profile(mut self, link: LinkProfile) -> Self {
+        self.network_profile = Some(NetworkProfile::Direct(link));
+        self
+    }
+
+    /// Configure this host as Tor-only over `access_link` with `circuit`.
+    ///
+    /// If [`Self::reachability`] is still the default
+    /// [`ReachabilityMode::PublicDirect`], promotes it to
+    /// [`ReachabilityMode::TorEnabled`] so the host accepts inbound onion
+    /// connections; an explicit [`ReachabilityMode::NatRestricted`] is
+    /// preserved for outbound-only Tor clients.
+    #[must_use]
+    pub const fn with_tor_profile(
+        mut self,
+        access_link: LinkProfile,
+        circuit: TorCircuitProfile,
+    ) -> Self {
+        self.network_profile = Some(NetworkProfile::Tor {
+            access_link,
+            circuit,
+        });
+        if matches!(self.reachability, ReachabilityMode::PublicDirect) {
+            self.reachability = ReachabilityMode::TorEnabled;
+        }
+        self
+    }
+
+    /// Configure this host as dual-transport (direct + Tor onion service).
+    ///
+    /// Promotes the default [`ReachabilityMode::PublicDirect`] to
+    /// [`ReachabilityMode::TorEnabled`] while preserving explicit
+    /// [`ReachabilityMode::NatRestricted`].
+    #[must_use]
+    pub const fn with_dual_profile(
+        mut self,
+        access_link: LinkProfile,
+        circuit: TorCircuitProfile,
+        prefer_tor: bool,
+    ) -> Self {
+        self.network_profile = Some(NetworkProfile::Dual {
+            access_link,
+            circuit,
+            prefer_tor,
+        });
+        if matches!(self.reachability, ReachabilityMode::PublicDirect) {
+            self.reachability = ReachabilityMode::TorEnabled;
+        }
+        self
+    }
+
+    /// Override the receiver-side maximum inbound request payload byte limit.
+    #[must_use]
+    pub const fn with_max_request_bytes(mut self, max_request_bytes: usize) -> Self {
+        self.max_request_bytes = max_request_bytes;
+        self
+    }
+
+    /// Set a bounded outbound concurrency cap for this host.
+    #[must_use]
+    pub const fn with_max_concurrent_outbound(mut self, limit: usize) -> Self {
+        self.max_concurrent_outbound = Some(limit);
+        self
+    }
+
+    /// Set a bounded inbound concurrency cap for this host.
+    #[must_use]
+    pub const fn with_max_concurrent_inbound(mut self, limit: usize) -> Self {
+        self.max_concurrent_inbound = Some(limit);
+        self
+    }
 }
 
 /// Runtime-neutral capability bundle handed to one simulated host boot
 /// generation (ADR 0005).
 ///
-/// Exposes the host's injected [`Clock`], isolated per-host ChaCha20
-/// [`RngSource`], structured [`TaskGroupHandle`], and crash-consistent
-/// [`SimLocalStore`] without any simulator-detection flags.
+/// Exposes all five host capabilities — injected [`Clock`], isolated per-host
+/// ChaCha20 [`RngSource`], structured [`TaskGroupHandle`], simulated
+/// [`SimPeerTransport`] (`PeerTransport`), and crash-consistent
+/// [`SimLocalStore`] (`LocalStore`) — without any simulator-detection flags.
 #[derive(Clone)]
 pub struct HostContext {
     host_id: HostId,
@@ -182,6 +290,7 @@ pub struct HostContext {
     boot_rng: Arc<ChaCha20RngSource>,
     tasks: TaskGroupHandle,
     store: SimLocalStore,
+    transport: SimPeerTransport,
 }
 
 impl fmt::Debug for HostContext {
@@ -207,6 +316,7 @@ impl HostContext {
         boot_rng: Arc<ChaCha20RngSource>,
         tasks: TaskGroupHandle,
         store: SimLocalStore,
+        transport: SimPeerTransport,
     ) -> Self {
         Self {
             host_id,
@@ -217,6 +327,7 @@ impl HostContext {
             boot_rng,
             tasks,
             store,
+            transport,
         }
     }
 
@@ -331,5 +442,51 @@ impl HostContext {
     #[must_use]
     pub fn store_arc(&self) -> Arc<dyn LocalStore> {
         Arc::new(self.store.clone())
+    }
+
+    /// Borrow the host's simulated [`SimPeerTransport`] (implementing
+    /// [`PeerTransport`]).
+    #[must_use]
+    pub fn transport(&self) -> &SimPeerTransport {
+        &self.transport
+    }
+
+    /// Return the host's simulated peer transport as a trait object
+    /// `Arc<dyn PeerTransport>`.
+    #[must_use]
+    pub fn transport_arc(&self) -> Arc<dyn PeerTransport> {
+        Arc::new(self.transport.clone())
+    }
+
+    /// Register (or replace) the inbound [`PeerHandler`] for this host's active
+    /// boot generation.
+    ///
+    /// Returns `true` if the host boot generation is still active and the
+    /// handler was installed, or `false` if this context belongs to an older
+    /// stopped/crashed/departed boot generation.
+    pub fn register_handler(&self, handler: Arc<dyn PeerHandler>) -> bool {
+        self.transport.register_handler(handler)
+    }
+
+    /// Unregister the inbound [`PeerHandler`] for this host's active boot
+    /// generation.
+    ///
+    /// Returns `true` if a handler was registered and removed.
+    pub fn clear_handler(&self) -> bool {
+        self.transport.clear_handler()
+    }
+
+    /// Return currently available outbound concurrency permits if an outbound
+    /// concurrency cap was configured for this host.
+    #[must_use]
+    pub fn outbound_available_permits(&self) -> Option<usize> {
+        self.transport.outbound_available_permits()
+    }
+
+    /// Return currently available inbound concurrency permits if an inbound
+    /// concurrency cap was configured for this host.
+    #[must_use]
+    pub fn inbound_available_permits(&self) -> Option<usize> {
+        self.transport.inbound_available_permits()
     }
 }
