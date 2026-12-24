@@ -40,6 +40,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "collective-storage"
+version = "0.1.0"
+dependencies = [
+ "collective-object",
+ "collective-runtime",
+]
+
+[[package]]
 name = "collective-transport"
 version = "0.1.0"
 dependencies = [

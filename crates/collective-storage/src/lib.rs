@@ -1,0 +1,30 @@
+//! Runtime-neutral local storage contract, capacity-budget accounting,
+//! link-graph completeness evaluator, and deterministic in-memory test double
+//! for Collective (ADRs 0001, 0003, 0005, 0006, 0007, 0008, and 0010).
+//!
+//! `collective-storage` (`kind = "contract"`, `runtime = "deterministic"`)
+//! depends strictly on `collective-object` and `collective-runtime` — never on
+//! `collective-transport` — and keys immutable objects solely by bare
+//! [`collective_object::Cid`] without decryption keys or `ObjectRef`
+//! capabilities.
+
+pub mod budget;
+pub mod completeness;
+pub mod contract;
+pub mod error;
+pub mod memory;
+pub mod metadata;
+
+pub use budget::{
+    CapacityBudget, EvictionCandidate, EvictionPlan, StorageUsage, len_to_u64,
+    metadata_entry_bytes, validate_delete_allowed,
+};
+pub use completeness::{
+    CompletenessError, CompletenessStatus, EnvelopeLookup, FnEnvelopeLookup, LinkGraphReport,
+    evaluate_completeness, evaluate_completeness_with_policy, inspect_link_graph,
+    inspect_link_graph_with_policy,
+};
+pub use contract::LocalStore;
+pub use error::LocalStoreError;
+pub use memory::MemoryLocalStore;
+pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
