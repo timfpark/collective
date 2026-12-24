@@ -22,7 +22,7 @@
 //! - Runs strictly inside [`Host`]'s structured [`TaskGroup`] and cancels
 //!   cleanly on sleep, crash, or shutdown with zero ghost wakeups (ADR 0005).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
@@ -489,37 +489,84 @@ impl std::error::Error for ReplicationError {
 #[derive(Debug, Default)]
 struct ControlStateInner {
     tracked_roots: BTreeSet<Cid>,
-    reserved_root_slots: usize,
+    /// Per-CID active publication reservations so untracking a root mid-publish
+    /// cannot release its reserved capacity prematurely before commit/rollback.
+    ///
+    /// Invariant: `|tracked_roots ∪ reserved_roots.keys()| <= max_tracked_roots`.
+    reserved_roots: BTreeMap<Cid, usize>,
     volunteered_roots: BTreeSet<Cid>,
     unflushed_objects: BTreeSet<Cid>,
     stats: ReplicationStats,
     last_error: Option<ReplicationError>,
 }
 
-/// RAII reservation guaranteeing a tracked-root slot for an in-flight local
-/// publish (`Host::publish_dag` / `Host::publish_access_envelope`) so
-/// automatic tracking never fails after `LocalStore::flush` succeeds and never
-/// leaks a slot on rollback.
+impl ControlStateInner {
+    fn occupied_root_slots(&self) -> usize {
+        let untracked_reserved = self
+            .reserved_roots
+            .keys()
+            .filter(|cid| !self.tracked_roots.contains(*cid))
+            .count();
+        self.tracked_roots.len().saturating_add(untracked_reserved)
+    }
+
+    fn can_accommodate_root(&self, cid: &Cid, max_tracked_roots: usize) -> bool {
+        self.tracked_roots.contains(cid)
+            || self.reserved_roots.contains_key(cid)
+            || self.occupied_root_slots() < max_tracked_roots
+    }
+
+    fn release_root_reservation(&mut self, cid: &Cid) {
+        if let Some(count) = self.reserved_roots.get_mut(cid) {
+            if *count <= 1 {
+                self.reserved_roots.remove(cid);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+/// Completed replication work accumulated incrementally during a single
+/// reconciliation pass so partial work preceding a storage error or
+/// cancellation is never dropped from cumulative diagnostics.
+#[derive(Debug, Default)]
+pub(crate) struct PassWork {
+    pub(crate) roots_discovered: u64,
+    pub(crate) objects_pulled: u64,
+    pub(crate) bytes_pulled: u64,
+    pub(crate) corrupt_rejections: u64,
+    pub(crate) flushes_completed: u64,
+    pub(crate) budget_exhausted: bool,
+    pub(crate) unknown_envelope_encounters: u64,
+}
+
+/// RAII reservation guaranteeing a tracked-root slot for a specific CID during
+/// an in-flight local publish (`Host::publish_dag` /
+/// `Host::publish_access_envelope`) so automatic tracking never fails or
+/// exceeds `max_tracked_roots` after `LocalStore::flush` succeeds and never
+/// leaks capacity on rollback.
 pub(crate) struct TrackedRootReservation<'a> {
     state: &'a HostControlState,
-    reserved_slot: bool,
-    committed: bool,
+    root_cid: Cid,
+    active: bool,
 }
 
 impl TrackedRootReservation<'_> {
-    pub(crate) fn commit(mut self, root_cid: Cid, notify: bool) {
+    pub(crate) fn commit(mut self, notify: bool) {
         let newly_inserted = {
             let mut inner = self
                 .state
                 .inner
                 .lock()
                 .expect("host control state lock poisoned");
-            if self.reserved_slot {
-                inner.reserved_root_slots = inner.reserved_root_slots.saturating_sub(1);
-                self.reserved_slot = false;
+            if self.active {
+                inner.release_root_reservation(&self.root_cid);
+                self.active = false;
             }
-            self.committed = true;
-            inner.tracked_roots.insert(root_cid)
+            let inserted = inner.tracked_roots.insert(self.root_cid.clone());
+            debug_assert!(inner.tracked_roots.len() <= self.state.max_tracked_roots);
+            inserted
         };
         if notify && newly_inserted {
             self.state.wake_replication();
@@ -529,14 +576,14 @@ impl TrackedRootReservation<'_> {
 
 impl Drop for TrackedRootReservation<'_> {
     fn drop(&mut self) {
-        if !self.committed && self.reserved_slot {
+        if self.active {
             let mut inner = self
                 .state
                 .inner
                 .lock()
                 .expect("host control state lock poisoned");
-            inner.reserved_root_slots = inner.reserved_root_slots.saturating_sub(1);
-            self.reserved_slot = false;
+            inner.release_root_reservation(&self.root_cid);
+            self.active = false;
         }
     }
 }
@@ -643,24 +690,13 @@ impl HostControlState {
         root_cid: &Cid,
     ) -> Result<TrackedRootReservation<'_>, usize> {
         let mut inner = self.inner.lock().expect("host control state lock poisoned");
-        if inner.tracked_roots.contains(root_cid) {
-            return Ok(TrackedRootReservation {
-                state: self,
-                reserved_slot: false,
-                committed: false,
-            });
-        }
-        if inner
-            .tracked_roots
-            .len()
-            .saturating_add(inner.reserved_root_slots)
-            < self.max_tracked_roots
-        {
-            inner.reserved_root_slots = inner.reserved_root_slots.saturating_add(1);
+        if inner.can_accommodate_root(root_cid, self.max_tracked_roots) {
+            *inner.reserved_roots.entry(root_cid.clone()).or_insert(0) += 1;
+            debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
             Ok(TrackedRootReservation {
                 state: self,
-                reserved_slot: true,
-                committed: false,
+                root_cid: root_cid.clone(),
+                active: true,
             })
         } else {
             Err(self.max_tracked_roots)
@@ -675,13 +711,9 @@ impl HostControlState {
             let mut inner = self.inner.lock().expect("host control state lock poisoned");
             if inner.tracked_roots.contains(&root_cid) {
                 (true, false)
-            } else if inner
-                .tracked_roots
-                .len()
-                .saturating_add(inner.reserved_root_slots)
-                < self.max_tracked_roots
-            {
+            } else if inner.can_accommodate_root(&root_cid, self.max_tracked_roots) {
                 inner.tracked_roots.insert(root_cid);
+                debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
                 (true, true)
             } else {
                 (false, false)
@@ -705,17 +737,12 @@ impl HostControlState {
         }
         let (accepted, changed) = {
             let mut inner = self.inner.lock().expect("host control state lock poisoned");
-            let can_track = inner.tracked_roots.contains(&root_cid)
-                || inner
-                    .tracked_roots
-                    .len()
-                    .saturating_add(inner.reserved_root_slots)
-                    < self.max_tracked_roots;
-            if !can_track {
+            if !inner.can_accommodate_root(&root_cid, self.max_tracked_roots) {
                 (false, false)
             } else {
                 let t = inner.tracked_roots.insert(root_cid.clone());
                 let v = inner.volunteered_roots.insert(root_cid);
+                debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
                 (true, t || v)
             }
         };
@@ -758,50 +785,40 @@ impl HostControlState {
         self.track_root(root_cid, true)
     }
 
-    pub(crate) fn record_pass_stats(&self, report: &ReconciliationReport) {
+    fn accumulate_work_locked(stats: &mut ReplicationStats, work: &PassWork) {
+        stats.roots_discovered = stats.roots_discovered.saturating_add(work.roots_discovered);
+        stats.objects_pulled = stats.objects_pulled.saturating_add(work.objects_pulled);
+        stats.bytes_pulled = stats.bytes_pulled.saturating_add(work.bytes_pulled);
+        stats.corrupt_rejections = stats
+            .corrupt_rejections
+            .saturating_add(work.corrupt_rejections);
+        stats.flushes_completed = stats
+            .flushes_completed
+            .saturating_add(work.flushes_completed);
+        if work.budget_exhausted {
+            stats.budget_exhaustions = stats.budget_exhaustions.saturating_add(1);
+        }
+        stats.unknown_envelope_encounters = stats
+            .unknown_envelope_encounters
+            .saturating_add(work.unknown_envelope_encounters);
+    }
+
+    pub(crate) fn record_pass_success(&self, work: &PassWork) {
         let mut inner = self.inner.lock().expect("host control state lock poisoned");
         inner.stats.passes_completed = inner.stats.passes_completed.saturating_add(1);
-        inner.stats.roots_discovered = inner
-            .stats
-            .roots_discovered
-            .saturating_add(report.roots_discovered as u64);
-        inner.stats.objects_pulled = inner
-            .stats
-            .objects_pulled
-            .saturating_add(report.total_objects_pulled);
-        inner.stats.bytes_pulled = inner
-            .stats
-            .bytes_pulled
-            .saturating_add(report.total_bytes_pulled);
-        inner.stats.corrupt_rejections = inner
-            .stats
-            .corrupt_rejections
-            .saturating_add(report.total_corrupt_rejections);
-        inner.stats.flushes_completed = inner
-            .stats
-            .flushes_completed
-            .saturating_add(report.flushes_completed);
-        if report.budget_exhausted {
-            inner.stats.budget_exhaustions = inner.stats.budget_exhaustions.saturating_add(1);
-        }
-        let unknown_count: u64 = report.roots.iter().fold(0u64, |acc, r| {
-            acc.saturating_add(r.unknown_envelope_cids.len() as u64)
-        });
-        inner.stats.unknown_envelope_encounters = inner
-            .stats
-            .unknown_envelope_encounters
-            .saturating_add(unknown_count);
+        Self::accumulate_work_locked(&mut inner.stats, work);
         inner.last_error = None;
     }
 
-    pub(crate) fn record_pass_failure(&self, error: &ReplicationError) {
+    pub(crate) fn record_pass_failure(&self, work: &PassWork, error: &ReplicationError) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        Self::accumulate_work_locked(&mut inner.stats, work);
         if matches!(
             error,
             ReplicationError::Cancelled | ReplicationError::ShutDown
         ) {
             return;
         }
-        let mut inner = self.inner.lock().expect("host control state lock poisoned");
         inner.stats.passes_failed = inner.stats.passes_failed.saturating_add(1);
         if matches!(error, ReplicationError::LocalStore(_)) {
             inner.stats.local_store_errors = inner.stats.local_store_errors.saturating_add(1);
@@ -1338,10 +1355,11 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
 
-        let result = self.reconcile_once_locked(cancel).await;
+        let mut work = PassWork::default();
+        let result = self.reconcile_once_locked(cancel, &mut work).await;
         match &result {
-            Ok(report) => self.control_state.record_pass_stats(report),
-            Err(err) => self.control_state.record_pass_failure(err),
+            Ok(_) => self.control_state.record_pass_success(&work),
+            Err(err) => self.control_state.record_pass_failure(&work, err),
         }
         result
     }
@@ -1349,6 +1367,7 @@ impl ReplicationEngine {
     async fn reconcile_once_locked(
         &self,
         cancel: &ReplicationCancel,
+        work: &mut PassWork,
     ) -> Result<ReconciliationReport, ReplicationError> {
         let mut tainted_peers: BTreeSet<PeerId> = BTreeSet::new();
         let ordered_peers = self.order_known_peers(&tainted_peers);
@@ -1356,7 +1375,7 @@ impl ReplicationEngine {
         let mut roots_discovered = 0usize;
         if self.config.discover_roots_from_peers && !ordered_peers.is_empty() {
             roots_discovered = self
-                .discover_roots_from_peers(&ordered_peers, &mut tainted_peers, cancel)
+                .discover_roots_from_peers(&ordered_peers, &mut tainted_peers, work, cancel)
                 .await?;
         }
 
@@ -1372,7 +1391,7 @@ impl ReplicationEngine {
                 return Err(ReplicationError::Cancelled);
             }
             let root_report = self
-                .reconcile_single_root(&root_cid, &ordered_peers, &mut tainted_peers, cancel)
+                .reconcile_single_root(&root_cid, &ordered_peers, &mut tainted_peers, work, cancel)
                 .await?;
             report.total_objects_pulled = report
                 .total_objects_pulled
@@ -1399,6 +1418,7 @@ impl ReplicationEngine {
         &self,
         ordered_peers: &[PeerId],
         tainted_peers: &mut BTreeSet<PeerId>,
+        work: &mut PassWork,
         cancel: &ReplicationCancel,
     ) -> Result<usize, ReplicationError> {
         let before: BTreeSet<Cid> = self
@@ -1442,6 +1462,7 @@ impl ReplicationEngine {
                             && self.control_state.track_root(cid.clone(), false)
                         {
                             newly_discovered.insert(cid);
+                            work.roots_discovered = work.roots_discovered.saturating_add(1);
                         }
                     }
                 }
@@ -1463,6 +1484,7 @@ impl ReplicationEngine {
         root_cid: &Cid,
         ordered_peers: &[PeerId],
         tainted_peers: &mut BTreeSet<PeerId>,
+        work: &mut PassWork,
         cancel: &ReplicationCancel,
     ) -> Result<RootReconciliationReport, ReplicationError> {
         let initial_local_status = self.eval_local_completeness(root_cid, cancel).await?;
@@ -1512,7 +1534,11 @@ impl ReplicationEngine {
         // No remote peers configured and no volatile local objects to commit.
         if ordered_peers.is_empty() && !has_volatile_objects {
             let unknown_envelope_cids = match &initial_local_status {
-                CompletenessStatus::UnknownChildren { at } => vec![at.clone()],
+                CompletenessStatus::UnknownChildren { at } => {
+                    work.unknown_envelope_encounters =
+                        work.unknown_envelope_encounters.saturating_add(1);
+                    vec![at.clone()]
+                }
                 _ => Vec::new(),
             };
             return Ok(RootReconciliationReport {
@@ -1553,15 +1579,21 @@ impl ReplicationEngine {
         }
 
         // If local store has zero available headroom and no volatile local
-        // objects to commit, avoid wasting bandwidth pulling objects that
-        // cannot fit (still allowing in-place repair if root is already local).
+        // objects to commit, skip early only when `root_cid` itself is missing
+        // locally AND would need to be stored. When `root_cid` already has
+        // `>= k_target` peer copies (and is not volunteered), traverse its
+        // links in memory without storing it so locally stored corrupted
+        // descendants can still be repaired in-place at zero net capacity.
+        let can_traverse_root_without_storing =
+            !volunteered && root_probe.present_count >= self.config.k_target;
         if initial_usage.available_bytes() == 0 && !has_volatile_objects {
             let root_locally_missing = match self.read_local_object(root_cid, cancel).await? {
                 Ok(_) | Err(LocalStoreError::CorruptLocalData(_)) => false,
                 Err(LocalStoreError::UnavailableLocally) => true,
                 Err(err) => return Err(ReplicationError::LocalStore(err)),
             };
-            if root_locally_missing {
+            if root_locally_missing && !can_traverse_root_without_storing {
+                work.budget_exhausted = true;
                 return Ok(RootReconciliationReport {
                     root_cid: root_cid.clone(),
                     local_status: initial_local_status,
@@ -1639,6 +1671,8 @@ impl ReplicationEngine {
                             // envelope version — never assume zero links,
                             // never claim complete copy.
                             unknown_envelope_cids.push(cid.clone());
+                            work.unknown_envelope_encounters =
+                                work.unknown_envelope_encounters.saturating_add(1);
                             (true, false)
                         }
                         Err(_) => {
@@ -1693,10 +1727,14 @@ impl ReplicationEngine {
             };
 
             if should_store && !was_locally_corrupt {
+                if budget_exhausted {
+                    continue;
+                }
                 let usage = self.read_storage_usage(cancel).await?;
                 if usage.available_bytes() == 0 {
                     budget_exhausted = true;
-                    break;
+                    work.budget_exhausted = true;
+                    continue;
                 }
             }
 
@@ -1707,6 +1745,7 @@ impl ReplicationEngine {
                     ordered_peers,
                     tainted_peers,
                     &mut corrupt_rejections,
+                    work,
                     cancel,
                 )
                 .await?;
@@ -1725,12 +1764,15 @@ impl ReplicationEngine {
                             StorePullOutcome::Stored => {
                                 objects_pulled = objects_pulled.saturating_add(1);
                                 bytes_pulled = bytes_pulled.saturating_add(raw_len);
+                                work.objects_pulled = work.objects_pulled.saturating_add(1);
+                                work.bytes_pulled = work.bytes_pulled.saturating_add(raw_len);
                                 needs_flush = true;
                             }
                             StorePullOutcome::AlreadyDurable => {}
                             StorePullOutcome::BudgetExhausted => {
                                 budget_exhausted = true;
-                                break;
+                                work.budget_exhausted = true;
+                                continue;
                             }
                         }
                     }
@@ -1745,6 +1787,8 @@ impl ReplicationEngine {
                     // ADR 0003: refuse to claim complete copy; do not assume
                     // empty links and do not penalize the serving peer.
                     unknown_envelope_cids.push(cid);
+                    work.unknown_envelope_encounters =
+                        work.unknown_envelope_encounters.saturating_add(1);
                 }
                 PulledObject::Unavailable => {}
             }
@@ -1754,6 +1798,7 @@ impl ReplicationEngine {
         // become crash-durable before peers count them (ADR 0003, ADR 0005).
         let flushed = if needs_flush {
             self.flush_local_store(cancel).await?;
+            work.flushes_completed = work.flushes_completed.saturating_add(1);
             true
         } else {
             false
@@ -1764,6 +1809,7 @@ impl ReplicationEngine {
             && !unknown_envelope_cids.contains(at)
         {
             unknown_envelope_cids.push(at.clone());
+            work.unknown_envelope_encounters = work.unknown_envelope_encounters.saturating_add(1);
         }
 
         let self_complete = usize::from(final_local_status.is_complete_copy());
@@ -1850,6 +1896,7 @@ impl ReplicationEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_verified_object_for_replication(
         &self,
         cid: &Cid,
@@ -1857,6 +1904,7 @@ impl ReplicationEngine {
         ordered_peers: &[PeerId],
         tainted_peers: &mut BTreeSet<PeerId>,
         corrupt_rejections: &mut u64,
+        work: &mut PassWork,
         cancel: &ReplicationCancel,
     ) -> Result<PulledObject, ReplicationError> {
         // Try peers that reported holding `cid` first, then fall back to any
@@ -1917,6 +1965,7 @@ impl ReplicationEngine {
                     }
                     Err(PeerClientError::IntegrityMismatch { .. }) => {
                         *corrupt_rejections = corrupt_rejections.saturating_add(1);
+                        work.corrupt_rejections = work.corrupt_rejections.saturating_add(1);
                         tainted_peers.insert(peer.clone());
                         break;
                     }

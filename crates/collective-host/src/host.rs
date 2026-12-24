@@ -1993,7 +1993,7 @@ impl Host {
             .await?;
 
         if let Some(reservation) = track_reservation {
-            reservation.commit(advertised_root, true);
+            reservation.commit(true);
         }
 
         Ok(PublishedDag {
@@ -2050,7 +2050,7 @@ impl Host {
 
         self.write_pin_and_flush_locked(&[encoded], &pins).await?;
         if let Some(reservation) = track_reservation {
-            reservation.commit(cid.clone(), true);
+            reservation.commit(true);
         }
         Ok(PublishedAccessEnvelope {
             cid,

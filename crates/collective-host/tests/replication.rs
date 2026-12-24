@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -1167,6 +1167,60 @@ fn volunteered_root_replicates_beyond_k_target_and_partial_root_holder_repairs_c
         assert_eq!(cluster.count_durable_copies(cid), 3);
     }
 
+    // Exactly-full split-holder repair: pin an unrelated local object on h3,
+    // clamp h3's budget to its exact current live byte count (available_bytes() == 0,
+    // no volatile objects), and corrupt a stored child while h3 still lacks
+    // root_cid. Revalidation must traverse root_cid's links in memory without
+    // storing root_cid and repair the corrupted child in-place without
+    // increasing usage or evicting pinned data!
+    let pinned_local = block_on_ready(h3.write_object(
+        &[],
+        b"h3-pinned-local-archive",
+        CompressionCodec::NONE,
+        ObjectEncryption::Public,
+        true,
+    ))
+    .unwrap();
+    let pinned_local_cid = pinned_local.object_ref.cid().clone();
+    let exact_full_usage = h3_store.usage_snapshot();
+    assert!(!exact_full_usage.has_unflushed_changes);
+    h3_store.set_budget(exact_full_usage.live_bytes()).unwrap();
+    assert_eq!(h3_store.usage_snapshot().available_bytes(), 0);
+
+    let full_corrupted_child = dag.page_q_ref.cid().clone();
+    assert!(h3_store.corrupt_stored_object(&full_corrupted_child));
+    assert_eq!(h3_store.usage_snapshot().available_bytes(), 0);
+    assert!(!h3_store.usage_snapshot().has_unflushed_changes);
+    assert_eq!(cluster.count_durable_copies(&full_corrupted_child), 2);
+
+    let rep_h3_full = block_on_ready(h3.reconcile_once()).unwrap();
+    assert_eq!(rep_h3_full.total_objects_pulled, 1);
+    assert_eq!(rep_h3_full.flushes_completed, 1);
+    assert!(!rep_h3_full.budget_exhausted);
+    assert!(block_on_ready(h3_store.is_object_durable(&full_corrupted_child)).unwrap());
+    assert!(!h3_store.contains_durable_object(dag.root_ref.cid()));
+    let after_full_usage = h3_store.usage_snapshot();
+    assert_eq!(after_full_usage.live_bytes(), exact_full_usage.live_bytes());
+    assert_eq!(
+        after_full_usage.durable_bytes(),
+        exact_full_usage.durable_bytes()
+    );
+    assert!(after_full_usage.is_within_budget());
+    assert!(h3_store.contains_durable_object(&pinned_local_cid));
+    assert!(block_on_ready(h3_store.is_pinned(&pinned_local_cid)).unwrap());
+    assert_eq!(
+        block_on_ready(h3_store.get_object(&pinned_local_cid))
+            .unwrap()
+            .len(),
+        pinned_local.bytes_written as usize
+    );
+    for cid in &dag.all_cids {
+        assert_eq!(cluster.count_durable_copies(cid), 3);
+    }
+
+    // Restore unlimited headroom for the subsequent deletion and departure checks.
+    h3_store.set_budget(u64::MAX).unwrap();
+
     // Delete one of h3's locally stored children (flushed) while all peers stay
     // reachable: h3 detects the missing child and restores k_target = 3!
     let deleted_child = dag.page_q_ref.cid().clone();
@@ -1622,10 +1676,82 @@ fn mixed_durable_volatile_store_refuses_premature_completeness_and_flushes_untra
     );
 }
 
+struct GateState {
+    outcome: Option<Result<(), LocalStoreError>>,
+    waker: Option<Waker>,
+    entered: bool,
+}
+
+#[derive(Clone)]
+struct ManualGate {
+    state: Arc<Mutex<GateState>>,
+}
+
+impl ManualGate {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(GateState {
+                outcome: None,
+                waker: None,
+                entered: false,
+            })),
+        }
+    }
+
+    fn is_entered(&self) -> bool {
+        self.state.lock().unwrap().entered
+    }
+
+    fn release_ok(&self) {
+        self.release(Ok(()));
+    }
+
+    fn release_err(&self, err: LocalStoreError) {
+        self.release(Err(err));
+    }
+
+    fn release(&self, result: Result<(), LocalStoreError>) {
+        let waker = {
+            let mut state = self.state.lock().unwrap();
+            state.outcome = Some(result);
+            state.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    fn wait(&self) -> ManualGateFuture {
+        ManualGateFuture {
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+struct ManualGateFuture {
+    state: Arc<Mutex<GateState>>,
+}
+
+impl Future for ManualGateFuture {
+    type Output = Result<(), LocalStoreError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.state.lock().unwrap();
+        state.entered = true;
+        if let Some(res) = state.outcome.clone() {
+            Poll::Ready(res)
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
 #[derive(Default)]
 struct FaultStoreHooks {
     put_errors: VecDeque<LocalStoreError>,
-    flush_errors: VecDeque<LocalStoreError>,
+    flush_outcomes: VecDeque<Result<(), LocalStoreError>>,
+    flush_gates: VecDeque<ManualGate>,
 }
 
 struct FaultInjectStore {
@@ -1645,8 +1771,26 @@ impl FaultInjectStore {
         self.hooks.lock().unwrap().put_errors.push_back(err);
     }
 
+    fn allow_next_flush(&self) {
+        self.hooks.lock().unwrap().flush_outcomes.push_back(Ok(()));
+    }
+
     fn fail_next_flush(&self, err: LocalStoreError) {
-        self.hooks.lock().unwrap().flush_errors.push_back(err);
+        self.hooks
+            .lock()
+            .unwrap()
+            .flush_outcomes
+            .push_back(Err(err));
+    }
+
+    fn gate_next_flush(&self) -> ManualGate {
+        let gate = ManualGate::new();
+        self.hooks
+            .lock()
+            .unwrap()
+            .flush_gates
+            .push_back(gate.clone());
+        gate
     }
 }
 
@@ -1741,8 +1885,12 @@ impl LocalStore for FaultInjectStore {
 
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
-            if let Some(err) = self.hooks.lock().unwrap().flush_errors.pop_front() {
-                return Err(err);
+            let gate = self.hooks.lock().unwrap().flush_gates.pop_front();
+            if let Some(gate) = gate {
+                gate.wait().await?;
+            }
+            if let Some(outcome) = self.hooks.lock().unwrap().flush_outcomes.pop_front() {
+                outcome?;
             }
             self.inner.flush().await
         })
@@ -1772,9 +1920,15 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     transport.register_peer(pub_id.clone(), publisher.peer_handler());
     let dag = publish_test_dag(&publisher, ObjectEncryption::Public, None);
     let root_cid = dag.root_ref.cid().clone();
+    let dag_total_bytes: u64 = dag
+        .all_cids
+        .iter()
+        .map(|cid| pub_store.get_durable_object(cid).unwrap().len() as u64)
+        .sum();
 
     // 1. put_object failure propagates ReplicationError::LocalStore with original error,
-    //    does NOT increment passes_completed, and succeeds cleanly on retry.
+    //    preserves already-completed root discovery without incrementing passes_completed,
+    //    and succeeds cleanly on retry with exact cumulative counts.
     let put_mem = Arc::new(MemoryLocalStore::unlimited());
     let put_store = Arc::new(FaultInjectStore::new(Arc::clone(&put_mem)));
     let put_peer_id = PeerId::from_static(b"put-fault-replica");
@@ -1807,6 +1961,10 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     assert_eq!(s1.passes_completed, 0);
     assert_eq!(s1.passes_failed, 1);
     assert_eq!(s1.local_store_errors, 1);
+    assert_eq!(s1.roots_discovered, 1);
+    assert_eq!(s1.objects_pulled, 0);
+    assert_eq!(s1.bytes_pulled, 0);
+    assert_eq!(s1.flushes_completed, 0);
     assert_eq!(put_host.last_replication_error(), Some(put_err));
     assert_eq!(
         block_on_ready(publisher.peer_client().has_object(&put_peer_id, &root_cid)).unwrap(),
@@ -1814,10 +1972,18 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     );
 
     let rep_retry = block_on_ready(put_host.reconcile_once()).unwrap();
+    assert_eq!(rep_retry.roots_discovered, 0);
     assert_eq!(rep_retry.total_objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(rep_retry.total_bytes_pulled, dag_total_bytes);
     assert_eq!(rep_retry.flushes_completed, 1);
-    assert_eq!(put_host.replication_stats().passes_completed, 1);
-    assert_eq!(put_host.replication_stats().passes_failed, 1);
+    let s2 = put_host.replication_stats();
+    assert_eq!(s2.passes_completed, 1);
+    assert_eq!(s2.passes_failed, 1);
+    assert_eq!(s2.local_store_errors, 1);
+    assert_eq!(s2.roots_discovered, 1);
+    assert_eq!(s2.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(s2.bytes_pulled, dag_total_bytes);
+    assert_eq!(s2.flushes_completed, 1);
     assert!(put_host.last_replication_error().is_none());
     assert_eq!(
         block_on_ready(put_host.root_completeness(&root_cid)).unwrap(),
@@ -1825,7 +1991,8 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     );
 
     // 2. flush failure propagates ReplicationError::LocalStore, refuses premature
-    //    durable-copy claims, and subsequent retry flushes volatile objects cleanly.
+    //    durable-copy claims, preserves completed discovery/pull diagnostics, and
+    //    subsequent retry flushes volatile objects cleanly without double-counting.
     let flush_mem = Arc::new(MemoryLocalStore::unlimited());
     let flush_store = Arc::new(FaultInjectStore::new(Arc::clone(&flush_mem)));
     let flush_peer_id = PeerId::from_static(b"flush-fault-replica");
@@ -1858,6 +2025,10 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     assert_eq!(fs1.passes_completed, 0);
     assert_eq!(fs1.passes_failed, 1);
     assert_eq!(fs1.local_store_errors, 1);
+    assert_eq!(fs1.roots_discovered, 1);
+    assert_eq!(fs1.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(fs1.bytes_pulled, dag_total_bytes);
+    assert_eq!(fs1.flushes_completed, 0);
     assert_eq!(flush_host.last_replication_error(), Some(flush_err));
     // Objects are volatile only -> NO premature durable copy claim!
     assert!(!flush_mem.contains_durable_object(&root_cid));
@@ -1876,11 +2047,21 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
         HasObjectResponse::absent()
     );
 
-    // Retry commits the already-pulled volatile objects without re-fetching them!
+    // Retry commits the already-pulled volatile objects without re-fetching them,
+    // and cumulative object, byte, discovery, and flush counts are recorded once.
     let flush_retry = block_on_ready(flush_host.reconcile_once()).unwrap();
+    assert_eq!(flush_retry.roots_discovered, 0);
     assert_eq!(flush_retry.total_objects_pulled, 0);
+    assert_eq!(flush_retry.total_bytes_pulled, 0);
     assert_eq!(flush_retry.flushes_completed, 1);
-    assert_eq!(flush_host.replication_stats().passes_completed, 1);
+    let fs2 = flush_host.replication_stats();
+    assert_eq!(fs2.passes_completed, 1);
+    assert_eq!(fs2.passes_failed, 1);
+    assert_eq!(fs2.local_store_errors, 1);
+    assert_eq!(fs2.roots_discovered, 1);
+    assert_eq!(fs2.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(fs2.bytes_pulled, dag_total_bytes);
+    assert_eq!(fs2.flushes_completed, 1);
     assert!(flush_host.last_replication_error().is_none());
     assert_eq!(
         block_on_ready(flush_host.root_completeness(&root_cid)).unwrap(),
@@ -1902,7 +2083,7 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     let bg_peer_id = PeerId::from_static(b"bg-fault-replica");
     let bg_host = Host::new(
         HostConfig::new(bg_peer_id.clone())
-            .with_known_peers([pub_id])
+            .with_known_peers([pub_id.clone()])
             .with_peer_order(PeerOrder::Configured)
             .with_replication(
                 ReplicationConfig::new()
@@ -1924,10 +2105,16 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
     bg_host.start().unwrap();
     spawner.run_until_stalled();
 
-    // First background pass failed visibly without killing the loop.
-    assert_eq!(bg_host.replication_stats().passes_completed, 0);
-    assert_eq!(bg_host.replication_stats().passes_failed, 1);
-    assert_eq!(bg_host.replication_stats().local_store_errors, 1);
+    // First background pass failed visibly without killing the loop, while
+    // retaining completed discovery and pull diagnostics.
+    let bg_s1 = bg_host.replication_stats();
+    assert_eq!(bg_s1.passes_completed, 0);
+    assert_eq!(bg_s1.passes_failed, 1);
+    assert_eq!(bg_s1.local_store_errors, 1);
+    assert_eq!(bg_s1.roots_discovered, 1);
+    assert_eq!(bg_s1.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(bg_s1.bytes_pulled, dag_total_bytes);
+    assert_eq!(bg_s1.flushes_completed, 0);
     assert_eq!(
         bg_host.last_replication_error(),
         Some(ReplicationError::LocalStore(LocalStoreError::Io(
@@ -1938,14 +2125,106 @@ fn local_store_put_and_flush_failures_propagate_and_retry_cleanly() {
 
     // Next periodic tick retries and succeeds cleanly.
     drive_clock_for(&clock, &spawner, DurationNs::from_secs(6));
-    assert!(bg_host.replication_stats().passes_completed >= 1);
-    assert_eq!(bg_host.replication_stats().passes_failed, 1);
+    let bg_s2 = bg_host.replication_stats();
+    assert!(bg_s2.passes_completed >= 1);
+    assert_eq!(bg_s2.passes_failed, 1);
+    assert_eq!(bg_s2.roots_discovered, 1);
+    assert_eq!(bg_s2.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(bg_s2.bytes_pulled, dag_total_bytes);
+    assert_eq!(bg_s2.flushes_completed, 1);
     assert!(bg_host.last_replication_error().is_none());
     assert_eq!(
         block_on_ready(bg_host.root_completeness(&root_cid)).unwrap(),
         CompletenessStatus::CompleteCopy
     );
     bg_host.shutdown();
+
+    // 4. Multi-root pass where an earlier root flushes cleanly and a later root
+    //    fails flush: completed discovery, pulls, bytes, and the earlier root's
+    //    successful flush are all preserved, and retry records the second flush
+    //    without double-counting earlier work.
+    let (second_enc, second_ref) = publisher
+        .encode_object(
+            &[],
+            b"second-independent-edition-payload",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let second_root_cid = second_ref.cid().clone();
+    let second_root_bytes = second_enc.raw_bytes().len() as u64;
+    block_on_ready(publisher.publish_dag(
+        [second_enc],
+        second_ref,
+        &PublishOptions::new().with_pin_roots(false),
+    ))
+    .unwrap();
+
+    let multi_mem = Arc::new(MemoryLocalStore::unlimited());
+    let multi_store = Arc::new(FaultInjectStore::new(Arc::clone(&multi_mem)));
+    let multi_peer_id = PeerId::from_static(b"multi-root-fault-replica");
+    let multi_host = Host::new(
+        HostConfig::new(multi_peer_id.clone())
+            .with_known_peers([pub_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_initial_jitter_max(DurationNs::ZERO),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1104)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&multi_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    transport.register_peer(multi_peer_id, multi_host.peer_handler());
+
+    // First root's flush succeeds; second root's flush fails.
+    multi_store.allow_next_flush();
+    multi_store.fail_next_flush(LocalStoreError::Io("second root fsync failed".into()));
+    let multi_err = block_on_ready(multi_host.reconcile_once()).unwrap_err();
+    assert_eq!(
+        multi_err,
+        ReplicationError::LocalStore(LocalStoreError::Io("second root fsync failed".into()))
+    );
+
+    let total_objects_expected = (dag.all_cids.len() + 1) as u64;
+    let total_bytes_expected = dag_total_bytes + second_root_bytes;
+    let ms1 = multi_host.replication_stats();
+    assert_eq!(ms1.passes_completed, 0);
+    assert_eq!(ms1.passes_failed, 1);
+    assert_eq!(ms1.local_store_errors, 1);
+    assert_eq!(ms1.roots_discovered, 2);
+    assert_eq!(ms1.objects_pulled, total_objects_expected);
+    assert_eq!(ms1.bytes_pulled, total_bytes_expected);
+    assert_eq!(ms1.flushes_completed, 1);
+
+    // Retry commits only the second root's volatile objects; cumulative totals
+    // record every discovery, object, byte, and flush exactly once.
+    let multi_retry = block_on_ready(multi_host.reconcile_once()).unwrap();
+    assert_eq!(multi_retry.roots_discovered, 0);
+    assert_eq!(multi_retry.total_objects_pulled, 0);
+    assert_eq!(multi_retry.total_bytes_pulled, 0);
+    assert_eq!(multi_retry.flushes_completed, 1);
+    let ms2 = multi_host.replication_stats();
+    assert_eq!(ms2.passes_completed, 1);
+    assert_eq!(ms2.passes_failed, 1);
+    assert_eq!(ms2.local_store_errors, 1);
+    assert_eq!(ms2.roots_discovered, 2);
+    assert_eq!(ms2.objects_pulled, total_objects_expected);
+    assert_eq!(ms2.bytes_pulled, total_bytes_expected);
+    assert_eq!(ms2.flushes_completed, 2);
+    assert_eq!(
+        block_on_ready(multi_host.root_completeness(&root_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+    assert_eq!(
+        block_on_ready(multi_host.root_completeness(&second_root_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
 }
 
 #[test]
@@ -2129,4 +2408,146 @@ fn tracked_roots_wire_limit_enforcement_and_publish_overflow_reporting() {
     ))
     .unwrap();
     assert_eq!(manual_pub.tracked_roots().len(), 1);
+}
+
+#[test]
+fn republish_untrack_interleaving_preserves_tracked_root_cap_and_wire_invariants() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let pub_id = PeerId::from_static(b"pub-gated-256");
+    let poller_id = PeerId::from_static(b"poller-gated-256");
+    let pub_mem = Arc::new(MemoryLocalStore::unlimited());
+    let pub_store = Arc::new(FaultInjectStore::new(Arc::clone(&pub_mem)));
+
+    let publisher = Host::new(
+        HostConfig::new(pub_id.clone()).with_replication(
+            ReplicationConfig::new()
+                .with_k_target(2)
+                .with_max_tracked_roots(MAX_TRACKED_ROOTS_LIMIT),
+        ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1300)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&pub_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    transport.register_peer(pub_id.clone(), publisher.peer_handler());
+
+    let poller = Host::new(
+        HostConfig::new(poller_id.clone())
+            .with_known_peers([pub_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1301)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    transport.register_peer(poller_id, poller.peer_handler());
+
+    // Fill the tracked-root table to the exact 256-entry wire ceiling.
+    let mut root_a: Option<(EncodedObject, ObjectRef)> = None;
+    for i in 0..MAX_TRACKED_ROOTS_LIMIT {
+        let payload = format!("interleave-root-{i:04}");
+        let (enc, obj_ref) = publisher
+            .encode_object(
+                &[],
+                payload.as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        if i == 0 {
+            root_a = Some((enc.clone(), obj_ref.clone()));
+        }
+        block_on_ready(publisher.publish_dag(
+            [enc],
+            obj_ref,
+            &PublishOptions::new().with_pin_roots(false),
+        ))
+        .unwrap();
+    }
+    assert_eq!(publisher.tracked_roots().len(), MAX_TRACKED_ROOTS_LIMIT);
+
+    let (enc_a, ref_a) = root_a.unwrap();
+    let cid_a = ref_a.cid().clone();
+    let (_, ref_b) = publisher
+        .encode_object(
+            &[],
+            b"interleave-root-b-competitor",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let cid_b = ref_b.cid().clone();
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // 1. Interleaving commit path: republish already-tracked A, suspend its
+    //    flush, untrack A, attempt to accept B into the table (local track,
+    //    volunteer, and remote OP_ANNOUNCE_ROOT), then resume A's flush.
+    //    A's reservation must prevent B from stealing its slot so commit keeps
+    //    tracked_roots <= 256 and OP_LIST_ROOTS stays valid on the wire.
+    let gate = pub_store.gate_next_flush();
+    let opts = PublishOptions::new().with_pin_roots(false);
+    let mut repub_fut = pin!(publisher.publish_dag([enc_a.clone()], ref_a.clone(), &opts));
+    assert!(repub_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(gate.is_entered());
+
+    assert!(publisher.untrack_root(&cid_a));
+    assert!(!publisher.track_root(cid_b.clone()));
+    assert!(!publisher.volunteer_root(cid_b.clone()));
+    assert!(!block_on_ready(poller.peer_client().announce_root(&pub_id, &cid_b)).unwrap());
+
+    gate.release_ok();
+    match repub_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(_)) => {}
+        other => panic!("expected republished A to commit cleanly, got {other:?}"),
+    }
+
+    assert_eq!(publisher.tracked_roots().len(), MAX_TRACKED_ROOTS_LIMIT);
+    assert!(publisher.tracked_roots().contains(&cid_a));
+    assert!(!publisher.tracked_roots().contains(&cid_b));
+    let wire_roots = block_on_ready(poller.peer_client().list_roots(&pub_id)).unwrap();
+    assert_eq!(wire_roots.len(), MAX_TRACKED_ROOTS_LIMIT);
+    assert!(wire_roots.contains(&cid_a));
+    assert!(!wire_roots.contains(&cid_b));
+
+    // 2. Interleaving rollback path: republish A, suspend flush, untrack A,
+    //    then fail flush. Dropping the reservation releases A's slot so B is
+    //    accepted cleanly without exceeding 256 entries.
+    let gate_err = pub_store.gate_next_flush();
+    let mut repub_err_fut = pin!(publisher.publish_dag([enc_a], ref_a, &opts));
+    assert!(repub_err_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_err.is_entered());
+
+    assert!(publisher.untrack_root(&cid_a));
+    assert!(!publisher.track_root(cid_b.clone()));
+
+    gate_err.release_err(LocalStoreError::Io("republish flush aborted".into()));
+    match repub_err_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(PublishError::LocalStore(LocalStoreError::Io(msg)))) => {
+            assert_eq!(msg, "republish flush aborted");
+        }
+        other => panic!("expected PublishError::LocalStore on aborted flush, got {other:?}"),
+    }
+
+    assert_eq!(publisher.tracked_roots().len(), MAX_TRACKED_ROOTS_LIMIT - 1);
+    assert!(!publisher.tracked_roots().contains(&cid_a));
+    assert!(publisher.track_root(cid_b.clone()));
+    assert_eq!(publisher.tracked_roots().len(), MAX_TRACKED_ROOTS_LIMIT);
+    let wire_roots_after = block_on_ready(poller.peer_client().list_roots(&pub_id)).unwrap();
+    assert_eq!(wire_roots_after.len(), MAX_TRACKED_ROOTS_LIMIT);
+    assert!(wire_roots_after.contains(&cid_b));
+    assert!(!wire_roots_after.contains(&cid_a));
 }
