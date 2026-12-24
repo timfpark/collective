@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/collective-host",
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
@@ -7,6 +8,7 @@ members = [
     "crates/collective-transport",
 ]
 default-members = [
+    "crates/collective-host",
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
