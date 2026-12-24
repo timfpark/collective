@@ -109,17 +109,26 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
      **governance quorum** (`governance_keys`) authorized to rotate
      compromised keys and prevent single-key loss from stranding an archive,
      delegated day-to-day **publisher keys** (`publisher_threshold`,
-     `publisher_keys`), and an **epoch-local** `min_head_seq` floor (`>= 1`,
-     default `1`). Keeping governance signatures out of `PolicyRecord`'s
-     stored bytes makes **`policy_cid = Cid(PolicyRecord)`** a stable,
-     canonical policy identity independent of interchangeable signature
-     subsets (for example, `A+B` and `A+C` endorsing the same `2-of-3`
-     decision yield the exact same `policy_cid`). For `policy_seq > 0`,
-     governance signatures travel in a detached **`PolicyEndorsement`**
-     certificate in `collection.policies` metadata and peer wire messages
-     signing `(collection_id, policy_seq, policy_cid)`. Enforcing
-     `new.policy_seq == prev.policy_seq + 1` along `prev_policy_cid` prevents
-     any key from jumping `policy_seq` to `u64::MAX`.
+     `publisher_keys`), an **epoch-local** `min_head_seq` floor (`>= 1`,
+     default `1`), and an authenticated **`PolicyFormatSpec`** pinning the
+     exact CID version, hash algorithm, envelope version, payload codec
+     version, serialization codec, and `policy_version` required for each
+     policy position (`genesis_cid_format` at `policy_seq = 0`, matching
+     `CollectionId`'s hash algorithm; `next_policy_format` on every
+     `PolicyRecord(k)` governing `PolicyRecord(k + 1)`). Combining zero
+     signatures with an authenticated per-position `PolicyFormatSpec` makes
+     **`policy_cid = Cid(PolicyRecord)`** uniquely determined by the
+     governance decision itself — independent of both interchangeable
+     signature subsets (`A+B` vs. `A+C`) and host-local
+     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)
+     hash/codec writer defaults during migrations (with hash or format
+     migrations executing cleanly across two authenticated governance epochs
+     and non-canonical identifiers rejected before fork classification). For
+     `policy_seq > 0`, governance signatures travel in a detached
+     **`PolicyEndorsement`** certificate in `collection.policies` metadata and
+     peer wire messages signing `(collection_id, policy_seq, policy_cid)`.
+     Enforcing `new.policy_seq == prev.policy_seq + 1` along `prev_policy_cid`
+     prevents any key from jumping `policy_seq` to `u64::MAX`.
    - **Tier 2 (`SignedHead`, epoch-local `seq >= policy.min_head_seq >= 1`):**
      A small, bounded, self-verifying mutable record outside the immutable DAG
      binding `(collection_id, policy_seq, policy_cid, seq, target_cid,
@@ -139,21 +148,29 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
      persist `(accepted_policy_seq, accepted_policy_cid)` alongside the
      verified immutable `PolicyRecord` chain and accumulated
      `PolicyEndorsement`s back to `GenesisPolicy` (never only a numeric
-     `policy_seq` floor). Every incoming policy chain must pass through the
-     canonical `accepted_policy_cid` at `accepted_policy_seq`. Equivalent
+     `policy_seq` floor). Before any fork comparison, validators enforce the
+     exact authenticated `PolicyFormatSpec` mandated for each position
+     (`P_0.genesis_cid_format` at `0`; `P_{d-1}.next_policy_format` at
+     `d >= 1`), hard-rejecting non-canonical encodings or CID hash algorithms
+     as malformed (and reporting unsupported formats as unverifiable on
+     un-upgraded hosts per
+     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). Every
+     incoming policy chain must pass through the canonical
+     `accepted_policy_cid` at `accepted_policy_seq`. Equivalent
      `PolicyEndorsement`s for the same `policy_cid` never freeze the
      collection; instead, hosts **retain (union) newly verified governance
      signatures** onto that `policy_cid` and check them against any competing
-     candidate at the same `policy_seq`. Two genuinely distinct authorized
-     `PolicyRecord` bodies (`policy_cid_a != policy_cid_b`) at the same
-     `policy_seq = d` from shared parent `P_{d-1}` immediately **hard-freeze
-     all automatic policy and head advancement**, persisting either a
-     `PolicyEquivocationProof` (overlapping accumulated governance signers,
-     guaranteed when `2 * governance_threshold > governance_keys.len()`) or a
-     `GovernanceForkConflict` (pairwise-disjoint authorized governance
-     quorums, including default `1-of-2`), keeping `active_readable_head`
-     readable until an operator performs trusted out-of-band recovery
-     (explicit branch pinning or migration to a new `CollectionId`).
+     candidate at the same `policy_seq`. Two genuinely distinct canonical
+     authorized `PolicyRecord` bodies (`policy_cid_a != policy_cid_b`) at the
+     same `policy_seq = d` from shared parent `P_{d-1}` immediately
+     **hard-freeze all automatic policy and head advancement**, persisting
+     either a `PolicyEquivocationProof` (overlapping accumulated governance
+     signers, guaranteed when `2 * governance_threshold >
+     governance_keys.len()`) or a `GovernanceForkConflict` (pairwise-disjoint
+     authorized governance quorums, including default `1-of-2`), keeping
+     `active_readable_head` readable until an operator performs trusted
+     out-of-band recovery (explicit branch pinning or migration to a new
+     `CollectionId`).
    - **Anti-rollback, exact validation order, and sequence-exhaustion
      recovery:** Hosts durably persist the highest verified head position
      `local_head_pos = (head_policy_seq, head_seq)` alongside
@@ -207,15 +224,22 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
        `ConcurrentHeadConflict` preserving the complete verified candidate set
        `H = {h_1, ..., h_k}` (escalating immediately to `EquivocationProof` if
        any later head — distinct or duplicate body — introduces an overlapping
-       signer). Resolution operates over the **complete retained candidate set
-       `H`**: reconciling head metadata alone when all candidates share one
-       `target_cid`; reconciling **every** envelope roster when all candidates
-       wrap one commit `C_1` (without duplicate parents or silent membership
-       overwrites); and accounting for **every** distinct commit tip `C ∈ U`
-       in ancestry (using bounded staged merges offline when distinct maximal
-       tips exceed `max_commit_parents`) alongside reconciling **every**
-       applicable roster and metadata variant, with authorized readers
-       warning explicitly on any omitted or unverified candidate.
+       signer), and on supersession retain every candidate's **complete
+       verified canonical head body** (covering `target_cid`,
+       `prev_head_hash`, `history_index`, `issued_at`, and `valid_until`)
+       until auditing completes. Resolution operates over the **complete
+       retained candidate set `H`**: reconciling head metadata alone when all
+       candidates share one `target_cid`; reconciling **every** envelope
+       roster and metadata variant when all candidates wrap one commit `C_1`
+       (without duplicate parents or silent membership overwrites); and
+       accounting for **every** distinct commit tip `C ∈ U` in ancestry (using
+       bounded staged merges offline when distinct maximal tips exceed
+       `max_commit_parents`) alongside reconciling **every** applicable roster
+       and metadata variant, with authorized readers emitting a non-silent
+       `CONFLICT RESOLUTION WARNING` whenever any candidate tip, envelope
+       roster, or head metadata reconciliation is omitted or cannot be
+       verified (including metadata-only and mixed envelope-and-metadata
+       conflicts).
    - **Two-stage head state:** Hosts separate `latest_verified_head` (immediate
      rollback floor) from `active_readable_head` (advanced only after
      `target_cid` is fetched, CID-verified, and validated) so an unavailable or
@@ -687,7 +711,15 @@ Tier 1a: PolicyRecord (immutable, signature-free object;
 ├── collection_id: CollectionId       // Implicit H_col(GenesisPolicy) at 0
 ├── policy_seq: u64                   // 0 (GenesisPolicy), then prev + 1
 ├── genesis_salt: [u8; 32]            // Present at policy_seq == 0 only
-├── prev_policy_cid: Option<Cid>      // None at 0; Cid(PolicyRecord(k-1)) > 0
+├── genesis_cid_format: (CidVer, Hash)// Present at seq == 0 only; pins Cid(P_0)
+│                                     //   (hash == CollectionId.hash_algorithm)
+├── prev_policy_cid: Option<Cid>      // None at 0; canonical Cid(P_{k-1}) > 0
+├── next_policy_format: PolicyFormatSpec
+│                                     // Authenticated exact format for P_{k+1}:
+│                                     //   (cid_version, hash_algorithm,
+│                                     //    envelope_version, payload_codec_ver,
+│                                     //    serialization_codec, policy_version);
+│                                     //   compression=none, encryption=none
 ├── governance_threshold: u16         // 1 <= t <= governance_keys.len()
 ├── governance_keys: Vec<PublicKey>   // Canonically sorted distinct stewards
 ├── publisher_threshold: u16          // 1 <= p_t <= publisher_keys.len()
@@ -700,6 +732,7 @@ Tier 1b: PolicyEndorsement (detached governance certificate in LocalStore
 ├── collection_id: CollectionId       // Domain-binds certificate to collection
 ├── policy_seq: u64                   // Matches PolicyRecord.policy_seq (>= 1)
 ├── policy_cid: Cid                   // Canonical Cid(PolicyRecord(policy_seq))
+│                                     //   under P_{k-1}.next_policy_format
 └── governance_signatures: Vec<Sig>   // >= prev.t distinct valid sigs from
                                       //   PolicyRecord(k-1).governance_keys
                                       //   signing ("collective.policy.v1",
@@ -715,6 +748,7 @@ Tier 2: SignedHead (mutable protocol record in LocalStore metadata)
 │                                     //   (policy_seq, seq)
 ├── target_cid: Cid                   // Bare Cid(C_i) or Cid(E_i); NO keys!
 ├── prev_head_hash: Option<Digest>    // Optional audit hash of prior clean head
+│                                     //   (using active epoch hash_algorithm)
 ├── history_index: Option<Cid>        // Optional bare Cid(H_k) for archives
 ├── issued_at: Option<u64>            // Advisory UTC time (req. if bounded)
 ├── valid_until: Option<u64>          // Optional soft freshness (>= issued)
@@ -722,19 +756,62 @@ Tier 2: SignedHead (mutable protocol record in LocalStore metadata)
                                       //   distinct sigs from PolicyRecord
 ```
 
-- **Canonical signature-independent policy identity (`policy_cid`):** Because
-  `PolicyRecord` carries **zero signatures**, mandates canonical uncompressed
-  encoding (`encryption = none`, `compression = none`), and requires sorted
-  distinct `governance_keys` and `publisher_keys`, its content identifier
-  **`policy_cid = Cid(PolicyRecord)`** uniquely identifies the governance
-  decision itself — never the particular steward subset that endorsed it.
-  Under a `2-of-3` governance quorum `{A, B, C}`, endorsements from `A+B` and
-  `A+C` over the same `PolicyRecord` produce the **exact same `policy_cid`**,
-  keep `PolicyRecord(k + 1).prev_policy_cid` and `SignedHead.policy_cid`
-  identical across all hosts, and never cause spurious freezes or false
-  quarantines. `GenesisPolicy` (`policy_seq = 0`) requires no
-  `PolicyEndorsement` because `CollectionId = H_col(GenesisPolicy)`
-  self-certifies it.
+- **Canonical signature- and migration-independent policy identity
+  (`policy_cid` + `PolicyFormatSpec`):** Removing signatures from
+  `PolicyRecord` (`encryption = none`, `compression = none`, sorted distinct
+  keys) eliminates quorum-subset variability, but under
+  [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) identical
+  stored bytes can still carry different CIDs under `H1` and `H2` (or
+  different writer format defaults) during a migration. Collective closes
+  that gap with an explicit, authenticated format-selection rule per policy
+  position:
+  - *Genesis (`policy_seq = 0`):* `CollectionId = H_col(raw_bytes(P_0))`
+    uniquely commits to `GenesisPolicy`'s exact raw bytes (fixing its own
+    envelope, payload codec, and `policy_version`), and
+    `P_0.genesis_cid_format` (requiring `hash_algorithm ==
+    CollectionId.hash_algorithm`) pins the unique canonical `(cid_version,
+    hash_algorithm)` for `Cid(P_0)`. `GenesisPolicy` requires no
+    `PolicyEndorsement` because `CollectionId` self-certifies it.
+  - *Successors (`policy_seq = k >= 1`):* `P_{k-1}.next_policy_format`
+    deterministically pins the exact `(cid_version, hash_algorithm,
+    envelope_version, payload_codec_version, serialization_codec,
+    policy_version)` (always with `compression = none`, `encryption = none`)
+    used to encode `P_k` and compute `policy_cid = Cid(P_k)`, overriding
+    every steward host's local writer defaults. Consequently, two steward
+    groups endorsing the same logical governance decision at `policy_seq = k`
+    — whether via different quorum subsets (`A+B` vs. `A+C`) or on hosts with
+    different default writer hashes (`H1` vs. `H2`) — produce byte-for-byte
+    identical raw objects and the **exact same `policy_cid`**, keeping
+    `PolicyRecord(k + 1).prev_policy_cid` and `SignedHead.policy_cid`
+    identical across all hosts and never triggering spurious freezes.
+  - *Hash and format migration (`H1 -> H2` or codec/version upgrade):*
+    Proactive migration executes cleanly in two explicit, authenticated
+    governance epochs with zero identity ambiguity: first, stewards endorse
+    `P_k` under `P_{k-1}.next_policy_format` (`H1`) setting
+    `P_k.next_policy_format` to the new format (`H2` and/or upgraded
+    envelope/codec/schema versions); once `P_k` is active, stewards endorse
+    `P_{k+1}` encoded and hashed strictly under `P_k.next_policy_format`
+    (`H2`), linking `prev_policy_cid = Cid(P_k)` (still `H1`, supported
+    directly by
+    [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s
+    mixed-hash child linking). *(If `H1` itself is cryptographically broken
+    rather than proactively retired, moving off `GenesisPolicy`'s broken
+    hash requires migrating to a fresh `GenesisPolicy` / new `CollectionId`
+    under `H2`, matching ADR 0009's broken-hash rule.)*
+  - *Pre-classification canonical rejection & epoch-pinned `head_hash`:*
+    Validators check every `PolicyRecord`, `PolicyEndorsement`, and
+    `SignedHead` against the mandated `PolicyFormatSpec` **before** any
+    divergence or fork classification, hard-rejecting non-canonical
+    identifiers or encodings (`PolicyRejection::NonCanonicalFormat` /
+    `MalformedResponse`), while un-upgraded hosts that do not recognize a
+    scheduled `next_policy_format` report `PolicyRejection::UnsupportedFormat`
+    (unverifiable per
+    [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) rather
+    than misclassifying it as a fork. `SignedHead`'s canonical body hash
+    (`head_hash` and `prev_head_hash`) likewise uses the active epoch's
+    canonical `hash_algorithm` (`P_0.genesis_cid_format.hash_algorithm` at
+    `policy_seq = 0`; `P_{k-1}.next_policy_format.hash_algorithm` at
+    `policy_seq = k >= 1`).
 - **Simple default for solo or small collections:** A single-branch collection
   uses `GenesisPolicy` (`policy_seq = 0`) with `1-of-2` governance (active
   steward key + offline paper/hardware break-glass recovery key, matching
@@ -789,18 +866,35 @@ Implementations must apply the following pure, deterministic validation order
 1. **`PolicyRecord` + `PolicyEndorsement` chain validation (always runs before
    head evaluation):**
    - Verify every `PolicyRecord` `P'_i` (`i = 0..=m`) for syntactic/size
-     bounds, canonical codec (`encryption = none`, `compression = none`),
-     sorted distinct `governance_keys` and `publisher_keys`, valid thresholds,
-     `min_head_seq >= 1`, `H_col(P'_0) == collection_id` (`links == []`,
-     `prev_policy_cid == None`), strict `+1` `policy_seq` progression
-     (`0..=m`), and for `i >= 1`, `P'_i.prev_policy_cid == Some(Cid(P'_{i-1}))`
-     with `links == [Cid(P'_{i-1})]` plus an accompanying `PolicyEndorsement`
-     carrying `>= P'_{i-1}.governance_threshold` distinct valid signatures from
-     `P'_{i-1}.governance_keys` over `("collective.policy.v1", collection_id,
-     i, Cid(P'_i))`.
+     bounds, canonical uncompressed unencrypted encoding (`encryption = none`,
+     `compression = none`), sorted distinct `governance_keys` and
+     `publisher_keys`, valid thresholds, `min_head_seq >= 1`, and strict `+1`
+     `policy_seq` progression (`0..=m`):
+     - At `i == 0`: verify `H_col(raw_bytes(P'_0)) == collection_id`,
+       `links == []`, `prev_policy_cid == None`, and
+       `P'_0.genesis_cid_format.hash_algorithm == collection_id.hash_algorithm`;
+       compute canonical `Cid(P'_0)` strictly using `P'_0.genesis_cid_format`.
+     - At every `i >= 1`: verify `P'_{i-1}.next_policy_format` is supported
+       (if unrecognized by an un-upgraded host, stop and return
+       `PolicyRejection::UnsupportedFormat` per
+       [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) —
+       never classify as a fork). Verify that `P'_i`'s actual outer
+       `envelope_version`, `payload_codec_version`, `serialization_codec`,
+       `compression == none`, `encryption == none`, and `policy_version`
+       match `P'_{i-1}.next_policy_format` **and** that
+       `PolicyEndorsement.policy_cid` (and `Cid(P'_i)`) uses the exact
+       `(cid_version, hash_algorithm)` from `P'_{i-1}.next_policy_format` over
+       `raw_bytes(P'_i)`. **Hard-reject any non-canonical encoding or policy
+       CID (`PolicyRejection::NonCanonicalFormat` / `MalformedResponse`)
+       before fork classification.** Verify `P'_i.prev_policy_cid ==
+       Some(Cid(P'_{i-1}))` with `links == [Cid(P'_{i-1})]` plus an
+       accompanying `PolicyEndorsement` carrying
+       `>= P'_{i-1}.governance_threshold` distinct valid signatures from
+       `P'_{i-1}.governance_keys` over `("collective.policy.v1",
+       collection_id, i, Cid(P'_i))`.
    - Scan `i = 1..=min(m, local.accepted_policy_seq)` comparing canonical
-     signature-independent identities **`Cid(P'_i)`** against the locally
-     retained accepted chain `[Cid(P_0), ..., Cid(P_k)]`:
+     signature- and migration-independent identities **`Cid(P'_i)`** against
+     the locally retained accepted chain `[Cid(P_0), ..., Cid(P_k)]`:
      - At every matching index `i` where `Cid(P'_i) == Cid(P_i)` (including
        equivalent endorsements such as `A+B` and `A+C` on the same
        `PolicyRecord`): **retain (union) newly verified governance signatures**
@@ -866,11 +960,12 @@ Implementations must apply the following pure, deterministic validation order
      `PolicyEquivocationProof` or `GovernanceForkConflict`.
    - Verify syntactic/size bounds, `head.collection_id`, `head.policy_seq >=
      local.accepted_policy_seq`, `head.policy_cid ==
-     local.accepted_policy_cid` (the canonical `Cid(PolicyRecord)` for
-     `head.policy_seq`), `head.seq >= policy.min_head_seq` (with
-     `min_head_seq >= 1`), and `>= policy.publisher_threshold` distinct valid
-     publisher signatures from `policy.publisher_keys` over the canonical head
-     body.
+     local.accepted_policy_cid` (the canonical `Cid(PolicyRecord)` computed
+     under the epoch's mandated `PolicyFormatSpec` — rejecting non-canonical
+     policy CIDs as `MalformedResponse`), `head.seq >= policy.min_head_seq`
+     (with `min_head_seq >= 1`), and `>= policy.publisher_threshold` distinct
+     valid publisher signatures from `policy.publisher_keys` over the
+     canonical head body.
    - Let `incoming_pos = (head.policy_seq, head.seq)` and
      `local_pos = (local.head_policy_seq, local.head_seq)` (when a verified
      head already exists; if none exists, check any initial `&min_head` floor
@@ -878,10 +973,11 @@ Implementations must apply the following pure, deterministic validation order
      - **`incoming_pos < local_pos`:** Hard-reject as
        `HeadRejection::Rollback`.
      - **`incoming_pos == local_pos`:** Compute the canonical head body hash
-       `head_hash` (covering all head fields except `publisher_signatures`),
-       and consult the bounded stored candidate map at `local_pos` (mapping
-       each verified `head_hash` to its canonical body plus its accumulated
-       distinct verified `(publisher_key, signature)` evidence, capped at
+       `head_hash` (covering all head fields except `publisher_signatures`,
+       using the active epoch's canonical `hash_algorithm`), and consult the
+       bounded stored candidate map at `local_pos` (mapping each verified
+       `head_hash` to its canonical body plus its accumulated distinct
+       verified `(publisher_key, signature)` evidence, capped at
        `policy.publisher_keys.len()` signatures per body):
        - *Matching body (`head_hash` already stored at `local_pos`):* Keep head
          advancement **idempotent** (never triggering a spurious rollback or
@@ -930,19 +1026,27 @@ Implementations must apply the following pure, deterministic validation order
          and `local_pos = incoming_pos` (initializing the new `local_pos`
          candidate map with `(head_hash, body, S_in)`). If advancing past a
          `ConcurrentHeadConflict`, mark it `Superseded` at the host layer while
-         retaining the prior conflict's complete candidate summary (all
-         candidate `(head_hash, target_cid)` entries) in `LocalStore` metadata
-         until audited by an authorized reader/steward.
+         retaining each candidate's **complete verified canonical head body**
+         (preserving `head_hash`, `target_cid`, `prev_head_hash`,
+         `history_index`, `issued_at`, and `valid_until`, alongside its
+         accumulated verified signer set `S_j` — i.e., the full bounded
+         candidate audit record) in `LocalStore` metadata until an authorized
+         reader or steward completes and acknowledges auditing.
 3. **Direct verification of gossiped conflict proofs:** Incoming
    `EquivocationProof`, `PolicyEquivocationProof`, and `GovernanceForkConflict`
    messages are verified directly against their referenced `PolicyRecord`(s)
    and `PolicyEndorsement`(s) even if the host already observed a higher `seq`
    within the same `policy_seq` (or a higher `policy_seq` on one branch),
    ensuring late-arriving proof still quarantines offending keys and freezes
-   compromised epochs or forked governance chains.
+   compromised epochs or forked governance chains. For
+   `PolicyEquivocationProof` and `GovernanceForkConflict`, direct verification
+   must first confirm that both competing `PolicyRecord` objects and their
+   endorsed `policy_cid` values conform strictly to
+   `P_{d-1}.next_policy_format` (rejecting non-canonical hash or codec
+   variants before accepting any governance conflict proof).
 4. **Safe resolution of `ConcurrentHeadConflict` over the complete retained
    candidate set `H = {h_1, ..., h_k}` (`k >= 2`, never duplicate parents,
-   never silent tip or membership loss):**
+   never silent tip, membership, or metadata loss):**
    Decompose the complete retained candidate set `H = {h_1, ..., h_k}` into its
    set of distinct target CIDs `T = { h_j.target_cid | h_j ∈ H }`, its
    complete set of distinct unwrapped commit tips `U = { C_j | h_j ∈ H }`
@@ -953,32 +1057,39 @@ Implementations must apply the following pure, deterministic validation order
    metadata variants (`valid_until`, `issued_at`, `history_index`) across `H`:
    - *Case A — Single identical `target_cid` (`|T| == 1`, head-metadata-only
      conflict such as concurrent heartbeats across `k` candidates):* An
-     authorized publisher quorum reconciles head metadata across all
-     `h_j ∈ H` and publishes a fresh `SignedHead(policy_seq, seq + 1)`
-     targeting that unchanged `target_cid` — writing **zero** new commits and
-     never creating invalid duplicate parents `[C_1, C_1]`.
+     authorized publisher quorum reconciles head metadata (`valid_until`,
+     `issued_at`, `history_index`) across every `h_j ∈ H` (for example,
+     avoiding silent regression behind a retained candidate's freshness
+     deadline and accounting for every candidate's `history_index` entries) and
+     publishes a fresh `SignedHead(policy_seq, seq + 1)` targeting that
+     unchanged `target_cid` — writing **zero** new commits and never creating
+     invalid duplicate parents `[C_1, C_1]`.
    - *Case B — Single distinct commit tip (`|U| == 1`, `U = {C_1}`), multiple
      distinct `AccessEnvelope`s (`|T| >= 2`, e.g., two, three, or more
-     concurrent membership-only updates):* Blind hosts retain all `k` verified
-     candidates in `H` until `(policy_seq, seq + 1)`. An authorized editor/
-     publisher quorum explicitly inspects and reconciles **every** encrypted
-     roster across all `E_j ∈ E_set` (never silently dropping a revocation or
-     enrollment from any candidate): if the reconciled roster requires no
-     revocation of any reader who held access under any `E_j ∈ E_set` and
-     satisfies the history-withholding guard for `C_1`, emit reconciled
-     `E_merged` wrapping `(C_1, K_{C_1})` and publish `SignedHead(policy_seq,
-     seq + 1, target_cid = E_merged)`; if reconciling all `E_j ∈ E_set`
+     concurrent membership-only updates, optionally paired with divergent head
+     metadata):* Blind hosts retain all `k` verified candidate bodies in `H`
+     until `(policy_seq, seq + 1)`. An authorized editor/publisher quorum
+     explicitly inspects and reconciles **every** encrypted roster across all
+     `E_j ∈ E_set` **and** all head metadata variants (`valid_until`,
+     `issued_at`, `history_index`) across all `h_j ∈ H` (never silently
+     dropping a revocation, enrollment, or metadata update from any
+     candidate): if the reconciled roster requires no revocation of any reader
+     who held access under any `E_j ∈ E_set` and satisfies the
+     history-withholding guard for `C_1`, emit reconciled `E_merged` wrapping
+     `(C_1, K_{C_1})` and publish `SignedHead(policy_seq, seq + 1, target_cid
+     = E_merged)` with reconciled metadata; if reconciling all `E_j ∈ E_set`
      requires revoking any reader present in any `E_j` or withholding pre-join
      keyed history from a new reader, write a fresh single-parent encrypted
      commit `C_new` (`parents = [CommitParentRef::Bare { cid: C_1 }]`, fresh
      `K_{C_new}`, re-encrypting `R_1` only if eager revocation is required) and
-     publish `SignedHead(policy_seq, seq + 1, target_cid = E_merged)`.
+     publish `SignedHead(policy_seq, seq + 1, target_cid = E_merged)` with
+     reconciled metadata.
    - *Case C — Multiple distinct commit tips (`|U| >= 2`, e.g., 2, 3, or more
      divergent commits, optionally paired with divergent envelopes and head
      metadata):* An authorized publisher quorum reconciles **every** tip in
      `U`, **every** distinct envelope roster in `E_set` (preserving every
      revocation and honoring the history-withholding guard), and head metadata
-     across all `h_j ∈ H`:
+     (`valid_until`, `issued_at`, `history_index`) across all `h_j ∈ H`:
      - *Direct merge (`|M| <= max_commit_parents`):* Author one merge commit
        `C_merge` whose `parents` list contains every tip in `M` (strictly
        distinct CIDs, zero duplicate parents), wrap in reconciled `E_merge` if
@@ -1000,20 +1111,40 @@ Implementations must apply the following pure, deterministic validation order
        `C_j ∈ M` with `CommitParentRef::Bare` whenever withholding pre-join
        history or revoking.
    - *Authorized reader and steward audit on supersession:* When an authorized
-     reader advances past a recorded `ConcurrentHeadConflict` `H`, it verifies
-     over the **complete retained candidate set `H`** that: (1) every distinct
-     commit tip `C ∈ U` appears in the resolving commit's ancestry (walking
-     bounded staged intermediate merges within `ceil(log_{max_commit_parents}(
-     |M|))` hops when present), (2) for readers with encrypted roster
-     visibility, membership changes across **every** `E_j ∈ E_set` (including
-     revocations) were reconciled rather than silently dropped, and (3) head
-     metadata changes across `H` were reconciled. If **any** retained candidate
-     tip is omitted, an intermediate staged commit is unavailable to prove
-     inclusion, or a candidate envelope/roster was silently dropped, the reader
-     surfaces an explicit, non-silent **`CONFLICT RESOLUTION WARNING`** naming
-     every omitted or unverified candidate `(head_hash, target_cid,
-     commit_cid)` so stewards can publish a follow-up merge at
-     `(policy_seq, seq + 2)`.
+     reader or steward advances past a recorded `ConcurrentHeadConflict` `H`,
+     it audits the resolving head against the **complete retained verified
+     canonical head bodies** in `H` (kept in `LocalStore` metadata until the
+     audit completes) across all three dimensions: (1) every distinct commit
+     tip `C ∈ U` appears in the resolving commit's ancestry (walking bounded
+     staged intermediate merges within `ceil(log_{max_commit_parents}(|M|))`
+     hops when present), (2) for readers with encrypted roster visibility,
+     membership changes across **every** `E_j ∈ E_set` (including revocations
+     and enrollments) were reconciled rather than silently dropped, and (3)
+     head metadata across **every** retained canonical head body `h_j ∈ H`
+     (`valid_until`, `issued_at`, and `history_index`) was reconciled —
+     checking that `valid_until` did not silently regress behind a retained
+     candidate's freshness deadline and that archived editions referenced by
+     any candidate's `history_index` were subsumed or explicitly accounted for
+     in the resolving head. The reader **must** surface an explicit,
+     non-silent **`CONFLICT RESOLUTION WARNING`** whenever **any** of the
+     following occurs:
+     - any retained candidate commit tip is omitted from ancestry,
+     - an intermediate staged commit, candidate `AccessEnvelope`, or candidate
+       `HistoryIndex` object is unavailable locally to prove ancestry
+       inclusion, roster reconciliation, or metadata subsumption,
+     - any candidate envelope/roster change was silently dropped or cannot be
+       verified, or
+     - any candidate's head metadata reconciliation (`valid_until`,
+       `issued_at`, `history_index`) was omitted, silently regressed/dropped,
+       or cannot be verified — including metadata-only conflicts (`Case A`)
+       and mixed envelope-and-metadata (`Case B`) or commit-and-metadata
+       (`Case C`) conflicts.
+     The warning names every omitted or unverified candidate (`head_hash`,
+     `target_cid`, `commit_cid`, and the specific omitted or unverified
+     roster/metadata fields) so stewards can publish a follow-up
+     reconciliation head at `(policy_seq, seq + 2)`; the host retains the full
+     `Superseded` candidate bodies until an authorized reader or steward
+     explicitly acknowledges the audit.
 
 ### Complete defense matrix: rollback, freeze, equivocation, forks, and DoS
 
@@ -1022,10 +1153,10 @@ Implementations must apply the following pure, deterministic validation order
 | **Rollback attack** (hostile peer serves older valid `SignedHead` or `PolicyRecord`) | Incoming verified policy is a strict ancestor (`m < local.accepted_policy_seq`) along the accepted canonical `policy_cid` chain; OR incoming verified head has `head.policy_seq < local.accepted_policy_seq`, OR `head.seq < policy.min_head_seq`, OR `(head.policy_seq, head.seq) < local_head_pos` | **Hard-reject (`PolicyRejection::Rollback` / `HeadRejection::Rollback`)** after merging any newly verified governance signatures on matching ancestors. Durable `LocalStore` state `(accepted_policy_seq, accepted_policy_cid)` and `local_head_pos` is never lowered. First-join links may supply `&min_head=<policy_seq>:<seq>` as an initial floor; online readers query multiple diverse peers ([ADR 0012](./0012-threat-model-and-privacy-goals.md)). | Automatic: any single honest reachable peer with higher `(policy_seq, seq)` overrides stale peers. |
 | **Freeze attack** (hostile peers suppress newer heads and re-serve old valid `(policy_seq, seq)`) | Multi-path peer queries return no higher `(policy_seq, seq)`, AND `now > head.valid_until` (evaluated via injected clock/timestamp) | Keep `target_cid` **cryptographically valid and readable** (never bricking surviving archives when a publisher dies), and display unmistakable **`STALE HEAD WARNING`** (naming `policy_seq`, `seq`, `valid_until`, and freeze-vs-inactivity ambiguity). | Active publishers emit tiny **heartbeat heads** (`(policy_seq, seq + 1)`, same `target_cid`, renewed `valid_until`) before expiry; readers retry over diverse peers/bridges. |
 | **Publisher same-key equivocation** (compromised/buggy publisher signs two distinct `SignedHead` bodies at the same `(policy_seq, seq)`) | Two validly signed `SignedHead`s for `(collection_id, policy_seq, seq)` with `head_hash_a != head_hash_b` and overlapping accumulated publisher signer sets (`S_a ∩ S_b != ∅`, including overlap discovered when a duplicate body carries a new verified signature; guaranteed whenever `2 * publisher_threshold > publisher_keys.len()`, e.g., `1-of-1` or `2-of-3`) | **Hard security alert (`EquivocationDetected`).** Persist self-proving bounded `EquivocationProof(head_a, head_b)` in `LocalStore`; **freeze automatic head advancement in `policy_seq`**; quarantine offending publisher key(s); keep `active_readable_head` readable; gossip proof strictly inside the collection's privacy scope. | Stewards meeting `governance_threshold` endorse `PolicyRecord(policy_seq + 1, min_head_seq = 1)` revoking offending publisher key(s), then publish clean `SignedHead(policy_seq + 1, seq = 1)` — succeeding even if the equivocation happened at `seq = u64::MAX`. |
-| **Publisher disjoint-quorum concurrent conflict** (disjoint authorized publisher quorums sign different heads at the same `(policy_seq, seq)` while partitioned) | Two or more validly signed `SignedHead`s for `(collection_id, policy_seq, seq)` with distinct `head_hash`es and **pairwise-disjoint** accumulated authorized publisher signer sets (`S_a ∩ S_b == ∅`; possible for any `2 * publisher_threshold <= publisher_keys.len()`, including `1-of-N` and `2-of-4`) | **Fork alert (`ConcurrentHeadConflict`), never silent overwrite.** Retain the complete verified candidate set `H = {h_1, ..., h_k}` and accumulated signatures in `LocalStore` metadata (escalating immediately to `EquivocationProof` if any later distinct or duplicate body introduces an overlapping signer), keep `active_readable_head` readable, and surface all candidates. | Authorized publisher quorum resolves the **complete retained set `H`** at `(policy_seq, seq + 1)`: (a) reconcile head metadata over unchanged `target_cid` when `\|T\| == 1`; (b) reconcile **every** envelope roster in `E_set` (writing a fresh single-parent `Bare(C_1)` commit if revoking or withholding history) when `\|U\| == 1, \|T\| >= 2`; or (c) cover **every** distinct commit tip `C ∈ U` (direct distinct-parent merge or bounded offline staged merges when `\|M\| > max_commit_parents`) + reconcile **every** roster and metadata variant when `\|U\| >= 2`. Readers raise `CONFLICT RESOLUTION WARNING` on any omitted candidate. |
-| **Governance equivocation or fork** (stewards endorse two genuinely distinct `PolicyRecord` bodies at the same `policy_seq = d` from shared parent `P_{d-1}`) | Two validly endorsed `PolicyRecord` chains rooted at `collection_id` diverge at first index `d >= 1` (`Cid(P'_d) != Cid(P_d)` with shared `P_{d-1}`; equivalent `PolicyEndorsement`s for the same `policy_cid` merge signatures and never diverge): overlapping accumulated governance signers (`G_a ∩ G_b != ∅`) -> `PolicyEquivocationProof` (guaranteed for `2 * governance_threshold > governance_keys.len()`); pairwise-disjoint (`G_a ∩ G_b == ∅`) -> `GovernanceForkConflict` (covering default `1-of-2` and `2-of-4`) | **Critical security alert (`GovernanceEquivocationDetected` / `GovernanceForkDetected`).** Persist bounded conflict record in `LocalStore`; **hard-freeze all automatic policy AND head advancement** (competing policy branches can never silently take over even at higher `policy_seq`); quarantine overlapping governance keys if any; keep `active_readable_head` readable; gossip strictly inside collection scope. | Strictly **trusted out-of-band recovery**: operator either explicitly pins the steward-confirmed genuine `PolicyRecord` branch (`collective collection trust-policy <CollectionId> --policy-cid <Cid>`) to unfreeze along that chain and permanently reject rival branches, or migrates to a fresh `GenesisPolicy` (new `CollectionId`) starting from the last verified immutable edition (`C_i`/`R_i`). |
+| **Publisher disjoint-quorum concurrent conflict** (disjoint authorized publisher quorums sign different heads at the same `(policy_seq, seq)` while partitioned) | Two or more validly signed `SignedHead`s for `(collection_id, policy_seq, seq)` with distinct `head_hash`es and **pairwise-disjoint** accumulated authorized publisher signer sets (`S_a ∩ S_b == ∅`; possible for any `2 * publisher_threshold <= publisher_keys.len()`, including `1-of-N` and `2-of-4`) | **Fork alert (`ConcurrentHeadConflict`), never silent overwrite.** Retain the complete verified candidate set `H = {h_1, ..., h_k}` (full canonical head bodies plus accumulated signatures) in `LocalStore` metadata — preserving every candidate's full verified canonical body (`target_cid`, `prev_head_hash`, `history_index`, `issued_at`, `valid_until`) across `Superseded` until auditing completes (escalating immediately to `EquivocationProof` if any later distinct or duplicate body introduces an overlapping signer), keep `active_readable_head` readable, and surface all candidates. | Authorized publisher quorum resolves the **complete retained set `H`** at `(policy_seq, seq + 1)`: (a) reconcile head metadata (`valid_until`, `issued_at`, `history_index`) over unchanged `target_cid` when `\|T\| == 1`; (b) reconcile **every** envelope roster in `E_set` and all metadata variants (writing a fresh single-parent `Bare(C_1)` commit if revoking or withholding history) when `\|U\| == 1, \|T\| >= 2`; or (c) cover **every** distinct commit tip `C ∈ U` (direct distinct-parent merge or bounded offline staged merges when `\|M\| > max_commit_parents`) + reconcile **every** roster and metadata variant when `\|U\| >= 2`. Readers raise `CONFLICT RESOLUTION WARNING` whenever any tip, roster, or metadata reconciliation is omitted or cannot be verified (including metadata-only and mixed envelope-and-metadata conflicts). |
+| **Governance equivocation or fork** (stewards endorse two genuinely distinct canonical `PolicyRecord` bodies at the same `policy_seq = d` from shared parent `P_{d-1}`) | Two validly endorsed `PolicyRecord` chains rooted at `collection_id` — both strictly satisfying `P_{d-1}.next_policy_format` (non-canonical hash/codec variants are rejected before fork classification) — diverge at first index `d >= 1` (`Cid(P'_d) != Cid(P_d)` with shared `P_{d-1}`; equivalent `PolicyEndorsement`s for the same `policy_cid` merge signatures and never diverge): overlapping accumulated governance signers (`G_a ∩ G_b != ∅`) -> `PolicyEquivocationProof` (guaranteed for `2 * governance_threshold > governance_keys.len()`); pairwise-disjoint (`G_a ∩ G_b == ∅`) -> `GovernanceForkConflict` (covering default `1-of-2` and `2-of-4`) | **Critical security alert (`GovernanceEquivocationDetected` / `GovernanceForkDetected`).** Persist bounded conflict record in `LocalStore`; **hard-freeze all automatic policy AND head advancement** (competing policy branches can never silently take over even at higher `policy_seq`); quarantine overlapping governance keys if any; keep `active_readable_head` readable; gossip strictly inside collection scope. | Strictly **trusted out-of-band recovery**: operator either explicitly pins the steward-confirmed genuine `PolicyRecord` branch (`collective collection trust-policy <CollectionId> --policy-cid <Cid>`) to unfreeze along that chain and permanently reject rival branches, or migrates to a fresh `GenesisPolicy` (new `CollectionId`) starting from the last verified immutable edition (`C_i`/`R_i`). |
 | **Unavailable, malformed, or sequence-exhausting `target_cid` DoS** (validly signed head points to missing/faulty object, or compromised publisher jumps to `seq = u64::MAX`) | `SignedHead` signature passes, but fetching/verifying `target_cid` fails (`UnavailableFromPeers`, `InvalidEnvelope`, `DowngradeBlocked`, etc.), or `seq == u64::MAX` blocks further advancement in `policy_seq` | **Two-stage head separation:** update `latest_verified_head` (keeping rollback protection intact) while holding `active_readable_head` at the last verified readable edition so offline reads never break. Post-CID writer faults never penalize honest serving peers ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). | Wait for objects to propagate, publisher emits corrected `SignedHead(policy_seq, seq + 1)`, or — if a compromised publisher jumped to `seq = u64::MAX` — stewards endorse `PolicyRecord(policy_seq + 1, min_head_seq = 1)` and publish `SignedHead(policy_seq + 1, seq = 1)`. |
-| **Forged or malformed `SignedHead` / `PolicyRecord` / `PolicyEndorsement` frame** | Invalid signature, unauthorized key, non-canonical encoding (including compressed `PolicyRecord` or unsorted keys), skipped `policy_seq`, or oversized frame | **Hard-reject immediately** as `MalformedResponse` (provable peer violation incurring local penalty per [ADR 0012](./0012-threat-model-and-privacy-goals.md)). | Try next diverse peer. |
+| **Forged or malformed `SignedHead` / `PolicyRecord` / `PolicyEndorsement` frame** | Invalid signature, unauthorized key, non-canonical encoding or `PolicyFormatSpec` violation (compressed `PolicyRecord`, unsorted keys, or wrong policy CID hash algorithm / codec version for the epoch), skipped `policy_seq`, or oversized frame | **Hard-reject immediately** as `MalformedResponse` (provable peer violation incurring local penalty per [ADR 0012](./0012-threat-model-and-privacy-goals.md); unrecognized scheduled `next_policy_format` on un-upgraded hosts is reported as `UnsupportedFormat`, never penalized as malformed or classified as a fork). | Try next diverse peer. |
 
 ### Offline lifecycle: staged drafts, local commits, and published heads
 
@@ -1227,9 +1358,9 @@ cleanly deletes `E1`, `C1`, `R1`, `N_b1`, `L_1`, and `N_a` while
 
 | Crate | `kind` / `runtime` | Responsibilities under this ADR |
 | --- | --- | --- |
-| **`collective-object`** | `contract` / `no_std` | Pure types, canonical wire codecs (draft `0x80..=0xFE` first; durable `0x01..=0x7F` once frozen), and clock-free validation for `CollectionId`, `Commit`, `CommitParentRef`, `CommitAuthor`, `HistoryIndex`, `PolicyRecord`, `PolicyEndorsement`, `SignedHead`, `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, `verify_commit_links`, `verify_policy_chain`, `verify_signed_head`, `classify_head_conflict`, `classify_policy_conflict`, and `evaluate_head_freshness(head, now_unix_secs)`. |
+| **`collective-object`** | `contract` / `no_std` | Pure types, canonical wire codecs (draft `0x80..=0xFE` first; durable `0x01..=0x7F` once frozen), and clock-free validation for `CollectionId`, `Commit`, `CommitParentRef`, `CommitAuthor`, `HistoryIndex`, `PolicyFormatSpec`, `PolicyRecord`, `PolicyEndorsement`, `SignedHead`, `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, `verify_commit_links`, `verify_policy_chain`, `verify_signed_head`, `classify_head_conflict`, `classify_policy_conflict`, and `evaluate_head_freshness(head, now_unix_secs)`. |
 | **`collective-storage`** | `contract` / `deterministic` | Standardized `MetadataNamespace` constants (`collection.policies`, `collection.heads`, `collection.equivocations`, `collection.local_commits`, `collection.petnames`, `collection.history_pins`), deterministic object-CID enumeration on `LocalStore` for GC sweeping, and deterministic mark-and-sweep unreachable-CID computation over pinned roots (aborting sweep on `UnknownChildren`, preserving `pinned_eviction_count == 0`). |
-| **`collective-host`** | `implementation` / `deterministic` | Schema-agnostic commit writer/reader/history walker (`write_commit`, `read_commit`, `walk_commit_history`), history-withholding enrollment guard, edition-retirement GC orchestration, mutable head/policy state machine (`(accepted_policy_seq, accepted_policy_cid)` continuity with `PolicyEndorsement` signer merging, lexicographic `(policy_seq, seq)` validation with duplicate-body signer retention, `latest_verified_head` vs `active_readable_head`, equivocation quarantine, complete-candidate-set disjoint-quorum head & governance fork tracking with bounded staged merges and reader resolution audit), and canonical peer wire operations exchanging `SignedHead`, `PolicyRecord`, `PolicyEndorsement`, `EquivocationProof`, `PolicyEquivocationProof`, and `GovernanceForkConflict` strictly within each collection's privacy scope. |
+| **`collective-host`** | `implementation` / `deterministic` | Schema-agnostic commit writer/reader/history walker (`write_commit`, `read_commit`, `walk_commit_history`), history-withholding enrollment guard, edition-retirement GC orchestration, mutable head/policy state machine (`(accepted_policy_seq, accepted_policy_cid)` continuity enforcing per-epoch `PolicyFormatSpec` before fork classification with `PolicyEndorsement` signer merging, lexicographic `(policy_seq, seq)` validation with duplicate-body signer retention, `latest_verified_head` vs `active_readable_head`, equivocation quarantine, complete-candidate-set disjoint-quorum head & governance fork tracking with bounded staged merges, full verified canonical head body retention across `Superseded`, and reader commit/roster/metadata resolution audit), and canonical peer wire operations exchanging `SignedHead`, `PolicyRecord`, `PolicyEndorsement`, `EquivocationProof`, `PolicyEquivocationProof`, and `GovernanceForkConflict` strictly within each collection's privacy scope. |
 | **`spec/formats/` & `spec/vectors/`** | Language-neutral assets | Byte-level specifications and valid/boundary/malformed binary test vectors (draft for Stage 2 simulation; frozen durable specs verified by an independent second-language implementation per [ADR 0004](./0004-implementation-language-and-stored-formats.md)). |
 
 ### Audit of current codebase behavior
@@ -1250,8 +1381,8 @@ operations, with `#58`'s temporary draft commit not yet merged on `main`):
   APIs and read-only `HostPeerHandler` dispatch.
 - **Concrete gaps requiring follow-up implementation / true-up:**
   1. `collective-object` does not yet define `Commit`, `CommitParentRef`,
-     `CommitAuthor`, `HistoryIndex`, `CollectionId`, `PolicyRecord`,
-     `PolicyEndorsement`, `SignedHead`, `EquivocationProof`,
+     `CommitAuthor`, `HistoryIndex`, `CollectionId`, `PolicyFormatSpec`,
+     `PolicyRecord`, `PolicyEndorsement`, `SignedHead`, `EquivocationProof`,
      `ConcurrentHeadConflict`, `PolicyEquivocationProof`,
      `GovernanceForkConflict`, or their canonical wire codecs and pure
      verification helpers (nor their draft spec/vectors under `spec/`).
@@ -1262,10 +1393,12 @@ operations, with `#58`'s temporary draft commit not yet merged on `main`):
   3. `collective-host` does not yet implement commit write/read/history-walk
      orchestration, the history-withholding enrollment guard, edition-
      retirement GC, the mutable-head / policy-continuity / conflict state
-     machine (including duplicate-body signer retention, complete-candidate-
-     set resolution with bounded staged merges, and reader supersession
-     auditing), or peer wire operations for exchanging `SignedHead`,
-     `PolicyRecord`, `PolicyEndorsement`, and conflict-proof records.
+     machine (including pre-classification `PolicyFormatSpec` enforcement,
+     duplicate-body signer retention, complete-candidate-set resolution with
+     bounded staged merges, full canonical head body retention on
+     supersession, and reader commit/roster/metadata reconciliation auditing),
+     or peer wire operations for exchanging `SignedHead`, `PolicyRecord`,
+     `PolicyEndorsement`, and conflict-proof records.
   4. Any Stage 2 draft commit introduced ahead of full Step 3 cryptography
      (such as `#58`) must conform to this record's core invariants:
      `Commit.links == [data_root.cid()]`, `parents: Vec<CommitParentRef>`
@@ -1296,9 +1429,9 @@ operations, with `#58`'s temporary draft commit not yet merged on `main`):
 | **Commit placement** | Separate parallel `Commit` Merkle DAG pointing to `data_root` | Embed commit header inside data root `R_i` | Keeps `Commit` 100% schema-agnostic, preserves content-only `R1` CIDs across metadata changes, cleanly separates subtree delegation (`B1`) from history, and allows encrypting commit metadata independently |
 | **Parent retention & GC** | `Commit.links == [data_root.cid()]`; `parents` strictly in payload + optional separate `HistoryIndex` | Put `parents` in `Commit.links`; or payload-only `parents` with zero blind archival option | Putting `parents` in `links` forces infinite history retention and breaks eager revocation; payload-only alone leaves blind archival hosts unable to bootstrap private history without read keys |
 | **Private envelope composition** | `E_i` wraps `(C_i, K_Ci)` and `C_i` wraps `Keyed(R_i, K_Ri)` (`E_i -> C_i -> R_i`) | `E_i` wraps `R_i` while leaving `C_i` unencrypted; or two separate envelopes for `C_i` and `R_i` | Unencrypted `C_i` leaks commit messages, authors, timestamps, and parent pointers to untrusted hosts; two envelopes double slot overhead and risk desynchronization; `E_i -> C_i -> R_i` adds zero `AccessEnvelope` changes and replicates atomically |
-| **Mutable head authority** | Self-certifying `CollectionId = H(GenesisPolicy)` + canonical signature-free `PolicyRecord` with detached `PolicyEndorsement` (governance) / `SignedHead` (publishers) + local petnames | Single raw public key as collection ID; embedding governance signatures inside immutable `PolicyRecord` CIDs; DNS/central naming server; or global blockchain/BFT consensus | Single raw key prevents multi-steward recovery; embedding signatures in `PolicyRecord` causes equivalent quorum subsets (`A+B` vs `A+C`) to produce divergent CIDs and false freezes; DNS/central servers violate [ADR 0001](./0001-decentralized-local-first-storage.md); global consensus breaks offline local-first work |
+| **Mutable head authority** | Self-certifying `CollectionId = H(GenesisPolicy)` + canonical signature-free `PolicyRecord` with authenticated `PolicyFormatSpec` and detached `PolicyEndorsement` (governance) / `SignedHead` (publishers) + local petnames | Single raw public key as collection ID; embedding governance signatures inside immutable `PolicyRecord` CIDs; letting local writer hash defaults determine `policy_cid`; DNS/central naming server; or global blockchain/BFT consensus | Single raw key prevents multi-steward recovery; embedding signatures or relying on host-local ADR 0009 hash defaults causes equivalent quorum subsets (`A+B` vs `A+C`) or mixed `H1`/`H2` steward hosts to produce divergent policy CIDs and false freezes; DNS/central servers violate [ADR 0001](./0001-decentralized-local-first-storage.md); global consensus breaks offline local-first work |
 | **Head freshness & freeze defense** | Soft optional `valid_until` deadline surfacing `STALE HEAD WARNING` without invalidating signatures | Hard read lockout on expiry; or no freshness window at all | Hard expiry bricks surviving community archives if the founding publisher vanishes; zero freshness window leaves active readers blind to prolonged freeze attacks |
-| **Conflicting heads & policies** | Order heads by `(policy_seq, seq)`; check policy continuity against canonical signature-free `accepted_policy_cid` (freezing `PolicyEquivocationProof` / `GovernanceForkConflict` until out-of-band recovery); retain newly verified signer evidence on duplicate head and policy bodies; resolve `ConcurrentHeadConflict` over the complete retained candidate set (with bounded staged merges when tips exceed `max_commit_parents`) | Globally monotonic `u64` head `seq` only; discarding duplicate-body signatures as no-ops; two-candidate-only resolution; or silently tie-breaking conflicts by lowest/highest CID hash | Global `u64` lets a compromised publisher exhaust recovery at `u64::MAX`; discarding duplicate-body signatures makes equivocation detection order-dependent; two-candidate-only resolution can silently drop a third tip or revocation under `1-of-3`+ policies; silent tie-breaking enables undetected split-view attacks |
+| **Conflicting heads & policies** | Order heads by `(policy_seq, seq)`; enforce `PolicyFormatSpec` before checking policy continuity against canonical `accepted_policy_cid` (freezing `PolicyEquivocationProof` / `GovernanceForkConflict` until out-of-band recovery); retain newly verified signer evidence on duplicate head and policy bodies; resolve `ConcurrentHeadConflict` over the complete retained candidate set (retaining full verified canonical head bodies across supersession until commit/roster/metadata audit completes, with bounded staged merges when tips exceed `max_commit_parents`) | Globally monotonic `u64` head `seq` only; discarding duplicate-body signatures as no-ops; retaining only `(head_hash, target_cid)` across supersession; two-candidate-only resolution; or silently tie-breaking conflicts by lowest/highest CID hash | Global `u64` lets a compromised publisher exhaust recovery at `u64::MAX`; discarding duplicate-body signatures makes equivocation detection order-dependent; retaining only `(head_hash, target_cid)` discards `valid_until`/`history_index` needed to audit metadata reconciliation; two-candidate-only resolution can silently drop a third tip or revocation under `1-of-3`+ policies; silent tie-breaking enables undetected split-view attacks |
 
 ## Costs, limitations, compatibility, and when to revisit
 
