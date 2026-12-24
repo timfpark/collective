@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/collective-runtime"]
-default-members = ["crates/collective-runtime"]
+members = ["crates/collective-runtime", "crates/collective-transport"]
+default-members = ["crates/collective-runtime", "crates/collective-transport"]
 resolver = "2"
 
 [workspace.package]
@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/timfpark/collective"
 
 [workspace.dependencies]
+bytes = { version = "1", default-features = false }
+futures-core = { version = "0.3", default-features = false }
+futures-io = { version = "0.3", default-features = false, features = ["std"] }
 rand_core = { version = "0.9", default-features = false }
 
 [workspace.lints.rust]
