@@ -528,8 +528,9 @@ impl ControlStateInner {
 }
 
 /// Completed replication work accumulated incrementally during a single
-/// reconciliation pass so partial work preceding a storage error or
-/// cancellation is never dropped from cumulative diagnostics.
+/// reconciliation pass so partial work preceding a storage error,
+/// cancellation, or synchronous future drop is never lost from cumulative
+/// diagnostics.
 #[derive(Debug, Default)]
 pub(crate) struct PassWork {
     pub(crate) roots_discovered: u64,
@@ -539,6 +540,49 @@ pub(crate) struct PassWork {
     pub(crate) flushes_completed: u64,
     pub(crate) budget_exhausted: bool,
     pub(crate) unknown_envelope_encounters: u64,
+}
+
+/// RAII guard committing accumulated [`PassWork`] to [`HostControlState`] on
+/// normal pass completion, error return, or synchronous future destruction
+/// (such as [`collective_runtime::TaskGroup::shutdown`] or dropping a pending
+/// manual reconciliation future).
+struct PassWorkGuard<'a> {
+    control_state: &'a HostControlState,
+    work: PassWork,
+    committed: bool,
+}
+
+impl<'a> PassWorkGuard<'a> {
+    fn new(control_state: &'a HostControlState) -> Self {
+        Self {
+            control_state,
+            work: PassWork::default(),
+            committed: false,
+        }
+    }
+
+    fn work_mut(&mut self) -> &mut PassWork {
+        &mut self.work
+    }
+
+    fn finish_success(mut self) {
+        self.committed = true;
+        self.control_state.record_pass_success(&self.work);
+    }
+
+    fn finish_failure(mut self, error: &ReplicationError) {
+        self.committed = true;
+        self.control_state.record_pass_failure(&self.work, error);
+    }
+}
+
+impl Drop for PassWorkGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.committed = true;
+            self.control_state.record_pass_aborted(&self.work);
+        }
+    }
 }
 
 /// RAII reservation guaranteeing a tracked-root slot for a specific CID during
@@ -824,6 +868,11 @@ impl HostControlState {
             inner.stats.local_store_errors = inner.stats.local_store_errors.saturating_add(1);
         }
         inner.last_error = Some(error.clone());
+    }
+
+    pub(crate) fn record_pass_aborted(&self, work: &PassWork) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        Self::accumulate_work_locked(&mut inner.stats, work);
     }
 
     pub(crate) fn stats_snapshot(&self) -> ReplicationStats {
@@ -1355,11 +1404,13 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
 
-        let mut work = PassWork::default();
-        let result = self.reconcile_once_locked(cancel, &mut work).await;
+        let mut work_guard = PassWorkGuard::new(&self.control_state);
+        let result = self
+            .reconcile_once_locked(cancel, work_guard.work_mut())
+            .await;
         match &result {
-            Ok(_) => self.control_state.record_pass_success(&work),
-            Err(err) => self.control_state.record_pass_failure(&work, err),
+            Ok(_) => work_guard.finish_success(),
+            Err(err) => work_guard.finish_failure(err),
         }
         result
     }
@@ -1580,12 +1631,13 @@ impl ReplicationEngine {
 
         // If local store has zero available headroom and no volatile local
         // objects to commit, skip early only when `root_cid` itself is missing
-        // locally AND would need to be stored. When `root_cid` already has
-        // `>= k_target` peer copies (and is not volunteered), traverse its
-        // links in memory without storing it so locally stored corrupted
+        // locally AND cannot be traversed without storing. When `root_cid`
+        // already has `>= k_target` peer copies while fewer than `k_target`
+        // peers hold a complete copy, traverse its links in memory without
+        // storing it (even when volunteered) so locally stored corrupted
         // descendants can still be repaired in-place at zero net capacity.
-        let can_traverse_root_without_storing =
-            !volunteered && root_probe.present_count >= self.config.k_target;
+        let can_traverse_root_without_storing = root_probe.present_count >= self.config.k_target
+            && root_probe.complete_copy_count < self.config.k_target;
         if initial_usage.available_bytes() == 0 && !has_volatile_objects {
             let root_locally_missing = match self.read_local_object(root_cid, cancel).await? {
                 Ok(_) | Err(LocalStoreError::CorruptLocalData(_)) => false,
@@ -1693,50 +1745,77 @@ impl ReplicationEngine {
             // 2. Object is missing locally (or locally corrupted and needs
             //    repair). Determine whether to pull & store, inspect links in
             //    memory, or skip an already-healthy subtree.
-            let (should_store, preferred_holders) = if volunteered || was_locally_corrupt {
-                let holders = match root_probe_opt {
-                    Some(probe) => probe.present_holders,
-                    None => Vec::new(),
-                };
+            //
+            //    Keep storage distinct from traversal: even for a volunteered
+            //    root, inability to store an additional copy under a full
+            //    budget must not block in-memory traversal of an already
+            //    sufficiently replicated object whose subtree still needs
+            //    repair (such as in-place repair of a corrupted descendant).
+            let mut root_probe_opt = root_probe_opt;
+            let (should_store, preferred_holders) = if was_locally_corrupt {
+                let holders = root_probe_opt
+                    .take()
+                    .map(|probe| probe.present_holders)
+                    .unwrap_or_default();
                 (true, holders)
             } else {
-                let probe = match root_probe_opt {
-                    Some(p) => p,
-                    None => {
-                        self.probe_peers_for_object(&cid, ordered_peers, tainted_peers, cancel)
-                            .await?
+                let can_store_volunteered = if !volunteered || budget_exhausted {
+                    false
+                } else {
+                    let usage = self.read_storage_usage(cancel).await?;
+                    if usage.available_bytes() == 0 {
+                        budget_exhausted = true;
+                        work.budget_exhausted = true;
+                        false
+                    } else {
+                        true
                     }
                 };
 
-                if probe.complete_copy_count >= self.config.k_target {
-                    // Entire subtree rooted at `cid` already has >= k_target
-                    // complete durable copies on distinct peers!
-                    continue;
-                }
-
-                if probe.present_count < self.config.k_target {
-                    (true, probe.present_holders)
+                if can_store_volunteered {
+                    let holders = root_probe_opt
+                        .as_ref()
+                        .map(|probe| probe.present_holders.clone())
+                        .unwrap_or_default();
+                    (true, holders)
                 } else {
-                    // `cid` itself has >= k_target copies, but fewer than
-                    // k_target peers hold a complete subtree under `cid`.
-                    // Fetch `cid` into memory to inspect its visible links and
-                    // discover any under-replicated descendants without
-                    // over-replicating `cid` itself.
-                    (false, probe.present_holders)
+                    let probe = match root_probe_opt.take() {
+                        Some(p) => p,
+                        None => {
+                            self.probe_peers_for_object(&cid, ordered_peers, tainted_peers, cancel)
+                                .await?
+                        }
+                    };
+
+                    if probe.complete_copy_count >= self.config.k_target {
+                        // Entire subtree rooted at `cid` already has
+                        // >= k_target complete durable copies on distinct
+                        // peers (and if volunteered, budget is exhausted so we
+                        // cannot store an extra copy anyway).
+                        continue;
+                    }
+
+                    if probe.present_count >= self.config.k_target {
+                        // `cid` itself has >= k_target copies, but fewer than
+                        // k_target peers hold a complete subtree under `cid`.
+                        // Fetch `cid` into memory to inspect its visible links
+                        // and discover any under-replicated or locally
+                        // corrupted descendants without storing `cid`.
+                        (false, probe.present_holders)
+                    } else {
+                        if budget_exhausted {
+                            continue;
+                        }
+                        let usage = self.read_storage_usage(cancel).await?;
+                        if usage.available_bytes() == 0 {
+                            budget_exhausted = true;
+                            work.budget_exhausted = true;
+                            continue;
+                        }
+                        (true, probe.present_holders)
+                    }
                 }
             };
-
-            if should_store && !was_locally_corrupt {
-                if budget_exhausted {
-                    continue;
-                }
-                let usage = self.read_storage_usage(cancel).await?;
-                if usage.available_bytes() == 0 {
-                    budget_exhausted = true;
-                    work.budget_exhausted = true;
-                    continue;
-                }
-            }
 
             let pulled = self
                 .fetch_verified_object_for_replication(
@@ -1772,7 +1851,28 @@ impl ReplicationEngine {
                             StorePullOutcome::BudgetExhausted => {
                                 budget_exhausted = true;
                                 work.budget_exhausted = true;
-                                continue;
+                                let traverse_on_exhausted =
+                                    if volunteered && !envelope.links().is_empty() {
+                                        let probe = match root_probe_opt.take() {
+                                            Some(p) => p,
+                                            None => {
+                                                self.probe_peers_for_object(
+                                                    &cid,
+                                                    ordered_peers,
+                                                    tainted_peers,
+                                                    cancel,
+                                                )
+                                                .await?
+                                            }
+                                        };
+                                        probe.present_count >= self.config.k_target
+                                            && probe.complete_copy_count < self.config.k_target
+                                    } else {
+                                        false
+                                    };
+                                if !traverse_on_exhausted {
+                                    continue;
+                                }
                             }
                         }
                     }

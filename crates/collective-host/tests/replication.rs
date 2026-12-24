@@ -1218,6 +1218,79 @@ fn volunteered_root_replicates_beyond_k_target_and_partial_root_holder_repairs_c
         assert_eq!(cluster.count_durable_copies(cid), 3);
     }
 
+    // Volunteered exactly-full split-holder repair: volunteering for root_cid
+    // must NOT disable in-memory traversal or zero-net-capacity repair of a
+    // locally corrupted child when storing an additional volunteered copy of
+    // root_cid is impossible (both at 0 bytes headroom and at tight nonzero
+    // headroom smaller than root_cid).
+    assert!(h3.volunteer_root(dag.root_ref.cid().clone()));
+    let vol_corrupted_child = dag.page_p1_ref.cid().clone();
+    assert!(h3_store.corrupt_stored_object(&vol_corrupted_child));
+    assert_eq!(h3_store.usage_snapshot().available_bytes(), 0);
+    assert!(!h3_store.usage_snapshot().has_unflushed_changes);
+    assert_eq!(cluster.count_durable_copies(&vol_corrupted_child), 2);
+
+    let rep_h3_vol_full = block_on_ready(h3.reconcile_once()).unwrap();
+    assert_eq!(rep_h3_vol_full.total_objects_pulled, 1);
+    assert_eq!(rep_h3_vol_full.flushes_completed, 1);
+    assert!(rep_h3_vol_full.budget_exhausted);
+    assert!(block_on_ready(h3_store.is_object_durable(&vol_corrupted_child)).unwrap());
+    assert!(!h3_store.contains_durable_object(dag.root_ref.cid()));
+    let after_vol_full_usage = h3_store.usage_snapshot();
+    assert_eq!(
+        after_vol_full_usage.live_bytes(),
+        exact_full_usage.live_bytes()
+    );
+    assert_eq!(
+        after_vol_full_usage.durable_bytes(),
+        exact_full_usage.durable_bytes()
+    );
+    assert!(after_vol_full_usage.is_within_budget());
+    assert!(h3_store.contains_durable_object(&pinned_local_cid));
+    assert!(block_on_ready(h3_store.is_pinned(&pinned_local_cid)).unwrap());
+    assert_eq!(
+        block_on_ready(h3_store.get_object(&pinned_local_cid))
+            .unwrap()
+            .len(),
+        pinned_local.bytes_written as usize
+    );
+    for cid in &dag.all_cids {
+        assert_eq!(cluster.count_durable_copies(cid), 3);
+    }
+
+    // Tight nonzero headroom (< root_cid size) while volunteered: storing
+    // root_cid hits StorePullOutcome::BudgetExhausted, yet the already-fetched
+    // root envelope still traverses links in memory to repair a corrupted child.
+    h3_store
+        .set_budget(exact_full_usage.live_bytes() + 1)
+        .unwrap();
+    let vol_tight_corrupted_child = dag.page_q_ref.cid().clone();
+    assert!(h3_store.corrupt_stored_object(&vol_tight_corrupted_child));
+    assert_eq!(cluster.count_durable_copies(&vol_tight_corrupted_child), 2);
+
+    let rep_h3_vol_tight = block_on_ready(h3.reconcile_once()).unwrap();
+    assert_eq!(rep_h3_vol_tight.total_objects_pulled, 1);
+    assert_eq!(rep_h3_vol_tight.flushes_completed, 1);
+    assert!(rep_h3_vol_tight.budget_exhausted);
+    assert!(block_on_ready(h3_store.is_object_durable(&vol_tight_corrupted_child)).unwrap());
+    assert!(!h3_store.contains_durable_object(dag.root_ref.cid()));
+    let after_vol_tight_usage = h3_store.usage_snapshot();
+    assert_eq!(
+        after_vol_tight_usage.live_bytes(),
+        exact_full_usage.live_bytes()
+    );
+    assert_eq!(
+        after_vol_tight_usage.durable_bytes(),
+        exact_full_usage.durable_bytes()
+    );
+    assert!(h3_store.contains_durable_object(&pinned_local_cid));
+    assert!(block_on_ready(h3_store.is_pinned(&pinned_local_cid)).unwrap());
+    for cid in &dag.all_cids {
+        assert_eq!(cluster.count_durable_copies(cid), 3);
+    }
+
+    assert!(h3.unvolunteer_root(dag.root_ref.cid()));
+
     // Restore unlimited headroom for the subsequent deletion and departure checks.
     h3_store.set_budget(u64::MAX).unwrap();
 
@@ -2550,4 +2623,156 @@ fn republish_untrack_interleaving_preserves_tracked_root_cap_and_wire_invariants
     assert_eq!(wire_roots_after.len(), MAX_TRACKED_ROOTS_LIMIT);
     assert!(wire_roots_after.contains(&cid_b));
     assert!(!wire_roots_after.contains(&cid_a));
+}
+
+#[test]
+fn dropped_reconciliation_future_preserves_completed_work_accounting() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let pub_id = PeerId::from_static(b"pub-drop-work");
+    let pub_store = Arc::new(MemoryLocalStore::unlimited());
+    let publisher = Host::new(
+        HostConfig::new(pub_id.clone()).with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1400)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&pub_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    transport.register_peer(pub_id.clone(), publisher.peer_handler());
+    let dag = publish_test_dag(&publisher, ObjectEncryption::Public, None);
+    let root_cid = dag.root_ref.cid().clone();
+    let dag_total_bytes: u64 = dag
+        .all_cids
+        .iter()
+        .map(|cid| pub_store.get_durable_object(cid).unwrap().len() as u64)
+        .sum();
+
+    // 1. Background pass suspended inside flush after discovering root and
+    //    writing all objects, then synchronously dropped via parent
+    //    TaskGroup::shutdown(): completed work is recorded exactly once without
+    //    counting a completed flush or completed/failed pass.
+    let bg_mem = Arc::new(MemoryLocalStore::unlimited());
+    let bg_store = Arc::new(FaultInjectStore::new(Arc::clone(&bg_mem)));
+    let parent_group = TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>);
+    let bg_peer_id = PeerId::from_static(b"bg-drop-replica");
+    let bg_host = Host::new(
+        HostConfig::new(bg_peer_id.clone())
+            .with_known_peers([pub_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_reconcile_interval(DurationNs::from_secs(5))
+                    .with_initial_jitter_max(DurationNs::ZERO),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1401)),
+            parent_group.child_group(),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&bg_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    transport.register_peer(bg_peer_id, bg_host.peer_handler());
+
+    let bg_gate = bg_store.gate_next_flush();
+    bg_host.start().unwrap();
+    spawner.run_until_stalled();
+    assert!(bg_gate.is_entered());
+    assert!(!bg_mem.contains_durable_object(&root_cid));
+
+    // Synchronously aborts and drops the pending background future before
+    // cancellation wakers run.
+    parent_group.shutdown();
+    spawner.run_until_stalled();
+    assert_eq!(bg_host.active_background_tasks(), 0);
+    assert_eq!(spawner.live_executor_tasks(), 0);
+
+    let bg_stats = bg_host.replication_stats();
+    assert_eq!(bg_stats.passes_completed, 0);
+    assert_eq!(bg_stats.passes_failed, 0);
+    assert_eq!(bg_stats.local_store_errors, 0);
+    assert_eq!(bg_stats.roots_discovered, 1);
+    assert_eq!(bg_stats.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(bg_stats.bytes_pulled, dag_total_bytes);
+    assert_eq!(bg_stats.flushes_completed, 0);
+    assert!(bg_host.last_replication_error().is_none());
+
+    // Releasing the gate after shutdown must not resurrect work or double-count.
+    bg_gate.release_ok();
+    spawner.run_until_stalled();
+    assert_eq!(bg_host.replication_stats(), bg_stats);
+    assert!(!bg_mem.contains_durable_object(&root_cid));
+
+    // 2. Manual reconcile_once() future suspended in flush and explicitly
+    //    dropped: completed work is recorded immediately on drop, and a
+    //    subsequent retry flushes the volatile objects without double-counting.
+    let manual_mem = Arc::new(MemoryLocalStore::unlimited());
+    let manual_store = Arc::new(FaultInjectStore::new(Arc::clone(&manual_mem)));
+    let manual_peer_id = PeerId::from_static(b"manual-drop-replica");
+    let manual_host = Host::new(
+        HostConfig::new(manual_peer_id.clone())
+            .with_known_peers([pub_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_initial_jitter_max(DurationNs::ZERO),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(1402)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&manual_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    transport.register_peer(manual_peer_id, manual_host.peer_handler());
+
+    let manual_gate = manual_store.gate_next_flush();
+    {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut fut = pin!(manual_host.reconcile_once());
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        assert!(manual_gate.is_entered());
+        assert!(!manual_mem.contains_durable_object(&root_cid));
+    } // `fut` dropped here while suspended inside flush
+
+    let m1 = manual_host.replication_stats();
+    assert_eq!(m1.passes_completed, 0);
+    assert_eq!(m1.passes_failed, 0);
+    assert_eq!(m1.local_store_errors, 0);
+    assert_eq!(m1.roots_discovered, 1);
+    assert_eq!(m1.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(m1.bytes_pulled, dag_total_bytes);
+    assert_eq!(m1.flushes_completed, 0);
+
+    // Retry commits the volatile objects and records the flush and pass
+    // completion cleanly without double-counting discovery or object pulls.
+    let retry = block_on_ready(manual_host.reconcile_once()).unwrap();
+    assert_eq!(retry.roots_discovered, 0);
+    assert_eq!(retry.total_objects_pulled, 0);
+    assert_eq!(retry.total_bytes_pulled, 0);
+    assert_eq!(retry.flushes_completed, 1);
+
+    let m2 = manual_host.replication_stats();
+    assert_eq!(m2.passes_completed, 1);
+    assert_eq!(m2.passes_failed, 0);
+    assert_eq!(m2.local_store_errors, 0);
+    assert_eq!(m2.roots_discovered, 1);
+    assert_eq!(m2.objects_pulled as usize, dag.all_cids.len());
+    assert_eq!(m2.bytes_pulled, dag_total_bytes);
+    assert_eq!(m2.flushes_completed, 1);
+    assert_eq!(
+        block_on_ready(manual_host.root_completeness(&root_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
 }
