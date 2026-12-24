@@ -466,6 +466,7 @@ struct ActiveDepartureTracker {
 struct ActiveEditTracker {
     edit_index: usize,
     scheduled_at_ns: u64,
+    allow_concurrent_reads: bool,
     committed: bool,
     edition_index: Option<usize>,
     editor_host: u64,
@@ -654,9 +655,19 @@ impl Stage2ObserverState {
                 continue;
             }
             let usage = store.usage_snapshot();
+            // Any durably pinned object outside `recoverable_cids` (for example,
+            // a retired edition still pinned on a subset of hosts) cannot be
+            // evicted without violating `pinned_eviction_count == 0`.
+            let extra_pinned_bytes: u64 = store
+                .durable_pinned_cids()
+                .iter()
+                .filter(|cid| !recoverable_cids.contains(*cid))
+                .filter_map(|cid| store.get_durable_object(cid).map(|raw| raw.len() as u64))
+                .fold(0u64, u64::saturating_add);
             let avail_for_objects = usage
                 .budget_bytes
-                .saturating_sub(usage.durable_metadata_bytes);
+                .saturating_sub(usage.durable_metadata_bytes)
+                .saturating_sub(extra_pinned_bytes);
             surviving_avail_budgets.push(avail_for_objects);
 
             for cid in recoverable_cids {
@@ -668,40 +679,8 @@ impl Stage2ObserverState {
             }
         }
 
-        let surviving_count = surviving_avail_budgets.len();
-        if surviving_count == 0 || recoverable_cids.is_empty() {
-            return configured_k_target.min(surviving_count);
-        }
-
-        let retained_bytes: u64 = object_sizes
-            .values()
-            .fold(0u64, |acc, &sz| acc.saturating_add(sz));
-        if retained_bytes == 0 {
-            return configured_k_target.min(surviving_count);
-        }
-
-        // Every recoverable object must physically fit individually on at
-        // least `k` distinct surviving honest hosts.
-        let mut per_object_host_bound = surviving_count;
-        for &obj_size in object_sizes.values() {
-            let fitting_hosts = surviving_avail_budgets
-                .iter()
-                .filter(|&&avail| avail >= obj_size)
-                .count();
-            per_object_host_bound = per_object_host_bound.min(fitting_hosts);
-        }
-
-        // Aggregate surviving storage capacity across distinct hosts (each
-        // host can hold at most one copy of `retained_bytes`).
-        let aggregate_cap: u128 = surviving_avail_budgets.iter().fold(0u128, |acc, &avail| {
-            acc.saturating_add(u128::from(avail.min(retained_bytes)))
-        });
-        let aggregate_bound = (aggregate_cap / u128::from(retained_bytes)) as usize;
-
-        configured_k_target
-            .min(surviving_count)
-            .min(per_object_host_bound)
-            .min(aggregate_bound)
+        let sizes: Vec<u64> = object_sizes.values().copied().collect();
+        max_achievable_redundancy(configured_k_target, &sizes, &surviving_avail_budgets)
     }
 
     fn update_active_departures_locked(
@@ -1273,6 +1252,7 @@ impl Stage2Observer {
         &self,
         edit_index: usize,
         scheduled_at_ns: u64,
+        allow_concurrent_reads: bool,
         editor_host: HostId,
         k_target: usize,
         mutated_leaf_indices: Vec<usize>,
@@ -1281,6 +1261,7 @@ impl Stage2Observer {
         state.edits.push(ActiveEditTracker {
             edit_index,
             scheduled_at_ns,
+            allow_concurrent_reads,
             committed: false,
             edition_index: None,
             editor_host: editor_host.as_u64(),
@@ -1300,6 +1281,21 @@ impl Stage2Observer {
             converged_signal: None,
             finalized: false,
         });
+    }
+
+    pub(crate) fn active_quiet_edit_window(&self) -> Option<(usize, u64, u64)> {
+        let state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.edits.iter().find_map(|edit| {
+            if edit.committed && !edit.finalized && !edit.allow_concurrent_reads {
+                Some((
+                    edit.edit_index,
+                    edit.t_edit_ns.unwrap_or(edit.scheduled_at_ns),
+                    edit.deadline_ns.unwrap_or(edit.scheduled_at_ns),
+                ))
+            } else {
+                None
+            }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1738,5 +1734,423 @@ impl LocalStore for SamplingLocalStore {
             }
             res
         })
+    }
+}
+
+const MAX_PLACEMENT_SEARCH_NODES: usize = 100_000;
+const MAX_PLACEMENT_MEMO_ENTRIES: usize = 50_000;
+
+/// Computes the exact maximum redundancy `k <= min(configured_k_target, host_capacities.len())`
+/// such that `k` indivisible copies of every recoverable object in `object_sizes`
+/// can be placed across distinct surviving hosts without exceeding any host's
+/// available object capacity.
+fn max_achievable_redundancy(
+    configured_k_target: usize,
+    object_sizes: &[u64],
+    host_capacities: &[u64],
+) -> usize {
+    let surviving_count = host_capacities.len();
+    let max_k = configured_k_target.min(surviving_count);
+    if max_k == 0 || object_sizes.is_empty() {
+        return max_k;
+    }
+
+    let mut sizes: Vec<u64> = object_sizes.iter().copied().filter(|&s| s > 0).collect();
+    if sizes.is_empty() {
+        return max_k;
+    }
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+
+    let retained_bytes: u128 = sizes.iter().map(|&s| u128::from(s)).sum();
+
+    // Every host with capacity >= retained_bytes can hold one full copy of
+    // every recoverable object simultaneously; assigning one copy to each full
+    // host is always optimal and reduces the remaining target to `k - full_hosts`.
+    let full_hosts = host_capacities
+        .iter()
+        .filter(|&&c| u128::from(c) >= retained_bytes)
+        .count();
+    if full_hosts >= max_k {
+        return max_k;
+    }
+
+    let min_size = *sizes.last().expect("non-empty sizes");
+    let mut small_caps: Vec<u64> = host_capacities
+        .iter()
+        .copied()
+        .filter(|&c| u128::from(c) < retained_bytes && c >= min_size)
+        .collect();
+    small_caps.sort_unstable_by(|a, b| b.cmp(a));
+
+    if small_caps.is_empty() {
+        return full_hosts;
+    }
+
+    let mut pref = Vec::with_capacity(sizes.len() + 1);
+    pref.push(0u128);
+    for &s in &sizes {
+        let next = pref.last().copied().unwrap_or(0) + u128::from(s);
+        pref.push(next);
+    }
+
+    for k in (full_hosts + 1..=max_k).rev() {
+        if can_place_distinct_copies(&sizes, &pref, &small_caps, k - full_hosts) {
+            return k;
+        }
+    }
+    full_hosts
+}
+
+fn max_count_from_prefix(pref: &[u128], r: usize, cap: u64) -> usize {
+    let cap_u128 = u128::from(cap);
+    let mut lo = 0usize;
+    let mut hi = r;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if pref[r] - pref[r - mid] <= cap_u128 {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn group_sorted_descending(vals: &[u64]) -> Vec<(u64, usize)> {
+    let mut groups: Vec<(u64, usize)> = Vec::new();
+    for &v in vals {
+        if let Some(last) = groups.last_mut()
+            && last.0 == v
+        {
+            last.1 += 1;
+        } else {
+            groups.push((v, 1));
+        }
+    }
+    groups
+}
+
+fn try_greedy_placement(sizes: &[u64], caps: &[u64], k: usize, mode: u8) -> bool {
+    let mut rem = caps.to_vec();
+    for &s in sizes {
+        match mode {
+            // Worst-Fit Decreasing: pick the `k` bins with largest remaining capacity.
+            0 => {
+                rem.sort_unstable_by(|a, b| b.cmp(a));
+                if rem.len() < k || rem[k - 1] < s {
+                    return false;
+                }
+                for slot in rem.iter_mut().take(k) {
+                    *slot -= s;
+                }
+            }
+            // Best-Fit Decreasing: pick the `k` bins with smallest remaining capacity >= s.
+            1 => {
+                let mut eligible: Vec<(u64, usize)> = rem
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &c)| (c >= s).then_some((c, idx)))
+                    .collect();
+                if eligible.len() < k {
+                    return false;
+                }
+                eligible.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                for &(_, idx) in eligible.iter().take(k) {
+                    rem[idx] -= s;
+                }
+            }
+            // First-Fit Decreasing: keep initial descending bin order, pick first `k` fitting bins.
+            _ => {
+                let mut picked = 0usize;
+                for slot in &mut rem {
+                    if *slot >= s {
+                        *slot -= s;
+                        picked += 1;
+                        if picked == k {
+                            break;
+                        }
+                    }
+                }
+                if picked < k {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn can_place_distinct_copies(sizes: &[u64], pref: &[u128], caps: &[u64], k: usize) -> bool {
+    if k == 0 {
+        return true;
+    }
+    if caps.len() < k || caps[k - 1] < sizes[0] {
+        return false;
+    }
+
+    // Necessary per-prefix object-count and byte-capacity bounds over grouped
+    // host capacities (catches fragmented budgets like two 7000-byte hosts
+    // unable to hold three 4096-byte leaves in microseconds).
+    let cap_groups = group_sorted_descending(caps);
+    for r in 1..=sizes.len() {
+        let mut max_slots = 0usize;
+        let mut max_bytes = 0u128;
+        for &(cap, mult) in &cap_groups {
+            let c = max_count_from_prefix(pref, r, cap);
+            if c == 0 {
+                continue;
+            }
+            max_slots = max_slots.saturating_add(c.saturating_mul(mult));
+            let host_bytes = u128::from(cap).min(pref[c]);
+            max_bytes = max_bytes.saturating_add(host_bytes.saturating_mul(mult as u128));
+        }
+        if max_slots < k.saturating_mul(r) {
+            return false;
+        }
+        if max_bytes < (k as u128).saturating_mul(pref[r]) {
+            return false;
+        }
+    }
+
+    // Fast constructive witness check via three deterministic heuristics.
+    for mode in 0..3u8 {
+        if try_greedy_placement(sizes, caps, k, mode) {
+            return true;
+        }
+    }
+
+    // Exact symmetry-broken branch-and-bound over remaining bin capacity
+    // multisets when necessary bounds pass but greedy heuristics fail.
+    let mut failed_memo: BTreeSet<(usize, Vec<u64>)> = BTreeSet::new();
+    let mut nodes_left = MAX_PLACEMENT_SEARCH_NODES;
+    matches!(
+        search_distinct_placement(
+            0,
+            caps.to_vec(),
+            sizes,
+            pref,
+            k,
+            &mut failed_memo,
+            &mut nodes_left,
+        ),
+        Some(true)
+    )
+}
+
+fn search_distinct_placement(
+    idx: usize,
+    rem: Vec<u64>,
+    sizes: &[u64],
+    pref: &[u128],
+    k: usize,
+    failed_memo: &mut BTreeSet<(usize, Vec<u64>)>,
+    nodes_left: &mut usize,
+) -> Option<bool> {
+    let n = sizes.len();
+    if idx == n {
+        return Some(true);
+    }
+    if *nodes_left == 0 {
+        return None;
+    }
+    *nodes_left -= 1;
+
+    let s = sizes[idx];
+    if rem.len() < k || rem[k - 1] < s {
+        return Some(false);
+    }
+    if idx + 1 == n {
+        return Some(true);
+    }
+
+    let rem_bytes_needed = (k as u128).saturating_mul(pref[n] - pref[idx]);
+    let rem_cap_total: u128 = rem.iter().map(|&c| u128::from(c)).sum();
+    if rem_cap_total < rem_bytes_needed {
+        return Some(false);
+    }
+
+    // Same-size object run bound: each host can store at most `min(q, c / s)`
+    // of the next `q` equal-sized distinct objects.
+    let mut group_end = idx + 1;
+    while group_end < n && sizes[group_end] == s {
+        group_end += 1;
+    }
+    let q = group_end - idx;
+    let slots_for_s: usize = rem
+        .iter()
+        .take_while(|&&c| c >= s)
+        .map(|&c| ((c / s) as usize).min(q))
+        .fold(0usize, usize::saturating_add);
+    if slots_for_s < k.saturating_mul(q) {
+        return Some(false);
+    }
+
+    let memo_key = (idx, rem.clone());
+    if failed_memo.contains(&memo_key) {
+        return Some(false);
+    }
+
+    let eligible_len = rem.partition_point(|&c| c >= s);
+    let groups = group_sorted_descending(&rem[..eligible_len]);
+    let ineligible = &rem[eligible_len..];
+    let min_future_size = sizes[n - 1];
+
+    let mut suffix_avail = vec![0usize; groups.len() + 1];
+    for g in (0..groups.len()).rev() {
+        suffix_avail[g] = suffix_avail[g + 1] + groups[g].1;
+    }
+
+    let mut takes = vec![0usize; groups.len()];
+    #[allow(clippy::too_many_arguments)]
+    fn branch_groups(
+        g_idx: usize,
+        remaining_k: usize,
+        groups: &[(u64, usize)],
+        suffix_avail: &[usize],
+        takes: &mut [usize],
+        ineligible: &[u64],
+        s: u64,
+        min_future_size: u64,
+        idx: usize,
+        sizes: &[u64],
+        pref: &[u128],
+        k: usize,
+        failed_memo: &mut BTreeSet<(usize, Vec<u64>)>,
+        nodes_left: &mut usize,
+    ) -> Option<bool> {
+        if remaining_k == 0 || g_idx == groups.len() {
+            debug_assert_eq!(remaining_k, 0);
+            let mut next_rem = Vec::with_capacity(ineligible.len() + suffix_avail[0]);
+            for (i, &(cap, mult)) in groups.iter().enumerate() {
+                let take = if i < g_idx { takes[i] } else { 0 };
+                let reduced = cap - s;
+                if reduced >= min_future_size {
+                    for _ in 0..take {
+                        next_rem.push(reduced);
+                    }
+                }
+                if cap >= min_future_size {
+                    for _ in 0..(mult - take) {
+                        next_rem.push(cap);
+                    }
+                }
+            }
+            for &cap in ineligible {
+                if cap >= min_future_size {
+                    next_rem.push(cap);
+                }
+            }
+            next_rem.sort_unstable_by(|a, b| b.cmp(a));
+            return search_distinct_placement(
+                idx + 1,
+                next_rem,
+                sizes,
+                pref,
+                k,
+                failed_memo,
+                nodes_left,
+            );
+        }
+
+        let mult = groups[g_idx].1;
+        let max_take = remaining_k.min(mult);
+        let min_take = remaining_k.saturating_sub(suffix_avail[g_idx + 1]);
+        for take in (min_take..=max_take).rev() {
+            takes[g_idx] = take;
+            match branch_groups(
+                g_idx + 1,
+                remaining_k - take,
+                groups,
+                suffix_avail,
+                takes,
+                ineligible,
+                s,
+                min_future_size,
+                idx,
+                sizes,
+                pref,
+                k,
+                failed_memo,
+                nodes_left,
+            ) {
+                Some(true) => return Some(true),
+                None => return None,
+                Some(false) => {}
+            }
+        }
+        takes[g_idx] = 0;
+        Some(false)
+    }
+
+    let result = branch_groups(
+        0,
+        k,
+        &groups,
+        &suffix_avail,
+        &mut takes,
+        ineligible,
+        s,
+        min_future_size,
+        idx,
+        sizes,
+        pref,
+        k,
+        failed_memo,
+        nodes_left,
+    );
+    if result == Some(false) && failed_memo.len() < MAX_PLACEMENT_MEMO_ENTRIES {
+        failed_memo.insert(memo_key);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_achievable_redundancy_rejects_fragmented_impossible_targets() {
+        // Reviewer's exact fragmented-budget case: 3 distinct 4096-byte leaves
+        // plus a small root (~250 B), two full holders and two 7000-byte hosts.
+        // Aggregate capacity (39,200 >= 3 * 12,640) and individual-fit (4 >= 3)
+        // both permit k=3, yet each 7000-byte host holds at most one leaf, so
+        // at most 8 leaf replicas fit instead of 9 -> effective k_target is 2.
+        let objects = [4130, 4130, 4130, 250];
+        let hosts = [1_048_576, 1_048_576, 7000, 7000];
+        assert_eq!(max_achievable_redundancy(3, &objects, &hosts), 2);
+
+        // When one small host can hold two leaves + root (9000 B) and the other
+        // holds the third leaf (5000 B), k=3 IS physically achievable.
+        let feasible_hosts = [1_048_576, 1_048_576, 9000, 5000];
+        assert_eq!(max_achievable_redundancy(3, &objects, &feasible_hosts), 3);
+    }
+
+    #[test]
+    fn max_achievable_redundancy_handles_non_prefix_bin_packing_and_distinct_host_copies() {
+        // Every prefix count and byte bound passes for [5, 5, 4, 4, 4] into
+        // [8, 8, 8] (total 22 <= 24), yet the two 5s occupy two bins that can
+        // fit no 4s, leaving all three 4s for one 8-byte bin -> impossible.
+        assert_eq!(
+            max_achievable_redundancy(1, &[5, 5, 4, 4, 4], &[8, 8, 8]),
+            0
+        );
+
+        // Feasible tight packing [7,4,2], [5,5,3], [4,4,3,2] into three 13-byte
+        // bins where ALL three greedy heuristics (WFD, BFD, FFD) fail and the
+        // exact symmetry-broken DFS must prove feasibility.
+        let hard_sizes = [7, 5, 5, 4, 4, 4, 3, 3, 2, 2];
+        let hard_caps = [13, 13, 13];
+        for mode in 0..3u8 {
+            assert!(!try_greedy_placement(&hard_sizes, &hard_caps, 1, mode));
+        }
+        assert_eq!(max_achievable_redundancy(1, &hard_sizes, &hard_caps), 1);
+
+        // Distinct-host constraint: three 5-byte objects on three 10-byte hosts
+        // can achieve k=2 ({A,B}, {A,C}, {B,C}) but not k=3 (at most 6 slots < 9).
+        assert_eq!(max_achievable_redundancy(3, &[5, 5, 5], &[10, 10, 10]), 2);
+
+        // One 15-byte full host + two 5-byte hosts can hold k=1 full copy plus
+        // only 2 of 3 objects for the second copy -> effective k=1, not 2.
+        assert_eq!(max_achievable_redundancy(2, &[5, 5, 5], &[15, 5, 5]), 1);
     }
 }

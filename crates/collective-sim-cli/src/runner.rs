@@ -1747,6 +1747,7 @@ fn run_single_seed_inner(
             observer.register_scheduled_edit(
                 edit_idx,
                 edit_spec.at_ns,
+                edit_spec.allow_concurrent_reads,
                 editor_id,
                 effective_k_target,
                 target_leaves.clone(),
@@ -1802,18 +1803,6 @@ fn run_single_seed_inner(
                         &fatal_edits,
                         RunError::new(format!(
                             "scheduled edit[{edit_idx}] at {start_ns}ns cannot run: editor host-{editor_idx} is not running"
-                        )),
-                    );
-                    return;
-                }
-                if !edit_spec.allow_concurrent_reads
-                    && active_reads_edits.load(Ordering::SeqCst) > 0
-                {
-                    record_fatal(
-                        &fatal_edits,
-                        RunError::new(format!(
-                            "scheduled quiet edit[{edit_idx}] at {start_ns}ns encountered {} in-flight read attempt(s)",
-                            active_reads_edits.load(Ordering::SeqCst)
                         )),
                     );
                     return;
@@ -1887,6 +1876,18 @@ fn run_single_seed_inner(
                 }
 
                 let commit_at_ns = prepared.editor_host.clock().now().as_nanos();
+                if !edit_spec.allow_concurrent_reads
+                    && active_reads_edits.load(Ordering::SeqCst) > 0
+                {
+                    record_fatal(
+                        &fatal_edits,
+                        RunError::new(format!(
+                            "scheduled quiet edit[{edit_idx}] committed at {commit_at_ns}ns encountered {} in-flight read attempt(s)",
+                            active_reads_edits.load(Ordering::SeqCst)
+                        )),
+                    );
+                    return;
+                }
                 let wire_at_commit = obs_edits.snapshot_community_wire();
                 let deadline_ns = commit_at_ns.saturating_add(edit_spec.convergence_deadline_ns);
 
@@ -2177,11 +2178,23 @@ fn run_single_seed_inner(
         let completed_queue = Arc::clone(&completed_queue);
         let accumulator = Arc::clone(&accumulator);
         let active_reads_item = Arc::clone(&active_reads);
+        let fatal_reads = Arc::clone(&fatal_error);
         let tail_cancel_child = tail_cancel.child_token();
         let departed_tok = departed_tokens[&reader_id].clone();
         let sleep_toks = Arc::clone(&sleep_tokens);
 
         sim.schedule_action_at(InstantNs::from_nanos(item.at_ns), move |sim| {
+            if let Some((edit_idx, commit_ns, deadline_ns)) = obs_read.active_quiet_edit_window() {
+                record_fatal(
+                    &fatal_reads,
+                    RunError::new(format!(
+                        "scheduled read on host-{reader_index} at {}ns started during active quiet edit[{edit_idx}] propagation window [{commit_ns}ns, {deadline_ns}ns]",
+                        item.at_ns
+                    )),
+                );
+                return;
+            }
+
             if item.eligible {
                 let mut acc = accumulator.lock().expect("accumulator lock poisoned");
                 acc.eligible_read_attempts = acc.eligible_read_attempts.saturating_add(1);
@@ -2194,8 +2207,9 @@ fn run_single_seed_inner(
             if !has_lifecycle_events {
                 // Preserve exact Stage 1 task-ownership and trace behavior
                 // when no sleep/departure lifecycle events are configured.
+                let active_guard = ActiveReadGuard::acquire(&active_reads_item);
                 let _ = sim.spawn_scenario(async move {
-                    let _active_guard = ActiveReadGuard::acquire(&active_reads_item);
+                    let _active_guard = active_guard;
                     let clock = Arc::clone(reader_host.clock());
                     let start_ns = clock.now().as_nanos();
                     let attempt_wire = OutboundWireCounter::new();
@@ -2279,14 +2293,14 @@ fn run_single_seed_inner(
 
             let host_wire = attempt_wire.clone();
             let host_cancel = read_cancel.clone();
-            let host_done = done_signal.clone();
+            let done_guard = CancelOnDrop(done_signal.clone());
             let host_recorded = Arc::clone(&recorded);
             let host_queue = Arc::clone(&completed_queue);
             let host_sim_clock = sim_clock.clone();
             let host_obs = obs_read.clone();
 
             let spawn_res = reader_tasks.spawn(async move {
-                let _done_guard = CancelOnDrop(host_done);
+                let _done_guard = done_guard;
                 if host_recorded.load(Ordering::SeqCst) {
                     return;
                 }
@@ -2341,8 +2355,9 @@ fn run_single_seed_inner(
             } else {
                 tail_cancel_child
             };
+            let active_guard = ActiveReadGuard::acquire(&active_reads_item);
             let _ = sim.spawn_scenario(async move {
-                let _active_guard = ActiveReadGuard::acquire(&active_reads_item);
+                let _active_guard = active_guard;
                 let wait_done = pin!(done_signal.cancelled());
                 let wait_dep = pin!(departed_tok.cancelled());
                 let wait_tail = pin!(watcher_tail.cancelled());
@@ -2354,22 +2369,6 @@ fn run_single_seed_inner(
                     Either::First(()) => {}
                     Either::Second(Either::First(())) => {
                         read_cancel.cancel();
-                        if !recorded.swap(true, Ordering::SeqCst) {
-                            let end_ns = sim_clock.now().as_nanos();
-                            completed_queue
-                                .lock()
-                                .expect("completed read queue lock poisoned")
-                                .push_back(CompletedReadEvent {
-                                    eligible,
-                                    ttfp_ns: end_ns.saturating_sub(start_ns),
-                                    wire_bytes: attempt_wire.total_wire_bytes(),
-                                    outcome: ReadAttemptOutcome::Failed {
-                                        remote_fetches: 0,
-                                        corrupt_rejections: 0,
-                                        local_corrupt: false,
-                                    },
-                                });
-                        }
                     }
                     Either::Second(Either::Second(_)) => {
                         read_cancel.cancel();
@@ -2381,23 +2380,28 @@ fn run_single_seed_inner(
                             let _ = select_biased(pin!(done_signal.cancelled()), wait_dep_or_sleep)
                                 .await;
                         }
-                        if !recorded.swap(true, Ordering::SeqCst) {
-                            let end_ns = sim_clock.now().as_nanos();
-                            completed_queue
-                                .lock()
-                                .expect("completed read queue lock poisoned")
-                                .push_back(CompletedReadEvent {
-                                    eligible,
-                                    ttfp_ns: end_ns.saturating_sub(start_ns),
-                                    wire_bytes: attempt_wire.total_wire_bytes(),
-                                    outcome: ReadAttemptOutcome::Failed {
-                                        remote_fetches: 0,
-                                        corrupt_rejections: 0,
-                                        local_corrupt: false,
-                                    },
-                                });
-                        }
                     }
+                }
+
+                // Always guarantee a single CompletedReadEvent even when the
+                // host TaskGroup synchronously dropped the read future on
+                // permanent departure (signaling `done_signal` without having
+                // recorded an outcome).
+                if !recorded.swap(true, Ordering::SeqCst) {
+                    let end_ns = sim_clock.now().as_nanos();
+                    completed_queue
+                        .lock()
+                        .expect("completed read queue lock poisoned")
+                        .push_back(CompletedReadEvent {
+                            eligible,
+                            ttfp_ns: end_ns.saturating_sub(start_ns),
+                            wire_bytes: attempt_wire.total_wire_bytes(),
+                            outcome: ReadAttemptOutcome::Failed {
+                                remote_fetches: 0,
+                                corrupt_rejections: 0,
+                                local_corrupt: false,
+                            },
+                        });
                 }
             });
         })?;
@@ -4644,5 +4648,334 @@ mod tests {
         // 1-byte leaf 0 drops, leaving 256 shared 1-byte leaves + 3-byte leaf 0 = 259.
         assert_eq!(pub_res.stage2.storage_timeline.u_corpus_at_end_bytes, 259);
         assert_eq!(keyed_res.stage2.storage_timeline.u_corpus_at_end_bytes, 259);
+    }
+
+    #[test]
+    fn delayed_quiet_edit_rejects_reads_active_at_commit_or_starting_during_shifted_window() {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 800
+                }
+            }"#,
+        )
+        .expect("valid slow profile");
+
+        // 1. Read scheduled after nominal window [1000, 1400] at 1500ms passes
+        // static JSON validation, yet is still active when the slow remote-
+        // fetching edit actually commits after 1400ms.
+        let active_at_delayed_commit = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "delayed-edit-active-read-at-commit",
+                "windows": { "warmup_ms": 500, "measurement_ms": 9500, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 400,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true,
+                    "announce": false
+                }],
+                "workload": {
+                    "requests": [{ "at_ms": 1500, "reader_host": 2, "leaf_index": 1 }]
+                }
+            }"#,
+        )
+        .expect("nominal schedule passes static validation");
+
+        let err_active = run_single_seed(&active_at_delayed_commit, &slow_profile, 303)
+            .expect_err("read active at delayed commit must be rejected");
+        assert!(
+            err_active.to_string().contains("in-flight read attempt"),
+            "unexpected error: {err_active}"
+        );
+
+        // 2. Read scheduled after nominal window [1000, 1400] that starts
+        // strictly during the shifted committed propagation window.
+        let baseline_edit = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "delayed-edit-baseline",
+                "windows": { "warmup_ms": 500, "measurement_ms": 9500, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 400,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true,
+                    "announce": false
+                }]
+            }"#,
+        )
+        .expect("valid baseline manifest");
+        let baseline_res =
+            run_single_seed(&baseline_edit, &slow_profile, 303).expect("baseline edit succeeds");
+        let commit_ns = baseline_res.stage2.edits[0]
+            .t_edit_ns
+            .expect("baseline edit must commit");
+        let read_in_shifted_window_ns = commit_ns + 100_000_000;
+
+        let start_in_shifted_window = ScenarioManifest::parse_str(&format!(
+            r#"{{
+                "schema_version": 1,
+                "name": "delayed-edit-read-in-shifted-window",
+                "windows": {{ "warmup_ms": 500, "measurement_ms": 9500, "read_timeout_ms": 4000 }},
+                "hosts": {{
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                }},
+                "dag": {{ "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] }},
+                "replication": {{ "enabled": false, "k_target": 2 }},
+                "edits": [{{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 400,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true,
+                    "announce": false
+                }}],
+                "workload": {{
+                    "requests": [{{ "at_ns": {read_in_shifted_window_ns}, "reader_host": 2, "leaf_index": 1 }}]
+                }}
+            }}"#
+        ))
+        .expect("shifted read passes static validation");
+
+        let err_shifted = run_single_seed(&start_in_shifted_window, &slow_profile, 303)
+            .expect_err("read starting inside shifted propagation window must be rejected");
+        assert!(
+            err_shifted.to_string().contains("active quiet edit[0]"),
+            "unexpected error: {err_shifted}"
+        );
+
+        // 3. Delayed sequential second edit: edits[0]'s slow remote fetch shifts
+        // edits[1]'s propagation window past its nominal [1700ms, 2100ms] range;
+        // a read starting during edits[1]'s shifted window must be rejected.
+        let delayed_seq_baseline = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "delayed-seq-quiet-baseline",
+                "windows": { "warmup_ms": 500, "measurement_ms": 12000, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [
+                    {
+                        "at_ms": 1000,
+                        "convergence_deadline_ms": 400,
+                        "editor_host": 1,
+                        "leaf_index": 0,
+                        "allow_remote_fetch": true,
+                        "announce": false
+                    },
+                    {
+                        "at_ms": 1700,
+                        "convergence_deadline_ms": 400,
+                        "editor_host": 1,
+                        "leaf_index": 1,
+                        "allow_remote_fetch": true,
+                        "announce": false
+                    }
+                ]
+            }"#,
+        )
+        .expect("valid delayed sequential baseline");
+        let seq_res = run_single_seed(&delayed_seq_baseline, &slow_profile, 303)
+            .expect("delayed sequential baseline succeeds");
+        let edit1_commit_ns = seq_res.stage2.edits[1]
+            .t_edit_ns
+            .expect("second edit must commit");
+        let read_in_edit1_window_ns = edit1_commit_ns + 100_000_000;
+        assert!(
+            read_in_edit1_window_ns > 2_100_000_000,
+            "second edit window must be shifted beyond nominal [1700ms, 2100ms]"
+        );
+
+        let delayed_seq_conflict = ScenarioManifest::parse_str(&format!(
+            r#"{{
+                "schema_version": 1,
+                "name": "delayed-seq-quiet-conflict",
+                "windows": {{ "warmup_ms": 500, "measurement_ms": 12000, "read_timeout_ms": 4000 }},
+                "hosts": {{
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                }},
+                "dag": {{ "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] }},
+                "replication": {{ "enabled": false, "k_target": 2 }},
+                "edits": [
+                    {{
+                        "at_ms": 1000,
+                        "convergence_deadline_ms": 400,
+                        "editor_host": 1,
+                        "leaf_index": 0,
+                        "allow_remote_fetch": true,
+                        "announce": false
+                    }},
+                    {{
+                        "at_ms": 1700,
+                        "convergence_deadline_ms": 400,
+                        "editor_host": 1,
+                        "leaf_index": 1,
+                        "allow_remote_fetch": true,
+                        "announce": false
+                    }}
+                ],
+                "workload": {{
+                    "requests": [{{ "at_ns": {read_in_edit1_window_ns}, "reader_host": 2, "leaf_index": 0 }}]
+                }}
+            }}"#
+        ))
+        .expect("read after nominal edits[1] window passes static validation");
+
+        let err_seq = run_single_seed(&delayed_seq_conflict, &slow_profile, 303)
+            .expect_err("read starting inside delayed edits[1] shifted window must be rejected");
+        assert!(
+            err_seq.to_string().contains("active quiet edit[1]"),
+            "unexpected error: {err_seq}"
+        );
+    }
+
+    #[test]
+    fn departure_effective_k_target_accounts_for_fragmented_indivisible_object_placement() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // Public depth-1 DAG with three distinct 4096-byte leaves, two
+        // surviving full holders (hosts 0, 1) and two additional survivors
+        // (hosts 3, 4) with 7000-byte budgets each. Aggregate capacity and
+        // per-object fit would both allow k=3, yet each 7000-byte host can hold
+        // at most one 4096-byte leaf (max 8 leaf replicas < 9 required).
+        // Effective k_target must therefore cap at 2 with immediate recovery.
+        let fragmented = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-fragmented-budgets",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 5, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 3,
+                    "leaf_bytes": 4096,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": {
+                    "enabled": false,
+                    "k_target": 3,
+                    "host_budgets": { "3": 7000, "4": 7000 }
+                },
+                "departures": [{
+                    "at_ms": 1000,
+                    "repair_horizon_ms": 2000,
+                    "hosts": [2]
+                }]
+            }"#,
+        )
+        .expect("valid fragmented-budget manifest");
+
+        let res = run_single_seed(&fragmented, &profile, 404).expect("run succeeds");
+        assert!(res.safety.all_passed());
+        assert_eq!(res.stage2.departures.len(), 1);
+        let dep = &res.stage2.departures[0];
+        assert_eq!(dep.configured_k_target, 3);
+        assert_eq!(dep.k_target, 2);
+        assert!(dep.recovery_completed);
+        assert_eq!(dep.recovery_time_ns, Some(0));
+        assert_eq!(dep.time_below_k2_ns, Some(0));
+    }
+
+    #[test]
+    fn permanent_departure_during_active_eligible_read_records_failed_attempt_with_partial_wire_bytes()
+     {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 1200
+                }
+            }"#,
+        )
+        .expect("valid slow profile");
+
+        for tie_breaking in ["strict", "chaos"] {
+            // Host 1 (cold reader) begins an eligible remote read at 2000ms
+            // with a 5000ms read_timeout and permanently departs at 2200ms
+            // while its outbound request is in flight.
+            let manifest = ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "depart-during-active-read-{tie_breaking}",
+                    "tie_breaking": "{tie_breaking}",
+                    "windows": {{ "warmup_ms": 1000, "measurement_ms": 10000, "read_timeout_ms": 5000 }},
+                    "hosts": {{
+                        "count": 3,
+                        "storage_budget_bytes": 1048576,
+                        "reader_initial_cache": "empty",
+                        "request_timeout_ms": 4500
+                    }},
+                    "dag": {{ "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] }},
+                    "departures": [
+                        {{ "at_ms": 2200, "repair_horizon_ms": 2000, "hosts": [1] }}
+                    ],
+                    "workload": {{
+                        "requests": [
+                            {{ "at_ms": 2000, "reader_host": 1, "leaf_index": 0 }}
+                        ]
+                    }}
+                }}"#
+            ))
+            .expect("valid manifest");
+
+            let res = run_single_seed(&manifest, &slow_profile, 909)
+                .expect("seed must succeed without leaving pending_eligible_reads nonzero");
+            assert!(res.safety.all_passed());
+            assert_eq!(res.opening_speed.eligible_read_attempts, 1);
+            assert_eq!(res.opening_speed.verified_complete_reads, 0);
+            assert!(
+                res.opening_speed.total_honest_read_wire_bytes > 0,
+                "partial outbound wire bytes before departure must be preserved"
+            );
+        }
     }
 }
