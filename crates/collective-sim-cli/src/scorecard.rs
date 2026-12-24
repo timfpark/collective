@@ -137,6 +137,8 @@ pub struct SeedOpeningSpeed {
     /// Total verified plaintext page bytes delivered by completed eligible
     /// remote reads.
     pub verified_useful_read_bytes: u64,
+    /// Total CID-verified remote path objects fetched across eligible reads.
+    pub total_remote_fetches: u64,
 }
 
 impl SeedOpeningSpeed {
@@ -154,6 +156,7 @@ impl SeedOpeningSpeed {
         mut ttfp_samples_ns: Vec<u64>,
         total_honest_read_wire_bytes: u64,
         verified_useful_read_bytes: u64,
+        total_remote_fetches: u64,
     ) -> Self {
         ttfp_samples_ns.sort_unstable();
         let ttfp_p50_ns = nearest_rank_u64(&ttfp_samples_ns, 50);
@@ -184,6 +187,7 @@ impl SeedOpeningSpeed {
             ttfp_p99_censored,
             total_honest_read_wire_bytes,
             verified_useful_read_bytes,
+            total_remote_fetches,
         }
     }
 
@@ -224,6 +228,7 @@ pub struct SeedRunResult {
     pub safety: SeedSafetyInvariants,
     pub total_honest_tx_bytes: u64,
     pub total_honest_rx_bytes: u64,
+    pub total_honest_requests_sent: u64,
 }
 
 /// Provenance tuple binding a scorecard run to its exact inputs (ADR 0008).
@@ -1011,7 +1016,7 @@ mod tests {
 
     #[test]
     fn zero_completed_reads_emits_null_unmeasurable_and_censored() {
-        let seed_os = SeedOpeningSpeed::from_raw(5, 0, 0, 0, 0, 0, 0, Vec::new(), 1200, 0);
+        let seed_os = SeedOpeningSpeed::from_raw(5, 0, 0, 0, 0, 0, 0, Vec::new(), 1200, 0, 0);
         assert_eq!(seed_os.ttfp_p50_ns, None);
         assert_eq!(seed_os.ttfp_p95_ns, None);
         assert!(seed_os.ttfp_p50_censored);
@@ -1044,6 +1049,7 @@ mod tests {
                 },
                 total_honest_tx_bytes: 1200,
                 total_honest_rx_bytes: 0,
+                total_honest_requests_sent: 0,
             }],
         );
 

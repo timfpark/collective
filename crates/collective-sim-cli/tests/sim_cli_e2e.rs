@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use collective_host::{
+    Book, Collection, GetObjectRequest, Page, encode_book_object, encode_collection_object,
+    encode_get_object_request, encode_page_object,
+};
+use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
 use sha2::{Digest, Sha256};
 
 const BIN_PATH: &str = env!("CARGO_BIN_EXE_collective-sim-cli");
@@ -304,6 +309,107 @@ fn tor_profile_json() -> &'static str {
 }"#
 }
 
+const TOWN_HISTORY_PAGE_7: &str = "Page 7: Oak Branch Library was founded in 1890 along the riverfront and archived the regional civic chronicles.";
+
+struct ExpectedOakPineWire {
+    root_fetch_bytes: u64,
+    root_only_wire_bytes: u64,
+    empty_cache_wire_bytes: u64,
+    useful_plaintext_bytes: u64,
+}
+
+/// Independently compute exact canonical wire-byte totals for the 3-read
+/// Oak/Pine fixture (`page 7`, `page 3`, `page 7`) from `collective-host`
+/// entity and `GetObject` request encoders.
+fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+
+    let mut pages = BTreeMap::new();
+    let mut page7_obj_bytes = 0u64;
+    let mut page7_req_bytes = 0u64;
+    let mut page3_obj_bytes = 0u64;
+    let mut page3_req_bytes = 0u64;
+
+    for page_num in 1..=10u64 {
+        let content = if page_num == 7 {
+            TOWN_HISTORY_PAGE_7.as_bytes().to_vec()
+        } else {
+            // Distinct 4096-byte pages guarantee 10 distinct CIDs in Book.links;
+            // with CompressionCodec::NONE and WriteEncryption::None, encoded
+            // object length depends only on content length and link count.
+            let mut buf = vec![b'a'; 4096];
+            buf[0] = page_num as u8;
+            buf
+        };
+        let encoded = encode_page_object(
+            &Page::new(content),
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        )
+        .expect("encode page object");
+        let req_len =
+            encode_get_object_request(&GetObjectRequest::new(encoded.cid().clone())).len() as u64;
+        let obj_len = encoded.raw_bytes().len() as u64;
+        if page_num == 7 {
+            page7_req_bytes = req_len;
+            page7_obj_bytes = obj_len;
+        } else if page_num == 3 {
+            page3_req_bytes = req_len;
+            page3_obj_bytes = obj_len;
+        }
+        pages.insert(page_num, encoded.public_ref());
+    }
+
+    let book = Book::new("Town History", pages);
+    let encoded_book = encode_book_object(
+        &book,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &bounds,
+        policy,
+    )
+    .expect("encode book object");
+    let book_req_bytes =
+        encode_get_object_request(&GetObjectRequest::new(encoded_book.cid().clone())).len() as u64;
+    let book_obj_bytes = encoded_book.raw_bytes().len() as u64;
+
+    let mut catalog = BTreeMap::new();
+    catalog.insert("Town History".to_owned(), encoded_book.public_ref());
+    let collection = Collection::new(catalog);
+    let encoded_root = encode_collection_object(
+        &collection,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &bounds,
+        policy,
+    )
+    .expect("encode collection root object");
+    let root_req_bytes =
+        encode_get_object_request(&GetObjectRequest::new(encoded_root.cid().clone())).len() as u64;
+    let root_obj_bytes = encoded_root.raw_bytes().len() as u64;
+
+    let root_fetch_bytes = root_req_bytes + root_obj_bytes;
+    let book_fetch_bytes = book_req_bytes + book_obj_bytes;
+    let page7_fetch_bytes = page7_req_bytes + page7_obj_bytes;
+    let page3_fetch_bytes = page3_req_bytes + page3_obj_bytes;
+
+    // 3 reads: (B + P7), (B + P3), (B + P7) => 6 remote object fetches under `root_only`.
+    let root_only_wire_bytes = 3 * book_fetch_bytes + 2 * page7_fetch_bytes + page3_fetch_bytes;
+    // Explicit `empty` adds 1 remote root fetch (R) per read => 9 remote object fetches total.
+    let empty_cache_wire_bytes = root_only_wire_bytes + 3 * root_fetch_bytes;
+    let useful_plaintext_bytes = 2 * (TOWN_HISTORY_PAGE_7.len() as u64) + 4096;
+
+    ExpectedOakPineWire {
+        root_fetch_bytes,
+        root_only_wire_bytes,
+        empty_cache_wire_bytes,
+        useful_plaintext_bytes,
+    }
+}
+
 fn oak_pine_scenario_json(hostile_block: &str) -> String {
     format!(
         r#"{{
@@ -337,7 +443,7 @@ fn oak_pine_scenario_json(hostile_block: &str) -> String {
         "page_count": 10,
         "page_bytes": 4096,
         "pages": {{
-          "7": "Page 7: Oak Branch Library was founded in 1890 along the riverfront and archived the regional civic chronicles."
+          "7": "{TOWN_HISTORY_PAGE_7}"
         }}
       }}
     ],
@@ -491,21 +597,41 @@ fn multi_branch_library_oak_pine_direct_and_tor_profiles() {
         .obj()["metrics"]
         .obj();
 
-    let root_only_wire =
-        direct_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0].arr()[0]
-            .as_u64();
-    let empty_wire = empty_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0]
-        .arr()[0]
-        .as_u64();
-    assert!(
-        empty_wire > root_only_wire,
-        "explicit empty cache ({empty_wire} bytes) must exceed default ADR 0008 root_only ({root_only_wire} bytes) by 3 remote root fetches"
+    let expected_wire = expected_oak_pine_wire_bytes();
+    let root_only_pair =
+        direct_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0].arr();
+    let root_only_wire = root_only_pair[0].as_u64();
+    let root_only_useful = root_only_pair[1].as_u64();
+    let tor_pair =
+        tor_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0].arr();
+    let tor_wire = tor_pair[0].as_u64();
+    let tor_useful = tor_pair[1].as_u64();
+    let empty_pair =
+        empty_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0].arr();
+    let empty_wire = empty_pair[0].as_u64();
+    let empty_useful = empty_pair[1].as_u64();
+
+    assert_eq!(
+        root_only_wire, expected_wire.root_only_wire_bytes,
+        "default ADR 0008 root_only must transfer exact wire bytes for 6 remote object fetches (3x Book + 2x Page 7 + 1x Page 3)"
     );
     assert_eq!(
-        (empty_wire - root_only_wire) % 3,
-        0,
-        "3 identical uncached reads must differ by an exact multiple of 3 remote root fetches"
+        tor_wire, expected_wire.root_only_wire_bytes,
+        "Tor root_only must transfer identical exact wire bytes for 6 remote object fetches"
     );
+    assert_eq!(
+        empty_wire, expected_wire.empty_cache_wire_bytes,
+        "explicit empty cache must transfer exact wire bytes for 9 remote object fetches (3x Root + 3x Book + 2x Page 7 + 1x Page 3)"
+    );
+    assert_eq!(
+        empty_wire - root_only_wire,
+        3 * expected_wire.root_fetch_bytes,
+        "explicit empty cache must add exactly one remote root fetch (GetObject(R) request + R object) per read"
+    );
+    assert_eq!(root_only_useful, expected_wire.useful_plaintext_bytes);
+    assert_eq!(tor_useful, expected_wire.useful_plaintext_bytes);
+    assert_eq!(empty_useful, expected_wire.useful_plaintext_bytes);
+
     let empty_p50_ns = empty_metrics["ttfp_p50_ms"].obj()["median_ns"].as_u64();
     assert!(
         empty_p50_ns > direct_p50_ns,

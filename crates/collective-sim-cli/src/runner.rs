@@ -315,6 +315,7 @@ enum ReadAttemptOutcome {
         corrupt_rejections: u64,
     },
     Failed {
+        remote_fetches: u64,
         corrupt_rejections: u64,
         local_corrupt: bool,
     },
@@ -339,6 +340,7 @@ struct OpeningSpeedAccumulator {
     ttfp_samples_ns: Vec<u64>,
     total_honest_read_wire_bytes: u64,
     verified_useful_read_bytes: u64,
+    total_remote_fetches: u64,
     pending_eligible_reads: usize,
 }
 
@@ -388,6 +390,8 @@ impl OpeningSpeedAccumulator {
             } => {
                 self.corrupt_rejections =
                     self.corrupt_rejections.saturating_add(corrupt_rejections);
+                self.total_remote_fetches =
+                    self.total_remote_fetches.saturating_add(remote_fetches);
                 if integrity_ok {
                     self.verified_complete_reads = self.verified_complete_reads.saturating_add(1);
                     self.ttfp_samples_ns.push(ev.ttfp_ns);
@@ -402,10 +406,14 @@ impl OpeningSpeedAccumulator {
                 }
             }
             ReadAttemptOutcome::Failed {
-                corrupt_rejections, ..
+                remote_fetches,
+                corrupt_rejections,
+                ..
             } => {
                 self.corrupt_rejections =
                     self.corrupt_rejections.saturating_add(corrupt_rejections);
+                self.total_remote_fetches =
+                    self.total_remote_fetches.saturating_add(remote_fetches);
             }
         }
     }
@@ -1056,6 +1064,7 @@ pub fn run_single_seed(
                             }
                         );
                         ReadAttemptOutcome::Failed {
+                            remote_fetches: telemetry.remote_fetches,
                             corrupt_rejections: telemetry.corrupt_rejections,
                             local_corrupt,
                         }
@@ -1101,10 +1110,12 @@ pub fn run_single_seed(
     // Aggregate total honest network telemetry.
     let mut total_honest_tx_bytes = 0u64;
     let mut total_honest_rx_bytes = 0u64;
+    let mut total_honest_requests_sent = 0u64;
     for &host_id in &honest_ids {
         let tel = sim.host_network_telemetry(host_id)?;
         total_honest_tx_bytes = total_honest_tx_bytes.saturating_add(tel.tx_bytes);
         total_honest_rx_bytes = total_honest_rx_bytes.saturating_add(tel.rx_bytes);
+        total_honest_requests_sent = total_honest_requests_sent.saturating_add(tel.requests_sent);
     }
 
     // Verify zero-tolerance ADR 0008 safety invariants across all honest hosts.
@@ -1200,6 +1211,7 @@ pub fn run_single_seed(
         acc.ttfp_samples_ns.clone(),
         acc.total_honest_read_wire_bytes,
         acc.verified_useful_read_bytes,
+        acc.total_remote_fetches,
     );
 
     let safety = SeedSafetyInvariants {
@@ -1218,6 +1230,7 @@ pub fn run_single_seed(
         safety,
         total_honest_tx_bytes,
         total_honest_rx_bytes,
+        total_honest_requests_sent,
     })
 }
 
@@ -1638,6 +1651,7 @@ mod tests {
             ttfp_ns: 5_000_000,
             wire_bytes: 0,
             outcome: ReadAttemptOutcome::Failed {
+                remote_fetches: 1,
                 corrupt_rejections: 1,
                 local_corrupt: true,
             },
@@ -1664,6 +1678,81 @@ mod tests {
         assert_eq!(acc.ttfp_samples_ns, vec![25_000_000]);
         assert_eq!(acc.total_honest_read_wire_bytes, 5_000);
         assert_eq!(acc.verified_useful_read_bytes, 4_096);
+        assert_eq!(acc.total_remote_fetches, 2);
+    }
+
+    #[test]
+    fn cold_reader_root_only_vs_empty_fetches_exact_six_vs_nine_objects() {
+        let profile = test_direct_profile();
+        let make_manifest = |initial_cache_field: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "cold-reader-exact-fetches",
+                    "windows": {{
+                        "warmup_ms": 500,
+                        "measurement_ms": 15000,
+                        "read_timeout_ms": 4000
+                    }},
+                    "hosts": {{
+                        "count": 3,
+                        "storage_budget_bytes": 10485760,
+                        "cohorts": [
+                            {{ "cohort": "fiber", "count": 1 }},
+                            {{ "cohort": "slow", "count": 2 }}
+                        ],
+                        "cache_policy": "disabled",
+                        {initial_cache_field}
+                        "peer_order": "configured",
+                        "request_timeout_ms": 2000,
+                        "max_retries_per_peer": 0
+                    }},
+                    "collection": {{
+                        "books": [
+                            {{
+                                "title": "Town History",
+                                "page_count": 10,
+                                "page_bytes": 4096,
+                                "pages": {{
+                                    "7": "Page 7: Oak Branch Library was founded in 1890 along the riverfront and archived the regional civic chronicles."
+                                }}
+                            }}
+                        ],
+                        "publish_mode": "public",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "workload": {{
+                        "requests": [
+                            {{ "at_ms": 500, "reader_host": 1, "book": "Town History", "page": 7 }},
+                            {{ "at_ms": 2000, "reader_host": 1, "book": "Town History", "page": 3 }},
+                            {{ "at_ms": 4000, "reader_host": 2, "book": "Town History", "page": 7 }}
+                        ]
+                    }}
+                }}"#
+            ))
+            .expect("valid cold-reader manifest")
+        };
+
+        let root_only = run_single_seed(&make_manifest(""), &profile, 1000).expect("root_only run");
+        let empty = run_single_seed(
+            &make_manifest(r#""reader_initial_cache": "empty","#),
+            &profile,
+            1000,
+        )
+        .expect("empty run");
+
+        // ADR 0008 default cold reader (`root_only`) holds trusted root R locally
+        // and performs exactly 2 remote object fetches (B, P) per read => 6 total.
+        assert_eq!(root_only.opening_speed.verified_complete_reads, 3);
+        assert_eq!(root_only.opening_speed.total_remote_fetches, 6);
+        assert_eq!(root_only.total_honest_requests_sent, 6);
+
+        // Explicit `empty` starts with zero objects locally and performs exactly
+        // 3 remote object fetches (R, B, P) per read => 9 total.
+        assert_eq!(empty.opening_speed.verified_complete_reads, 3);
+        assert_eq!(empty.opening_speed.total_remote_fetches, 9);
+        assert_eq!(empty.total_honest_requests_sent, 9);
     }
 
     #[test]
