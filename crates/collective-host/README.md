@@ -129,23 +129,29 @@ identically inside the deterministic simulator and production binaries.
     `TransportError::Overloaded`, and rejects malformed, oversized, unknown,
     mutating, or streaming peer requests with `TransportError::Rejected`.
 - **Stage 2 naive Merkle DAG replication & repair baseline (`replication`):**
-  - `ReplicationConfig`, `HostProtocolStateDiagnostics`, `ReplicationStats`,
+  - `ReplicationConfig`, `MAX_TRACKED_ROOTS_LIMIT`,
+    `HostProtocolStateDiagnostics`, `ReplicationStats`,
     `ReconciliationReport`, `RootReconciliationReport`, `AnnounceRootOutcome`,
     `ReplicationError`, and `Host` methods (`track_root`, `untrack_root`,
-    `tracked_roots`, `volunteer_root`, `unvolunteer_root`, `volunteered_roots`,
-    `announce_root`, `announce_root_with_cancel`, `reconcile_once`,
-    `reconcile_once_with_cancel`, `root_completeness`,
-    `protocol_state_diagnostics`, `replication_stats`): spawns a periodic
+    `tracked_roots`, `max_tracked_roots`, `volunteer_root`, `unvolunteer_root`,
+    `volunteered_roots`, `announce_root`, `announce_root_with_cancel`,
+    `reconcile_once`, `reconcile_once_with_cancel`, `root_completeness`,
+    `protocol_state_diagnostics`, `replication_stats`,
+    `last_replication_error`): spawns a periodic
     background reconciliation task inside `Host`'s `TaskGroup` (cancelled
-    cleanly on sleep, crash, or shutdown with zero ghost wakeups), walks
-    visible `links` of tracked bare root `Cid`s blindly without decryption keys
-    or entity schemas (handling `UnknownEnvelopeVersion` per ADR 0003 by
-    refusing to claim a complete copy), maintains `k_target` (default `3`)
-    durable flushed copies via single-object `PeerClient::get_object` pulls
-    with mandatory raw-byte CID verification and per-pass corrupt-peer
-    quarantine, discovers and propagates new roots (`R2`) pulling only missing
-    delta objects (`|Objects(R2) \ Objects(R1)|`), stops gracefully on
-    `LocalStoreError::CapacityExceeded` without evicting pinned data, calls
+    cleanly on sleep, crash, or shutdown with zero ghost wakeups), enforces
+    per-CID durable presence (`LocalStore::is_object_durable`) and wire-consistent
+    tracked-root limits (`<= MAX_LIST_ROOTS_ENTRIES`, reporting overflow via
+    `PublishError::TrackedRootsFull` / `ReplicationError::TrackedRootsFull`),
+    walks visible `links` of tracked bare root `Cid`s blindly without
+    decryption keys or entity schemas (handling `UnknownEnvelopeVersion` per
+    ADR 0003 by refusing to claim a complete copy), maintains `k_target`
+    (default `3`) durable flushed copies via single-object
+    `PeerClient::get_object` pulls with mandatory raw-byte CID verification and
+    per-pass corrupt-peer quarantine, discovers and propagates new roots (`R2`)
+    pulling only missing delta objects (`|Objects(R2) \ Objects(R1)|`), stops
+    gracefully on `LocalStoreError::CapacityExceeded` without evicting pinned
+    data while propagating and recording non-capacity `LocalStoreError`s, calls
     `LocalStore::flush()` for crash-durable replicas, and reports exact
     canonical per-host protocol state diagnostics (`state_bytes`,
     `index_entries`) for ADR 0008 Hosting Cost reporting.

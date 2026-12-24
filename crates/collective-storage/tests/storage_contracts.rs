@@ -761,6 +761,46 @@ fn flush_barrier_separates_volatile_and_crash_durable_state() {
 }
 
 #[test]
+fn is_object_durable_tracks_per_cid_durability_across_mixed_volatile_corrupt_and_delete() {
+    let (cid_a, bytes_a) = make_object(b"durable-object-a");
+    let (cid_b, bytes_b) = make_object(b"volatile-object-b");
+    let store = MemoryLocalStore::unlimited();
+
+    // Absent object is not durable.
+    assert!(!block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+
+    // Volatile write is visible live, not durable.
+    block_on_ready(store.put_object(&cid_a, Arc::clone(&bytes_a))).unwrap();
+    assert!(block_on_ready(store.contains_object(&cid_a)).unwrap());
+    assert!(!block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+
+    // Flushing A makes A durable; putting unrelated B without flushing leaves B non-durable.
+    block_on_ready(store.flush()).unwrap();
+    block_on_ready(store.put_object(&cid_b, Arc::clone(&bytes_b))).unwrap();
+    assert!(block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+    assert!(!block_on_ready(store.is_object_durable(&cid_b)).unwrap());
+
+    // Corrupting durable A makes it non-durable; repairing via live put without flush
+    // keeps it non-durable until flush commits the repaired bytes.
+    assert!(store.corrupt_stored_object(&cid_a));
+    assert!(!block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+    block_on_ready(store.put_object(&cid_a, Arc::clone(&bytes_a))).unwrap();
+    assert!(!block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+    block_on_ready(store.flush()).unwrap();
+    assert!(block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+    assert!(block_on_ready(store.is_object_durable(&cid_b)).unwrap());
+
+    // Pending (unflushed) deletion marks A non-durable immediately in live view.
+    block_on_ready(store.delete_object(&cid_a)).unwrap();
+    assert!(!block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+    assert!(block_on_ready(store.is_object_durable(&cid_b)).unwrap());
+
+    // Crash before flush restores durable A.
+    store.simulate_crash();
+    assert!(block_on_ready(store.is_object_durable(&cid_a)).unwrap());
+}
+
+#[test]
 fn link_graph_completeness_classifies_all_four_adr0003_outcomes_without_keys() {
     // Model ADR 0003's town history collection with opaque encrypted payloads:
     //   R1 -> [A (atlas), B1 (book)]

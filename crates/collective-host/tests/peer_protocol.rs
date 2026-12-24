@@ -1227,3 +1227,98 @@ fn stage2_has_object_list_roots_and_announce_root_handler_semantics() {
         usage_before
     );
 }
+
+#[test]
+fn stage2_standalone_handler_mixed_durable_and_volatile_per_cid_checks() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock));
+    let source = PeerId::from_static(b"source");
+    let cedar = PeerId::from_static(b"cedar");
+    let source_store = Arc::new(MemoryLocalStore::unlimited());
+    let cedar_store = Arc::new(MemoryLocalStore::unlimited());
+
+    transport.register_peer(
+        source.clone(),
+        Arc::new(HostPeerHandler::new(Arc::clone(&source_store))),
+    );
+    transport.register_peer(
+        cedar.clone(),
+        Arc::new(HostPeerHandler::new(Arc::clone(&cedar_store))),
+    );
+    let client = PeerClient::new(Arc::clone(&transport));
+
+    let durable_a = encode_leaf_object(b"durable-object-a", WriteEncryption::None);
+    let volatile_b = encode_leaf_object(b"volatile-object-b", WriteEncryption::None);
+    let volatile_child = encode_leaf_object(b"volatile-child-c", WriteEncryption::None);
+    let flushed_parent = encode_object(
+        &[volatile_child.cid().clone()],
+        b"flushed-parent-p",
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+
+    // Seed source so we can also write into cedar_store via PeerClient::get_object_into_store.
+    store_raw(&source_store, volatile_b.cid(), volatile_b.raw_bytes());
+
+    // Flush durable_a and flushed_parent on cedar (so durable_object_bytes > 0).
+    store_raw(&cedar_store, durable_a.cid(), durable_a.raw_bytes());
+    store_raw(
+        &cedar_store,
+        flushed_parent.cid(),
+        flushed_parent.raw_bytes(),
+    );
+
+    // Put volatile_b via PeerClient::get_object_into_store (NO flush) and put
+    // volatile_child directly into cedar_store (NO flush).
+    block_on_ready(client.get_object_into_store(&*cedar_store, &source, volatile_b.cid())).unwrap();
+    block_on_ready(
+        cedar_store.put_object(volatile_child.cid(), Arc::from(volatile_child.raw_bytes())),
+    )
+    .unwrap();
+
+    // Even though cedar_store.durable_object_bytes > 0, OP_HAS_OBJECT MUST NOT
+    // report volatile_b as present or flushed_parent as complete_copy!
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, durable_a.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, volatile_b.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, volatile_child.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, flushed_parent.cid())).unwrap(),
+        HasObjectResponse::present_partial()
+    );
+
+    // Corrupting durable_a and repairing via live put without flush still reports absent.
+    assert!(cedar_store.corrupt_stored_object(durable_a.cid()));
+    block_on_ready(cedar_store.put_object(durable_a.cid(), Arc::from(durable_a.raw_bytes())))
+        .unwrap();
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, durable_a.cid())).unwrap(),
+        HasObjectResponse::absent()
+    );
+
+    // After flush(), all objects become crash-durable and complete.
+    block_on_ready(cedar_store.flush()).unwrap();
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, durable_a.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, volatile_b.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+    assert_eq!(
+        block_on_ready(client.has_object(&cedar, flushed_parent.cid())).unwrap(),
+        HasObjectResponse::present_complete()
+    );
+}

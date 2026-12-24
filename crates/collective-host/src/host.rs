@@ -215,7 +215,8 @@ impl HostConfig {
     /// Enable and configure the Stage 2 periodic background Merkle DAG
     /// replication and repair loop.
     #[must_use]
-    pub fn with_replication(mut self, replication: ReplicationConfig) -> Self {
+    pub fn with_replication(mut self, mut replication: ReplicationConfig) -> Self {
+        replication.max_tracked_roots = replication.effective_max_tracked_roots();
         self.replication = Some(replication);
         self
     }
@@ -626,6 +627,16 @@ pub enum PublishError {
         /// Failed cleanup steps encountered during rollback.
         cleanup_errors: Vec<RollbackFailure>,
     },
+    /// Automatic root tracking (`ReplicationConfig::auto_track_published_roots`)
+    /// could not accept the published root because the host's tracked-root
+    /// table is already at capacity (`limit`); [`LocalStore`] was not modified.
+    TrackedRootsFull {
+        /// Bare root [`Cid`] (or outer [`AccessEnvelope`] CID) that could not
+        /// be tracked for `OP_LIST_ROOTS` discovery.
+        root_cid: Cid,
+        /// Enforced tracked-root capacity ceiling (`<= MAX_TRACKED_ROOTS_LIMIT`).
+        limit: usize,
+    },
 }
 
 impl PublishError {
@@ -662,6 +673,10 @@ impl fmt::Display for PublishError {
                 "local store error while publishing ({source}); rollback incomplete with {} cleanup failure(s)",
                 cleanup_errors.len()
             ),
+            Self::TrackedRootsFull { root_cid, limit } => write!(
+                f,
+                "cannot auto-track published root {root_cid}: tracked-root table is full (limit {limit})"
+            ),
         }
     }
 }
@@ -669,7 +684,7 @@ impl fmt::Display for PublishError {
 impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ShutDown => None,
+            Self::ShutDown | Self::TrackedRootsFull { .. } => None,
             Self::Object(err) => Some(err),
             Self::LocalStore(err) | Self::IncompleteRollback { source: err, .. } => Some(err),
         }
@@ -1183,6 +1198,9 @@ impl Host {
         let normalized_peers =
             normalize_known_peers(&config.local_peer_id, config.known_peers.iter().cloned());
         config.known_peers = normalized_peers.clone();
+        if let Some(ref mut rep) = config.replication {
+            rep.max_tracked_roots = rep.effective_max_tracked_roots();
+        }
 
         let peer_order_rng = capabilities.rng.substream(RNG_TAG_PEER_ORDER);
         let retry_backoff_rng = capabilities.rng.substream(RNG_TAG_RETRY_BACKOFF);
@@ -1513,6 +1531,14 @@ impl Host {
         self.control_state.tracked_roots_snapshot()
     }
 
+    /// Return the enforced tracked-root capacity ceiling for this host
+    /// (`<= MAX_TRACKED_ROOTS_LIMIT`), guaranteeing every accepted tracked
+    /// root is advertised in `OP_LIST_ROOTS`.
+    #[must_use]
+    pub fn max_tracked_roots(&self) -> usize {
+        self.control_state.max_tracked_roots()
+    }
+
     /// Volunteer spare local storage capacity for bare `root_cid` (also adding
     /// `root_cid` to [`Self::tracked_roots`] and waking the background
     /// reconciliation loop).
@@ -1646,7 +1672,6 @@ impl Host {
             root_cid,
             &self.config.bounds,
             self.config.policy,
-            Some(&self.control_state),
             None,
         )
         .await
@@ -1673,6 +1698,14 @@ impl Host {
     #[must_use]
     pub fn replication_stats(&self) -> ReplicationStats {
         self.control_state.stats_snapshot()
+    }
+
+    /// Return the most recent non-cancellation [`ReplicationError`] recorded
+    /// by a manual or background reconciliation pass, or `None` if no pass has
+    /// failed since the last successful pass.
+    #[must_use]
+    pub fn last_replication_error(&self) -> Option<ReplicationError> {
+        self.control_state.last_error_snapshot()
     }
 
     /// Encode one schema-agnostic Merkle DAG object (canonically sorted,
@@ -1933,20 +1966,34 @@ impl Host {
             Some(permit) => permit,
             None => self.acquire_storage_write_permit().await?,
         };
-        self.write_pin_and_flush_locked(&ordered_objects, &roots_to_pin)
-            .await?;
 
-        if self
+        let auto_track = self
             .config
             .replication
             .as_ref()
-            .is_some_and(|r| r.auto_track_published_roots)
-        {
-            let advertised_root = published_envelope
-                .as_ref()
-                .map_or(root_ref.cid(), |env| &env.cid)
-                .clone();
-            let _ = self.control_state.track_root(advertised_root, true);
+            .is_some_and(|r| r.auto_track_published_roots);
+        let advertised_root = published_envelope
+            .as_ref()
+            .map_or(root_ref.cid(), |env| &env.cid)
+            .clone();
+        let track_reservation = if auto_track {
+            Some(
+                self.control_state
+                    .reserve_tracked_root(&advertised_root)
+                    .map_err(|limit| PublishError::TrackedRootsFull {
+                        root_cid: advertised_root.clone(),
+                        limit,
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        self.write_pin_and_flush_locked(&ordered_objects, &roots_to_pin)
+            .await?;
+
+        if let Some(reservation) = track_reservation {
+            reservation.commit(advertised_root, true);
         }
 
         Ok(PublishedDag {
@@ -1962,7 +2009,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Returns [`PublishError`] on shutdown, encoding, or storage failure.
+    /// Returns [`PublishError`] on shutdown, encoding, tracked-root capacity
+    /// exhaustion (when `auto_track_published_roots` is enabled), or storage
+    /// failure.
     pub async fn publish_access_envelope(
         &self,
         envelope: &AccessEnvelope,
@@ -1979,14 +2028,29 @@ impl Host {
         )?;
         let cid = encoded.cid().clone();
         let pins = if pin { vec![cid.clone()] } else { Vec::new() };
-        self.write_pin_and_flush(&[encoded], &pins).await?;
-        if self
+
+        let _write_permit = self.acquire_storage_write_permit().await?;
+        let auto_track = self
             .config
             .replication
             .as_ref()
-            .is_some_and(|r| r.auto_track_published_roots)
-        {
-            let _ = self.control_state.track_root(cid.clone(), true);
+            .is_some_and(|r| r.auto_track_published_roots);
+        let track_reservation = if auto_track {
+            Some(
+                self.control_state
+                    .reserve_tracked_root(&cid)
+                    .map_err(|limit| PublishError::TrackedRootsFull {
+                        root_cid: cid.clone(),
+                        limit,
+                    })?,
+            )
+        } else {
+            None
+        };
+
+        self.write_pin_and_flush_locked(&[encoded], &pins).await?;
+        if let Some(reservation) = track_reservation {
+            reservation.commit(cid.clone(), true);
         }
         Ok(PublishedAccessEnvelope {
             cid,

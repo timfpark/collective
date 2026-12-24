@@ -38,6 +38,18 @@ pub trait LocalStore: Send + Sync {
     /// unflushed writes).
     fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>>;
 
+    /// Return `true` if `cid` is currently retained in the live view **and**
+    /// durably committed by [`Self::flush`] with matching verified bytes so a
+    /// crash will not lose it (ADR 0003, ADR 0005, ADR 0008).
+    ///
+    /// Returns `Ok(false)` when `cid` is absent, present only as an unflushed
+    /// volatile write, marked for an unflushed deletion, or locally corrupted
+    /// in either live or durable state.
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>>;
+
     /// Store raw object `bytes` under bare `cid`.
     ///
     /// Implementations must enforce the configured capacity budget (returning
@@ -159,6 +171,13 @@ impl<S: LocalStore + ?Sized> LocalStore for &S {
         (**self).contains_object(cid)
     }
 
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_object_durable(cid)
+    }
+
     fn put_object<'a>(
         &'a self,
         cid: &'a Cid,
@@ -241,6 +260,13 @@ impl<S: LocalStore + ?Sized> LocalStore for Box<S> {
         (**self).contains_object(cid)
     }
 
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_object_durable(cid)
+    }
+
     fn put_object<'a>(
         &'a self,
         cid: &'a Cid,
@@ -321,6 +347,13 @@ impl<S: LocalStore + ?Sized> LocalStore for Arc<S> {
 
     fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         (**self).contains_object(cid)
+    }
+
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_object_durable(cid)
     }
 
     fn put_object<'a>(

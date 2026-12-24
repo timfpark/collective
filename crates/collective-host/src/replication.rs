@@ -22,7 +22,7 @@
 //! - Runs strictly inside [`Host`]'s structured [`TaskGroup`] and cancels
 //!   cleanly on sleep, crash, or shutdown with zero ghost wakeups (ADR 0005).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
@@ -57,9 +57,13 @@ pub const DEFAULT_RECONCILE_INTERVAL: DurationNs = DurationNs::from_secs(30);
 /// and pull in lockstep (`500ms`).
 pub const DEFAULT_REPLICATION_WAKE_JITTER_MAX: DurationNs = DurationNs::from_millis(500);
 
+/// Maximum number of tracked roots supported by the Stage 2 `OP_LIST_ROOTS`
+/// wire frame ([`MAX_LIST_ROOTS_ENTRIES`] = `256`).
+pub const MAX_TRACKED_ROOTS_LIMIT: usize = MAX_LIST_ROOTS_ENTRIES;
+
 /// Default hard cap on the number of bare root [`Cid`]s tracked in protocol
 /// state.
-pub const DEFAULT_MAX_TRACKED_ROOTS: usize = MAX_LIST_ROOTS_ENTRIES;
+pub const DEFAULT_MAX_TRACKED_ROOTS: usize = MAX_TRACKED_ROOTS_LIMIT;
 
 /// Fixed per-root bookkeeping bytes charged in
 /// [`HostProtocolStateDiagnostics::state_bytes`] (1-byte volunteer flag).
@@ -111,8 +115,10 @@ pub struct ReplicationConfig {
     /// the edition root) to `tracked_roots` after `LocalStore::flush()`
     /// succeeds (default: `true`).
     pub auto_track_published_roots: bool,
-    /// Hard ceiling on tracked roots held in protocol state (default:
-    /// [`DEFAULT_MAX_TRACKED_ROOTS`] = `256`).
+    /// Hard ceiling on tracked roots held in protocol state (default and
+    /// maximum: [`MAX_TRACKED_ROOTS_LIMIT`] = `256`, matching
+    /// [`MAX_LIST_ROOTS_ENTRIES`] so every accepted root is discoverable via
+    /// `OP_LIST_ROOTS`).
     pub max_tracked_roots: usize,
 }
 
@@ -214,11 +220,54 @@ impl ReplicationConfig {
         self
     }
 
-    /// Configure the hard ceiling on tracked root [`Cid`]s in protocol state.
+    /// Configure the hard ceiling on tracked root [`Cid`]s in protocol state,
+    /// clamped to [`MAX_TRACKED_ROOTS_LIMIT`] (`256`) so every tracked root
+    /// can be advertised via `OP_LIST_ROOTS`.
+    ///
+    /// Use [`Self::try_with_max_tracked_roots`] to explicitly reject values
+    /// exceeding [`MAX_TRACKED_ROOTS_LIMIT`].
     #[must_use]
     pub const fn with_max_tracked_roots(mut self, max_roots: usize) -> Self {
-        self.max_tracked_roots = max_roots;
+        self.max_tracked_roots = if max_roots > MAX_TRACKED_ROOTS_LIMIT {
+            MAX_TRACKED_ROOTS_LIMIT
+        } else {
+            max_roots
+        };
         self
+    }
+
+    /// Configure the hard ceiling on tracked root [`Cid`]s in protocol state,
+    /// returning [`ReplicationError::TrackedRootsLimitExceeded`] if
+    /// `max_roots > MAX_TRACKED_ROOTS_LIMIT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplicationError::TrackedRootsLimitExceeded`] when
+    /// `max_roots` exceeds the `OP_LIST_ROOTS` wire limit
+    /// ([`MAX_TRACKED_ROOTS_LIMIT`]).
+    pub fn try_with_max_tracked_roots(
+        mut self,
+        max_roots: usize,
+    ) -> Result<Self, ReplicationError> {
+        if max_roots > MAX_TRACKED_ROOTS_LIMIT {
+            return Err(ReplicationError::TrackedRootsLimitExceeded {
+                requested: max_roots,
+                max_supported: MAX_TRACKED_ROOTS_LIMIT,
+            });
+        }
+        self.max_tracked_roots = max_roots;
+        Ok(self)
+    }
+
+    /// Return the effective tracked-root ceiling enforced by [`crate::Host`]
+    /// (`min(self.max_tracked_roots, MAX_TRACKED_ROOTS_LIMIT)`).
+    #[must_use]
+    pub const fn effective_max_tracked_roots(&self) -> usize {
+        if self.max_tracked_roots > MAX_TRACKED_ROOTS_LIMIT {
+            MAX_TRACKED_ROOTS_LIMIT
+        } else {
+            self.max_tracked_roots
+        }
     }
 }
 
@@ -232,12 +281,11 @@ impl ReplicationConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostProtocolStateDiagnostics {
     /// Total canonical byte size of this host's in-memory protocol state
-    /// across its known-peer table, tracked/volunteered root table,
-    /// unflushed-object durability set, and verified root-holder snapshots.
+    /// across its known-peer table, tracked/volunteered root table, and
+    /// unflushed-object durability set.
     pub state_bytes: u64,
     /// Total number of in-memory protocol index entries
-    /// (`known_peers_count + tracked_roots_count + unflushed_objects_count +
-    /// verified_holder_entries`).
+    /// (`known_peers_count + tracked_roots_count + unflushed_objects_count`).
     pub index_entries: u64,
     /// Number of remote peers currently in this host's known-peer table.
     pub known_peers_count: u64,
@@ -249,9 +297,6 @@ pub struct HostProtocolStateDiagnostics {
     /// Number of locally written objects currently tracked as unflushed
     /// (volatile until [`LocalStore::flush`]).
     pub unflushed_objects_count: u64,
-    /// Number of peer entries cached across healthy split-replica root
-    /// verification snapshots.
-    pub verified_holder_entries: u64,
 }
 
 /// Cumulative replication and repair telemetry recorded across passes on one
@@ -260,6 +305,12 @@ pub struct HostProtocolStateDiagnostics {
 pub struct ReplicationStats {
     /// Completed reconciliation passes.
     pub passes_completed: u64,
+    /// Reconciliation passes that failed with a non-cancellation error (such
+    /// as a [`LocalStore`] I/O failure).
+    pub passes_failed: u64,
+    /// Non-capacity [`LocalStore`] errors observed during reconciliation
+    /// passes (including failed `put_object` and `flush` durability barriers).
+    pub local_store_errors: u64,
     /// New verifiable bare root [`Cid`]s discovered via `OP_LIST_ROOTS`.
     pub roots_discovered: u64,
     /// Verified objects pulled from remote peers and written to [`LocalStore`].
@@ -311,9 +362,9 @@ pub struct RootReconciliationReport {
     /// Reachable CIDs encountered with an unfamiliar envelope version
     /// (ADR 0003: host refused to claim a complete copy).
     pub unknown_envelope_cids: Vec<Cid>,
-    /// `true` if this root was already healthy (`>= k_target` complete copies,
-    /// locally complete, or verified healthy across reachable holders) so zero
-    /// objects were pulled.
+    /// `true` if this root was already healthy (`>= k_target` complete copies
+    /// or locally complete) so BFS traversal was skipped with zero objects
+    /// pulled.
     pub skipped_healthy: bool,
 }
 
@@ -354,7 +405,8 @@ pub struct AnnounceRootOutcome {
 }
 
 /// Typed error returned by Stage 2 replication control operations
-/// ([`crate::Host::reconcile_once`], [`crate::Host::announce_root`]).
+/// ([`crate::Host::reconcile_once`], [`crate::Host::announce_root`],
+/// [`ReplicationConfig::try_with_max_tracked_roots`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplicationError {
     /// The host has been shut down.
@@ -363,8 +415,24 @@ pub enum ReplicationError {
     Cancelled,
     /// A supplied bare [`Cid`] failed format-policy verifiability checks.
     Object(ObjectError),
-    /// [`LocalStore`] returned an unrecoverable local I/O error.
+    /// [`LocalStore`] returned an unrecoverable non-capacity local storage error.
     LocalStore(LocalStoreError),
+    /// The host's tracked-root table is at capacity (`limit`) and cannot
+    /// accept a new root for `OP_LIST_ROOTS` advertisement.
+    TrackedRootsFull {
+        /// Bare root [`Cid`] that could not be tracked.
+        root_cid: Cid,
+        /// Configured tracked-root capacity ceiling (`<= MAX_TRACKED_ROOTS_LIMIT`).
+        limit: usize,
+    },
+    /// A configured `max_tracked_roots` ceiling exceeds the `OP_LIST_ROOTS`
+    /// wire limit ([`MAX_TRACKED_ROOTS_LIMIT`]).
+    TrackedRootsLimitExceeded {
+        /// Caller-requested tracked-root ceiling.
+        requested: usize,
+        /// Maximum ceiling supported by the wire protocol.
+        max_supported: usize,
+    },
 }
 
 impl From<ObjectError> for ReplicationError {
@@ -386,6 +454,17 @@ impl fmt::Display for ReplicationError {
             Self::Cancelled => f.write_str("replication operation cancelled"),
             Self::Object(err) => write!(f, "unverifiable root CID: {err}"),
             Self::LocalStore(err) => write!(f, "local storage error during replication: {err}"),
+            Self::TrackedRootsFull { root_cid, limit } => write!(
+                f,
+                "cannot track root {root_cid}: tracked-root table is full (limit {limit})"
+            ),
+            Self::TrackedRootsLimitExceeded {
+                requested,
+                max_supported,
+            } => write!(
+                f,
+                "max_tracked_roots ({requested}) exceeds OP_LIST_ROOTS wire limit ({max_supported})"
+            ),
         }
     }
 }
@@ -393,7 +472,10 @@ impl fmt::Display for ReplicationError {
 impl std::error::Error for ReplicationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ShutDown | Self::Cancelled => None,
+            Self::ShutDown
+            | Self::Cancelled
+            | Self::TrackedRootsFull { .. }
+            | Self::TrackedRootsLimitExceeded { .. } => None,
             Self::Object(err) => Some(err),
             Self::LocalStore(err) => Some(err),
         }
@@ -407,10 +489,56 @@ impl std::error::Error for ReplicationError {
 #[derive(Debug, Default)]
 struct ControlStateInner {
     tracked_roots: BTreeSet<Cid>,
+    reserved_root_slots: usize,
     volunteered_roots: BTreeSet<Cid>,
     unflushed_objects: BTreeSet<Cid>,
-    verified_root_holders: BTreeMap<Cid, BTreeSet<PeerId>>,
     stats: ReplicationStats,
+    last_error: Option<ReplicationError>,
+}
+
+/// RAII reservation guaranteeing a tracked-root slot for an in-flight local
+/// publish (`Host::publish_dag` / `Host::publish_access_envelope`) so
+/// automatic tracking never fails after `LocalStore::flush` succeeds and never
+/// leaks a slot on rollback.
+pub(crate) struct TrackedRootReservation<'a> {
+    state: &'a HostControlState,
+    reserved_slot: bool,
+    committed: bool,
+}
+
+impl TrackedRootReservation<'_> {
+    pub(crate) fn commit(mut self, root_cid: Cid, notify: bool) {
+        let newly_inserted = {
+            let mut inner = self
+                .state
+                .inner
+                .lock()
+                .expect("host control state lock poisoned");
+            if self.reserved_slot {
+                inner.reserved_root_slots = inner.reserved_root_slots.saturating_sub(1);
+                self.reserved_slot = false;
+            }
+            self.committed = true;
+            inner.tracked_roots.insert(root_cid)
+        };
+        if notify && newly_inserted {
+            self.state.wake_replication();
+        }
+    }
+}
+
+impl Drop for TrackedRootReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed && self.reserved_slot {
+            let mut inner = self
+                .state
+                .inner
+                .lock()
+                .expect("host control state lock poisoned");
+            inner.reserved_root_slots = inner.reserved_root_slots.saturating_sub(1);
+            self.reserved_slot = false;
+        }
+    }
 }
 
 /// Thread-safe protocol control state shared between [`crate::Host`],
@@ -447,7 +575,7 @@ impl HostControlState {
         let mut inner = ControlStateInner::default();
         let (max_tracked_roots, accept_announced_roots) = match replication {
             Some(cfg) => {
-                let cap = cfg.max_tracked_roots;
+                let cap = cfg.effective_max_tracked_roots();
                 for root in &cfg.tracked_roots {
                     if inner.tracked_roots.len() < cap
                         && validate_cid_verifiable(root, policy).is_ok()
@@ -475,6 +603,10 @@ impl HostControlState {
             policy,
             wake_tx,
         }
+    }
+
+    pub(crate) const fn max_tracked_roots(&self) -> usize {
+        self.max_tracked_roots
     }
 
     pub(crate) fn accepts_announced_roots(&self) -> bool {
@@ -506,6 +638,35 @@ impl HostControlState {
         !inner.unflushed_objects.is_empty()
     }
 
+    pub(crate) fn reserve_tracked_root(
+        &self,
+        root_cid: &Cid,
+    ) -> Result<TrackedRootReservation<'_>, usize> {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        if inner.tracked_roots.contains(root_cid) {
+            return Ok(TrackedRootReservation {
+                state: self,
+                reserved_slot: false,
+                committed: false,
+            });
+        }
+        if inner
+            .tracked_roots
+            .len()
+            .saturating_add(inner.reserved_root_slots)
+            < self.max_tracked_roots
+        {
+            inner.reserved_root_slots = inner.reserved_root_slots.saturating_add(1);
+            Ok(TrackedRootReservation {
+                state: self,
+                reserved_slot: true,
+                committed: false,
+            })
+        } else {
+            Err(self.max_tracked_roots)
+        }
+    }
+
     pub(crate) fn track_root(&self, root_cid: Cid, notify: bool) -> bool {
         if validate_cid_verifiable(&root_cid, self.policy).is_err() {
             return false;
@@ -514,7 +675,12 @@ impl HostControlState {
             let mut inner = self.inner.lock().expect("host control state lock poisoned");
             if inner.tracked_roots.contains(&root_cid) {
                 (true, false)
-            } else if inner.tracked_roots.len() < self.max_tracked_roots {
+            } else if inner
+                .tracked_roots
+                .len()
+                .saturating_add(inner.reserved_root_slots)
+                < self.max_tracked_roots
+            {
                 inner.tracked_roots.insert(root_cid);
                 (true, true)
             } else {
@@ -530,7 +696,6 @@ impl HostControlState {
     pub(crate) fn untrack_root(&self, root_cid: &Cid) -> bool {
         let mut inner = self.inner.lock().expect("host control state lock poisoned");
         inner.volunteered_roots.remove(root_cid);
-        inner.verified_root_holders.remove(root_cid);
         inner.tracked_roots.remove(root_cid)
     }
 
@@ -541,13 +706,16 @@ impl HostControlState {
         let (accepted, changed) = {
             let mut inner = self.inner.lock().expect("host control state lock poisoned");
             let can_track = inner.tracked_roots.contains(&root_cid)
-                || inner.tracked_roots.len() < self.max_tracked_roots;
+                || inner
+                    .tracked_roots
+                    .len()
+                    .saturating_add(inner.reserved_root_slots)
+                    < self.max_tracked_roots;
             if !can_track {
                 (false, false)
             } else {
                 let t = inner.tracked_roots.insert(root_cid.clone());
-                let v = inner.volunteered_roots.insert(root_cid.clone());
-                inner.verified_root_holders.remove(&root_cid);
+                let v = inner.volunteered_roots.insert(root_cid);
                 (true, t || v)
             }
         };
@@ -569,12 +737,8 @@ impl HostControlState {
 
     pub(crate) fn advertised_roots_for_wire(&self) -> Vec<Cid> {
         let inner = self.inner.lock().expect("host control state lock poisoned");
-        inner
-            .tracked_roots
-            .iter()
-            .take(MAX_LIST_ROOTS_ENTRIES)
-            .cloned()
-            .collect()
+        debug_assert!(inner.tracked_roots.len() <= MAX_LIST_ROOTS_ENTRIES);
+        inner.tracked_roots.iter().cloned().collect()
     }
 
     pub(crate) fn volunteered_roots_snapshot(&self) -> Vec<Cid> {
@@ -592,23 +756,6 @@ impl HostControlState {
             return false;
         }
         self.track_root(root_cid, true)
-    }
-
-    pub(crate) fn verified_holders_for(&self, root_cid: &Cid) -> Option<BTreeSet<PeerId>> {
-        let inner = self.inner.lock().expect("host control state lock poisoned");
-        inner.verified_root_holders.get(root_cid).cloned()
-    }
-
-    pub(crate) fn set_verified_holders(&self, root_cid: Cid, holders: BTreeSet<PeerId>) {
-        let mut inner = self.inner.lock().expect("host control state lock poisoned");
-        if inner.tracked_roots.contains(&root_cid) {
-            inner.verified_root_holders.insert(root_cid, holders);
-        }
-    }
-
-    pub(crate) fn clear_verified_holders(&self, root_cid: &Cid) {
-        let mut inner = self.inner.lock().expect("host control state lock poisoned");
-        inner.verified_root_holders.remove(root_cid);
     }
 
     pub(crate) fn record_pass_stats(&self, report: &ReconciliationReport) {
@@ -644,6 +791,22 @@ impl HostControlState {
             .stats
             .unknown_envelope_encounters
             .saturating_add(unknown_count);
+        inner.last_error = None;
+    }
+
+    pub(crate) fn record_pass_failure(&self, error: &ReplicationError) {
+        if matches!(
+            error,
+            ReplicationError::Cancelled | ReplicationError::ShutDown
+        ) {
+            return;
+        }
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.stats.passes_failed = inner.stats.passes_failed.saturating_add(1);
+        if matches!(error, ReplicationError::LocalStore(_)) {
+            inner.stats.local_store_errors = inner.stats.local_store_errors.saturating_add(1);
+        }
+        inner.last_error = Some(error.clone());
     }
 
     pub(crate) fn stats_snapshot(&self) -> ReplicationStats {
@@ -651,6 +814,14 @@ impl HostControlState {
             .lock()
             .expect("host control state lock poisoned")
             .stats
+    }
+
+    pub(crate) fn last_error_snapshot(&self) -> Option<ReplicationError> {
+        self.inner
+            .lock()
+            .expect("host control state lock poisoned")
+            .last_error
+            .clone()
     }
 
     pub(crate) fn diagnostics(&self, known_peers: &[PeerId]) -> HostProtocolStateDiagnostics {
@@ -673,29 +844,13 @@ impl HostControlState {
             acc.saturating_add(cid.as_canonical_bytes().len() as u64)
         });
 
-        let mut verified_holder_entries: u64 = 0;
-        let mut verified_holder_bytes: u64 = 0;
-        for (root_cid, holders) in &inner.verified_root_holders {
-            if !holders.is_empty() {
-                verified_holder_bytes = verified_holder_bytes
-                    .saturating_add(root_cid.as_canonical_bytes().len() as u64);
-                for peer in holders {
-                    verified_holder_entries = verified_holder_entries.saturating_add(1);
-                    verified_holder_bytes =
-                        verified_holder_bytes.saturating_add(peer.as_bytes().len() as u64);
-                }
-            }
-        }
-
         let state_bytes = peer_bytes
             .saturating_add(root_bytes)
-            .saturating_add(unflushed_bytes)
-            .saturating_add(verified_holder_bytes);
+            .saturating_add(unflushed_bytes);
 
         let index_entries = known_peers_count
             .saturating_add(tracked_roots_count)
-            .saturating_add(unflushed_objects_count)
-            .saturating_add(verified_holder_entries);
+            .saturating_add(unflushed_objects_count);
 
         HostProtocolStateDiagnostics {
             state_bytes,
@@ -704,7 +859,6 @@ impl HostControlState {
             tracked_roots_count,
             volunteered_roots_count,
             unflushed_objects_count,
-            verified_holder_entries,
         }
     }
 
@@ -725,35 +879,28 @@ pub(crate) enum CompletenessCheckError {
 }
 
 /// Evaluate whether `store` holds a verified, **crash-durable (flushed)**
-/// complete copy of the Merkle DAG rooted at bare `root_cid`, walking strictly
+/// complete copy of the Merkle DAG rooted at bare `root`, walking strictly
 /// visible [`ObjectEnvelope::links`] without decryption keys (ADR 0003,
 /// ADR 0005, ADR 0009).
 ///
-/// - Any unflushed object (tracked in `control_state` or when
-///   `durable_object_bytes == 0`), missing object, locally corrupted object,
-///   or unverifiable child CID prevents claiming [`CompletenessStatus::CompleteCopy`].
-/// - Any intact object with [`ObjectError::UnknownEnvelopeVersion`] yields
-///   [`CompletenessStatus::UnknownChildren`] — never assumed to have zero links.
+/// Uses authoritative per-CID [`LocalStore::is_object_durable`] checks so
+/// volatile/unflushed writes (including direct writes or standalone handlers
+/// in a mixed durable/volatile store), missing objects, locally corrupted
+/// objects, or unverifiable child CIDs never claim
+/// [`CompletenessStatus::CompleteCopy`].
+///
+/// Any intact durable object with [`ObjectError::UnknownEnvelopeVersion`]
+/// yields [`CompletenessStatus::UnknownChildren`] — never assumed to have zero
+/// links.
 pub(crate) async fn evaluate_durable_completeness<S: LocalStore + ?Sized>(
     store: &S,
     root: &Cid,
     bounds: &ObjectBounds,
     policy: FormatPolicy,
-    control_state: Option<&HostControlState>,
     cancel: Option<&CancellationToken>,
 ) -> Result<CompletenessStatus, CompletenessCheckError> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(CompletenessCheckError::Cancelled);
-    }
-
-    let usage = store
-        .storage_usage()
-        .await
-        .map_err(CompletenessCheckError::LocalStore)?;
-    if usage.durable_object_bytes == 0 {
-        return Ok(CompletenessStatus::Incomplete {
-            missing: vec![root.clone()],
-        });
     }
 
     let mut queue = VecDeque::new();
@@ -774,9 +921,14 @@ pub(crate) async fn evaluate_durable_completeness<S: LocalStore + ?Sized>(
             continue;
         }
 
-        if control_state.is_some_and(|ctrl| ctrl.is_unflushed(&cid)) {
-            missing.insert(cid);
-            continue;
+        match store.is_object_durable(&cid).await {
+            Ok(true) => {}
+            Ok(false)
+            | Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)) => {
+                missing.insert(cid);
+                continue;
+            }
+            Err(err) => return Err(CompletenessCheckError::LocalStore(err)),
         }
 
         match store.get_object(&cid).await {
@@ -816,21 +968,30 @@ pub(crate) async fn evaluate_durable_completeness<S: LocalStore + ?Sized>(
 }
 
 /// Evaluate durable presence and complete-copy status for a single queried
-/// bare `cid` in response to `OP_HAS_OBJECT` (ADR 0003, ADR 0005).
+/// bare `cid` in response to `OP_HAS_OBJECT` using authoritative per-CID
+/// [`LocalStore::is_object_durable`] checks (ADR 0003, ADR 0005).
 pub(crate) async fn evaluate_has_object_durable<S: LocalStore + ?Sized>(
     store: &S,
     cid: &Cid,
     bounds: &ObjectBounds,
     policy: FormatPolicy,
-    control_state: Option<&HostControlState>,
     cancel: &CancellationToken,
 ) -> Result<HasObjectResponse, CompletenessCheckError> {
     if cancel.is_cancelled() {
         return Err(CompletenessCheckError::Cancelled);
     }
 
-    if control_state.is_some_and(|ctrl| ctrl.is_unflushed(cid)) {
-        return Ok(HasObjectResponse::absent());
+    match store.is_object_durable(cid).await {
+        Ok(true) => {}
+        Ok(false)
+        | Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)) => {
+            return Ok(HasObjectResponse::absent());
+        }
+        Err(err) => return Err(CompletenessCheckError::LocalStore(err)),
+    }
+
+    if cancel.is_cancelled() {
+        return Err(CompletenessCheckError::Cancelled);
     }
 
     let raw_bytes = match store.get_object(cid).await {
@@ -845,14 +1006,6 @@ pub(crate) async fn evaluate_has_object_durable<S: LocalStore + ?Sized>(
         return Err(CompletenessCheckError::Cancelled);
     }
 
-    let usage = store
-        .storage_usage()
-        .await
-        .map_err(CompletenessCheckError::LocalStore)?;
-    if usage.durable_object_bytes == 0 {
-        return Ok(HasObjectResponse::absent());
-    }
-
     // Object itself is durably present and verified. Fast-path leaf objects
     // without starting a full BFS, and refuse to claim complete_copy on
     // unfamiliar or invalid envelopes (ADR 0003).
@@ -865,9 +1018,7 @@ pub(crate) async fn evaluate_has_object_durable<S: LocalStore + ?Sized>(
         return Ok(HasObjectResponse::present_complete());
     }
 
-    let status =
-        evaluate_durable_completeness(store, cid, bounds, policy, control_state, Some(cancel))
-            .await?;
+    let status = evaluate_durable_completeness(store, cid, bounds, policy, Some(cancel)).await?;
 
     if status.is_complete_copy() {
         Ok(HasObjectResponse::present_complete())
@@ -925,7 +1076,6 @@ impl ReplicationCancel {
 
 struct ObjectProbeSummary {
     present_holders: Vec<PeerId>,
-    reachable_peers: BTreeSet<PeerId>,
     present_count: usize,
     complete_copy_count: usize,
 }
@@ -943,7 +1093,6 @@ enum StorePullOutcome {
     Stored,
     AlreadyDurable,
     BudgetExhausted,
-    LocalIoError,
 }
 
 pub(crate) struct ReplicationEngine {
@@ -1043,7 +1192,15 @@ impl ReplicationEngine {
             while wake_rx.try_recv().is_ok() {}
 
             let cancel = ReplicationCancel::host_only(token.child_token());
-            let _ = self.reconcile_once(&cancel).await;
+            match self.reconcile_once(&cancel).await {
+                Ok(_) => {}
+                Err(ReplicationError::Cancelled | ReplicationError::ShutDown) => return,
+                Err(_) => {
+                    // Failure is already recorded in ReplicationStats and
+                    // Host::last_replication_error; keep running so subsequent
+                    // periodic or wakeup passes retry cleanly.
+                }
+            }
 
             if token.is_cancelled() {
                 return;
@@ -1102,7 +1259,12 @@ impl ReplicationEngine {
         validate_cid_verifiable(root_cid, self.policy)?;
 
         // Track locally so peers polling OP_LIST_ROOTS also discover this root.
-        let _ = self.control_state.track_root(root_cid.clone(), false);
+        if !self.control_state.track_root(root_cid.clone(), false) {
+            return Err(ReplicationError::TrackedRootsFull {
+                root_cid: root_cid.clone(),
+                limit: self.control_state.max_tracked_roots(),
+            });
+        }
 
         let peers = self.order_known_peers(&BTreeSet::new());
         let mut peers_contacted = 0usize;
@@ -1176,6 +1338,18 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
 
+        let result = self.reconcile_once_locked(cancel).await;
+        match &result {
+            Ok(report) => self.control_state.record_pass_stats(report),
+            Err(err) => self.control_state.record_pass_failure(err),
+        }
+        result
+    }
+
+    async fn reconcile_once_locked(
+        &self,
+        cancel: &ReplicationCancel,
+    ) -> Result<ReconciliationReport, ReplicationError> {
         let mut tainted_peers: BTreeSet<PeerId> = BTreeSet::new();
         let ordered_peers = self.order_known_peers(&tainted_peers);
 
@@ -1218,7 +1392,6 @@ impl ReplicationEngine {
             report.roots.push(root_report);
         }
 
-        self.control_state.record_pass_stats(&report);
         Ok(report)
     }
 
@@ -1331,8 +1504,13 @@ impl ReplicationEngine {
             });
         }
 
-        // No remote peers configured and no unflushed local objects to commit.
-        if ordered_peers.is_empty() && !self.control_state.has_unflushed_objects() {
+        let initial_usage = self.read_storage_usage(cancel).await?;
+        let has_volatile_objects = initial_usage.volatile_object_bytes > 0
+            || initial_usage.has_unflushed_changes
+            || self.control_state.has_unflushed_objects();
+
+        // No remote peers configured and no volatile local objects to commit.
+        if ordered_peers.is_empty() && !has_volatile_objects {
             let unknown_envelope_cids = match &initial_local_status {
                 CompletenessStatus::UnknownChildren { at } => vec![at.clone()],
                 _ => Vec::new(),
@@ -1359,7 +1537,6 @@ impl ReplicationEngine {
             .await?;
 
         if !volunteered && root_probe.complete_copy_count >= self.config.k_target {
-            self.control_state.clear_verified_holders(root_cid);
             return Ok(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
@@ -1375,49 +1552,15 @@ impl ReplicationEngine {
             });
         }
 
-        // If a previous pass verified that every reachable object of root_cid
-        // had >= k_target durable copies across a split set of holders, and
-        // every one of those holders is still reachable, skip redundant
-        // in-memory link walks. If ANY holder disappeared/became unreachable,
-        // invalidate and perform full BFS repair immediately.
-        let initial_usage = self.read_storage_usage(cancel).await?;
-        let self_holds_root_durably = initial_usage.durable_object_bytes > 0
-            && !self.control_state.is_unflushed(root_cid)
-            && self.read_local_object(root_cid, cancel).await?.is_ok();
-        let effective_root_present_count = root_probe
-            .present_count
-            .saturating_add(usize::from(self_holds_root_durably));
-
-        if !volunteered
-            && effective_root_present_count >= self.config.k_target
-            && let Some(prev_holders) = self.control_state.verified_holders_for(root_cid)
-            && !prev_holders.is_empty()
-            && prev_holders.is_subset(&root_probe.reachable_peers)
-        {
-            return Ok(RootReconciliationReport {
-                root_cid: root_cid.clone(),
-                local_status: initial_local_status,
-                peer_complete_copies: root_probe.complete_copy_count,
-                total_complete_copies: root_probe.complete_copy_count,
-                objects_pulled: 0,
-                bytes_pulled: 0,
-                corrupt_rejections: 0,
-                flushed: false,
-                budget_exhausted: false,
-                unknown_envelope_cids: Vec::new(),
-                skipped_healthy: true,
-            });
-        }
-        self.control_state.clear_verified_holders(root_cid);
-
-        // If local store has zero available headroom and no unflushed local
+        // If local store has zero available headroom and no volatile local
         // objects to commit, avoid wasting bandwidth pulling objects that
         // cannot fit (still allowing in-place repair if root is already local).
-        if initial_usage.available_bytes() == 0 && !self.control_state.has_unflushed_objects() {
-            let root_locally_missing = matches!(
-                self.read_local_object(root_cid, cancel).await?,
-                Err(LocalStoreError::UnavailableLocally)
-            );
+        if initial_usage.available_bytes() == 0 && !has_volatile_objects {
+            let root_locally_missing = match self.read_local_object(root_cid, cancel).await? {
+                Ok(_) | Err(LocalStoreError::CorruptLocalData(_)) => false,
+                Err(LocalStoreError::UnavailableLocally) => true,
+                Err(err) => return Err(ReplicationError::LocalStore(err)),
+            };
             if root_locally_missing {
                 return Ok(RootReconciliationReport {
                     root_cid: root_cid.clone(),
@@ -1448,8 +1591,6 @@ impl ReplicationEngine {
         let mut needs_flush = false;
         let mut budget_exhausted = false;
         let mut unknown_envelope_cids: Vec<Cid> = Vec::new();
-        let mut observed_holders: BTreeSet<PeerId> = BTreeSet::new();
-        let mut all_reachable_objects_at_target = true;
         let mut peer_complete_copies_for_root: usize = 0;
 
         while let Some(cid) = queue.pop_front() {
@@ -1458,7 +1599,6 @@ impl ReplicationEngine {
             }
 
             if validate_cid_verifiable(&cid, self.policy).is_err() {
-                all_reachable_objects_at_target = false;
                 continue;
             }
 
@@ -1473,8 +1613,8 @@ impl ReplicationEngine {
             }
 
             // 1. Check LocalStore live view first (handles already-durable
-            //    copies, volatile cached copies needing flush, and local
-            //    bit-rot self-repair).
+            //    copies, volatile cached or externally written copies needing
+            //    flush, and local bit-rot self-repair).
             let (local_present_and_valid, was_locally_corrupt) = match self
                 .read_local_object(&cid, cancel)
                 .await?
@@ -1482,7 +1622,9 @@ impl ReplicationEngine {
                 Ok(raw_bytes) => {
                     match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
                         Ok(envelope) => {
-                            if self.control_state.is_unflushed(&cid) {
+                            if self.control_state.is_unflushed(&cid)
+                                || !self.is_local_object_durable(&cid, cancel).await?
+                            {
                                 needs_flush = true;
                             }
                             for child in envelope.links() {
@@ -1497,12 +1639,10 @@ impl ReplicationEngine {
                             // envelope version — never assume zero links,
                             // never claim complete copy.
                             unknown_envelope_cids.push(cid.clone());
-                            all_reachable_objects_at_target = false;
                             (true, false)
                         }
                         Err(_) => {
                             // Writer-fault/malformed local envelope.
-                            all_reachable_objects_at_target = false;
                             (true, false)
                         }
                     }
@@ -1519,48 +1659,43 @@ impl ReplicationEngine {
             // 2. Object is missing locally (or locally corrupted and needs
             //    repair). Determine whether to pull & store, inspect links in
             //    memory, or skip an already-healthy subtree.
-            let (should_store, preferred_holders, remote_present_count) =
-                if volunteered || was_locally_corrupt {
-                    let (holders, count) = match root_probe_opt {
-                        Some(probe) => (probe.present_holders, probe.present_count),
-                        None => (Vec::new(), 0),
-                    };
-                    (true, holders, count)
-                } else {
-                    let probe = match root_probe_opt {
-                        Some(p) => p,
-                        None => {
-                            self.probe_peers_for_object(&cid, ordered_peers, tainted_peers, cancel)
-                                .await?
-                        }
-                    };
-                    for h in &probe.present_holders {
-                        observed_holders.insert(h.clone());
-                    }
-
-                    if probe.complete_copy_count >= self.config.k_target {
-                        // Entire subtree rooted at `cid` already has >= k_target
-                        // complete durable copies on distinct peers!
-                        continue;
-                    }
-
-                    if probe.present_count < self.config.k_target {
-                        (true, probe.present_holders, probe.present_count)
-                    } else {
-                        // `cid` itself has >= k_target copies, but fewer than
-                        // k_target peers hold a complete subtree under `cid`.
-                        // Fetch `cid` into memory to inspect its visible links and
-                        // discover any under-replicated descendants without
-                        // over-replicating `cid` itself.
-                        (false, probe.present_holders, probe.present_count)
+            let (should_store, preferred_holders) = if volunteered || was_locally_corrupt {
+                let holders = match root_probe_opt {
+                    Some(probe) => probe.present_holders,
+                    None => Vec::new(),
+                };
+                (true, holders)
+            } else {
+                let probe = match root_probe_opt {
+                    Some(p) => p,
+                    None => {
+                        self.probe_peers_for_object(&cid, ordered_peers, tainted_peers, cancel)
+                            .await?
                     }
                 };
+
+                if probe.complete_copy_count >= self.config.k_target {
+                    // Entire subtree rooted at `cid` already has >= k_target
+                    // complete durable copies on distinct peers!
+                    continue;
+                }
+
+                if probe.present_count < self.config.k_target {
+                    (true, probe.present_holders)
+                } else {
+                    // `cid` itself has >= k_target copies, but fewer than
+                    // k_target peers hold a complete subtree under `cid`.
+                    // Fetch `cid` into memory to inspect its visible links and
+                    // discover any under-replicated descendants without
+                    // over-replicating `cid` itself.
+                    (false, probe.present_holders)
+                }
+            };
 
             if should_store && !was_locally_corrupt {
                 let usage = self.read_storage_usage(cancel).await?;
                 if usage.available_bytes() == 0 {
                     budget_exhausted = true;
-                    all_reachable_objects_at_target = false;
                     break;
                 }
             }
@@ -1591,18 +1726,10 @@ impl ReplicationEngine {
                                 objects_pulled = objects_pulled.saturating_add(1);
                                 bytes_pulled = bytes_pulled.saturating_add(raw_len);
                                 needs_flush = true;
-                                if remote_present_count.saturating_add(1) < self.config.k_target {
-                                    all_reachable_objects_at_target = false;
-                                }
                             }
                             StorePullOutcome::AlreadyDurable => {}
                             StorePullOutcome::BudgetExhausted => {
                                 budget_exhausted = true;
-                                all_reachable_objects_at_target = false;
-                                break;
-                            }
-                            StorePullOutcome::LocalIoError => {
-                                all_reachable_objects_at_target = false;
                                 break;
                             }
                         }
@@ -1618,18 +1745,16 @@ impl ReplicationEngine {
                     // ADR 0003: refuse to claim complete copy; do not assume
                     // empty links and do not penalize the serving peer.
                     unknown_envelope_cids.push(cid);
-                    all_reachable_objects_at_target = false;
                 }
-                PulledObject::Unavailable => {
-                    all_reachable_objects_at_target = false;
-                }
+                PulledObject::Unavailable => {}
             }
         }
 
         // Flush verified objects stored during this root pass so replicas
         // become crash-durable before peers count them (ADR 0003, ADR 0005).
         let flushed = if needs_flush {
-            self.flush_local_store(cancel).await?
+            self.flush_local_store(cancel).await?;
+            true
         } else {
             false
         };
@@ -1639,21 +1764,6 @@ impl ReplicationEngine {
             && !unknown_envelope_cids.contains(at)
         {
             unknown_envelope_cids.push(at.clone());
-        }
-
-        // Cache verified split-holder set only when the entire BFS completed
-        // cleanly, any local writes flushed durably, and every reachable object
-        // is now at >= k_target durable copies across observed holders + self.
-        if !volunteered
-            && (!needs_flush || flushed)
-            && !budget_exhausted
-            && unknown_envelope_cids.is_empty()
-            && all_reachable_objects_at_target
-            && !observed_holders.is_empty()
-            && !final_local_status.is_complete_copy()
-        {
-            self.control_state
-                .set_verified_holders(root_cid.clone(), observed_holders);
         }
 
         let self_complete = usize::from(final_local_status.is_complete_copy());
@@ -1682,7 +1792,6 @@ impl ReplicationEngine {
         cancel: &ReplicationCancel,
     ) -> Result<ObjectProbeSummary, ReplicationError> {
         let mut present_holders = Vec::new();
-        let mut reachable_peers = BTreeSet::new();
         let mut complete_copy_count = 0usize;
 
         for peer in ordered_peers {
@@ -1713,7 +1822,6 @@ impl ReplicationEngine {
 
             match res {
                 Ok(resp) => {
-                    reachable_peers.insert(peer.clone());
                     if resp.is_present() {
                         present_holders.push(peer.clone());
                     }
@@ -1737,7 +1845,6 @@ impl ReplicationEngine {
         let present_count = present_holders.len();
         Ok(ObjectProbeSummary {
             present_holders,
-            reachable_peers,
             present_count,
             complete_copy_count,
         })
@@ -1889,19 +1996,24 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
 
-        if !was_locally_corrupt && !self.control_state.is_unflushed(cid) {
-            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+        if !was_locally_corrupt {
+            match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.store.is_object_durable(cid)),
+            )
+            .await
+            {
                 Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Ok(_)) => return Ok(StorePullOutcome::AlreadyDurable),
-                Either::Second(Err(
-                    LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_),
-                )) => {}
-                Either::Second(Err(_)) => return Ok(StorePullOutcome::LocalIoError),
+                Either::Second(Ok(true)) => return Ok(StorePullOutcome::AlreadyDurable),
+                Either::Second(
+                    Ok(false)
+                    | Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)),
+                ) => {}
+                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
             }
         }
 
-        // Mark unflushed BEFORE put_object so concurrent OP_HAS_OBJECT probes
-        // never claim durability before LocalStore::flush() succeeds.
+        // Mark unflushed BEFORE put_object for protocol-state diagnostics.
         self.control_state.mark_unflushed(cid.clone());
         let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
         let put_result = match select_biased(
@@ -1920,17 +2032,14 @@ impl ReplicationEngine {
                 self.control_state.unmark_unflushed(cid);
                 Ok(StorePullOutcome::BudgetExhausted)
             }
-            Err(_) => {
+            Err(err) => {
                 self.control_state.unmark_unflushed(cid);
-                Ok(StorePullOutcome::LocalIoError)
+                Err(ReplicationError::LocalStore(err))
             }
         }
     }
 
-    async fn flush_local_store(
-        &self,
-        cancel: &ReplicationCancel,
-    ) -> Result<bool, ReplicationError> {
+    async fn flush_local_store(&self, cancel: &ReplicationCancel) -> Result<(), ReplicationError> {
         if cancel.is_cancelled() {
             return Err(ReplicationError::Cancelled);
         }
@@ -1954,9 +2063,9 @@ impl ReplicationEngine {
             Either::First(()) => Err(ReplicationError::Cancelled),
             Either::Second(Ok(())) => {
                 self.control_state.clear_unflushed();
-                Ok(true)
+                Ok(())
             }
-            Either::Second(Err(_)) => Ok(false),
+            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
         }
     }
 
@@ -1972,7 +2081,6 @@ impl ReplicationEngine {
             root_cid,
             &self.bounds,
             self.policy,
-            Some(&self.control_state),
             Some(&token),
         );
         match select_biased(pin!(cancel.cancelled()), pin!(fut)).await {
@@ -1983,6 +2091,23 @@ impl ReplicationEngine {
             Either::Second(Err(CompletenessCheckError::LocalStore(err))) => {
                 Err(ReplicationError::LocalStore(err))
             }
+        }
+    }
+
+    async fn is_local_object_durable(
+        &self,
+        cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<bool, ReplicationError> {
+        match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.store.is_object_durable(cid)),
+        )
+        .await
+        {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(Ok(durable)) => Ok(durable),
+            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
         }
     }
 

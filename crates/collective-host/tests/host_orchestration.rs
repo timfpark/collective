@@ -1767,6 +1767,13 @@ impl LocalStore for ControllableStore {
         self.inner.contains_object(cid)
     }
 
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
+    }
+
     fn put_object<'a>(
         &'a self,
         cid: &'a Cid,

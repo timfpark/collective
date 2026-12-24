@@ -936,7 +936,6 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
                     request.cid(),
                     &self.bounds,
                     self.policy,
-                    self.control.as_deref(),
                     ctx.cancel(),
                 )
                 .await
