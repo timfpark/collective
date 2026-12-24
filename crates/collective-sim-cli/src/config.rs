@@ -1006,6 +1006,17 @@ impl ScenarioManifest {
             Some(val) => parse_edits(val, honest_count, &dataset, &windows)?,
         };
 
+        if !edits.is_empty() {
+            let effective_k_target = replication
+                .as_ref()
+                .map_or(DEFAULT_REPLICATION_K_TARGET, |r| r.k_target);
+            if effective_k_target < 2 {
+                return Err(ConfigError::new(format!(
+                    "edits require effective replication.k_target >= 2 per ADR 0008 Dimension 4 (got {effective_k_target})"
+                )));
+            }
+        }
+
         let edition_retirements = match obj.get("edition_retirements") {
             None | Some(JsonValue::Null) => Vec::new(),
             Some(val) => parse_edition_retirements(val, honest_count, &edits, &windows)?,
@@ -1030,7 +1041,7 @@ impl ScenarioManifest {
         };
 
         if let Some(wl) = &workload {
-            validate_quiet_edit_windows(wl, &edits)?;
+            validate_quiet_edit_windows(wl, &edits, &windows)?;
         }
 
         Ok(Self {
@@ -3183,6 +3194,17 @@ fn parse_edits(
                 edits[i - 1].at_ns
             )));
         }
+        let prev_end = edits[i - 1]
+            .at_ns
+            .saturating_add(edits[i - 1].convergence_deadline_ns);
+        if edits[i].at_ns < prev_end {
+            return Err(ConfigError::new(format!(
+                "edits[{i}].at ({}ns) overlaps preceding edit window edits[{}] [{}ns, {prev_end}ns]; sequential edits must have non-overlapping windows",
+                edits[i].at_ns,
+                i - 1,
+                edits[i - 1].at_ns
+            )));
+        }
     }
 
     Ok(edits)
@@ -3541,7 +3563,9 @@ fn parse_single_retirement(
 fn validate_quiet_edit_windows(
     workload: &WorkloadSpec,
     edits: &[EditEventSpec],
+    windows: &ScenarioWindows,
 ) -> Result<(), ConfigError> {
+    let read_timeout_ns = windows.read_timeout.as_nanos();
     for (edit_idx, edit) in edits.iter().enumerate() {
         if edit.allow_concurrent_reads {
             continue;
@@ -3550,31 +3574,33 @@ fn validate_quiet_edit_windows(
         let win_end = edit.at_ns.saturating_add(edit.convergence_deadline_ns);
 
         for (req_idx, req) in workload.requests.iter().enumerate() {
-            if req.at_ns >= win_start && req.at_ns <= win_end {
+            let req_active_end = req.at_ns.saturating_add(read_timeout_ns);
+            if req.at_ns <= win_end && req_active_end >= win_start {
                 return Err(ConfigError::new(format!(
-                    "workload.requests[{req_idx}] at {}ns overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008 forbids unrelated concurrent reader traffic during edit windows; set edits[{edit_idx}].allow_concurrent_reads = true to override)",
+                    "workload.requests[{req_idx}] active window [{}ns, {req_active_end}ns] (including read_timeout={read_timeout_ns}ns) overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008 forbids unrelated concurrent reader traffic during edit windows; set edits[{edit_idx}].allow_concurrent_reads = true to override)",
                     req.at_ns
                 )));
             }
         }
-        if let Some(periodic) = &workload.periodic
-            && periodic.start_ns <= win_end
-            && periodic.end_ns >= win_start
-        {
-            return Err(ConfigError::new(format!(
-                "workload.periodic [{}ns, {}ns] overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
-                periodic.start_ns, periodic.end_ns
-            )));
+        if let Some(periodic) = &workload.periodic {
+            let periodic_active_end = periodic.end_ns.saturating_add(read_timeout_ns);
+            if periodic.start_ns <= win_end && periodic_active_end >= win_start {
+                return Err(ConfigError::new(format!(
+                    "workload.periodic active window [{}ns, {periodic_active_end}ns] (including read_timeout={read_timeout_ns}ns) overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
+                    periodic.start_ns
+                )));
+            }
         }
         if let Some(random) = &workload.random
             && random.count > 0
-            && random.start_ns <= win_end
-            && random.end_ns >= win_start
         {
-            return Err(ConfigError::new(format!(
-                "workload.random [{}ns, {}ns] overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
-                random.start_ns, random.end_ns
-            )));
+            let random_active_end = random.end_ns.saturating_add(read_timeout_ns);
+            if random.start_ns <= win_end && random_active_end >= win_start {
+                return Err(ConfigError::new(format!(
+                    "workload.random active window [{}ns, {random_active_end}ns] (including read_timeout={read_timeout_ns}ns) overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
+                    random.start_ns
+                )));
+            }
         }
     }
     Ok(())
@@ -3909,5 +3935,108 @@ mod tests {
         let (p_tor, r_tor) = dual.config.resolve_cohort(Some("tor"), None).unwrap();
         assert!(!p_tor.can_dial_direct() && p_tor.can_dial_tor());
         assert_eq!(r_tor, ReachabilityMode::TorEnabled);
+    }
+
+    #[test]
+    fn rejects_edits_with_k_target_below_two_overlapping_edit_windows_and_in_flight_reads() {
+        // 1. ADR 0008 Dimension 4 requires effective k_target >= 2 for edits.
+        let edit_k1 = r#"{
+            "schema_version": 1,
+            "name": "edit-k1-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "replication": { "k_target": 1 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }]
+        }"#;
+        let err = ScenarioManifest::parse_str(edit_k1)
+            .expect_err("edits with k_target = 1 must be rejected");
+        assert!(err.to_string().contains("k_target >= 2"));
+
+        // 2. Simultaneous and partially overlapping edit windows are rejected.
+        let simultaneous_edits = r#"{
+            "schema_version": 1,
+            "name": "simultaneous-edits-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [
+                { "at_ms": 5000, "convergence_deadline_ms": 4000, "leaf_index": 0 },
+                { "at_ms": 5000, "convergence_deadline_ms": 4000, "leaf_index": 1 }
+            ]
+        }"#;
+        let err = ScenarioManifest::parse_str(simultaneous_edits)
+            .expect_err("simultaneous edits must be rejected");
+        assert!(err.to_string().contains("overlaps preceding edit window"));
+
+        let partial_overlap_edits = r#"{
+            "schema_version": 1,
+            "name": "overlap-edits-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [
+                { "at_ms": 5000, "convergence_deadline_ms": 4000, "leaf_index": 0 },
+                { "at_ms": 8000, "convergence_deadline_ms": 4000, "leaf_index": 1 }
+            ]
+        }"#;
+        assert!(ScenarioManifest::parse_str(partial_overlap_edits).is_err());
+
+        // 3. Quiet edit window rejects explicit, periodic, and random reads
+        // whose read_timeout extends into [t_edit, t_edit + W_edit_max].
+        let pre_window_request = r#"{
+            "schema_version": 1,
+            "name": "in-flight-request-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000, "read_timeout_ms": 2000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "workload": {
+                "requests": [{ "at_ms": 4000, "reader_host": 1, "leaf_index": 1 }]
+            }
+        }"#;
+        let err = ScenarioManifest::parse_str(pre_window_request)
+            .expect_err("request active across t_edit must be rejected");
+        assert!(err.to_string().contains("read_timeout"));
+
+        let pre_window_periodic = r#"{
+            "schema_version": 1,
+            "name": "in-flight-periodic-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000, "read_timeout_ms": 2000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "workload": {
+                "periodic": { "start_ms": 1000, "end_ms": 3500, "interval_ms": 500, "reader_hosts": [1] }
+            }
+        }"#;
+        assert!(ScenarioManifest::parse_str(pre_window_periodic).is_err());
+
+        let pre_window_random = r#"{
+            "schema_version": 1,
+            "name": "in-flight-random-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000, "read_timeout_ms": 2000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "workload": {
+                "random": { "start_ms": 1000, "end_ms": 3000, "count": 2, "reader_hosts": [1] }
+            }
+        }"#;
+        assert!(ScenarioManifest::parse_str(pre_window_random).is_err());
+
+        // Strictly cleared before t_edit (end + read_timeout < t_edit) is accepted.
+        let cleared_before_edit = r#"{
+            "schema_version": 1,
+            "name": "cleared-before-edit-ok",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000, "read_timeout_ms": 2000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "workload": {
+                "requests": [{ "at_ms": 2999, "reader_host": 1, "leaf_index": 1 }]
+            }
+        }"#;
+        assert!(ScenarioManifest::parse_str(cleared_before_edit).is_ok());
     }
 }

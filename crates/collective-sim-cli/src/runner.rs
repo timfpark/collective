@@ -9,13 +9,14 @@ use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use collective_host::{
-    DagNode, DagNodeEdit, DagTraversalError, DraftAccessGrantResolver, EditDiff, EditOptions, Host,
-    HostCapabilities, HostConfig as CoreHostConfig, OP_GET_OBJECT, PublishAccessEnvelope,
-    ReadError, ReadTelemetry, ReplicationConfig, RetireError, RetireOptions,
+    DagNode, DagNodeEdit, DagTraversalError, DraftAccessGrantResolver, EditDiff, EditError,
+    EditOptions, Host, HostCapabilities, HostConfig as CoreHostConfig, OP_GET_OBJECT,
+    PublishAccessEnvelope, ReadError, ReadTelemetry, ReplicationConfig, RetireError, RetireOptions,
     decode_dag_node_object,
 };
 use collective_object::{
@@ -24,7 +25,7 @@ use collective_object::{
 };
 use collective_runtime::{
     BoxFuture, CancellationToken, ChaCha20Rng, Clock, DeterministicRng, DeterministicRngExt,
-    DurationNs, Either, InstantNs, select_biased,
+    DurationNs, Either, InstantNs, TaskGroup, select_biased,
 };
 use collective_sim::{
     HostConfig as SimHostConfig, HostId, HostState, OutboundWireCounter, SimConfig, SimError,
@@ -56,7 +57,8 @@ use crate::scorecard::{
     SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
 };
 use crate::stage2::{
-    ActiveEdition, EditionRetirementTelemetry, SamplingLocalStore, Stage2Observer,
+    ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, SamplingLocalStore,
+    Stage2Observer, WeakStage2Observer,
 };
 
 /// Error returned while constructing or running a deterministic simulation.
@@ -804,11 +806,249 @@ impl ReadRootHandle {
     }
 }
 
+struct CollectionReadTruth {
+    expected_pages: Arc<BTreeMap<(String, u64), Vec<u8>>>,
+    expected_root_cid: Cid,
+    expected_book_cids: Arc<BTreeMap<String, Cid>>,
+    expected_page_cids: Arc<BTreeMap<(String, u64), Cid>>,
+    read_root: ReadRootHandle,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_read_target(
+    reader_host: &Host,
+    reader_index: usize,
+    target: ReadTarget,
+    col_truth: Option<&Arc<CollectionReadTruth>>,
+    obs_read: &Stage2Observer,
+    env_resolvers: Option<&Arc<BTreeMap<usize, Arc<DraftAccessGrantResolver>>>>,
+    attempt_wire: &OutboundWireCounter,
+    read_cancel: CancellationToken,
+    local_deadline: Option<(&Arc<dyn Clock>, DurationNs)>,
+) -> ReadAttemptOutcome {
+    match target {
+        ReadTarget::BookPage { book, page } => {
+            let truth = col_truth.expect("BookPage target requires Collection dataset");
+            let root_target = truth.read_root.for_reader(reader_index);
+            let read_result = match &root_target {
+                ReadRootTarget::Direct(root_ref) => {
+                    let inner_read = pin!(read_page_with_cancel(
+                        reader_host,
+                        root_ref,
+                        &book,
+                        page,
+                        read_cancel.clone(),
+                    ));
+                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    if let Some((clock, deadline_dur)) = local_deadline {
+                        match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
+                            .await
+                        {
+                            Either::First(res) => res,
+                            Either::Second(()) => {
+                                read_cancel.cancel();
+                                read_fut.await
+                            }
+                        }
+                    } else {
+                        read_fut.await
+                    }
+                }
+                ReadRootTarget::ViaEnvelope {
+                    envelope_cid,
+                    resolver,
+                } => {
+                    let inner_read = pin!(read_page_via_envelope_with_cancel(
+                        reader_host,
+                        envelope_cid,
+                        resolver.as_ref(),
+                        &book,
+                        page,
+                        read_cancel.clone(),
+                    ));
+                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    if let Some((clock, deadline_dur)) = local_deadline {
+                        match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
+                            .await
+                        {
+                            Either::First(res) => res,
+                            Either::Second(()) => {
+                                read_cancel.cancel();
+                                read_fut.await
+                            }
+                        }
+                    } else {
+                        read_fut.await
+                    }
+                }
+            };
+
+            match read_result {
+                Ok(page_outcome) => {
+                    let key = (book.clone(), page);
+                    let content_matches_truth = truth
+                        .expected_pages
+                        .get(&key)
+                        .is_some_and(|t| t.as_slice() == page_outcome.bytes());
+                    let cids_match_truth = page_outcome.root_cid == truth.expected_root_cid
+                        && truth
+                            .expected_book_cids
+                            .get(&book)
+                            .is_some_and(|cid| cid == &page_outcome.book_cid)
+                        && truth
+                            .expected_page_cids
+                            .get(&key)
+                            .is_some_and(|cid| cid == &page_outcome.page_cid);
+                    ReadAttemptOutcome::Verified {
+                        plaintext_bytes: page_outcome.bytes().len() as u64,
+                        remote_fetches: page_outcome.telemetry.remote_fetches,
+                        content_matches_truth,
+                        cids_match_truth,
+                        corrupt_rejections: page_outcome.telemetry.corrupt_rejections,
+                    }
+                }
+                Err(err) => {
+                    let telemetry: ReadTelemetry = *err.telemetry();
+                    let local_corrupt = is_local_corrupt_traversal_error(&err);
+                    ReadAttemptOutcome::Failed {
+                        remote_fetches: telemetry.remote_fetches,
+                        corrupt_rejections: telemetry.corrupt_rejections,
+                        local_corrupt,
+                    }
+                }
+            }
+        }
+        ReadTarget::DagLeaf { leaf_index } => {
+            let active_ed = obs_read.latest_edition();
+            let path = active_ed.leaf_paths[leaf_index].clone();
+            let expected_bytes = active_ed.leaf_payloads[leaf_index].clone();
+            let expected_root_cid = active_ed.root_ref.cid().clone();
+            let expected_leaf_cid = active_ed.leaf_entries[leaf_index].cid.clone();
+
+            let read_result = match (&active_ed.envelope_cid, env_resolvers) {
+                (Some(env_cid), Some(resolvers)) => {
+                    let resolver = resolvers
+                        .get(&reader_index)
+                        .expect("honest reader must have access envelope resolver");
+                    let inner_read = pin!(read_dag_leaf_via_envelope_with_cancel(
+                        reader_host,
+                        env_cid,
+                        resolver.as_ref(),
+                        &path,
+                        read_cancel.clone(),
+                    ));
+                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    if let Some((clock, deadline_dur)) = local_deadline {
+                        match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
+                            .await
+                        {
+                            Either::First(res) => res,
+                            Either::Second(()) => {
+                                read_cancel.cancel();
+                                read_fut.await
+                            }
+                        }
+                    } else {
+                        read_fut.await
+                    }
+                }
+                _ => {
+                    let inner_read = pin!(read_dag_leaf_with_cancel(
+                        reader_host,
+                        &active_ed.root_ref,
+                        &path,
+                        read_cancel.clone(),
+                    ));
+                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    if let Some((clock, deadline_dur)) = local_deadline {
+                        match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
+                            .await
+                        {
+                            Either::First(res) => res,
+                            Either::Second(()) => {
+                                read_cancel.cancel();
+                                read_fut.await
+                            }
+                        }
+                    } else {
+                        read_fut.await
+                    }
+                }
+            };
+
+            match read_result {
+                Ok(leaf_outcome) => {
+                    let content_matches_truth =
+                        leaf_outcome.bytes.as_slice() == expected_bytes.as_slice();
+                    let cids_match_truth = leaf_outcome.root_cid == expected_root_cid
+                        && leaf_outcome.leaf_cid == expected_leaf_cid;
+                    ReadAttemptOutcome::Verified {
+                        plaintext_bytes: leaf_outcome.bytes.len() as u64,
+                        remote_fetches: leaf_outcome.telemetry.remote_fetches,
+                        content_matches_truth,
+                        cids_match_truth,
+                        corrupt_rejections: leaf_outcome.telemetry.corrupt_rejections,
+                    }
+                }
+                Err(err) => {
+                    let telemetry: ReadTelemetry = *err.telemetry();
+                    let local_corrupt = is_local_corrupt_traversal_error(&err);
+                    ReadAttemptOutcome::Failed {
+                        remote_fetches: telemetry.remote_fetches,
+                        corrupt_rejections: telemetry.corrupt_rejections,
+                        local_corrupt,
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ActiveReadGuard(Arc<AtomicUsize>);
+
+impl ActiveReadGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for ActiveReadGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct CancelOnDrop(CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn current_sleep_token(
+    tokens: &Arc<Mutex<BTreeMap<HostId, CancellationToken>>>,
+    host_id: HostId,
+) -> CancellationToken {
+    let mut guard = tokens.lock().expect("sleep tokens lock poisoned");
+    guard.entry(host_id).or_default().clone()
+}
+
 /// Execute one deterministic simulation seed end-to-end.
 pub fn run_single_seed(
     manifest: &ScenarioManifest,
     profile: &LinkProfileConfig,
     seed: u64,
+) -> Result<SeedRunResult, RunError> {
+    run_single_seed_inner(manifest, profile, seed, None)
+}
+
+fn run_single_seed_inner(
+    manifest: &ScenarioManifest,
+    profile: &LinkProfileConfig,
+    seed: u64,
+    observer_weak_out: Option<&mut Option<WeakStage2Observer>>,
 ) -> Result<SeedRunResult, RunError> {
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -944,9 +1184,13 @@ pub fn run_single_seed(
         effective_k_target,
         warmup_convergence_deadline_ns,
     );
+    if let Some(slot) = observer_weak_out {
+        *slot = Some(observer.downgrade());
+    }
 
     // Wire real collective-host::Host instances into collective-sim capabilities.
     let mut honest_hosts: Vec<Arc<Host>> = Vec::with_capacity(honest_count);
+    let mut honest_task_groups: Vec<Arc<TaskGroup>> = Vec::with_capacity(honest_count);
     for (spec, ctx) in manifest
         .hosts
         .honest_hosts
@@ -959,8 +1203,9 @@ pub fn run_single_seed(
             ctx.host_id(),
             ctx.store().clone(),
             ctx.clock_arc(),
-            observer.clone(),
+            observer.downgrade(),
         ));
+        honest_task_groups.push(Arc::new(ctx.tasks().child_group()));
         let mut host_cfg = CoreHostConfig::new(ctx.peer_id().clone())
             .with_known_peers(ordered_known_peers.iter().cloned())
             .with_request_timeout(manifest.hosts.request_timeout)
@@ -1068,14 +1313,6 @@ pub fn run_single_seed(
     let primary_pub = Arc::clone(&honest_hosts[primary_pub_idx]);
     let primary_store = sim.host_store(honest_ids[primary_pub_idx])?;
 
-    struct CollectionReadTruth {
-        expected_pages: Arc<BTreeMap<(String, u64), Vec<u8>>>,
-        expected_root_cid: Cid,
-        expected_book_cids: Arc<BTreeMap<String, Cid>>,
-        expected_page_cids: Arc<BTreeMap<(String, u64), Cid>>,
-        read_root: ReadRootHandle,
-    }
-
     let (initial_edition, collection_truth): (ActiveEdition, Option<CollectionReadTruth>) =
         match &manifest.dataset {
             DatasetSpec::Collection(col_spec) => {
@@ -1112,13 +1349,20 @@ pub fn run_single_seed(
                     })?;
 
                 let mut leaf_entries = Vec::new();
+                let mut leaf_position = 0usize;
                 for (book_title, pages) in &published.page_refs {
                     for (&page_num, obj_ref) in pages {
                         let byte_len = fixture
                             .expected_pages
                             .get(&(book_title.clone(), page_num))
                             .map_or(0, |b| b.len() as u64);
-                        leaf_entries.push((obj_ref.cid().clone(), byte_len));
+                        leaf_entries.push(LogicalLeafEntry {
+                            cid: obj_ref.cid().clone(),
+                            leaf_position,
+                            revision: 0,
+                            logical_bytes: byte_len,
+                        });
+                        leaf_position = leaf_position.saturating_add(1);
                     }
                 }
                 let envelope_cid = published.access_envelope.as_ref().map(|e| e.cid.clone());
@@ -1189,11 +1433,17 @@ pub fn run_single_seed(
                         ))
                     })?;
 
-                let leaf_entries: Vec<(Cid, u64)> = published
+                let leaf_entries: Vec<LogicalLeafEntry> = published
                     .leaf_refs
                     .iter()
                     .zip(published.leaf_payloads.iter())
-                    .map(|(r, p)| (r.cid().clone(), p.len() as u64))
+                    .enumerate()
+                    .map(|(pos, (r, p))| LogicalLeafEntry {
+                        cid: r.cid().clone(),
+                        leaf_position: pos,
+                        revision: 0,
+                        logical_bytes: p.len() as u64,
+                    })
                     .collect();
 
                 let edition = ActiveEdition {
@@ -1340,8 +1590,23 @@ pub fn run_single_seed(
     }
 
     let fatal_error: Arc<Mutex<Option<RunError>>> = Arc::new(Mutex::new(None));
+    let active_reads: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+    let tail_cancel = CancellationToken::new();
     let t_warm_ns = manifest.windows.t_warm_ns();
     let t_end_ns = manifest.windows.t_end_ns();
+    let has_lifecycle_events =
+        !manifest.sleep_outages.is_empty() || !manifest.departures.is_empty();
+
+    let departed_tokens: BTreeMap<HostId, CancellationToken> = honest_ids
+        .iter()
+        .map(|&id| (id, CancellationToken::new()))
+        .collect();
+    let sleep_tokens: Arc<Mutex<BTreeMap<HostId, CancellationToken>>> = Arc::new(Mutex::new(
+        honest_ids
+            .iter()
+            .map(|&id| (id, CancellationToken::new()))
+            .collect(),
+    ));
 
     // -----------------------------------------------------------------------
     // Schedule Stage 2 sleep/wake temporary outages
@@ -1354,16 +1619,24 @@ pub fn run_single_seed(
             primary_pub_idx,
             t_end_ns,
             &mut sleep_rng,
-        );
+        )?;
         for ev in sleep_events {
             let host_id = honest_ids[ev.host_index];
             let obs = observer.clone();
+            let sleep_toks = Arc::clone(&sleep_tokens);
             sim.schedule_action_at(InstantNs::from_nanos(ev.at_ns), move |sim| {
                 if ev.is_sleep {
                     if sim.host_state(host_id) == Ok(HostState::Running)
                         && sim.sleep_host(host_id).is_ok()
                     {
                         obs.on_host_slept(host_id, ev.at_ns);
+                        let old_tok = {
+                            let mut guard = sleep_toks.lock().expect("sleep tokens lock poisoned");
+                            guard.insert(host_id, CancellationToken::new())
+                        };
+                        if let Some(tok) = old_tok {
+                            tok.cancel();
+                        }
                     }
                 } else if sim.host_state(host_id) == Ok(HostState::Sleeping)
                     && sim.wake_host(host_id).is_ok()
@@ -1402,6 +1675,10 @@ pub fn run_single_seed(
 
             let obs_start = observer.clone();
             let dep_ids_start = departed_host_ids.clone();
+            let dep_tokens_start: Vec<(HostId, CancellationToken)> = departed_host_ids
+                .iter()
+                .map(|&id| (id, departed_tokens[&id].clone()))
+                .collect();
             sim.schedule_action_at(InstantNs::from_nanos(t_depart_ns), move |sim| {
                 let mut actually_departed = Vec::new();
                 for host_id in dep_ids_start {
@@ -1413,6 +1690,11 @@ pub fn run_single_seed(
                         if sim.depart_host(host_id).is_ok() {
                             actually_departed.push(host_id);
                         }
+                    }
+                }
+                for (host_id, tok) in &dep_tokens_start {
+                    if actually_departed.contains(host_id) {
+                        tok.cancel();
                     }
                 }
                 obs_start.begin_departure_wave(
@@ -1444,200 +1726,291 @@ pub fn run_single_seed(
         let materialized_targets =
             materialize_edit_targets(&manifest.edits, &dag_spec, &mut edit_rng);
 
+        struct PreparedScheduledEdit {
+            edit_index: usize,
+            spec: crate::config::EditEventSpec,
+            target_leaves: Vec<usize>,
+            editor_id: HostId,
+            editor_host: Arc<Host>,
+            editor_store: SimLocalStore,
+            editor_tasks: Arc<TaskGroup>,
+            editor_participating: bool,
+        }
+
+        let mut prepared_edits = Vec::with_capacity(manifest.edits.len());
         for (edit_idx, (edit_spec, target_leaves)) in
             manifest.edits.iter().zip(materialized_targets).enumerate()
         {
             let editor_idx = edit_spec.editor_host;
             let editor_id = honest_ids[editor_idx];
-            let editor_host = Arc::clone(&honest_hosts[editor_idx]);
-            let editor_participating = replication_participating.contains(&editor_idx);
-            let t_edit_ns = edit_spec.at_ns;
-            let deadline_ns = t_edit_ns.saturating_add(edit_spec.convergence_deadline_ns);
-            let mutation = edit_spec.mutation;
-            let pin_new_root = edit_spec
-                .pin_new_root
-                .unwrap_or(dag_spec.pin_published_roots);
-            let announce = edit_spec.announce;
-            let allow_remote_fetch = edit_spec.allow_remote_fetch;
-            let leaf_compression = dag_spec.leaf_compression;
-            let recipient_keys_opt = envelope_recipient_keys.clone();
-            let obs_edit = observer.clone();
-            let fatal_edit = Arc::clone(&fatal_error);
-            let k_target_edit = effective_k_target;
+            let editor_store = sim.host_store(editor_id)?;
+            observer.register_scheduled_edit(
+                edit_idx,
+                edit_spec.at_ns,
+                editor_id,
+                effective_k_target,
+                target_leaves.clone(),
+            );
+            prepared_edits.push(PreparedScheduledEdit {
+                edit_index: edit_idx,
+                spec: edit_spec.clone(),
+                target_leaves,
+                editor_id,
+                editor_host: Arc::clone(&honest_hosts[editor_idx]),
+                editor_store,
+                editor_tasks: Arc::clone(&honest_task_groups[editor_idx]),
+                editor_participating: replication_participating.contains(&editor_idx),
+            });
+        }
 
-            sim.schedule_action_at(InstantNs::from_nanos(t_edit_ns), move |sim| {
-                let state_res = sim.host_state(editor_id);
-                if state_res != Ok(HostState::Running) {
+        let sim_clock = sim.clock();
+        let edit_end_cancel = tail_cancel.child_token();
+        let leaf_compression = dag_spec.leaf_compression;
+        let default_pin_roots = dag_spec.pin_published_roots;
+        let recipient_keys_opt = envelope_recipient_keys.clone();
+        let obs_edits = observer.clone();
+        let fatal_edits = Arc::clone(&fatal_error);
+        let active_reads_edits = Arc::clone(&active_reads);
+
+        // Single sequential driver guarantees edits execute in strict
+        // R0 -> R1 -> R2 ... order with isolated propagation measurement
+        // windows even when an earlier edit awaits allow_remote_fetch.
+        let _ = sim.spawn_scenario(async move {
+            for prepared in prepared_edits {
+                let edit_idx = prepared.edit_index;
+                let edit_spec = prepared.spec;
+                let editor_idx = edit_spec.editor_host;
+                let editor_id = prepared.editor_id;
+                let target_leaves = prepared.target_leaves;
+
+                let now = sim_clock.now().as_nanos();
+                if edit_spec.at_ns > now {
+                    let wait_start =
+                        pin!(sim_clock.sleep(DurationNs::from_nanos(edit_spec.at_ns - now)));
+                    let wait_end = pin!(edit_end_cancel.cancelled());
+                    if matches!(select_biased(wait_end, wait_start).await, Either::First(())) {
+                        break;
+                    }
+                }
+                if edit_end_cancel.is_cancelled() {
+                    break;
+                }
+
+                let start_ns = sim_clock.now().as_nanos();
+                if !obs_edits.is_host_running(editor_id) {
                     record_fatal(
-                        &fatal_edit,
+                        &fatal_edits,
                         RunError::new(format!(
-                            "scheduled edit[{edit_idx}] at {t_edit_ns}ns cannot run: editor host-{editor_idx} is {state_res:?}"
+                            "scheduled edit[{edit_idx}] at {start_ns}ns cannot run: editor host-{editor_idx} is not running"
                         )),
                     );
                     return;
                 }
-                let Ok(editor_store) = sim.host_store(editor_id) else {
+                if !edit_spec.allow_concurrent_reads
+                    && active_reads_edits.load(Ordering::SeqCst) > 0
+                {
                     record_fatal(
-                        &fatal_edit,
+                        &fatal_edits,
                         RunError::new(format!(
-                            "scheduled edit[{edit_idx}]: editor host-{editor_idx} store unavailable"
+                            "scheduled quiet edit[{edit_idx}] at {start_ns}ns encountered {} in-flight read attempt(s)",
+                            active_reads_edits.load(Ordering::SeqCst)
                         )),
                     );
                     return;
+                }
+
+                let pin_new_root = edit_spec.pin_new_root.unwrap_or(default_pin_roots);
+                let prev_edition = obs_edits.latest_edition();
+                let new_edition_index = prev_edition.edition_index + 1;
+                let revision = new_edition_index as u64;
+
+                let mut dag_edits = Vec::with_capacity(target_leaves.len());
+                let mut updated_payloads = prev_edition.leaf_payloads.clone();
+                for &leaf_idx in &target_leaves {
+                    let old_bytes = &prev_edition.leaf_payloads[leaf_idx];
+                    let new_bytes =
+                        mutate_dag_leaf_payload(old_bytes, leaf_idx, revision, edit_spec.mutation);
+                    updated_payloads[leaf_idx] = new_bytes.clone();
+                    dag_edits.push(DagNodeEdit::set_leaf_compressed(
+                        prev_edition.leaf_paths[leaf_idx].clone(),
+                        new_bytes,
+                        leaf_compression,
+                    ));
+                }
+
+                let mut edit_opts = EditOptions::new()
+                    .with_pin_roots(pin_new_root)
+                    .with_allow_remote_fetch(edit_spec.allow_remote_fetch)
+                    .with_previous_root_members(prev_edition.member_cids.iter().cloned())
+                    .with_require_exact_diff(true);
+                if let Some(keys) = &recipient_keys_opt {
+                    edit_opts = edit_opts.with_access_envelope(
+                        PublishAccessEnvelope::for_draft_recipients(keys.clone()),
+                    );
+                }
+
+                // Preparation phase (may await remote fetches when
+                // allow_remote_fetch = true). ADR 0008 starts propagation
+                // timing and wire measurement strictly at the local commit.
+                let outcome = match prepared
+                    .editor_host
+                    .edit_dag_nodes_with_cancel(
+                        &prev_edition.root_ref,
+                        dag_edits,
+                        &edit_opts,
+                        edit_end_cancel.child_token(),
+                    )
+                    .await
+                {
+                    Ok(out) => out,
+                    Err(EditError::Read {
+                        source: ReadError::Cancelled { .. },
+                        ..
+                    }) if edit_end_cancel.is_cancelled() => {
+                        // Preparation remained pending at t_end; leave this
+                        // and any subsequent edits recorded as uncommitted.
+                        break;
+                    }
+                    Err(err) => {
+                        record_fatal(
+                            &fatal_edits,
+                            RunError::new(format!(
+                                "scheduled edit[{edit_idx}] on host-{editor_idx} failed: {err}"
+                            )),
+                        );
+                        return;
+                    }
                 };
 
-                let _ = sim.spawn_scenario(async move {
-                    let wire_at_edit = obs_edit.snapshot_community_wire();
-                    let prev_edition = obs_edit.latest_edition();
-                    let new_edition_index = prev_edition.edition_index + 1;
-                    let revision = new_edition_index as u64;
+                if edit_end_cancel.is_cancelled() {
+                    break;
+                }
 
-                    let mut dag_edits = Vec::with_capacity(target_leaves.len());
-                    let mut updated_payloads = prev_edition.leaf_payloads.clone();
-                    for &leaf_idx in &target_leaves {
-                        let old_bytes = &prev_edition.leaf_payloads[leaf_idx];
-                        let new_bytes =
-                            mutate_dag_leaf_payload(old_bytes, leaf_idx, revision, mutation);
-                        updated_payloads[leaf_idx] = new_bytes.clone();
-                        dag_edits.push(DagNodeEdit::set_leaf_compressed(
-                            prev_edition.leaf_paths[leaf_idx].clone(),
-                            new_bytes,
-                            leaf_compression,
-                        ));
+                let commit_at_ns = prepared.editor_host.clock().now().as_nanos();
+                let wire_at_commit = obs_edits.snapshot_community_wire();
+                let deadline_ns = commit_at_ns.saturating_add(edit_spec.convergence_deadline_ns);
+
+                let (exact_new_cids, exact_new_bytes) = match &outcome.diff {
+                    EditDiff::Exact {
+                        new_cids,
+                        new_bytes,
+                    } => (new_cids.clone(), *new_bytes),
+                    EditDiff::Uncertain { incomplete_at, .. } => {
+                        record_fatal(
+                            &fatal_edits,
+                            RunError::new(format!(
+                                "scheduled edit[{edit_idx}] returned uncertain diff at {incomplete_at}"
+                            )),
+                        );
+                        return;
                     }
+                };
 
-                    let mut edit_opts = EditOptions::new()
-                        .with_pin_roots(pin_new_root)
-                        .with_allow_remote_fetch(allow_remote_fetch)
-                        .with_previous_root_members(prev_edition.member_cids.iter().cloned())
-                        .with_require_exact_diff(true);
-                    if let Some(keys) = recipient_keys_opt {
-                        edit_opts = edit_opts
-                            .with_access_envelope(PublishAccessEnvelope::for_draft_recipients(keys));
+                if pin_new_root {
+                    let mut new_pins = vec![outcome.root_ref.cid().clone()];
+                    if let Some(env) = &outcome.access_envelope {
+                        new_pins.push(env.cid.clone());
                     }
+                    obs_edits.add_expected_pins(editor_id, &new_pins);
+                }
 
-                    let outcome = match editor_host
-                        .edit_dag_nodes(&prev_edition.root_ref, dag_edits, &edit_opts)
-                        .await
-                    {
-                        Ok(out) => out,
+                // Synchronously resolve mutated leaf CIDs and exact Objects(R2)
+                // strictly from read-only durable snapshots (zero trace events).
+                let mut updated_leaf_entries = prev_edition.leaf_entries.clone();
+                for &leaf_idx in &target_leaves {
+                    match resolve_dag_leaf_ref_from_store(
+                        &prepared.editor_store,
+                        &outcome.root_ref,
+                        &prev_edition.leaf_paths[leaf_idx],
+                    ) {
+                        Ok(new_leaf_ref) => {
+                            updated_leaf_entries[leaf_idx] = LogicalLeafEntry {
+                                cid: new_leaf_ref.cid().clone(),
+                                leaf_position: leaf_idx,
+                                revision,
+                                logical_bytes: updated_payloads[leaf_idx].len() as u64,
+                            };
+                        }
                         Err(err) => {
-                            record_fatal(
-                                &fatal_edit,
-                                RunError::new(format!(
-                                    "scheduled edit[{edit_idx}] on host-{editor_idx} failed: {err}"
-                                )),
-                            );
+                            record_fatal(&fatal_edits, err);
                             return;
                         }
-                    };
-
-                    let (exact_new_cids, exact_new_bytes) = match &outcome.diff {
-                        EditDiff::Exact {
-                            new_cids,
-                            new_bytes,
-                        } => (new_cids.clone(), *new_bytes),
-                        EditDiff::Uncertain { incomplete_at, .. } => {
-                            record_fatal(
-                                &fatal_edit,
-                                RunError::new(format!(
-                                    "scheduled edit[{edit_idx}] returned uncertain diff at {incomplete_at}"
-                                )),
-                            );
-                            return;
-                        }
-                    };
-
-                    if pin_new_root {
-                        let mut new_pins = vec![outcome.root_ref.cid().clone()];
-                        if let Some(env) = &outcome.access_envelope {
-                            new_pins.push(env.cid.clone());
-                        }
-                        obs_edit.add_expected_pins(editor_id, &new_pins);
                     }
+                }
 
-                    // Synchronously resolve mutated leaf CIDs and exact Objects(R2)
-                    // strictly from read-only durable snapshots (zero trace events).
-                    let mut updated_leaf_entries = prev_edition.leaf_entries.clone();
-                    for &leaf_idx in &target_leaves {
-                        match resolve_dag_leaf_ref_from_store(
-                            &editor_store,
-                            &outcome.root_ref,
-                            &prev_edition.leaf_paths[leaf_idx],
-                        ) {
-                            Ok(new_leaf_ref) => {
-                                updated_leaf_entries[leaf_idx] = (
-                                    new_leaf_ref.cid().clone(),
-                                    updated_payloads[leaf_idx].len() as u64,
-                                );
-                            }
-                            Err(err) => {
-                                record_fatal(&fatal_edit, err);
-                                return;
-                            }
-                        }
+                let new_member_cids = collect_visible_member_cids_from_observer(
+                    &obs_edits,
+                    outcome.root_ref.cid(),
+                );
+                let new_envelope_cid = outcome.access_envelope.as_ref().map(|e| e.cid.clone());
+                let advertised_root = new_envelope_cid
+                    .as_ref()
+                    .unwrap_or_else(|| outcome.root_ref.cid())
+                    .clone();
+
+                let new_edition = ActiveEdition {
+                    edition_index: new_edition_index,
+                    root_ref: outcome.root_ref,
+                    envelope_cid: new_envelope_cid,
+                    leaf_entries: updated_leaf_entries,
+                    leaf_paths: prev_edition.leaf_paths,
+                    leaf_payloads: updated_payloads,
+                    member_cids: new_member_cids,
+                    retired: false,
+                    in_u_corpus: true,
+                };
+
+                let converged_token = CancellationToken::new();
+                obs_edits.commit_edit_edition(
+                    edit_idx,
+                    commit_at_ns,
+                    deadline_ns,
+                    prev_edition.root_ref.cid().clone(),
+                    new_edition,
+                    exact_new_cids,
+                    exact_new_bytes,
+                    wire_at_commit,
+                    converged_token.clone(),
+                );
+
+                if prepared.editor_participating {
+                    if !prepared.editor_host.track_root(advertised_root.clone()) {
+                        record_fatal(
+                            &fatal_edits,
+                            RunError::new(format!(
+                                "scheduled edit[{edit_idx}]: failed to track new root on host-{editor_idx} (tracked root table full)"
+                            )),
+                        );
+                        return;
                     }
+                    if edit_spec.announce {
+                        let announce_host = Arc::clone(&prepared.editor_host);
+                        let announce_root_cid = advertised_root;
+                        let _ = prepared.editor_tasks.spawn(async move {
+                            let _ = announce_host.announce_root(&announce_root_cid).await;
+                        });
+                    }
+                }
 
-                    let new_member_cids = collect_visible_member_cids_from_observer(
-                        &obs_edit,
-                        outcome.root_ref.cid(),
-                    );
-                    let new_envelope_cid = outcome.access_envelope.as_ref().map(|e| e.cid.clone());
-                    let advertised_root = new_envelope_cid
-                        .as_ref()
-                        .unwrap_or_else(|| outcome.root_ref.cid())
-                        .clone();
-
-                    let new_edition = ActiveEdition {
-                        edition_index: new_edition_index,
-                        root_ref: outcome.root_ref,
-                        envelope_cid: new_envelope_cid,
-                        leaf_entries: updated_leaf_entries,
-                        leaf_paths: prev_edition.leaf_paths,
-                        leaf_payloads: updated_payloads,
-                        member_cids: new_member_cids,
-                        retired: false,
-                        in_u_corpus: true,
-                    };
-
-                    let now_ns = editor_host.clock().now().as_nanos();
-                    obs_edit.register_edit_edition(
-                        edit_idx,
-                        editor_id,
-                        t_edit_ns,
-                        deadline_ns,
-                        k_target_edit,
-                        prev_edition.root_ref.cid().clone(),
-                        new_edition,
-                        target_leaves,
-                        exact_new_cids,
-                        exact_new_bytes,
-                        wire_at_edit,
-                        now_ns,
-                    );
-
-                    if editor_participating {
-                        if !editor_host.track_root(advertised_root.clone()) {
-                            record_fatal(
-                                &fatal_edit,
-                                RunError::new(format!(
-                                    "scheduled edit[{edit_idx}]: failed to track new root on host-{editor_idx} (tracked root table full)"
-                                )),
-                            );
-                            return;
-                        }
-                        if announce {
-                            let _ = editor_host.announce_root(&advertised_root).await;
+                // Wait for convergence, propagation deadline, or t_end before
+                // starting any subsequent edit so windows remain isolated.
+                if !converged_token.is_cancelled() {
+                    let wait_converged = pin!(converged_token.cancelled());
+                    let wait_end = pin!(edit_end_cancel.cancelled());
+                    let wait_deadline = pin!(sim_clock.sleep(DurationNs::from_nanos(
+                        edit_spec.convergence_deadline_ns
+                    )));
+                    let wait_stop = pin!(select_biased(wait_end, wait_deadline));
+                    match select_biased(wait_converged, wait_stop).await {
+                        Either::First(()) => {}
+                        Either::Second(Either::First(())) => break,
+                        Either::Second(Either::Second(())) => {
+                            obs_edits.finalize_edit_window(edit_idx, deadline_ns);
                         }
                     }
-                });
-            })?;
-
-            let obs_done = observer.clone();
-            sim.schedule_action_at(InstantNs::from_nanos(deadline_ns), move |_sim| {
-                obs_done.finalize_edit_window(edit_idx, deadline_ns);
-            })?;
-        }
+                }
+            }
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1789,7 +2162,6 @@ pub fn run_single_seed(
     let completed_queue: Arc<Mutex<VecDeque<CompletedReadEvent>>> =
         Arc::new(Mutex::new(VecDeque::new()));
     let accumulator = Arc::new(Mutex::new(OpeningSpeedAccumulator::default()));
-    let tail_cancel = CancellationToken::new();
 
     let t_read_max = manifest.windows.read_timeout;
     let collection_truth = collection_truth.map(Arc::new);
@@ -1797,12 +2169,17 @@ pub fn run_single_seed(
     for item in scheduled_reads {
         let reader_host = Arc::clone(&honest_hosts[item.reader_index]);
         let reader_index = item.reader_index;
+        let reader_id = honest_ids[reader_index];
+        let reader_tasks = Arc::clone(&honest_task_groups[reader_index]);
         let col_truth = collection_truth.clone();
         let obs_read = observer.clone();
         let env_resolvers = envelope_resolvers.clone();
         let completed_queue = Arc::clone(&completed_queue);
         let accumulator = Arc::clone(&accumulator);
+        let active_reads_item = Arc::clone(&active_reads);
         let tail_cancel_child = tail_cancel.child_token();
+        let departed_tok = departed_tokens[&reader_id].clone();
+        let sleep_toks = Arc::clone(&sleep_tokens);
 
         sim.schedule_action_at(InstantNs::from_nanos(item.at_ns), move |sim| {
             if item.eligible {
@@ -1814,217 +2191,214 @@ pub fn run_single_seed(
             let target = item.target;
             let eligible = item.eligible;
 
-            let _ = sim.spawn_scenario(async move {
-                let clock = Arc::clone(reader_host.clock());
-                let start_ns = clock.now().as_nanos();
-                let attempt_wire = OutboundWireCounter::new();
+            if !has_lifecycle_events {
+                // Preserve exact Stage 1 task-ownership and trace behavior
+                // when no sleep/departure lifecycle events are configured.
+                let _ = sim.spawn_scenario(async move {
+                    let _active_guard = ActiveReadGuard::acquire(&active_reads_item);
+                    let clock = Arc::clone(reader_host.clock());
+                    let start_ns = clock.now().as_nanos();
+                    let attempt_wire = OutboundWireCounter::new();
 
-                let deadline_dur = if eligible {
-                    t_read_max
-                } else {
-                    let remaining = t_end_ns.saturating_sub(start_ns);
-                    DurationNs::from_nanos(t_read_max.as_nanos().min(remaining))
-                };
+                    let deadline_dur = if eligible {
+                        t_read_max
+                    } else {
+                        let remaining = t_end_ns.saturating_sub(start_ns);
+                        DurationNs::from_nanos(t_read_max.as_nanos().min(remaining))
+                    };
 
-                let read_cancel = if eligible {
-                    CancellationToken::new()
-                } else {
-                    tail_cancel_child
-                };
+                    let read_cancel = if eligible {
+                        CancellationToken::new()
+                    } else {
+                        tail_cancel_child
+                    };
 
-                let outcome = match target {
-                    ReadTarget::BookPage { book, page } => {
-                        let truth = col_truth
-                            .as_ref()
-                            .expect("BookPage target requires Collection dataset");
-                        let root_target = truth.read_root.for_reader(reader_index);
-                        let read_result = match &root_target {
-                            ReadRootTarget::Direct(root_ref) => {
-                                let inner_read = pin!(read_page_with_cancel(
-                                    &reader_host,
-                                    root_ref,
-                                    &book,
-                                    page,
-                                    read_cancel.clone(),
-                                ));
-                                let mut read_fut =
-                                    pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
-                                match select_biased(
-                                    read_fut.as_mut(),
-                                    pin!(clock.sleep(deadline_dur)),
-                                )
-                                .await
-                                {
-                                    Either::First(res) => res,
-                                    Either::Second(()) => {
-                                        read_cancel.cancel();
-                                        read_fut.await
-                                    }
-                                }
-                            }
-                            ReadRootTarget::ViaEnvelope {
-                                envelope_cid,
-                                resolver,
-                            } => {
-                                let inner_read = pin!(read_page_via_envelope_with_cancel(
-                                    &reader_host,
-                                    envelope_cid,
-                                    resolver.as_ref(),
-                                    &book,
-                                    page,
-                                    read_cancel.clone(),
-                                ));
-                                let mut read_fut =
-                                    pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
-                                match select_biased(
-                                    read_fut.as_mut(),
-                                    pin!(clock.sleep(deadline_dur)),
-                                )
-                                .await
-                                {
-                                    Either::First(res) => res,
-                                    Either::Second(()) => {
-                                        read_cancel.cancel();
-                                        read_fut.await
-                                    }
-                                }
-                            }
-                        };
+                    let outcome = execute_read_target(
+                        &reader_host,
+                        reader_index,
+                        target,
+                        col_truth.as_ref(),
+                        &obs_read,
+                        env_resolvers.as_ref(),
+                        &attempt_wire,
+                        read_cancel,
+                        Some((&clock, deadline_dur)),
+                    )
+                    .await;
 
-                        match read_result {
-                            Ok(page_outcome) => {
-                                let key = (book.clone(), page);
-                                let content_matches_truth = truth
-                                    .expected_pages
-                                    .get(&key)
-                                    .is_some_and(|t| t.as_slice() == page_outcome.bytes());
-                                let cids_match_truth = page_outcome.root_cid
-                                    == truth.expected_root_cid
-                                    && truth
-                                        .expected_book_cids
-                                        .get(&book)
-                                        .is_some_and(|cid| cid == &page_outcome.book_cid)
-                                    && truth
-                                        .expected_page_cids
-                                        .get(&key)
-                                        .is_some_and(|cid| cid == &page_outcome.page_cid);
-                                ReadAttemptOutcome::Verified {
-                                    plaintext_bytes: page_outcome.bytes().len() as u64,
-                                    remote_fetches: page_outcome.telemetry.remote_fetches,
-                                    content_matches_truth,
-                                    cids_match_truth,
-                                    corrupt_rejections: page_outcome.telemetry.corrupt_rejections,
-                                }
-                            }
-                            Err(err) => {
-                                let telemetry: ReadTelemetry = *err.telemetry();
-                                let local_corrupt = is_local_corrupt_traversal_error(&err);
-                                ReadAttemptOutcome::Failed {
-                                    remote_fetches: telemetry.remote_fetches,
-                                    corrupt_rejections: telemetry.corrupt_rejections,
-                                    local_corrupt,
-                                }
-                            }
-                        }
-                    }
-                    ReadTarget::DagLeaf { leaf_index } => {
-                        let active_ed = obs_read.latest_edition();
-                        let path = active_ed.leaf_paths[leaf_index].clone();
-                        let expected_bytes = active_ed.leaf_payloads[leaf_index].clone();
-                        let expected_root_cid = active_ed.root_ref.cid().clone();
-                        let expected_leaf_cid = active_ed.leaf_entries[leaf_index].0.clone();
+                    let end_ns = clock.now().as_nanos();
+                    let ttfp_ns = end_ns.saturating_sub(start_ns);
+                    let wire_bytes = attempt_wire.total_wire_bytes();
 
-                        let read_result = match (&active_ed.envelope_cid, &env_resolvers) {
-                            (Some(env_cid), Some(resolvers)) => {
-                                let resolver = resolvers
-                                    .get(&reader_index)
-                                    .expect("honest reader must have access envelope resolver");
-                                let inner_read = pin!(read_dag_leaf_via_envelope_with_cancel(
-                                    &reader_host,
-                                    env_cid,
-                                    resolver.as_ref(),
-                                    &path,
-                                    read_cancel.clone(),
-                                ));
-                                let mut read_fut =
-                                    pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
-                                match select_biased(
-                                    read_fut.as_mut(),
-                                    pin!(clock.sleep(deadline_dur)),
-                                )
-                                .await
-                                {
-                                    Either::First(res) => res,
-                                    Either::Second(()) => {
-                                        read_cancel.cancel();
-                                        read_fut.await
-                                    }
-                                }
-                            }
-                            _ => {
-                                let inner_read = pin!(read_dag_leaf_with_cancel(
-                                    &reader_host,
-                                    &active_ed.root_ref,
-                                    &path,
-                                    read_cancel.clone(),
-                                ));
-                                let mut read_fut =
-                                    pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
-                                match select_biased(
-                                    read_fut.as_mut(),
-                                    pin!(clock.sleep(deadline_dur)),
-                                )
-                                .await
-                                {
-                                    Either::First(res) => res,
-                                    Either::Second(()) => {
-                                        read_cancel.cancel();
-                                        read_fut.await
-                                    }
-                                }
-                            }
-                        };
+                    completed_queue
+                        .lock()
+                        .expect("completed read queue lock poisoned")
+                        .push_back(CompletedReadEvent {
+                            eligible,
+                            ttfp_ns,
+                            wire_bytes,
+                            outcome,
+                        });
+                });
+                return;
+            }
 
-                        match read_result {
-                            Ok(leaf_outcome) => {
-                                let content_matches_truth =
-                                    leaf_outcome.bytes.as_slice() == expected_bytes.as_slice();
-                                let cids_match_truth = leaf_outcome.root_cid == expected_root_cid
-                                    && leaf_outcome.leaf_cid == expected_leaf_cid;
-                                ReadAttemptOutcome::Verified {
-                                    plaintext_bytes: leaf_outcome.bytes.len() as u64,
-                                    remote_fetches: leaf_outcome.telemetry.remote_fetches,
-                                    content_matches_truth,
-                                    cids_match_truth,
-                                    corrupt_rejections: leaf_outcome.telemetry.corrupt_rejections,
-                                }
-                            }
-                            Err(err) => {
-                                let telemetry: ReadTelemetry = *err.telemetry();
-                                let local_corrupt = is_local_corrupt_traversal_error(&err);
-                                ReadAttemptOutcome::Failed {
-                                    remote_fetches: telemetry.remote_fetches,
-                                    corrupt_rejections: telemetry.corrupt_rejections,
-                                    local_corrupt,
-                                }
-                            }
-                        }
-                    }
-                };
-
-                let end_ns = clock.now().as_nanos();
-                let ttfp_ns = end_ns.saturating_sub(start_ns);
-                let wire_bytes = attempt_wire.total_wire_bytes();
-
+            // Lifecycle-aware path: sleeping/departed hosts cannot initiate
+            // local or remote reads, and in-flight reads run on the reader's
+            // own TaskGroup so sleep_host freezes them and depart_host cancels
+            // them while a scenario-level watcher enforces wall-clock timeout.
+            if sim.host_state(reader_id) != Ok(HostState::Running) {
                 completed_queue
                     .lock()
                     .expect("completed read queue lock poisoned")
                     .push_back(CompletedReadEvent {
                         eligible,
-                        ttfp_ns,
-                        wire_bytes,
-                        outcome,
+                        ttfp_ns: 0,
+                        wire_bytes: 0,
+                        outcome: ReadAttemptOutcome::Failed {
+                            remote_fetches: 0,
+                            corrupt_rejections: 0,
+                            local_corrupt: false,
+                        },
                     });
+                return;
+            }
+
+            let sim_clock = sim.clock();
+            let start_ns = sim_clock.now().as_nanos();
+            let deadline_dur = if eligible {
+                t_read_max
+            } else {
+                let remaining = t_end_ns.saturating_sub(start_ns);
+                DurationNs::from_nanos(t_read_max.as_nanos().min(remaining))
+            };
+            let attempt_wire = OutboundWireCounter::new();
+            let read_cancel = CancellationToken::new();
+            let done_signal = CancellationToken::new();
+            let recorded = Arc::new(AtomicBool::new(false));
+
+            let host_wire = attempt_wire.clone();
+            let host_cancel = read_cancel.clone();
+            let host_done = done_signal.clone();
+            let host_recorded = Arc::clone(&recorded);
+            let host_queue = Arc::clone(&completed_queue);
+            let host_sim_clock = sim_clock.clone();
+            let host_obs = obs_read.clone();
+
+            let spawn_res = reader_tasks.spawn(async move {
+                let _done_guard = CancelOnDrop(host_done);
+                if host_recorded.load(Ordering::SeqCst) {
+                    return;
+                }
+                let outcome = execute_read_target(
+                    &reader_host,
+                    reader_index,
+                    target,
+                    col_truth.as_ref(),
+                    &host_obs,
+                    env_resolvers.as_ref(),
+                    &host_wire,
+                    host_cancel,
+                    None,
+                )
+                .await;
+
+                if !host_recorded.swap(true, Ordering::SeqCst) {
+                    let end_ns = host_sim_clock.now().as_nanos();
+                    host_queue
+                        .lock()
+                        .expect("completed read queue lock poisoned")
+                        .push_back(CompletedReadEvent {
+                            eligible,
+                            ttfp_ns: end_ns.saturating_sub(start_ns),
+                            wire_bytes: host_wire.total_wire_bytes(),
+                            outcome,
+                        });
+                }
+            });
+
+            if spawn_res.is_err() {
+                if !recorded.swap(true, Ordering::SeqCst) {
+                    completed_queue
+                        .lock()
+                        .expect("completed read queue lock poisoned")
+                        .push_back(CompletedReadEvent {
+                            eligible,
+                            ttfp_ns: 0,
+                            wire_bytes: 0,
+                            outcome: ReadAttemptOutcome::Failed {
+                                remote_fetches: 0,
+                                corrupt_rejections: 0,
+                                local_corrupt: false,
+                            },
+                        });
+                }
+                return;
+            }
+
+            let watcher_tail = if eligible {
+                CancellationToken::new()
+            } else {
+                tail_cancel_child
+            };
+            let _ = sim.spawn_scenario(async move {
+                let _active_guard = ActiveReadGuard::acquire(&active_reads_item);
+                let wait_done = pin!(done_signal.cancelled());
+                let wait_dep = pin!(departed_tok.cancelled());
+                let wait_tail = pin!(watcher_tail.cancelled());
+                let wait_deadline = pin!(sim_clock.sleep(deadline_dur));
+                let wait_tail_or_deadline = pin!(select_biased(wait_tail, wait_deadline));
+                let wait_stop = pin!(select_biased(wait_dep, wait_tail_or_deadline));
+
+                match select_biased(wait_done, wait_stop).await {
+                    Either::First(()) => {}
+                    Either::Second(Either::First(())) => {
+                        read_cancel.cancel();
+                        if !recorded.swap(true, Ordering::SeqCst) {
+                            let end_ns = sim_clock.now().as_nanos();
+                            completed_queue
+                                .lock()
+                                .expect("completed read queue lock poisoned")
+                                .push_back(CompletedReadEvent {
+                                    eligible,
+                                    ttfp_ns: end_ns.saturating_sub(start_ns),
+                                    wire_bytes: attempt_wire.total_wire_bytes(),
+                                    outcome: ReadAttemptOutcome::Failed {
+                                        remote_fetches: 0,
+                                        corrupt_rejections: 0,
+                                        local_corrupt: false,
+                                    },
+                                });
+                        }
+                    }
+                    Either::Second(Either::Second(_)) => {
+                        read_cancel.cancel();
+                        if obs_read.is_host_running(reader_id) {
+                            let sleep_tok = current_sleep_token(&sleep_toks, reader_id);
+                            let wait_dep2 = pin!(departed_tok.cancelled());
+                            let wait_sleep2 = pin!(sleep_tok.cancelled());
+                            let wait_dep_or_sleep = pin!(select_biased(wait_dep2, wait_sleep2));
+                            let _ = select_biased(pin!(done_signal.cancelled()), wait_dep_or_sleep)
+                                .await;
+                        }
+                        if !recorded.swap(true, Ordering::SeqCst) {
+                            let end_ns = sim_clock.now().as_nanos();
+                            completed_queue
+                                .lock()
+                                .expect("completed read queue lock poisoned")
+                                .push_back(CompletedReadEvent {
+                                    eligible,
+                                    ttfp_ns: end_ns.saturating_sub(start_ns),
+                                    wire_bytes: attempt_wire.total_wire_bytes(),
+                                    outcome: ReadAttemptOutcome::Failed {
+                                        remote_fetches: 0,
+                                        corrupt_rejections: 0,
+                                        local_corrupt: false,
+                                    },
+                                });
+                        }
+                    }
+                }
             });
         })?;
     }
@@ -2100,6 +2474,10 @@ pub fn run_single_seed(
 
     // Shut down surviving hosts so end-of-run volatile CID verification never
     // advances background replication tasks past t_end.
+    for group in &honest_task_groups {
+        group.shutdown();
+    }
+    drop(honest_task_groups);
     for host in &honest_hosts {
         host.shutdown();
     }
@@ -2292,9 +2670,10 @@ fn select_hosts_from_spec(
     }
 }
 
+const MAX_SLEEP_EVENTS: usize = 200_000;
+
 struct ScheduledSleepEvent {
     at_ns: u64,
-    seq: u64,
     host_index: usize,
     is_sleep: bool,
 }
@@ -2305,11 +2684,10 @@ fn materialize_sleep_events(
     primary_pub_idx: usize,
     t_end_ns: u64,
     rng: &mut ChaCha20Rng,
-) -> Vec<ScheduledSleepEvent> {
-    const MAX_SLEEP_EVENTS: usize = 200_000;
+) -> Result<Vec<ScheduledSleepEvent>, RunError> {
     let empty_excluded = BTreeSet::new();
-    let mut events = Vec::new();
-    let mut seq = 0u64;
+    let mut per_host_intervals: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut raw_event_count = 0usize;
 
     for spec in specs {
         let hosts = select_hosts_from_spec(
@@ -2326,25 +2704,19 @@ fn materialize_sleep_events(
                 rng.gen_range_u64(0, spec.stagger_max_ns.saturating_add(1))
             };
             let mut sleep_at = spec.sleep_at_ns.saturating_add(stagger);
-            while sleep_at < spec.until_ns && sleep_at < t_end_ns && events.len() < MAX_SLEEP_EVENTS
-            {
+            while sleep_at < spec.until_ns && sleep_at < t_end_ns {
                 let wake_at = sleep_at.saturating_add(spec.duration_ns).min(t_end_ns);
-                events.push(ScheduledSleepEvent {
-                    at_ns: sleep_at,
-                    seq,
-                    host_index,
-                    is_sleep: true,
-                });
-                seq = seq.saturating_add(1);
-                if wake_at > sleep_at && wake_at <= t_end_ns {
-                    events.push(ScheduledSleepEvent {
-                        at_ns: wake_at,
-                        seq,
-                        host_index,
-                        is_sleep: false,
-                    });
-                    seq = seq.saturating_add(1);
+                let delta = 1 + usize::from(wake_at > sleep_at && wake_at <= t_end_ns);
+                raw_event_count = raw_event_count.saturating_add(delta);
+                if raw_event_count > MAX_SLEEP_EVENTS {
+                    return Err(RunError::new(format!(
+                        "sleep_outages schedule exceeds maximum supported sleep/wake event limit ({MAX_SLEEP_EVENTS}); reduce repetition frequency or host count"
+                    )));
                 }
+                per_host_intervals
+                    .entry(host_index)
+                    .or_default()
+                    .push((sleep_at, wake_at));
                 match spec.repeat_interval_ns {
                     Some(rep) => match sleep_at.checked_add(rep) {
                         Some(next) => sleep_at = next,
@@ -2356,8 +2728,40 @@ fn materialize_sleep_events(
         }
     }
 
-    events.sort_by_key(|e| (e.at_ns, e.seq));
-    events
+    // Merge intersecting and adjacent intervals per host so overlapping or
+    // back-to-back outages never wake a host prematurely under any tie-breaking
+    // mode.
+    let mut events = Vec::new();
+    for (host_index, mut intervals) in per_host_intervals {
+        intervals.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
+        for (start, end) in intervals {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        for (start, end) in merged {
+            events.push(ScheduledSleepEvent {
+                at_ns: start,
+                host_index,
+                is_sleep: true,
+            });
+            if end > start && end <= t_end_ns {
+                events.push(ScheduledSleepEvent {
+                    at_ns: end,
+                    host_index,
+                    is_sleep: false,
+                });
+            }
+        }
+    }
+
+    events.sort_by_key(|e| (e.at_ns, e.host_index, e.is_sleep));
+    Ok(events)
 }
 
 fn materialize_edit_targets(
@@ -3195,14 +3599,18 @@ mod tests {
         // Edit 0: single-leaf in-place edit rewrites exactly depth + 1 = 3 DAG objects.
         assert_eq!(collected.stage2.edits.len(), 2);
         let e0 = &collected.stage2.edits[0];
+        assert!(e0.committed);
+        assert_eq!(e0.edition_index, Some(1));
         assert_eq!(e0.objects_changed, 3);
         assert!(e0.converged);
-        assert!(e0.t_propagated_ns.unwrap() <= e0.deadline_ns);
+        assert!(e0.t_propagated_ns.unwrap() <= e0.deadline_ns.unwrap());
         assert!(e0.bytes_sent_per_edit > 0);
         assert_eq!(e0.mutated_leaf_indices, vec![10]);
 
         // Edit 1: subtree_prefix [0] updates 4 leaves + 1 branch + 1 root = 6 DAG objects.
         let e1 = &collected.stage2.edits[1];
+        assert!(e1.committed);
+        assert_eq!(e1.edition_index, Some(2));
         assert_eq!(e1.objects_changed, 6);
         assert!(e1.converged);
         assert_eq!(e1.mutated_leaf_indices, vec![0, 1, 2, 3]);
@@ -3516,5 +3924,725 @@ mod tests {
             assert!(seed_res.stage2.community_total_wire.control_total_bytes() > 0);
             assert!(seed_res.stage2.community_total_wire.payload_total_bytes() > 0);
         }
+    }
+
+    #[test]
+    fn observer_state_released_after_seed_completion_and_error_exit() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 1. Successful Stage 2 seed with surviving honest hosts releases observer.
+        let ok_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "observer-drop-ok",
+                "windows": { "warmup_ms": 500, "measurement_ms": 2000 },
+                "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 512, "publisher_hosts": [0] },
+                "replication": { "k_target": 2, "reconcile_interval_ms": 400, "warmup_convergence_ms": 500 }
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let mut weak_ok = None;
+        let res = run_single_seed_inner(&ok_manifest, &profile, 101, Some(&mut weak_ok))
+            .expect("seed should succeed");
+        assert!(res.safety.all_passed());
+        assert!(
+            weak_ok
+                .expect("observer weak handle captured")
+                .upgrade()
+                .is_none(),
+            "Stage2ObserverState must be dropped after run_single_seed returns Ok"
+        );
+
+        // 2. Error exit (scheduled edit on a sleeping editor) also releases observer.
+        let err_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "observer-drop-err",
+                "windows": { "warmup_ms": 500, "measurement_ms": 4000 },
+                "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 512, "publisher_hosts": [0] },
+                "sleep_outages": [{ "hosts": [0], "sleep_at_ms": 1000, "duration_ms": 2000 }],
+                "edits": [{ "at_ms": 1500, "convergence_deadline_ms": 1000, "editor_host": 0, "leaf_index": 0 }]
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let mut weak_err = None;
+        let err = run_single_seed_inner(&err_manifest, &profile, 101, Some(&mut weak_err))
+            .expect_err("edit on sleeping editor must error");
+        assert!(err.to_string().contains("not running"));
+        assert!(
+            weak_err
+                .expect("observer weak handle captured")
+                .upgrade()
+                .is_none(),
+            "Stage2ObserverState must be dropped after run_single_seed returns Err"
+        );
+    }
+
+    #[test]
+    fn slow_link_in_flight_read_crossing_quiet_edit_window_is_blocked() {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 1500
+                }
+            }"#,
+        )
+        .expect("valid slow profile");
+
+        // Programmatically bypass JSON validation to verify runtime quiet-window
+        // enforcement when a slow-link remote read starts before t_edit and is
+        // still in flight at t_edit.
+        let mut manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-link-quiet-edit-runtime",
+                "windows": { "warmup_ms": 500, "measurement_ms": 10000, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 3000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "edits": [{
+                    "at_ms": 2000,
+                    "convergence_deadline_ms": 3000,
+                    "editor_host": 0,
+                    "leaf_index": 0,
+                    "allow_concurrent_reads": true
+                }],
+                "workload": {
+                    "requests": [{ "at_ms": 1800, "reader_host": 1, "leaf_index": 1 }]
+                }
+            }"#,
+        )
+        .expect("valid manifest with allow_concurrent_reads=true");
+        manifest.edits[0].allow_concurrent_reads = false;
+
+        let err = run_single_seed(&manifest, &slow_profile, 202)
+            .expect_err("runtime quiet-window guard must reject active read at t_edit");
+        assert!(err.to_string().contains("in-flight read attempt"));
+    }
+
+    #[test]
+    fn remote_fetching_edit_separates_preparation_handles_pending_at_t_end_and_serializes_delayed_sequence()
+     {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 800
+                }
+            }"#,
+        )
+        .expect("valid slow profile");
+
+        // 1. Remote-fetching editor whose fetch crosses scheduled_at + W_edit_max:
+        // commit happens after 1000 + 400 = 1400ms; wire baseline is taken at
+        // commit (excluding preparatory fetch bytes), and propagation deadline
+        // is commit_at + 400ms rather than leaking through t_end.
+        let cross_deadline = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "remote-edit-crosses-deadline",
+                "windows": { "warmup_ms": 500, "measurement_ms": 9500, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 400,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true,
+                    "announce": false
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let res_cross = run_single_seed(&cross_deadline, &slow_profile, 303)
+            .expect("crossing-deadline remote edit should run cleanly");
+        assert_eq!(res_cross.stage2.edits.len(), 1);
+        let e0 = &res_cross.stage2.edits[0];
+        assert!(e0.committed);
+        assert_eq!(e0.scheduled_at_ns, 1_000_000_000);
+        let commit_ns = e0.t_edit_ns.expect("committed edit must have t_edit_ns");
+        assert!(
+            commit_ns > 1_400_000_000,
+            "remote fetch on 800ms RTT link must commit after scheduled deadline (got {commit_ns}ns)"
+        );
+        assert_eq!(e0.deadline_ns, Some(commit_ns + 400_000_000));
+        assert!(!e0.converged);
+        // Preparatory remote fetch traffic happened before commit; post-commit
+        // propagation with replication disabled and announce=false sends 0 bytes.
+        assert_eq!(e0.bytes_sent_per_edit, 0);
+        assert!(res_cross.total_honest_tx_bytes > 0);
+
+        // 2. Remote-fetching editor whose fetch remains pending at t_end:
+        // must be explicitly accounted for in stage2.edits as uncommitted.
+        let pending_at_end = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "remote-edit-pending-at-end",
+                "windows": { "warmup_ms": 500, "measurement_ms": 1000, "read_timeout_ms": 500 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 5000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 400,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let res_pending = run_single_seed(&pending_at_end, &slow_profile, 303)
+            .expect("pending-at-t_end remote edit should not error");
+        assert_eq!(res_pending.stage2.edits.len(), 1);
+        let ep = &res_pending.stage2.edits[0];
+        assert!(!ep.committed);
+        assert!(!ep.converged);
+        assert_eq!(ep.t_edit_ns, None);
+        assert_eq!(ep.new_root_cid, None);
+        assert_eq!(ep.bytes_sent_per_edit, 0);
+
+        // 3. Delayed first remote-fetching editor followed by a second edit:
+        // edits[0] commits after edits[1].at_ms, yet edits are serialized in
+        // strict R0 -> R1 -> R2 order with non-overlapping windows and accurate
+        // edition_retirements lookup by edition index.
+        let delayed_sequence = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "delayed-first-editor-sequence",
+                "windows": { "warmup_ms": 500, "measurement_ms": 15500, "read_timeout_ms": 4000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 2097152,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": {
+                    "k_target": 2,
+                    "reconcile_interval_ms": 1200,
+                    "initial_jitter_max_ms": 200,
+                    "participating_hosts": [0, 2],
+                    "warmup_convergence_ms": 500
+                },
+                "edits": [
+                    {
+                        "at_ms": 1000,
+                        "convergence_deadline_ms": 600,
+                        "editor_host": 1,
+                        "leaf_index": 0,
+                        "allow_remote_fetch": true,
+                        "announce": false
+                    },
+                    {
+                        "at_ms": 1700,
+                        "convergence_deadline_ms": 3000,
+                        "editor_host": 0,
+                        "leaf_index": 1,
+                        "allow_remote_fetch": true
+                    }
+                ],
+                "edition_retirements": [
+                    {
+                        "at_ms": 12000,
+                        "edition": 1,
+                        "mode": "unpin_only"
+                    }
+                ]
+            }"#,
+        )
+        .expect("valid delayed-sequence manifest");
+
+        let res_seq = run_single_seed(&delayed_sequence, &slow_profile, 303)
+            .expect("delayed sequential edits should succeed");
+        assert_eq!(res_seq.stage2.edits.len(), 2);
+        let seq0 = &res_seq.stage2.edits[0];
+        let seq1 = &res_seq.stage2.edits[1];
+        assert!(seq0.committed && seq1.committed);
+        assert_eq!(seq0.edition_index, Some(1));
+        assert_eq!(seq1.edition_index, Some(2));
+        assert_eq!(
+            seq1.previous_root_cid, seq0.new_root_cid,
+            "second edit must chain onto first edit's committed root (R0 -> R1 -> R2)"
+        );
+        let seq0_end = seq0
+            .t_propagated_ns
+            .unwrap_or_else(|| seq0.deadline_ns.expect("committed deadline"));
+        assert!(
+            seq1.t_edit_ns.unwrap() >= seq0_end,
+            "second edit must not overlap first edit's propagation window"
+        );
+        assert_eq!(res_seq.stage2.edition_retirements.len(), 1);
+        assert!(
+            res_seq.stage2.edition_retirements[0]
+                .retired_roots
+                .contains(seq0.new_root_cid.as_ref().unwrap()),
+            "retirement of edition 1 must target edits[0]'s committed root"
+        );
+    }
+
+    #[test]
+    fn departure_effective_k_target_caps_at_surviving_hosts_and_budgets() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 1. Fewer surviving hosts than configured k_target: 3 fully replicated
+        // hosts, k_target = 3, 1 departs -> 2 surviving complete copies satisfy
+        // effective k_target = 2 immediately.
+        let fewer_survivors = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-fewer-survivors",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 2048,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": { "enabled": false, "k_target": 3 },
+                "departures": [{
+                    "at_ms": 1000,
+                    "repair_horizon_ms": 2000,
+                    "hosts": [2]
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let res_few = run_single_seed(&fewer_survivors, &profile, 404).expect("run succeeds");
+        assert_eq!(res_few.stage2.departures.len(), 1);
+        let dep_few = &res_few.stage2.departures[0];
+        assert_eq!(dep_few.configured_k_target, 3);
+        assert_eq!(dep_few.k_target, 2);
+        assert!(dep_few.recovery_completed);
+        assert_eq!(dep_few.recovery_time_ns, Some(0));
+        assert_eq!(dep_few.time_below_k2_ns, Some(0));
+
+        // 2. Enough surviving hosts (4), but two have tiny storage budgets that
+        // cannot hold the dataset -> effective k_target caps at 2.
+        let budget_capped = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-budget-capped",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 5, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 4096,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": {
+                    "enabled": false,
+                    "k_target": 3,
+                    "host_budgets": { "3": 1024, "4": 1024 }
+                },
+                "departures": [{
+                    "at_ms": 1000,
+                    "repair_horizon_ms": 2000,
+                    "hosts": [2]
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+
+        let res_cap = run_single_seed(&budget_capped, &profile, 404).expect("run succeeds");
+        let dep_cap = &res_cap.stage2.departures[0];
+        assert_eq!(dep_cap.configured_k_target, 3);
+        assert_eq!(dep_cap.k_target, 2);
+        assert!(dep_cap.recovery_completed);
+        assert_eq!(dep_cap.recovery_time_ns, Some(0));
+    }
+
+    #[test]
+    fn overlapping_departure_waves_preserve_earlier_recovery_across_unrelated_flush_but_clear_on_deletion()
+     {
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+        use collective_storage::MetadataNamespace;
+
+        let mut sim = Simulator::new(SimConfig::new(505));
+        let mut stores = BTreeMap::new();
+        let mut transports = BTreeMap::new();
+        for idx in 0..4u64 {
+            let ctx = sim
+                .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                .expect("add host");
+            stores.insert(ctx.host_id(), ctx.store().clone());
+            transports.insert(ctx.host_id(), ctx.transport().clone());
+        }
+
+        let encoded = encode_object(
+            &[],
+            b"leaf-bytes",
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .expect("encode test object");
+        let cid = encoded.cid().clone();
+        let raw: Arc<[u8]> = Arc::from(encoded.raw_bytes());
+
+        // Seed all 4 hosts with durable copy of `cid`.
+        for idx in 0..4u64 {
+            let store = stores[&HostId::new(idx)].clone();
+            let c = cid.clone();
+            let r = Arc::clone(&raw);
+            sim.block_on(async move {
+                store.put_object(&c, r).await.unwrap();
+                store.flush().await.unwrap();
+            })
+            .unwrap();
+        }
+
+        let observer = Stage2Observer::new(stores.clone(), transports, false, 3, 1_000);
+        observer.register_initial_edition(
+            ActiveEdition {
+                edition_index: 0,
+                root_ref: ObjectRef::public(cid.clone()),
+                envelope_cid: None,
+                leaf_entries: vec![LogicalLeafEntry {
+                    cid: cid.clone(),
+                    leaf_position: 0,
+                    revision: 0,
+                    logical_bytes: 10,
+                }],
+                leaf_paths: vec![],
+                leaf_payloads: vec![b"leaf-bytes".to_vec()],
+                member_cids: BTreeSet::from([cid.clone()]),
+                retired: false,
+                in_u_corpus: true,
+            },
+            0,
+        );
+
+        // Wave 0: host 3 departs at t = 1_000; 3 survivors still hold `cid`, so
+        // Wave 0 immediately reaches k_target = 3 at t = 1_000.
+        sim.depart_host(HostId::new(3)).unwrap();
+        observer.begin_departure_wave(0, 1_000, 10_000, 3, &[HostId::new(3)], false);
+
+        // Wave 1: host 2 departs at t = 2_000 while Wave 0 is still open,
+        // lowering durable replica count from 3 to 2 (< k_target = 3).
+        sim.depart_host(HostId::new(2)).unwrap();
+        observer.begin_departure_wave(1, 2_000, 10_000, 3, &[HostId::new(2)], false);
+
+        // Unrelated metadata flush on surviving host 0 at t = 3_000: no replica
+        // was deleted, so Wave 0 must NOT lose its earlier t_restored_ns = 1_000!
+        let s0 = stores[&HostId::new(0)].clone();
+        sim.block_on(async move {
+            let ns = MetadataNamespace::new("test.unrelated");
+            s0.put_metadata(&ns, b"k", Arc::from(b"v".as_slice()))
+                .await
+                .unwrap();
+            s0.flush().await.unwrap();
+        })
+        .unwrap();
+        observer.on_host_flushed(HostId::new(0), 3_000);
+        observer.finalize_departure_wave(0, 4_000);
+
+        // Now perform a genuine non-departure deletion on host 1 at t = 5_000
+        // (dropping replica count from 2 -> 1 < 2): Wave 1's k2 and k_target
+        // recovery MUST be cleared!
+        let s1 = stores[&HostId::new(1)].clone();
+        let cid_del = cid.clone();
+        sim.block_on(async move {
+            s1.delete_object(&cid_del).await.unwrap();
+            s1.flush().await.unwrap();
+        })
+        .unwrap();
+        observer.on_host_flushed(HostId::new(1), 5_000);
+        observer.finalize_departure_wave(1, 6_000);
+
+        let telemetry = observer.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+        let w0 = &telemetry.departures[0];
+        assert!(
+            w0.recovery_completed,
+            "unrelated flush after second departure wave must not clear Wave 0 recovery"
+        );
+        assert_eq!(w0.t_restored_ns, Some(1_000));
+        assert_eq!(w0.t_safe_k2_ns, Some(1_000));
+
+        let w1 = &telemetry.departures[1];
+        assert!(
+            !w1.recovery_completed,
+            "non-departure object deletion must clear Wave 1 recovery"
+        );
+        assert_eq!(w1.t_restored_ns, None);
+        assert_eq!(w1.t_safe_k2_ns, None);
+    }
+
+    #[test]
+    fn overlapping_and_adjacent_sleep_outages_merge_under_both_tie_breaking_modes_and_limit_errors()
+    {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        for tie_breaking in ["strict", "chaos"] {
+            let manifest = ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "sleep-merge-{tie_breaking}",
+                    "tie_breaking": "{tie_breaking}",
+                    "windows": {{ "warmup_ms": 500, "measurement_ms": 20000 }},
+                    "hosts": {{ "count": 3, "storage_budget_bytes": 1048576 }},
+                    "dag": {{ "depth": 1, "fan_out": 2, "leaf_bytes": 512, "publisher_hosts": [0] }},
+                    "sleep_outages": [
+                        {{ "hosts": [1], "sleep_at_ms": 1000, "duration_ms": 4000 }},
+                        {{ "hosts": [1], "sleep_at_ms": 3000, "duration_ms": 5000 }},
+                        {{ "hosts": [1], "sleep_at_ms": 10000, "duration_ms": 4000 }},
+                        {{ "hosts": [1], "sleep_at_ms": 14000, "duration_ms": 4000 }}
+                    ]
+                }}"#
+            ))
+            .expect("valid sleep merge manifest");
+
+            let res = run_single_seed(&manifest, &profile, 606).expect("run succeeds");
+            // [1s, 5s] U [3s, 8s] -> [1s, 8s] (7s)
+            // [10s, 14s] U [14s, 18s] -> [10s, 18s] (8s)
+            assert_eq!(res.stage2.sleep_outages.total_sleep_events, 2);
+            assert_eq!(res.stage2.sleep_outages.total_wake_events, 2);
+            assert_eq!(
+                res.stage2.sleep_outages.per_host_sleep_ns.get(&1),
+                Some(&15_000_000_000)
+            );
+        }
+
+        // Schedule exceeding MAX_SLEEP_EVENTS must return an explicit error
+        // rather than silently truncating later repetitions or hosts.
+        let overflow_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "sleep-overflow-error",
+                "windows": { "warmup_ms": 100, "measurement_ms": 5000 },
+                "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 512, "publisher_hosts": [0] },
+                "sleep_outages": [
+                    {
+                        "hosts": [0, 1, 2, 3],
+                        "sleep_at_ns": 10,
+                        "duration_ns": 1,
+                        "repeat_interval_ns": 2,
+                        "until_ns": 200000
+                    }
+                ]
+            }"#,
+        )
+        .expect("valid JSON manifest");
+
+        let err = run_single_seed(&overflow_manifest, &profile, 606)
+            .expect_err("exceeding MAX_SLEEP_EVENTS must fail rather than truncate");
+        assert!(
+            err.to_string()
+                .contains("maximum supported sleep/wake event limit")
+        );
+    }
+
+    #[test]
+    fn lifecycle_aware_reads_fail_during_sleep_and_departure_including_local_cache_and_in_flight() {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 1200
+                }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // Host 0 (publisher) has all objects locally cached and sleeps [4s, 10s].
+        // Host 1 (cold reader) starts a slow remote read at 3.9s, then sleeps [4s, 10s]
+        // (past its 2s read_timeout expiring at 5.9s).
+        // Host 2 departs permanently at 11s, then has a read scheduled at 12s.
+        // Host 0 wakes at 10s and executes a verified local read at 11s.
+        let manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "lifecycle-aware-reads",
+                "windows": { "warmup_ms": 1000, "measurement_ms": 15000, "read_timeout_ms": 2000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 1800
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "sleep_outages": [
+                    { "hosts": [0, 1], "sleep_at_ms": 4000, "duration_ms": 6000 }
+                ],
+                "departures": [
+                    { "at_ms": 11000, "repair_horizon_ms": 3000, "hosts": [2] }
+                ],
+                "workload": {
+                    "requests": [
+                        { "at_ms": 5000, "reader_host": 0, "leaf_index": 0 },
+                        { "at_ms": 3900, "reader_host": 1, "leaf_index": 1 },
+                        { "at_ms": 12000, "reader_host": 2, "leaf_index": 0 },
+                        { "at_ms": 11000, "reader_host": 0, "leaf_index": 0 }
+                    ]
+                }
+            }"#,
+        )
+        .expect("valid lifecycle read manifest");
+
+        let res = run_single_seed(&manifest, &slow_profile, 707).expect("run succeeds");
+        assert!(res.safety.all_passed());
+        assert_eq!(res.opening_speed.eligible_read_attempts, 4);
+        // Only the post-wake read on host 0 at 11s succeeds; the cached read
+        // inside sleep [5s, 7s], the in-flight read frozen across sleep, and
+        // the post-departure read all fail.
+        assert_eq!(res.opening_speed.verified_complete_reads, 1);
+        assert_eq!(res.opening_speed.local_only_reads, 1);
+    }
+
+    #[test]
+    fn u_corpus_tracks_logical_leaf_identity_identically_in_public_and_keyed_modes() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 257 one-byte leaves guarantee at least one duplicate 1-byte leaf
+        // payload (and therefore duplicate stored leaf CID) in public mode,
+        // while keyed mode assigns 257 distinct leaf CIDs. Logical U_corpus
+        // must be identical in both modes across initial, edited, and retired
+        // editions.
+        let build = |mode: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "u-corpus-logical-{mode}",
+                    "windows": {{ "warmup_ms": 1000, "measurement_ms": 9000 }},
+                    "hosts": {{ "count": 3, "storage_budget_bytes": 4194304 }},
+                    "dag": {{
+                        "depth": 1,
+                        "fan_out": 257,
+                        "leaf_bytes": 1,
+                        "publish_mode": "{mode}",
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 2,
+                        "reconcile_interval_ms": 500,
+                        "initial_jitter_max_ms": 100,
+                        "warmup_convergence_ms": 1000
+                    }},
+                    "edits": [{{
+                        "at_ms": 2000,
+                        "convergence_deadline_ms": 3000,
+                        "editor_host": 0,
+                        "leaf_index": 0,
+                        "mutation": "replace",
+                        "new_leaf_bytes": 3
+                    }}],
+                    "edition_retirements": [{{
+                        "at_ms": 6000,
+                        "edition": 0,
+                        "mode": "collect_unreferenced",
+                        "grace_period_ms": 1000
+                    }}]
+                }}"#
+            ))
+            .expect("valid 257-leaf manifest")
+        };
+
+        let pub_res = run_single_seed(&build("public"), &profile, 808).expect("public run");
+        let keyed_res = run_single_seed(&build("keyed"), &profile, 808).expect("keyed run");
+
+        // Initial logical corpus: 257 * 1 byte = 257 in BOTH modes.
+        assert_eq!(pub_res.stage2.storage_timeline.u_corpus_at_warm_bytes, 257);
+        assert_eq!(
+            keyed_res.stage2.storage_timeline.u_corpus_at_warm_bytes,
+            257
+        );
+
+        // Peak after edit (leaf 0 replaced with 3 bytes while edition 0 still retained): 257 + 3 = 260.
+        let pub_max = pub_res
+            .stage2
+            .storage_timeline
+            .samples
+            .iter()
+            .map(|s| s.u_corpus_bytes)
+            .max()
+            .unwrap();
+        let keyed_max = keyed_res
+            .stage2
+            .storage_timeline
+            .samples
+            .iter()
+            .map(|s| s.u_corpus_bytes)
+            .max()
+            .unwrap();
+        assert_eq!(pub_max, 260);
+        assert_eq!(keyed_max, 260);
+
+        // After retiring edition 0 (grace period at 7s): edition 0's unique
+        // 1-byte leaf 0 drops, leaving 256 shared 1-byte leaves + 3-byte leaf 0 = 259.
+        assert_eq!(pub_res.stage2.storage_timeline.u_corpus_at_end_bytes, 259);
+        assert_eq!(keyed_res.stage2.storage_timeline.u_corpus_at_end_bytes, 259);
     }
 }

@@ -8,13 +8,13 @@
 //! perturbation.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use collective_host::{
     HostProtocolStateDiagnostics, OP_GET_OBJECT, ReplicationStats, RetireMode, is_control_operation,
 };
 use collective_object::{Cid, FormatPolicy, ObjectBounds, ObjectRef, verify_and_decode_envelope};
-use collective_runtime::{BoxFuture, Clock};
+use collective_runtime::{BoxFuture, CancellationToken, Clock};
 use collective_sim::{
     HostId, HostNetworkTelemetry, OperationWireTelemetry, SimLocalStore, SimPeerTransport,
 };
@@ -272,6 +272,11 @@ pub struct DepartureRepairTelemetry {
     pub t_depart_ns: u64,
     pub repair_horizon_ns: u64,
     pub deadline_ns: u64,
+    /// Configured repair target before capping at surviving honest host count
+    /// and physical storage budgets (ADR 0008 Dimension 2).
+    pub configured_k_target: usize,
+    /// Effective repair target capped at what surviving honest host count and
+    /// storage budgets can physically hold.
     pub k_target: usize,
     pub departed_hosts: Vec<u64>,
     pub departed_original_publisher: bool,
@@ -308,13 +313,15 @@ impl DepartureRepairTelemetry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditWindowTelemetry {
     pub edit_index: usize,
-    pub edition_index: usize,
+    pub scheduled_at_ns: u64,
+    pub committed: bool,
+    pub edition_index: Option<usize>,
     pub editor_host: u64,
-    pub t_edit_ns: u64,
-    pub deadline_ns: u64,
+    pub t_edit_ns: Option<u64>,
+    pub deadline_ns: Option<u64>,
     pub k_target: usize,
-    pub previous_root_cid: Cid,
-    pub new_root_cid: Cid,
+    pub previous_root_cid: Option<Cid>,
+    pub new_root_cid: Option<Cid>,
     pub new_envelope_cid: Option<Cid>,
     pub mutated_leaf_indices: Vec<usize>,
     pub objects_changed: u64,
@@ -386,12 +393,24 @@ impl SeedStage2Telemetry {
 // Active edition state & live observer wired into SamplingLocalStore
 // ---------------------------------------------------------------------------
 
+/// Logical leaf identity and revision tracked independently of stored CIDs so
+/// `U_corpus` deduplicates unchanged logical leaves across retained editions
+/// without collapsing distinct logical leaves that happen to share identical
+/// plaintext in `public` mode (ADR 0008).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LogicalLeafEntry {
+    pub(crate) cid: Cid,
+    pub(crate) leaf_position: usize,
+    pub(crate) revision: u64,
+    pub(crate) logical_bytes: u64,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveEdition {
     pub(crate) edition_index: usize,
     pub(crate) root_ref: ObjectRef,
     pub(crate) envelope_cid: Option<Cid>,
-    pub(crate) leaf_entries: Vec<(Cid, u64)>,
+    pub(crate) leaf_entries: Vec<LogicalLeafEntry>,
     pub(crate) leaf_paths: Vec<Vec<Vec<u8>>>,
     pub(crate) leaf_payloads: Vec<Vec<u8>>,
     pub(crate) member_cids: BTreeSet<Cid>,
@@ -428,6 +447,7 @@ struct ActiveDepartureTracker {
     t_depart_ns: u64,
     repair_horizon_ns: u64,
     deadline_ns: u64,
+    configured_k_target: usize,
     k_target: usize,
     departed_hosts: Vec<u64>,
     departed_original_publisher: bool,
@@ -436,6 +456,7 @@ struct ActiveDepartureTracker {
     total_tracked_objects: u64,
     recoverable_cids: BTreeSet<Cid>,
     permanently_lost_objects: u64,
+    last_replica_counts: BTreeMap<Cid, usize>,
     t_safe_k2_ns: Option<u64>,
     t_restored_ns: Option<u64>,
     replica_timeline: Vec<ReplicaTimelinePoint>,
@@ -444,13 +465,15 @@ struct ActiveDepartureTracker {
 
 struct ActiveEditTracker {
     edit_index: usize,
-    edition_index: usize,
+    scheduled_at_ns: u64,
+    committed: bool,
+    edition_index: Option<usize>,
     editor_host: u64,
-    t_edit_ns: u64,
-    deadline_ns: u64,
+    t_edit_ns: Option<u64>,
+    deadline_ns: Option<u64>,
     k_target: usize,
-    previous_root_cid: Cid,
-    new_root_cid: Cid,
+    previous_root_cid: Option<Cid>,
+    new_root_cid: Option<Cid>,
     new_envelope_cid: Option<Cid>,
     mutated_leaf_indices: Vec<usize>,
     objects_changed: u64,
@@ -459,12 +482,14 @@ struct ActiveEditTracker {
     wire_at_edit: WireByteSplit,
     t_propagated_ns: Option<u64>,
     window_wire: Option<WireByteSplit>,
+    converged_signal: Option<CancellationToken>,
     finalized: bool,
 }
 
 struct Stage2ObserverState {
     honest_stores: BTreeMap<HostId, SimLocalStore>,
     honest_transports: BTreeMap<HostId, SimPeerTransport>,
+    sleeping_hosts: BTreeSet<HostId>,
     departed_hosts: BTreeSet<HostId>,
     editions: Vec<ActiveEdition>,
     storage_samples: Vec<DurableStorageSample>,
@@ -495,15 +520,17 @@ struct Stage2ObserverState {
 
 impl Stage2ObserverState {
     fn current_u_corpus_bytes(&self) -> u64 {
-        let mut unique_leaves: BTreeMap<Cid, u64> = BTreeMap::new();
+        let mut unique_logical_leaves: BTreeMap<(usize, u64), u64> = BTreeMap::new();
         for edition in &self.editions {
             if edition.in_u_corpus {
-                for (cid, len) in &edition.leaf_entries {
-                    unique_leaves.entry(cid.clone()).or_insert(*len);
+                for entry in &edition.leaf_entries {
+                    unique_logical_leaves
+                        .entry((entry.leaf_position, entry.revision))
+                        .or_insert(entry.logical_bytes);
                 }
             }
         }
-        unique_leaves
+        unique_logical_leaves
             .values()
             .fold(0u64, |acc, &len| acc.saturating_add(len))
     }
@@ -581,11 +608,15 @@ impl Stage2ObserverState {
         }
     }
 
-    fn check_edit_propagation_locked(&mut self, at_ns: u64) {
+    fn check_edit_propagation_locked(&mut self, at_ns: u64) -> Vec<CancellationToken> {
         let mut needs_wire = false;
         let mut newly_converged = Vec::new();
         for (idx, edit) in self.edits.iter().enumerate() {
-            if edit.finalized || edit.t_propagated_ns.is_some() || at_ns > edit.deadline_ns {
+            if !edit.committed
+                || edit.finalized
+                || edit.t_propagated_ns.is_some()
+                || edit.deadline_ns.is_none_or(|d| at_ns > d)
+            {
                 continue;
             }
             let counts = self.count_durable_replicas_locked(&edit.target_cids);
@@ -594,6 +625,7 @@ impl Stage2ObserverState {
                 needs_wire = true;
             }
         }
+        let mut signals = Vec::new();
         if needs_wire {
             let now_wire = self.snapshot_community_wire_locked();
             for idx in newly_converged {
@@ -601,8 +633,75 @@ impl Stage2ObserverState {
                 edit.t_propagated_ns = Some(at_ns);
                 edit.window_wire = Some(now_wire.saturating_sub(edit.wire_at_edit));
                 edit.finalized = true;
+                if let Some(sig) = edit.converged_signal.take() {
+                    signals.push(sig);
+                }
             }
         }
+        signals
+    }
+
+    fn compute_effective_departure_k_target_locked(
+        &self,
+        configured_k_target: usize,
+        recoverable_cids: &BTreeSet<Cid>,
+    ) -> usize {
+        let mut surviving_avail_budgets: Vec<u64> = Vec::new();
+        let mut object_sizes: BTreeMap<Cid, u64> = BTreeMap::new();
+
+        for (&host_id, store) in &self.honest_stores {
+            if self.departed_hosts.contains(&host_id) {
+                continue;
+            }
+            let usage = store.usage_snapshot();
+            let avail_for_objects = usage
+                .budget_bytes
+                .saturating_sub(usage.durable_metadata_bytes);
+            surviving_avail_budgets.push(avail_for_objects);
+
+            for cid in recoverable_cids {
+                if !object_sizes.contains_key(cid)
+                    && let Some(raw) = store.get_durable_object(cid)
+                {
+                    object_sizes.insert(cid.clone(), raw.len() as u64);
+                }
+            }
+        }
+
+        let surviving_count = surviving_avail_budgets.len();
+        if surviving_count == 0 || recoverable_cids.is_empty() {
+            return configured_k_target.min(surviving_count);
+        }
+
+        let retained_bytes: u64 = object_sizes
+            .values()
+            .fold(0u64, |acc, &sz| acc.saturating_add(sz));
+        if retained_bytes == 0 {
+            return configured_k_target.min(surviving_count);
+        }
+
+        // Every recoverable object must physically fit individually on at
+        // least `k` distinct surviving honest hosts.
+        let mut per_object_host_bound = surviving_count;
+        for &obj_size in object_sizes.values() {
+            let fitting_hosts = surviving_avail_budgets
+                .iter()
+                .filter(|&&avail| avail >= obj_size)
+                .count();
+            per_object_host_bound = per_object_host_bound.min(fitting_hosts);
+        }
+
+        // Aggregate surviving storage capacity across distinct hosts (each
+        // host can hold at most one copy of `retained_bytes`).
+        let aggregate_cap: u128 = surviving_avail_budgets.iter().fold(0u128, |acc, &avail| {
+            acc.saturating_add(u128::from(avail.min(retained_bytes)))
+        });
+        let aggregate_bound = (aggregate_cap / u128::from(retained_bytes)) as usize;
+
+        configured_k_target
+            .min(surviving_count)
+            .min(per_object_host_bound)
+            .min(aggregate_bound)
     }
 
     fn update_active_departures_locked(
@@ -634,14 +733,32 @@ impl Stage2ObserverState {
             let mut below_k2 = 0u64;
             let mut below_k_target = 0u64;
             let mut min_replicas = u64::MAX;
-            for &count in counts.values() {
-                if count < 2 {
-                    below_k2 = below_k2.saturating_add(1);
+            let mut non_departure_drop_below_k2 = false;
+            let mut non_departure_drop_below_k_target = false;
+
+            {
+                let prev_counts = &self.departures[idx].last_replica_counts;
+                for (cid, &count) in &counts {
+                    if count < 2 {
+                        below_k2 = below_k2.saturating_add(1);
+                    }
+                    if count < k_target {
+                        below_k_target = below_k_target.saturating_add(1);
+                    }
+                    min_replicas = min_replicas.min(count as u64);
+
+                    if !is_departure_event
+                        && let Some(&prev) = prev_counts.get(cid)
+                        && count < prev
+                    {
+                        if count < 2 {
+                            non_departure_drop_below_k2 = true;
+                        }
+                        if count < k_target {
+                            non_departure_drop_below_k_target = true;
+                        }
+                    }
                 }
-                if count < k_target {
-                    below_k_target = below_k_target.saturating_add(1);
-                }
-                min_replicas = min_replicas.min(count as u64);
             }
             if recoverable.is_empty() {
                 min_replicas = 0;
@@ -649,22 +766,19 @@ impl Stage2ObserverState {
 
             let dep = &mut self.departures[idx];
             if !recoverable.is_empty() {
-                if below_k2 == 0 {
-                    if dep.t_safe_k2_ns.is_none() {
-                        dep.t_safe_k2_ns = Some(at_ns);
-                    }
-                } else if !is_departure_event {
+                if non_departure_drop_below_k2 {
                     dep.t_safe_k2_ns = None;
+                } else if below_k2 == 0 && dep.t_safe_k2_ns.is_none() {
+                    dep.t_safe_k2_ns = Some(at_ns);
                 }
 
-                if below_k_target == 0 {
-                    if dep.t_restored_ns.is_none() {
-                        dep.t_restored_ns = Some(at_ns);
-                    }
-                } else if !is_departure_event {
+                if non_departure_drop_below_k_target {
                     dep.t_restored_ns = None;
+                } else if below_k_target == 0 && dep.t_restored_ns.is_none() {
+                    dep.t_restored_ns = Some(at_ns);
                 }
             }
+            dep.last_replica_counts = counts;
 
             let point = ReplicaTimelinePoint {
                 at_ns,
@@ -696,11 +810,26 @@ impl Stage2ObserverState {
     }
 }
 
-/// Shared Stage 2 observer hooked into [`SamplingLocalStore`] and scenario
-/// lifecycle transitions with zero simulator timers or trace perturbations.
+/// Shared Stage 2 observer hooked into [`SamplingLocalStore`] (via a weak
+/// handle to prevent reference cycles) and scenario lifecycle transitions with
+/// zero simulator timers or trace perturbations.
 #[derive(Clone)]
 pub(crate) struct Stage2Observer {
     inner: Arc<Mutex<Stage2ObserverState>>,
+}
+
+/// Non-owning observer handle held by [`SamplingLocalStore`] so registered
+/// `HostPeerHandler`s inside `SimNetwork` never form a strong reference cycle
+/// back to `Stage2ObserverState`.
+#[derive(Clone)]
+pub(crate) struct WeakStage2Observer {
+    inner: Weak<Mutex<Stage2ObserverState>>,
+}
+
+impl WeakStage2Observer {
+    pub(crate) fn upgrade(&self) -> Option<Stage2Observer> {
+        self.inner.upgrade().map(|inner| Stage2Observer { inner })
+    }
 }
 
 impl Stage2Observer {
@@ -715,6 +844,7 @@ impl Stage2Observer {
             inner: Arc::new(Mutex::new(Stage2ObserverState {
                 honest_stores,
                 honest_transports,
+                sleeping_hosts: BTreeSet::new(),
                 departed_hosts: BTreeSet::new(),
                 editions: Vec::new(),
                 storage_samples: Vec::new(),
@@ -737,6 +867,19 @@ impl Stage2Observer {
                 departed_max_durable_bytes: 0,
             })),
         }
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakStage2Observer {
+        WeakStage2Observer {
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
+    pub(crate) fn is_host_running(&self, host_id: HostId) -> bool {
+        let state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.honest_stores.contains_key(&host_id)
+            && !state.sleeping_hosts.contains(&host_id)
+            && !state.departed_hosts.contains(&host_id)
     }
 
     pub(crate) fn register_initial_edition(&self, edition: ActiveEdition, at_ns: u64) {
@@ -883,15 +1026,22 @@ impl Stage2Observer {
     }
 
     pub(crate) fn on_host_flushed(&self, _host_id: HostId, at_ns: u64) {
-        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
-        state.record_storage_sample_locked(at_ns);
-        state.check_warmup_convergence_locked(at_ns);
-        state.check_edit_propagation_locked(at_ns);
-        state.update_active_departures_locked(at_ns, false, false);
+        let signals = {
+            let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+            state.record_storage_sample_locked(at_ns);
+            state.check_warmup_convergence_locked(at_ns);
+            let signals = state.check_edit_propagation_locked(at_ns);
+            state.update_active_departures_locked(at_ns, false, false);
+            signals
+        };
+        for sig in signals {
+            sig.cancel();
+        }
     }
 
     pub(crate) fn on_host_slept(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.sleeping_hosts.insert(host_id);
         state.sleep_started_at.insert(host_id, at_ns);
         state.sleep_outages.total_sleep_events =
             state.sleep_outages.total_sleep_events.saturating_add(1);
@@ -899,6 +1049,7 @@ impl Stage2Observer {
 
     pub(crate) fn on_host_woke(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.sleeping_hosts.remove(&host_id);
         if let Some(started) = state.sleep_started_at.remove(&host_id) {
             let delta = at_ns.saturating_sub(started);
             let entry = state
@@ -968,7 +1119,7 @@ impl Stage2Observer {
         departure_index: usize,
         t_depart_ns: u64,
         repair_horizon_ns: u64,
-        k_target: usize,
+        configured_k_target: usize,
         departed_host_ids: &[HostId],
         departed_original_publisher: bool,
     ) {
@@ -976,6 +1127,7 @@ impl Stage2Observer {
 
         // Close any open sleep timers on departing hosts and mark departed.
         for &host_id in departed_host_ids {
+            state.sleeping_hosts.remove(&host_id);
             if let Some(started) = state.sleep_started_at.remove(&host_id) {
                 let delta = t_depart_ns.saturating_sub(started);
                 let entry = state
@@ -1004,9 +1156,9 @@ impl Stage2Observer {
             .collect();
 
         let pre_depart_bytes = active_editions_snapshot.iter().fold(0u64, |acc, ed| {
-            ed.leaf_entries
-                .iter()
-                .fold(acc, |inner, (_, len)| inner.saturating_add(*len))
+            ed.leaf_entries.iter().fold(acc, |inner, entry| {
+                inner.saturating_add(entry.logical_bytes)
+            })
         });
 
         let mut tracked_cids = BTreeSet::new();
@@ -1024,12 +1176,16 @@ impl Stage2Observer {
             }
         }
 
+        let effective_k_target = state
+            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids);
+
         let tracker = ActiveDepartureTracker {
             departure_index,
             t_depart_ns,
             repair_horizon_ns,
             deadline_ns: t_depart_ns.saturating_add(repair_horizon_ns),
-            k_target,
+            configured_k_target,
+            k_target: effective_k_target,
             departed_hosts: departed_host_ids.iter().map(|h| h.as_u64()).collect(),
             departed_original_publisher,
             pre_depart_bytes,
@@ -1037,6 +1193,7 @@ impl Stage2Observer {
             total_tracked_objects: tracked_cids.len() as u64,
             recoverable_cids,
             permanently_lost_objects,
+            last_replica_counts: BTreeMap::new(),
             t_safe_k2_ns: None,
             t_restored_ns: None,
             replica_timeline: Vec::new(),
@@ -1094,6 +1251,7 @@ impl Stage2Observer {
             t_depart_ns: dep.t_depart_ns,
             repair_horizon_ns: dep.repair_horizon_ns,
             deadline_ns: dep.deadline_ns,
+            configured_k_target: dep.configured_k_target,
             k_target: dep.k_target,
             departed_hosts: dep.departed_hosts.clone(),
             departed_original_publisher: dep.departed_original_publisher,
@@ -1111,74 +1269,112 @@ impl Stage2Observer {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn register_edit_edition(
+    pub(crate) fn register_scheduled_edit(
         &self,
         edit_index: usize,
+        scheduled_at_ns: u64,
         editor_host: HostId,
-        t_edit_ns: u64,
-        deadline_ns: u64,
         k_target: usize,
-        previous_root_cid: Cid,
-        new_edition: ActiveEdition,
         mutated_leaf_indices: Vec<usize>,
-        exact_new_cids: Vec<Cid>,
-        exact_new_bytes: u64,
-        wire_at_edit: WireByteSplit,
-        now_ns: u64,
     ) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
-        let edition_index = new_edition.edition_index;
-        let new_root_cid = new_edition.root_ref.cid().clone();
-        let new_envelope_cid = new_edition.envelope_cid.clone();
-
-        let mut target_cids: BTreeSet<Cid> = exact_new_cids.iter().cloned().collect();
-        if let Some(env_cid) = &new_envelope_cid {
-            target_cids.insert(env_cid.clone());
-        }
-
-        state.editions.push(new_edition);
         state.edits.push(ActiveEditTracker {
             edit_index,
-            edition_index,
+            scheduled_at_ns,
+            committed: false,
+            edition_index: None,
             editor_host: editor_host.as_u64(),
-            t_edit_ns,
-            deadline_ns,
+            t_edit_ns: None,
+            deadline_ns: None,
             k_target,
-            previous_root_cid,
-            new_root_cid,
-            new_envelope_cid,
+            previous_root_cid: None,
+            new_root_cid: None,
+            new_envelope_cid: None,
             mutated_leaf_indices,
-            objects_changed: exact_new_cids.len() as u64,
-            new_object_bytes: exact_new_bytes,
-            target_cids,
-            wire_at_edit,
+            objects_changed: 0,
+            new_object_bytes: 0,
+            target_cids: BTreeSet::new(),
+            wire_at_edit: WireByteSplit::default(),
             t_propagated_ns: None,
             window_wire: None,
+            converged_signal: None,
             finalized: false,
         });
+    }
 
-        state.record_storage_sample_locked(now_ns);
-        state.check_edit_propagation_locked(now_ns);
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_edit_edition(
+        &self,
+        edit_index: usize,
+        commit_at_ns: u64,
+        deadline_ns: u64,
+        previous_root_cid: Cid,
+        mut new_edition: ActiveEdition,
+        exact_new_cids: Vec<Cid>,
+        exact_new_bytes: u64,
+        wire_at_commit: WireByteSplit,
+        converged_signal: CancellationToken,
+    ) {
+        let signals = {
+            let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+            let edition_index = state.editions.len();
+            new_edition.edition_index = edition_index;
+            let new_root_cid = new_edition.root_ref.cid().clone();
+            let new_envelope_cid = new_edition.envelope_cid.clone();
+
+            let mut target_cids: BTreeSet<Cid> = exact_new_cids.iter().cloned().collect();
+            if let Some(env_cid) = &new_envelope_cid {
+                target_cids.insert(env_cid.clone());
+            }
+
+            state.editions.push(new_edition);
+            if let Some(edit) = state.edits.iter_mut().find(|e| e.edit_index == edit_index) {
+                edit.committed = true;
+                edit.edition_index = Some(edition_index);
+                edit.t_edit_ns = Some(commit_at_ns);
+                edit.deadline_ns = Some(deadline_ns);
+                edit.previous_root_cid = Some(previous_root_cid);
+                edit.new_root_cid = Some(new_root_cid);
+                edit.new_envelope_cid = new_envelope_cid;
+                edit.objects_changed = exact_new_cids.len() as u64;
+                edit.new_object_bytes = exact_new_bytes;
+                edit.target_cids = target_cids;
+                edit.wire_at_edit = wire_at_commit;
+                edit.converged_signal = Some(converged_signal);
+            }
+
+            state.record_storage_sample_locked(commit_at_ns);
+            state.check_edit_propagation_locked(commit_at_ns)
+        };
+        for sig in signals {
+            sig.cancel();
+        }
     }
 
     pub(crate) fn finalize_edit_window(&self, edit_index: usize, at_ns: u64) {
-        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
-        state.check_edit_propagation_locked(at_ns);
-        let needs_wire = state
-            .edits
-            .iter()
-            .any(|e| e.edit_index == edit_index && !e.finalized);
-        if needs_wire {
-            let now_wire = state.snapshot_community_wire_locked();
-            if let Some(edit) = state
+        let signals = {
+            let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+            let signals = state.check_edit_propagation_locked(at_ns);
+            let needs_wire = state
                 .edits
-                .iter_mut()
-                .find(|e| e.edit_index == edit_index && !e.finalized)
-            {
-                edit.window_wire = Some(now_wire.saturating_sub(edit.wire_at_edit));
-                edit.finalized = true;
+                .iter()
+                .any(|e| e.edit_index == edit_index && e.committed && !e.finalized);
+            if needs_wire {
+                let now_wire = state.snapshot_community_wire_locked();
+                if let Some(edit) = state
+                    .edits
+                    .iter_mut()
+                    .find(|e| e.edit_index == edit_index && e.committed && !e.finalized)
+                {
+                    edit.window_wire = Some(now_wire.saturating_sub(edit.wire_at_edit));
+                    edit.finalized = true;
+                    edit.converged_signal = None;
+                }
             }
+            signals
+        };
+        for sig in signals {
+            sig.cancel();
         }
     }
 
@@ -1224,20 +1420,24 @@ impl Stage2Observer {
         // Record closing storage sample at exact t_end.
         state.record_storage_sample_locked(t_end_ns);
 
-        // Finalize any open edits or departures that somehow reached t_end without explicit deadline firing.
-        let open_edit_indices: Vec<usize> = state
-            .edits
-            .iter()
-            .filter(|e| !e.finalized)
-            .map(|e| e.edit_index)
-            .collect();
-        if !open_edit_indices.is_empty() {
+        // Finalize any open committed edits that reached t_end without explicit
+        // deadline firing; uncommitted edits remain explicitly recorded with
+        // committed = false and zero propagation wire bytes.
+        let has_open_committed_edits = state.edits.iter().any(|e| e.committed && !e.finalized);
+        if has_open_committed_edits {
             let end_wire = state.snapshot_community_wire_locked();
             for edit in &mut state.edits {
-                if !edit.finalized {
+                if edit.committed && !edit.finalized {
                     edit.window_wire = Some(end_wire.saturating_sub(edit.wire_at_edit));
                     edit.finalized = true;
+                    edit.converged_signal = None;
                 }
+            }
+        }
+        for edit in &mut state.edits {
+            if !edit.committed {
+                edit.finalized = true;
+                edit.converged_signal = None;
             }
         }
 
@@ -1303,8 +1503,14 @@ impl Stage2Observer {
             .iter()
             .map(|e| {
                 let window_wire = e.window_wire.unwrap_or_default();
+                let propagation_duration_ns = match (e.t_propagated_ns, e.t_edit_ns) {
+                    (Some(t_prop), Some(t_edit)) => Some(t_prop.saturating_sub(t_edit)),
+                    _ => None,
+                };
                 EditWindowTelemetry {
                     edit_index: e.edit_index,
+                    scheduled_at_ns: e.scheduled_at_ns,
+                    committed: e.committed,
                     edition_index: e.edition_index,
                     editor_host: e.editor_host,
                     t_edit_ns: e.t_edit_ns,
@@ -1318,10 +1524,8 @@ impl Stage2Observer {
                     new_object_bytes: e.new_object_bytes,
                     propagation_target_objects: e.target_cids.len() as u64,
                     t_propagated_ns: e.t_propagated_ns,
-                    propagation_duration_ns: e
-                        .t_propagated_ns
-                        .map(|t| t.saturating_sub(e.t_edit_ns)),
-                    converged: e.t_propagated_ns.is_some(),
+                    propagation_duration_ns,
+                    converged: e.committed && e.t_propagated_ns.is_some(),
                     window_wire,
                     bytes_sent_per_edit: window_wire.total_tx_bytes(),
                 }
@@ -1396,9 +1600,9 @@ fn compute_verifiable_surviving_bytes(
             }
         }
 
-        for (leaf_cid, len) in &ed.leaf_entries {
-            if reachable.contains(leaf_cid) {
-                total_surviving = total_surviving.saturating_add(*len);
+        for entry in &ed.leaf_entries {
+            if reachable.contains(&entry.cid) {
+                total_surviving = total_surviving.saturating_add(entry.logical_bytes);
             }
         }
     }
@@ -1413,11 +1617,15 @@ fn compute_verifiable_surviving_bytes(
 /// Thin [`LocalStore`] wrapper around [`SimLocalStore`] that triggers
 /// [`Stage2Observer::on_host_flushed`] immediately after every durable
 /// `flush()` with zero extra timers or `TraceLog` perturbations.
+///
+/// Holds a [`WeakStage2Observer`] so `SimNetwork -> HostPeerHandler ->
+/// SamplingLocalStore` never forms a strong reference cycle back to
+/// [`Stage2Observer`].
 pub(crate) struct SamplingLocalStore {
     host_id: HostId,
     inner: SimLocalStore,
     clock: Arc<dyn Clock>,
-    observer: Stage2Observer,
+    observer: WeakStage2Observer,
 }
 
 impl SamplingLocalStore {
@@ -1425,7 +1633,7 @@ impl SamplingLocalStore {
         host_id: HostId,
         inner: SimLocalStore,
         clock: Arc<dyn Clock>,
-        observer: Stage2Observer,
+        observer: WeakStage2Observer,
     ) -> Self {
         Self {
             host_id,
@@ -1523,9 +1731,10 @@ impl LocalStore for SamplingLocalStore {
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let res = self.inner.flush().await;
-            if res.is_ok() {
-                self.observer
-                    .on_host_flushed(self.host_id, self.clock.now().as_nanos());
+            if res.is_ok()
+                && let Some(observer) = self.observer.upgrade()
+            {
+                observer.on_host_flushed(self.host_id, self.clock.now().as_nanos());
             }
             res
         })
