@@ -297,6 +297,201 @@ describe("tools/check-markdown-links", () => {
     });
   });
 
+  it("recognizes fenced code blocks opened directly after unordered and ordered list markers without masking subsequent links", () => {
+    withTempRepo(({ repoDir, runChecker }) => {
+      writeFile(
+        path.join(repoDir, "docs", "list-fences.md"),
+        [
+          "# List-item fences",
+          "",
+          "- ```markdown",
+          "  [ignored-dash](./missing-dash-fence.md)",
+          "",
+          "  [ignored-dash-after-blank](./missing-dash-blank.md)",
+          "  ```",
+          "- [real-after-dash](./missing-after-dash.md)",
+          "",
+          "* ~~~md",
+          "  [ignored-star](./missing-star-fence.md)",
+          "  ~~~",
+          "* [real-after-star](./missing-after-star.md)",
+          "",
+          "+ ````markdown",
+          "  ```",
+          "  [ignored-plus](./missing-plus-fence.md)",
+          "  ```",
+          "  ````",
+          "+ [real-after-plus](./missing-after-plus.md)",
+          "",
+          "1. ```markdown",
+          "   [ignored-ordered-dot](./missing-ordered-dot.md)",
+          "   ```",
+          "2. [real-after-ordered-dot](./missing-after-ordered-dot.md)",
+          "",
+          "10) ~~~markdown",
+          "    [ignored-ordered-paren](./missing-ordered-paren.md)",
+          "    ~~~",
+          "11) [real-after-ordered-paren](./missing-after-ordered-paren.md)",
+          "",
+          "> - ```markdown",
+          ">   [ignored-quoted-list](./missing-quoted-list.md)",
+          ">   ```",
+          "> [real-after-quoted-list](./missing-after-quoted-list.md)",
+          "",
+          "- ```markdown",
+          "  [ignored-unclosed-list-fence](./missing-unclosed-list.md)",
+          "- [real-after-unclosed-list-fence](./missing-after-unclosed-list.md)",
+          "",
+        ].join("\n")
+      );
+
+      const res = runChecker();
+      assert.notEqual(res.status, 0);
+      const combined = `${res.stdout}\n${res.stderr}`;
+
+      // Every broken example inside a list-item fence must be ignored.
+      for (const ignored of [
+        "missing-dash-fence.md",
+        "missing-dash-blank.md",
+        "missing-star-fence.md",
+        "missing-plus-fence.md",
+        "missing-ordered-dot.md",
+        "missing-ordered-paren.md",
+        "missing-quoted-list.md",
+        "missing-unclosed-list.md",
+      ]) {
+        assert.doesNotMatch(
+          combined,
+          new RegExp(ignored.replace(/\./g, "\\.")),
+          `expected ${ignored} inside list-item fence to be ignored`
+        );
+      }
+
+      // Every real broken link after each fence must be reported at its exact original line.
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:8: broken link '\.\/missing-after-dash\.md'/,
+        "link after dash list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:13: broken link '\.\/missing-after-star\.md'/,
+        "link after star list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:20: broken link '\.\/missing-after-plus\.md'/,
+        "link after plus list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:25: broken link '\.\/missing-after-ordered-dot\.md'/,
+        "link after ordered-dot list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:30: broken link '\.\/missing-after-ordered-paren\.md'/,
+        "link after ordered-paren list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:35: broken link '\.\/missing-after-quoted-list\.md'/,
+        "link after quoted list fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/list-fences\.md:39: broken link '\.\/missing-after-unclosed-list\.md'/,
+        "link after unclosed list fence exiting container"
+      );
+      assert.match(combined, /7 broken links/);
+    });
+  });
+
+  it("ignores links inside HTML comments while preserving line numbers and code-context precedence", () => {
+    withTempRepo(({ repoDir, runChecker }) => {
+      writeFile(
+        path.join(repoDir, "docs", "comments.md"),
+        [
+          "# HTML comments",
+          "",
+          "<!-- [ignored-single](./missing-single-comment.md) -->",
+          "<!--",
+          "[ignored-multiline](./missing-multiline-comment.md)",
+          "",
+          "[ignored-ref]: ./missing-ref-comment.md",
+          "```markdown",
+          "unclosed fence inside comment must not mask subsequent links",
+          "-->",
+          "[real-after-comments](./missing-after-comments.md)",
+          "",
+          "Inline `<!--` must not open a comment before [real-after-inline-code](./missing-after-inline-code.md) and `-->`.",
+          "",
+          "```html",
+          "<!-- unclosed comment inside fenced code block",
+          "```",
+          "[real-after-fenced-comment](./missing-after-fenced-comment.md)",
+          "",
+          "\\<!-- escaped opener leaves [real-after-escape](./missing-after-escape.md) active -->",
+          "",
+          "<!-- comment with stray `backtick [ignored-backtick](./missing-backtick-comment.md) -->",
+          "[real-after-backtick-comment](./missing-after-backtick-comment.md)",
+          "",
+          "<!--> [real-after-short-comment](./missing-after-short-comment.md)",
+          "",
+        ].join("\n")
+      );
+
+      const res = runChecker();
+      assert.notEqual(res.status, 0);
+      const combined = `${res.stdout}\n${res.stderr}`;
+
+      for (const ignored of [
+        "missing-single-comment.md",
+        "missing-multiline-comment.md",
+        "missing-ref-comment.md",
+        "missing-backtick-comment.md",
+      ]) {
+        assert.doesNotMatch(
+          combined,
+          new RegExp(ignored.replace(/\./g, "\\.")),
+          `expected ${ignored} inside HTML comment to be ignored`
+        );
+      }
+
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:11: broken link '\.\/missing-after-comments\.md'/,
+        "link after multiline comment with unclosed fence"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:13: broken link '\.\/missing-after-inline-code\.md'/,
+        "link after inline code containing <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:18: broken link '\.\/missing-after-fenced-comment\.md'/,
+        "link after fenced code block containing <!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:20: broken link '\.\/missing-after-escape\.md'/,
+        "link after escaped \\<!--"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:23: broken link '\.\/missing-after-backtick-comment\.md'/,
+        "link after comment containing stray backtick"
+      );
+      assertFailsWith(
+        res,
+        /docs\/comments\.md:25: broken link '\.\/missing-after-short-comment\.md'/,
+        "link after self-closing <!-->"
+      );
+      assert.match(combined, /6 broken links/);
+    });
+  });
+
   it("is wired into tools/check and fails tools/check on a broken Markdown link", () => {
     withTempRepo(({ repoDir }) => {
       fs.copyFileSync(

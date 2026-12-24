@@ -528,13 +528,25 @@ describe("tools/check-workspace-deps", () => {
         readmeContent: [
           "# good-crate",
           "",
-          "- **Kind:** `contract`",
+          "Inline `<!--` does not mask real metadata below.",
+          "",
+          "- **Kind:** `contract` <!-- ADR 0007 -->",
           "- **Runtime:** `no_std`",
           "",
           "```markdown",
           "- **Kind:** `binary`",
           "- **Runtime:** `io`",
           "```",
+          "",
+          "- ```markdown",
+          "  - **Kind:** `kit`",
+          "  - **Runtime:** `deterministic`",
+          "  ```",
+          "",
+          "<!--",
+          "- **Kind:** `implementation`",
+          "- **Runtime:** `isolated`",
+          "-->",
           "",
         ].join("\n"),
       });
@@ -543,7 +555,10 @@ describe("tools/check-workspace-deps", () => {
         defaultMembers: ["crates/good-crate"],
       });
       generateLockfile();
-      assertPasses(runChecker(), "matching README metadata ignoring fenced code block");
+      assertPasses(
+        runChecker(),
+        "matching README metadata ignoring fenced code blocks and HTML comments"
+      );
     });
 
     withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
@@ -551,6 +566,30 @@ describe("tools/check-workspace-deps", () => {
         kind: "kit",
         runtime: "deterministic",
         readmeContent: "# missing-meta\n\nNo metadata lines.\n",
+      });
+      addCrate("commented-meta", {
+        kind: "contract",
+        runtime: "no_std",
+        readmeContent: [
+          "# commented-meta",
+          "",
+          "<!--",
+          "- **Kind:** `contract`",
+          "- **Runtime:** `no_std`",
+          "-->",
+          "",
+        ].join("\n"),
+      });
+      addCrate("inline-commented-meta", {
+        kind: "kit",
+        runtime: "deterministic",
+        readmeContent: [
+          "# inline-commented-meta",
+          "",
+          "<!-- - **Kind:** `kit` -->",
+          "<!-- - **Runtime:** `deterministic` -->",
+          "",
+        ].join("\n"),
       });
       addCrate("noncanonical-meta", {
         kind: "contract",
@@ -589,6 +628,8 @@ describe("tools/check-workspace-deps", () => {
       });
       const members = [
         "crates/missing-meta",
+        "crates/commented-meta",
+        "crates/inline-commented-meta",
         "crates/noncanonical-meta",
         "crates/mismatched-meta",
         "crates/duplicate-meta",
@@ -603,6 +644,22 @@ describe("tools/check-workspace-deps", () => {
       assertFailsWith(
         res,
         /missing-meta.*missing metadata line "- \*\*Runtime:\*\* `deterministic`"/
+      );
+      assertFailsWith(
+        res,
+        /commented-meta.*missing metadata line "- \*\*Kind:\*\* `contract`"/
+      );
+      assertFailsWith(
+        res,
+        /commented-meta.*missing metadata line "- \*\*Runtime:\*\* `no_std`"/
+      );
+      assertFailsWith(
+        res,
+        /inline-commented-meta.*missing metadata line "- \*\*Kind:\*\* `kit`"/
+      );
+      assertFailsWith(
+        res,
+        /inline-commented-meta.*missing metadata line "- \*\*Runtime:\*\* `deterministic`"/
       );
       assertFailsWith(
         res,
@@ -690,6 +747,37 @@ describe("tools/check-workspace-deps", () => {
         res,
         /AGENTS\.md:7: crate README link "crates\/collective-removed\/README\.md" \(crates\/collective-removed\/README\.md\) does not match any workspace member/,
         "stale reference crate link in AGENTS.md"
+      );
+
+      // Commented-out member links must NOT satisfy workspace membership, and
+      // commented-out stale links must NOT trigger false errors.
+      writeFile(
+        path.join(wsDir, "AGENTS.md"),
+        [
+          "# Workspace Guide",
+          "",
+          "- [`collective-runtime`](./crates/collective-runtime/README.md)",
+          "<!-- [`collective-object`](./crates/collective-object/README.md) -->",
+          "<!--",
+          "- [`collective-removed`](./crates/collective-removed/README.md)",
+          "-->",
+          "- ```markdown",
+          "  [`collective-object`](./crates/collective-object/README.md)",
+          "  [`collective-example`](./crates/collective-example/README.md)",
+          "  ```",
+          "",
+        ].join("\n")
+      );
+      const commentedRes = runChecker();
+      assertFailsWith(
+        commentedRes,
+        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
+        "commented-out and list-fenced member links do not satisfy AGENTS.md membership"
+      );
+      assert.doesNotMatch(
+        `${commentedRes.stdout}\n${commentedRes.stderr}`,
+        /collective-removed|collective-example/,
+        "commented-out and list-fenced stale links must not trigger false failures"
       );
     });
   });

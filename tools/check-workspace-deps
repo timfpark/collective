@@ -7,7 +7,7 @@ const path = require("node:path");
 const {
   extractMarkdownLinks,
   extractRelativePath,
-  maskFencedCodeBlocks,
+  maskIgnoredMarkdown,
 } = require("./check-markdown-links");
 
 const VALID_KINDS = new Set(["kit", "contract", "implementation", "binary"]);
@@ -1318,7 +1318,7 @@ function computeEdgeClippyPlan(
 }
 
 function parseCrateReadmeMetadata(readmeText) {
-  const masked = maskFencedCodeBlocks(readmeText);
+  const masked = maskIgnoredMarkdown(readmeText);
   const kinds = [];
   const runtimes = [];
 

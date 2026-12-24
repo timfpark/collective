@@ -340,12 +340,312 @@ function maskRangePreservingNewlines(chars, start, end) {
   }
 }
 
-function maskFencedCodeBlocks(source) {
+function cloneCursor(cursor) {
+  return {
+    idx: cursor.idx,
+    col: cursor.col,
+    pendingSpaces: cursor.pendingSpaces,
+  };
+}
+
+function advanceAllWhitespace(line, cursor) {
+  const startCol = cursor.col;
+  if (cursor.pendingSpaces > 0) {
+    cursor.col += cursor.pendingSpaces;
+    cursor.pendingSpaces = 0;
+  }
+  while (cursor.idx < line.length) {
+    const ch = line[cursor.idx];
+    if (ch === " ") {
+      cursor.idx += 1;
+      cursor.col += 1;
+    } else if (ch === "\t") {
+      const tabWidth = 4 - (cursor.col % 4);
+      cursor.idx += 1;
+      cursor.col += tabWidth;
+    } else {
+      break;
+    }
+  }
+  return cursor.col - startCol;
+}
+
+function consumeExactWhitespaceCols(line, cursor, targetCols) {
+  let consumed = 0;
+  while (consumed < targetCols) {
+    if (cursor.pendingSpaces > 0) {
+      const take = Math.min(cursor.pendingSpaces, targetCols - consumed);
+      cursor.pendingSpaces -= take;
+      cursor.col += take;
+      consumed += take;
+    } else if (cursor.idx < line.length && line[cursor.idx] === " ") {
+      cursor.idx += 1;
+      cursor.col += 1;
+      consumed += 1;
+    } else if (cursor.idx < line.length && line[cursor.idx] === "\t") {
+      const tabWidth = 4 - (cursor.col % 4);
+      cursor.idx += 1;
+      cursor.pendingSpaces += tabWidth;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isRestBlank(line, cursor) {
+  for (let i = cursor.idx; i < line.length; i += 1) {
+    if (line[i] !== " " && line[i] !== "\t") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseBlockOpener(line) {
+  const len = line.length;
+  const cursor = { idx: 0, col: 0, pendingSpaces: 0 };
+  const containers = [];
+
+  while (true) {
+    const beforeWsCol = cursor.col;
+    const probe = cloneCursor(cursor);
+    const wsCols = advanceAllWhitespace(line, probe);
+    if (probe.idx >= len) {
+      return null;
+    }
+
+    const ch = line[probe.idx];
+    const maxLeadingWs = containers.length === 0 ? Infinity : 3;
+
+    // Blockquote marker: `>`
+    if (ch === ">" && wsCols <= maxLeadingWs) {
+      if (containers.length === 0 && wsCols >= 4) {
+        containers.push({ type: "list", width: wsCols });
+      }
+      containers.push({ type: "blockquote" });
+      cursor.idx = probe.idx + 1;
+      cursor.col = probe.col + 1;
+      cursor.pendingSpaces = 0;
+      if (cursor.idx < len) {
+        if (line[cursor.idx] === " ") {
+          cursor.idx += 1;
+          cursor.col += 1;
+        } else if (line[cursor.idx] === "\t") {
+          const tabWidth = 4 - (cursor.col % 4);
+          cursor.idx += 1;
+          cursor.pendingSpaces = tabWidth - 1;
+          cursor.col += 1;
+        }
+      }
+      continue;
+    }
+
+    // Unordered list marker: `-`, `*`, `+` followed by 1..4 columns of whitespace
+    if (
+      (ch === "-" || ch === "*" || ch === "+") &&
+      wsCols <= maxLeadingWs &&
+      probe.idx + 1 < len &&
+      (line[probe.idx + 1] === " " || line[probe.idx + 1] === "\t")
+    ) {
+      const afterMarker = {
+        idx: probe.idx + 1,
+        col: probe.col + 1,
+        pendingSpaces: 0,
+      };
+      const afterWsCols = advanceAllWhitespace(line, afterMarker);
+      if (afterMarker.idx < len && afterWsCols >= 1 && afterWsCols <= 4) {
+        containers.push({
+          type: "list",
+          width: afterMarker.col - beforeWsCol,
+        });
+        cursor.idx = afterMarker.idx;
+        cursor.col = afterMarker.col;
+        cursor.pendingSpaces = 0;
+        continue;
+      }
+    }
+
+    // Ordered list marker: 1..9 digits + `.` or `)` followed by 1..4 columns of whitespace
+    if (ch >= "0" && ch <= "9" && wsCols <= maxLeadingWs) {
+      let digitEnd = probe.idx;
+      while (
+        digitEnd < len &&
+        digitEnd - probe.idx < 9 &&
+        line[digitEnd] >= "0" &&
+        line[digitEnd] <= "9"
+      ) {
+        digitEnd += 1;
+      }
+      if (
+        digitEnd < len &&
+        (line[digitEnd] === "." || line[digitEnd] === ")") &&
+        digitEnd + 1 < len &&
+        (line[digitEnd + 1] === " " || line[digitEnd + 1] === "\t")
+      ) {
+        const markerLen = digitEnd - probe.idx + 1;
+        const afterMarker = {
+          idx: digitEnd + 1,
+          col: probe.col + markerLen,
+          pendingSpaces: 0,
+        };
+        const afterWsCols = advanceAllWhitespace(line, afterMarker);
+        if (afterMarker.idx < len && afterWsCols >= 1 && afterWsCols <= 4) {
+          containers.push({
+            type: "list",
+            width: afterMarker.col - beforeWsCol,
+          });
+          cursor.idx = afterMarker.idx;
+          cursor.col = afterMarker.col;
+          cursor.pendingSpaces = 0;
+          continue;
+        }
+      }
+    }
+
+    // No more container markers; check for a fenced code block or HTML comment opener.
+    if (containers.length > 0 && wsCols > 3) {
+      return null;
+    }
+
+    const rest = line.slice(probe.idx);
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(rest);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const info = fenceMatch[2];
+      const fenceChar = fence[0];
+      if (fenceChar !== "`" || !info.includes("`")) {
+        return {
+          kind: "fence",
+          char: fenceChar,
+          len: fence.length,
+          containers,
+          openerIndent: wsCols,
+        };
+      }
+      return null;
+    }
+
+    if (line.startsWith("<!--", probe.idx)) {
+      return {
+        kind: "html-comment",
+        containers,
+        commentStart: probe.idx,
+      };
+    }
+
+    return null;
+  }
+}
+
+function matchContainerPrefix(line, containers) {
+  const len = line.length;
+  const cursor = { idx: 0, col: 0, pendingSpaces: 0 };
+
+  for (let cIdx = 0; cIdx < containers.length; cIdx += 1) {
+    const layer = containers[cIdx];
+
+    if (layer.type === "blockquote") {
+      let wsCols = 0;
+      while (wsCols < 3) {
+        if (cursor.pendingSpaces > 0) {
+          cursor.pendingSpaces -= 1;
+          cursor.col += 1;
+          wsCols += 1;
+        } else if (cursor.idx < len && line[cursor.idx] === " ") {
+          cursor.idx += 1;
+          cursor.col += 1;
+          wsCols += 1;
+        } else if (cursor.idx < len && line[cursor.idx] === "\t") {
+          const tabWidth = 4 - (cursor.col % 4);
+          cursor.idx += 1;
+          cursor.pendingSpaces += tabWidth;
+        } else {
+          break;
+        }
+      }
+      if (
+        cursor.pendingSpaces > 0 ||
+        cursor.idx >= len ||
+        line[cursor.idx] !== ">"
+      ) {
+        return { matched: false };
+      }
+      cursor.idx += 1;
+      cursor.col += 1;
+      if (cursor.idx < len) {
+        if (line[cursor.idx] === " ") {
+          cursor.idx += 1;
+          cursor.col += 1;
+        } else if (line[cursor.idx] === "\t") {
+          const tabWidth = 4 - (cursor.col % 4);
+          cursor.idx += 1;
+          cursor.pendingSpaces = tabWidth - 1;
+          cursor.col += 1;
+        }
+      }
+      continue;
+    }
+
+    if (layer.type === "list") {
+      if (isRestBlank(line, cursor)) {
+        const hasInnerBlockquote = containers
+          .slice(cIdx + 1)
+          .some((inner) => inner.type === "blockquote");
+        if (hasInnerBlockquote) {
+          return { matched: false };
+        }
+        return {
+          matched: true,
+          isBlank: true,
+          extraCols: 0,
+          contentStartIdx: len,
+          rest: "",
+        };
+      }
+      if (!consumeExactWhitespaceCols(line, cursor, layer.width)) {
+        return { matched: false };
+      }
+    }
+  }
+
+  if (isRestBlank(line, cursor)) {
+    return {
+      matched: true,
+      isBlank: true,
+      extraCols: 0,
+      contentStartIdx: len,
+      rest: "",
+    };
+  }
+
+  const extraCols = advanceAllWhitespace(line, cursor);
+  return {
+    matched: true,
+    isBlank: false,
+    extraCols,
+    contentStartIdx: cursor.idx,
+    rest: line.slice(cursor.idx),
+  };
+}
+
+function findHtmlCommentCloseOnLine(line, commentStart) {
+  if (line.startsWith("<!-->", commentStart)) {
+    return commentStart + 5;
+  }
+  if (line.startsWith("<!--->", commentStart)) {
+    return commentStart + 6;
+  }
+  const closeIdx = line.indexOf("-->", commentStart + 4);
+  return closeIdx === -1 ? -1 : closeIdx + 3;
+}
+
+function maskBlockIgnoredRegions(source, { includeHtmlComments }) {
   // Split by UTF-16 code units (not Array.from) so char indices stay aligned
   // with String.prototype.indexOf / length even in files containing non-BMP characters.
   const chars = source.split("");
   const len = source.length;
-  let inFence = null;
+  let blockState = null;
   let pos = 0;
 
   while (pos < len) {
@@ -358,26 +658,56 @@ function maskFencedCodeBlocks(source) {
       nlIdx > lineStart && source[nlIdx - 1] === "\r" ? nlIdx - 1 : nlIdx;
     const lineContent = source.slice(lineStart, contentEnd);
 
-    if (inFence === null) {
-      const openMatch = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})(.*)$/.exec(
-        lineContent
-      );
-      if (openMatch) {
-        const fence = openMatch[1];
-        const info = openMatch[2];
-        const fenceChar = fence[0];
-        if (fenceChar !== "`" || !info.includes("`")) {
-          inFence = { char: fenceChar, len: fence.length };
+    if (blockState !== null) {
+      const matched = matchContainerPrefix(lineContent, blockState.containers);
+      if (!matched.matched) {
+        blockState = null;
+      } else if (blockState.kind === "fence") {
+        maskRangePreservingNewlines(chars, lineStart, contentEnd);
+        if (
+          !matched.isBlank &&
+          matched.extraCols <= blockState.openerIndent + 3
+        ) {
+          const closeRe = new RegExp(
+            `^${escapeRegexChar(blockState.char)}{${blockState.len},}[ \\t]*$`
+          );
+          if (closeRe.test(matched.rest)) {
+            blockState = null;
+          }
+        }
+        pos = nlIdx < len ? nlIdx + 1 : len;
+        continue;
+      } else if (blockState.kind === "html-comment") {
+        const closeIdx = lineContent.indexOf("-->", matched.contentStartIdx);
+        if (closeIdx !== -1) {
+          maskRangePreservingNewlines(chars, lineStart, lineStart + closeIdx + 3);
+          blockState = null;
+        } else {
           maskRangePreservingNewlines(chars, lineStart, contentEnd);
         }
+        pos = nlIdx < len ? nlIdx + 1 : len;
+        continue;
       }
-    } else {
-      maskRangePreservingNewlines(chars, lineStart, contentEnd);
-      const closeRe = new RegExp(
-        `^(?:[ \\t]*>[ \\t]?)*[ \\t]*${escapeRegexChar(inFence.char)}{${inFence.len},}[ \\t]*$`
-      );
-      if (closeRe.test(lineContent)) {
-        inFence = null;
+    }
+
+    const opener = parseBlockOpener(lineContent);
+    if (opener) {
+      if (opener.kind === "fence") {
+        blockState = opener;
+        maskRangePreservingNewlines(chars, lineStart, contentEnd);
+      } else if (includeHtmlComments && opener.kind === "html-comment") {
+        const sameLineClose = findHtmlCommentCloseOnLine(
+          lineContent,
+          opener.commentStart
+        );
+        if (sameLineClose === -1) {
+          blockState = opener;
+          maskRangePreservingNewlines(
+            chars,
+            lineStart + opener.commentStart,
+            contentEnd
+          );
+        }
       }
     }
 
@@ -385,6 +715,76 @@ function maskFencedCodeBlocks(source) {
   }
 
   return chars.join("");
+}
+
+function maskFencedCodeBlocks(source) {
+  return maskBlockIgnoredRegions(source, { includeHtmlComments: false });
+}
+
+function findClosingInlineHtmlComment(text, start) {
+  if (text.startsWith("<!-->", start)) {
+    return start + 5;
+  }
+  if (text.startsWith("<!--->", start)) {
+    return start + 6;
+  }
+  const len = text.length;
+  for (let i = start + 4; i + 2 < len; i += 1) {
+    if (text[i] === "\n" && isBlankLineAfterNewline(text, i)) {
+      return -1;
+    }
+    if (text[i] === "-" && text[i + 1] === "-" && text[i + 2] === ">") {
+      return i + 3;
+    }
+  }
+  return -1;
+}
+
+function maskInlineHtmlComments(source) {
+  const chars = source.split("");
+  const len = source.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+
+    if (ch === "\\" && i + 1 < len && isAsciiPunctuation(source[i + 1])) {
+      i += 2;
+      continue;
+    }
+
+    if (ch === "`") {
+      let tickLen = 0;
+      while (i + tickLen < len && source[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      const closeEnd = findClosingCodeSpan(source, i + tickLen, tickLen);
+      i = closeEnd !== -1 ? closeEnd : i + tickLen;
+      continue;
+    }
+
+    if (ch === "<" && source.startsWith("<!--", i)) {
+      const closeEnd = findClosingInlineHtmlComment(source, i);
+      if (closeEnd !== -1) {
+        maskRangePreservingNewlines(chars, i, closeEnd);
+        i = closeEnd;
+        continue;
+      }
+      i += 4;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return chars.join("");
+}
+
+function maskIgnoredMarkdown(source) {
+  const blockMasked = maskBlockIgnoredRegions(source, {
+    includeHtmlComments: true,
+  });
+  return maskInlineHtmlComments(blockMasked);
 }
 
 function isBlankLineAfterNewline(text, nlPos) {
@@ -734,7 +1134,7 @@ function findClosingCodeSpan(text, start, tickLen) {
 }
 
 function extractMarkdownLinks(source) {
-  const masked = maskFencedCodeBlocks(source);
+  const masked = maskIgnoredMarkdown(source);
   const lineStarts = buildLineIndex(source);
   const links = [];
   const len = masked.length;
@@ -968,6 +1368,7 @@ module.exports = {
   extractRelativePath,
   findMarkdownFiles,
   maskFencedCodeBlocks,
+  maskIgnoredMarkdown,
 };
 
 if (require.main === module) {
