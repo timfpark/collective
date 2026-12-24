@@ -495,12 +495,13 @@ impl Host {
             }
         };
 
-        if (!newly_unpinned.is_empty() || !deleted_backups.is_empty())
-            && let Err(err) = self.store.flush().await
-        {
-            return Err(self
-                .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
-                .await);
+        if !newly_unpinned.is_empty() || !deleted_backups.is_empty() {
+            if let Err(err) = self.store.flush().await {
+                return Err(self
+                    .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                    .await);
+            }
+            self.control_state.clear_unflushed();
         }
 
         if !deleted_cids.is_empty() {
