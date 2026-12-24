@@ -302,11 +302,14 @@ impl ScenarioWindows {
 /// Initial local-store cache population for non-publisher honest readers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReaderInitialCache {
-    /// Cold reader starting with an empty `LocalStore` (fetches `R1 -> B1 -> P1`).
+    /// ADR 0008 Stage 1 cold reader holding only the trusted collection root
+    /// `R1` (and access envelope `E1`, if published) locally before fetching
+    /// `B1 -> P1` remotely.
     #[default]
-    Empty,
-    /// Reader pre-seeded with only collection root `R1` (fetches `B1 -> P1`).
     RootOnly,
+    /// Explicit empty-store reader starting with zero objects locally
+    /// (fetches `R1` / `E1` remotely in addition to `B1 -> P1`).
+    Empty,
 }
 
 /// Placement of hostile peers relative to honest peers in `known_peers` when
@@ -1326,11 +1329,11 @@ fn parse_hosts(val: &JsonValue, windows: &ScenarioWindows) -> Result<HostsSpec, 
     }
 
     let reader_initial_cache = match optional_str(obj, "reader_initial_cache", ctx)? {
-        None | Some("empty") => ReaderInitialCache::Empty,
-        Some("root_only") => ReaderInitialCache::RootOnly,
+        None | Some("root_only") => ReaderInitialCache::RootOnly,
+        Some("empty") => ReaderInitialCache::Empty,
         Some(other) => {
             return Err(ConfigError::new(format!(
-                "hosts.reader_initial_cache: invalid value '{other}' (expected 'empty' or 'root_only')"
+                "hosts.reader_initial_cache: invalid value '{other}' (expected 'root_only' or 'empty')"
             )));
         }
     };
@@ -1898,9 +1901,11 @@ fn parse_workload(
                 ));
             }
             let max_reads = optional_u64(pobj, "max_reads", pctx)?;
-            let unbounded_count = (end.as_nanos() - start.as_nanos()) / interval.as_nanos() + 1;
-            let effective_count = max_reads.map_or(unbounded_count, |m| unbounded_count.min(m));
-            if effective_count > MAX_GENERATED_READS {
+            let span_ns = u128::from(end.as_nanos() - start.as_nanos());
+            let unbounded_count = span_ns / u128::from(interval.as_nanos()) + 1;
+            let effective_count =
+                max_reads.map_or(unbounded_count, |m| unbounded_count.min(u128::from(m)));
+            if effective_count > u128::from(MAX_GENERATED_READS) {
                 return Err(ConfigError::new(format!(
                     "workload.periodic would generate {effective_count} reads (max {MAX_GENERATED_READS})"
                 )));
@@ -2060,5 +2065,92 @@ mod tests {
 
         let unknown_key = r#"{"schema_version": 1, "name": "direct", "transport_mode": "direct", "default_link": {"preset": "ideal"}, "typo": true}"#;
         assert!(LinkProfileConfig::parse_str(unknown_key).is_err());
+    }
+
+    #[test]
+    fn defaults_reader_initial_cache_to_root_only_and_supports_explicit_empty() {
+        let base = r#"{
+            "schema_version": 1,
+            "name": "cache-default-check",
+            "windows": { "warmup_ms": 0, "measurement_ms": 5000, "read_timeout_ms": 1000 },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": { "requests": [{ "at_ms": 0, "reader_host": 1, "book": "T", "page": 1 }] }
+        }"#;
+        let parsed = ScenarioManifest::parse_str(base).expect("valid default scenario");
+        assert_eq!(
+            parsed.hosts.reader_initial_cache,
+            ReaderInitialCache::RootOnly
+        );
+
+        let explicit_empty = r#"{
+            "schema_version": 1,
+            "name": "cache-empty-check",
+            "windows": { "warmup_ms": 0, "measurement_ms": 5000, "read_timeout_ms": 1000 },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576, "reader_initial_cache": "empty" },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": { "requests": [{ "at_ms": 0, "reader_host": 1, "book": "T", "page": 1 }] }
+        }"#;
+        let parsed_empty =
+            ScenarioManifest::parse_str(explicit_empty).expect("valid explicit empty scenario");
+        assert_eq!(
+            parsed_empty.hosts.reader_initial_cache,
+            ReaderInitialCache::Empty
+        );
+    }
+
+    #[test]
+    fn periodic_workload_handles_full_u64_range_without_overflow() {
+        let unbounded_full_range = r#"{
+            "schema_version": 1,
+            "name": "periodic-u64-max-unbounded",
+            "windows": {
+                "warmup_ns": 0,
+                "measurement_ns": 18446744073709551615,
+                "read_timeout_ns": 1000
+            },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": {
+                "periodic": {
+                    "interval_ns": 1,
+                    "start_ns": 0,
+                    "end_ns": 18446744073709551615
+                }
+            }
+        }"#;
+        let err = ScenarioManifest::parse_str(unbounded_full_range)
+            .expect_err("unbounded full u64 periodic range must be rejected without overflowing");
+        assert!(
+            err.to_string().contains("18446744073709551616"),
+            "expected exact u128 read count in error, got: {err}"
+        );
+
+        let bounded_full_range = r#"{
+            "schema_version": 1,
+            "name": "periodic-u64-max-bounded",
+            "windows": {
+                "warmup_ns": 0,
+                "measurement_ns": 18446744073709551615,
+                "read_timeout_ns": 1000
+            },
+            "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }], "publisher_hosts": [0] },
+            "workload": {
+                "periodic": {
+                    "interval_ns": 1,
+                    "start_ns": 0,
+                    "end_ns": 18446744073709551615,
+                    "max_reads": 5
+                }
+            }
+        }"#;
+        let parsed = ScenarioManifest::parse_str(bounded_full_range)
+            .expect("full u64 periodic range with small max_reads must parse cleanly");
+        let periodic = parsed.workload.periodic.expect("periodic workload present");
+        assert_eq!(periodic.start_ns, 0);
+        assert_eq!(periodic.end_ns, u64::MAX);
+        assert_eq!(periodic.interval_ns, 1);
+        assert_eq!(periodic.max_reads, Some(5));
     }
 }

@@ -2,11 +2,13 @@
 //! `collective-sim::Simulator` capabilities, executing Stage 1 library
 //! scenarios, and collecting exact ADR 0008 measurements and safety invariants.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use collective_host::{
     BookDraft, CollectionDraft, DraftAccessGrantResolver, Host, HostCapabilities,
@@ -18,7 +20,10 @@ use collective_runtime::{
     BoxFuture, CancellationToken, Clock, DeterministicRng, DeterministicRngExt, DurationNs, Either,
     InstantNs, select_biased,
 };
-use collective_sim::{HostConfig as SimHostConfig, HostId, SimConfig, SimError, Simulator};
+use collective_sim::{
+    HostConfig as SimHostConfig, HostId, OutboundWireCounter, SimConfig, SimError,
+    SimPeerTransport, Simulator,
+};
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, OperationId, PeerId, PeerTransport, StreamOptions,
@@ -110,38 +115,71 @@ fn default_seed_set_id(seeds: &[u64]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-perturbation outbound PeerTransport meter (fallback outbound wire
-// bytes for dual reader+server hosts)
+// Zero-perturbation per-read-attempt PeerTransport attribution backed by
+// collective-sim's exact transfer accounting (OutboundWireCounter)
 // ---------------------------------------------------------------------------
 
-struct OutboundMeter {
-    wire_bytes: AtomicU64,
+thread_local! {
+    static ACTIVE_READ_WIRE_COUNTER: RefCell<Option<OutboundWireCounter>> =
+        const { RefCell::new(None) };
 }
 
-impl OutboundMeter {
-    const fn new() -> Self {
-        Self {
-            wire_bytes: AtomicU64::new(0),
-        }
-    }
-
-    fn wire_bytes(&self) -> u64 {
-        self.wire_bytes.load(Ordering::Relaxed)
-    }
+struct ActiveWireCounterGuard {
+    previous: Option<OutboundWireCounter>,
 }
 
-struct MeteredPeerTransport {
-    inner: Arc<dyn PeerTransport>,
-    meter: Arc<OutboundMeter>,
-}
-
-impl MeteredPeerTransport {
-    fn new(inner: Arc<dyn PeerTransport>, meter: Arc<OutboundMeter>) -> Self {
-        Self { inner, meter }
+impl ActiveWireCounterGuard {
+    fn enter(counter: OutboundWireCounter) -> Self {
+        let previous = ACTIVE_READ_WIRE_COUNTER.with(|slot| slot.borrow_mut().replace(counter));
+        Self { previous }
     }
 }
 
-impl PeerTransport for MeteredPeerTransport {
+impl Drop for ActiveWireCounterGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_READ_WIRE_COUNTER.with(|slot| {
+            *slot.borrow_mut() = previous;
+        });
+    }
+}
+
+fn current_active_wire_counter() -> Option<OutboundWireCounter> {
+    ACTIVE_READ_WIRE_COUNTER.with(|slot| slot.borrow().clone())
+}
+
+struct WithWireCounter<F> {
+    counter: OutboundWireCounter,
+    inner: F,
+}
+
+impl<F> WithWireCounter<F> {
+    fn new(counter: OutboundWireCounter, inner: F) -> Self {
+        Self { counter, inner }
+    }
+}
+
+impl<F: Future + Unpin> Future for WithWireCounter<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let _guard = ActiveWireCounterGuard::enter(this.counter.clone());
+        Pin::new(&mut this.inner).poll(cx)
+    }
+}
+
+struct AttemptScopedTransport {
+    inner: SimPeerTransport,
+}
+
+impl AttemptScopedTransport {
+    fn new(inner: SimPeerTransport) -> Self {
+        Self { inner }
+    }
+}
+
+impl PeerTransport for AttemptScopedTransport {
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -149,25 +187,16 @@ impl PeerTransport for MeteredPeerTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        let req_len = payload.len() as u64;
+        let eager_counter = current_active_wire_counter();
         Box::pin(async move {
-            let result = self.inner.request(peer, op, payload, opts).await;
-            let bytes = match &result {
-                Ok(resp) => req_len.saturating_add(resp.len() as u64),
-                Err(
-                    TransportError::NotFound
-                    | TransportError::Rejected
-                    | TransportError::TimedOut
-                    | TransportError::MalformedResponse,
-                ) => req_len,
-                Err(
-                    TransportError::Unreachable
-                    | TransportError::Overloaded
-                    | TransportError::Cancelled,
-                ) => 0,
-            };
-            self.meter.wire_bytes.fetch_add(bytes, Ordering::Relaxed);
-            result
+            match eager_counter.or_else(current_active_wire_counter) {
+                Some(counter) => {
+                    self.inner
+                        .request_with_wire_counter(peer, op, payload, opts, counter)
+                        .await
+                }
+                None => self.inner.request(peer, op, payload, opts).await,
+            }
         })
     }
 
@@ -178,13 +207,16 @@ impl PeerTransport for MeteredPeerTransport {
         payload: Bytes,
         opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        let req_len = payload.len() as u64;
+        let eager_counter = current_active_wire_counter();
         Box::pin(async move {
-            let result = self.inner.open_stream(peer, op, payload, opts).await;
-            if result.is_ok() {
-                self.meter.wire_bytes.fetch_add(req_len, Ordering::Relaxed);
+            match eager_counter.or_else(current_active_wire_counter) {
+                Some(counter) => {
+                    self.inner
+                        .open_stream_with_wire_counter(peer, op, payload, opts, counter)
+                        .await
+                }
+                None => self.inner.open_stream(peer, op, payload, opts).await,
             }
-            result
         })
     }
 }
@@ -290,77 +322,10 @@ enum ReadAttemptOutcome {
 
 #[derive(Clone, Debug)]
 struct CompletedReadEvent {
-    host_id: HostId,
     eligible: bool,
     ttfp_ns: u64,
-    metered_wire_now: u64,
+    wire_bytes: u64,
     outcome: ReadAttemptOutcome,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct HostWireSpanTracker {
-    active_eligible: usize,
-    active_ineligible: usize,
-    span_mixed: bool,
-    span_start_sim_wire: u64,
-    span_start_metered_wire: u64,
-    span_start_requests_received: u64,
-}
-
-impl HostWireSpanTracker {
-    fn on_start(
-        &mut self,
-        eligible: bool,
-        sim_wire_now: u64,
-        metered_wire_now: u64,
-        requests_received_now: u64,
-    ) {
-        if eligible {
-            if self.active_eligible == 0 {
-                self.span_start_sim_wire = sim_wire_now;
-                self.span_start_metered_wire = metered_wire_now;
-                self.span_start_requests_received = requests_received_now;
-                self.span_mixed = self.active_ineligible > 0 || requests_received_now > 0;
-            }
-            self.active_eligible += 1;
-        } else {
-            if self.active_eligible > 0 {
-                self.span_mixed = true;
-            }
-            self.active_ineligible += 1;
-        }
-    }
-
-    fn on_finish(
-        &mut self,
-        eligible: bool,
-        metered_wire_now: u64,
-        sim_wire_now: u64,
-        requests_received_now: u64,
-    ) -> u64 {
-        if eligible {
-            self.active_eligible = self.active_eligible.saturating_sub(1);
-            if requests_received_now > 0
-                || requests_received_now != self.span_start_requests_received
-            {
-                self.span_mixed = true;
-            }
-            if self.active_eligible == 0 {
-                let bytes = if self.span_mixed {
-                    metered_wire_now.saturating_sub(self.span_start_metered_wire)
-                } else {
-                    sim_wire_now.saturating_sub(self.span_start_sim_wire)
-                };
-                self.span_mixed = false;
-                bytes
-            } else {
-                0
-            }
-        } else {
-            self.active_ineligible = self.active_ineligible.saturating_sub(1);
-            0
-        }
-    }
 }
 
 #[derive(Default)]
@@ -377,10 +342,77 @@ struct OpeningSpeedAccumulator {
     pending_eligible_reads: usize,
 }
 
+impl OpeningSpeedAccumulator {
+    fn record_completed(&mut self, ev: CompletedReadEvent) {
+        // Enforce ADR 0008's zero-tolerance integrity invariant on EVERY honest
+        // read, including warmup and end-of-run tail reads excluded from
+        // Opening Speed metric aggregation.
+        let integrity_ok = match &ev.outcome {
+            ReadAttemptOutcome::Verified {
+                content_matches_truth,
+                cids_match_truth,
+                ..
+            } => {
+                if !*content_matches_truth || !*cids_match_truth {
+                    self.corrupt_accepted_from_reads =
+                        self.corrupt_accepted_from_reads.saturating_add(1);
+                    false
+                } else {
+                    true
+                }
+            }
+            ReadAttemptOutcome::Failed { local_corrupt, .. } => {
+                if *local_corrupt {
+                    self.corrupt_accepted_from_reads =
+                        self.corrupt_accepted_from_reads.saturating_add(1);
+                }
+                false
+            }
+        };
+
+        if !ev.eligible {
+            return;
+        }
+
+        self.pending_eligible_reads = self.pending_eligible_reads.saturating_sub(1);
+        self.total_honest_read_wire_bytes = self
+            .total_honest_read_wire_bytes
+            .saturating_add(ev.wire_bytes);
+
+        match ev.outcome {
+            ReadAttemptOutcome::Verified {
+                plaintext_bytes,
+                remote_fetches,
+                corrupt_rejections,
+                ..
+            } => {
+                self.corrupt_rejections =
+                    self.corrupt_rejections.saturating_add(corrupt_rejections);
+                if integrity_ok {
+                    self.verified_complete_reads = self.verified_complete_reads.saturating_add(1);
+                    self.ttfp_samples_ns.push(ev.ttfp_ns);
+                    if remote_fetches > 0 {
+                        self.completed_remote_reads = self.completed_remote_reads.saturating_add(1);
+                        self.verified_useful_read_bytes = self
+                            .verified_useful_read_bytes
+                            .saturating_add(plaintext_bytes);
+                    } else {
+                        self.local_only_reads = self.local_only_reads.saturating_add(1);
+                    }
+                }
+            }
+            ReadAttemptOutcome::Failed {
+                corrupt_rejections, ..
+            } => {
+                self.corrupt_rejections =
+                    self.corrupt_rejections.saturating_add(corrupt_rejections);
+            }
+        }
+    }
+}
+
 fn drain_completed_reads(
-    sim: &Simulator,
     completed_queue: &Arc<Mutex<VecDeque<CompletedReadEvent>>>,
-    trackers: &mut BTreeMap<HostId, HostWireSpanTracker>,
     acc: &mut OpeningSpeedAccumulator,
 ) {
     let drained: Vec<CompletedReadEvent> = {
@@ -391,59 +423,7 @@ fn drain_completed_reads(
     };
 
     for ev in drained {
-        let tel = sim.host_network_telemetry(ev.host_id).unwrap_or_default();
-        let tracker = trackers.entry(ev.host_id).or_default();
-        let wire_bytes = tracker.on_finish(
-            ev.eligible,
-            ev.metered_wire_now,
-            tel.total_wire_bytes(),
-            tel.requests_received,
-        );
-
-        if !ev.eligible {
-            continue;
-        }
-
-        acc.pending_eligible_reads = acc.pending_eligible_reads.saturating_sub(1);
-        acc.total_honest_read_wire_bytes =
-            acc.total_honest_read_wire_bytes.saturating_add(wire_bytes);
-
-        match ev.outcome {
-            ReadAttemptOutcome::Verified {
-                plaintext_bytes,
-                remote_fetches,
-                content_matches_truth,
-                cids_match_truth,
-                corrupt_rejections,
-            } => {
-                acc.corrupt_rejections = acc.corrupt_rejections.saturating_add(corrupt_rejections);
-                if !content_matches_truth || !cids_match_truth {
-                    acc.corrupt_accepted_from_reads =
-                        acc.corrupt_accepted_from_reads.saturating_add(1);
-                } else {
-                    acc.verified_complete_reads = acc.verified_complete_reads.saturating_add(1);
-                    acc.ttfp_samples_ns.push(ev.ttfp_ns);
-                    if remote_fetches > 0 {
-                        acc.completed_remote_reads = acc.completed_remote_reads.saturating_add(1);
-                        acc.verified_useful_read_bytes = acc
-                            .verified_useful_read_bytes
-                            .saturating_add(plaintext_bytes);
-                    } else {
-                        acc.local_only_reads = acc.local_only_reads.saturating_add(1);
-                    }
-                }
-            }
-            ReadAttemptOutcome::Failed {
-                corrupt_rejections,
-                local_corrupt,
-            } => {
-                acc.corrupt_rejections = acc.corrupt_rejections.saturating_add(corrupt_rejections);
-                if local_corrupt {
-                    acc.corrupt_accepted_from_reads =
-                        acc.corrupt_accepted_from_reads.saturating_add(1);
-                }
-            }
-        }
+        acc.record_completed(ev);
     }
 }
 
@@ -556,8 +536,35 @@ enum ReadRootHandle {
     Direct(ObjectRef),
     ViaEnvelope {
         envelope_cid: Cid,
-        resolvers: BTreeMap<usize, Arc<DraftAccessGrantResolver>>,
+        resolvers: Arc<BTreeMap<usize, Arc<DraftAccessGrantResolver>>>,
     },
+}
+
+enum ReadRootTarget {
+    Direct(ObjectRef),
+    ViaEnvelope {
+        envelope_cid: Cid,
+        resolver: Arc<DraftAccessGrantResolver>,
+    },
+}
+
+impl ReadRootHandle {
+    fn for_reader(&self, reader_index: usize) -> ReadRootTarget {
+        match self {
+            Self::Direct(root_ref) => ReadRootTarget::Direct(root_ref.clone()),
+            Self::ViaEnvelope {
+                envelope_cid,
+                resolvers,
+            } => ReadRootTarget::ViaEnvelope {
+                envelope_cid: envelope_cid.clone(),
+                resolver: Arc::clone(
+                    resolvers
+                        .get(&reader_index)
+                        .expect("honest reader must have access envelope resolver"),
+                ),
+            },
+        }
+    }
 }
 
 /// Execute one deterministic simulation seed end-to-end.
@@ -669,18 +676,14 @@ pub fn run_single_seed(
 
     // Wire real collective-host::Host instances into collective-sim capabilities.
     let mut honest_hosts: Vec<Arc<Host>> = Vec::with_capacity(honest_count);
-    let mut honest_meters: Vec<Arc<OutboundMeter>> = Vec::with_capacity(honest_count);
     for (spec, ctx) in manifest
         .hosts
         .honest_hosts
         .iter()
         .zip(honest_contexts.iter())
     {
-        let meter = Arc::new(OutboundMeter::new());
-        let metered_transport: Arc<dyn PeerTransport> = Arc::new(MeteredPeerTransport::new(
-            ctx.transport_arc(),
-            Arc::clone(&meter),
-        ));
+        let scoped_transport: Arc<dyn PeerTransport> =
+            Arc::new(AttemptScopedTransport::new(ctx.transport().clone()));
         let host_cfg = CoreHostConfig::new(ctx.peer_id().clone())
             .with_known_peers(ordered_known_peers.iter().cloned())
             .with_request_timeout(manifest.hosts.request_timeout)
@@ -696,7 +699,7 @@ pub fn run_single_seed(
             ctx.clock_arc(),
             ctx.rng_source_arc(),
             ctx.tasks().child_group(),
-            metered_transport,
+            scoped_transport,
             ctx.store_arc(),
         );
         let host = Arc::new(Host::new(host_cfg, caps));
@@ -713,7 +716,6 @@ pub fn run_single_seed(
             ))
         })?;
         honest_hosts.push(host);
-        honest_meters.push(meter);
     }
 
     let mut hostile_hosts: Vec<Arc<Host>> = Vec::with_capacity(hostile_contexts.len());
@@ -896,7 +898,7 @@ pub fn run_single_seed(
     let read_root = match (envelope_resolvers, &published.access_envelope) {
         (Some(resolvers), Some(env)) => ReadRootHandle::ViaEnvelope {
             envelope_cid: env.cid.clone(),
-            resolvers,
+            resolvers: Arc::new(resolvers),
         },
         _ => ReadRootHandle::Direct(published.root_ref.clone()),
     };
@@ -928,8 +930,6 @@ pub fn run_single_seed(
 
     let completed_queue: Arc<Mutex<VecDeque<CompletedReadEvent>>> =
         Arc::new(Mutex::new(VecDeque::new()));
-    let trackers: Arc<Mutex<BTreeMap<HostId, HostWireSpanTracker>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
     let accumulator = Arc::new(Mutex::new(OpeningSpeedAccumulator::default()));
     let tail_cancel = CancellationToken::new();
 
@@ -937,32 +937,17 @@ pub fn run_single_seed(
     let t_end_ns = manifest.windows.t_end_ns();
 
     for item in scheduled_reads {
-        let reader_host_id = honest_ids[item.reader_index];
         let reader_host = Arc::clone(&honest_hosts[item.reader_index]);
-        let reader_meter = Arc::clone(&honest_meters[item.reader_index]);
-        let root_handle = read_root.clone();
+        let root_target = read_root.for_reader(item.reader_index);
         let expected_pages = Arc::clone(&expected_pages);
         let expected_root_cid = expected_root_cid.clone();
         let expected_book_cids = Arc::clone(&expected_book_cids);
         let expected_page_cids = Arc::clone(&expected_page_cids);
         let completed_queue = Arc::clone(&completed_queue);
-        let trackers = Arc::clone(&trackers);
         let accumulator = Arc::clone(&accumulator);
         let tail_cancel_child = tail_cancel.child_token();
 
         sim.schedule_action_at(InstantNs::from_nanos(item.at_ns), move |sim| {
-            let tel_before = sim
-                .host_network_telemetry(reader_host_id)
-                .unwrap_or_default();
-            {
-                let mut map = trackers.lock().expect("wire tracker lock poisoned");
-                map.entry(reader_host_id).or_default().on_start(
-                    item.eligible,
-                    tel_before.total_wire_bytes(),
-                    reader_meter.wire_bytes(),
-                    tel_before.requests_received,
-                );
-            }
             if item.eligible {
                 let mut acc = accumulator.lock().expect("accumulator lock poisoned");
                 acc.eligible_read_attempts = acc.eligible_read_attempts.saturating_add(1);
@@ -972,11 +957,11 @@ pub fn run_single_seed(
             let book_title = item.book;
             let page_num = item.page;
             let eligible = item.eligible;
-            let reader_idx = item.reader_index;
 
             let _ = sim.spawn_scenario(async move {
                 let clock = Arc::clone(reader_host.clock());
                 let start_ns = clock.now().as_nanos();
+                let attempt_wire = OutboundWireCounter::new();
 
                 let deadline_dur = if eligible {
                     t_read_max
@@ -991,14 +976,16 @@ pub fn run_single_seed(
                     tail_cancel_child
                 };
 
-                let read_result = match &root_handle {
-                    ReadRootHandle::Direct(root_ref) => {
-                        let mut read_fut = pin!(reader_host.read_page_with_cancel(
+                let read_result = match &root_target {
+                    ReadRootTarget::Direct(root_ref) => {
+                        let inner_read = pin!(reader_host.read_page_with_cancel(
                             root_ref,
                             &book_title,
                             page_num,
                             read_cancel.clone(),
                         ));
+                        let mut read_fut =
+                            pin!(WithWireCounter::new(attempt_wire.clone(), inner_read,));
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
                         {
@@ -1009,22 +996,19 @@ pub fn run_single_seed(
                             }
                         }
                     }
-                    ReadRootHandle::ViaEnvelope {
+                    ReadRootTarget::ViaEnvelope {
                         envelope_cid,
-                        resolvers,
+                        resolver,
                     } => {
-                        let resolver = Arc::clone(
-                            resolvers
-                                .get(&reader_idx)
-                                .expect("honest reader must have access envelope resolver"),
-                        );
-                        let mut read_fut = pin!(reader_host.read_page_via_envelope_with_cancel(
+                        let inner_read = pin!(reader_host.read_page_via_envelope_with_cancel(
                             envelope_cid,
                             resolver.as_ref(),
                             &book_title,
                             page_num,
                             read_cancel.clone(),
                         ));
+                        let mut read_fut =
+                            pin!(WithWireCounter::new(attempt_wire.clone(), inner_read,));
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
                         {
@@ -1039,7 +1023,7 @@ pub fn run_single_seed(
 
                 let end_ns = clock.now().as_nanos();
                 let ttfp_ns = end_ns.saturating_sub(start_ns);
-                let metered_wire_now = reader_meter.wire_bytes();
+                let wire_bytes = attempt_wire.total_wire_bytes();
 
                 let outcome = match read_result {
                     Ok(page_outcome) => {
@@ -1082,45 +1066,29 @@ pub fn run_single_seed(
                     .lock()
                     .expect("completed read queue lock poisoned")
                     .push_back(CompletedReadEvent {
-                        host_id: reader_host_id,
                         eligible,
                         ttfp_ns,
-                        metered_wire_now,
+                        wire_bytes,
                         outcome,
                     });
             });
         })?;
     }
 
-    // Step simulation up to t_end, draining completed reads immediately on the
-    // step they finish to snapshot exact SimPeerTransport wire telemetry.
+    // Run simulation up to exact t_end, then cancel any tail-ineligible reads
+    // still in flight and settle.
     let t_end = InstantNs::from_nanos(t_end_ns);
-    while let Some(next_time) = sim.next_event_time() {
-        if next_time > t_end {
-            break;
-        }
-        if !sim.step()? {
-            break;
-        }
-        let mut tracker_map = trackers.lock().expect("wire tracker lock poisoned");
-        let mut acc = accumulator.lock().expect("accumulator lock poisoned");
-        drain_completed_reads(&sim, &completed_queue, &mut tracker_map, &mut acc);
-    }
-
     sim.run_until(t_end)?;
     {
-        let mut tracker_map = trackers.lock().expect("wire tracker lock poisoned");
         let mut acc = accumulator.lock().expect("accumulator lock poisoned");
-        drain_completed_reads(&sim, &completed_queue, &mut tracker_map, &mut acc);
+        drain_completed_reads(&completed_queue, &mut acc);
     }
 
-    // Cancel any tail-ineligible reads still in flight at t_end and settle.
     tail_cancel.cancel();
     sim.run_until_stalled()?;
     {
-        let mut tracker_map = trackers.lock().expect("wire tracker lock poisoned");
         let mut acc = accumulator.lock().expect("accumulator lock poisoned");
-        drain_completed_reads(&sim, &completed_queue, &mut tracker_map, &mut acc);
+        drain_completed_reads(&completed_queue, &mut acc);
     }
 
     // Capture canonical trace fingerprint and event count at exact t_end.
@@ -1265,4 +1233,484 @@ async fn seed_store_objects(
         store.pin_object(cid).await?;
     }
     store.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use collective_sim::{LinkProfile, SimFaultAction, gbps, mbps, serialized_bytes_in};
+    use collective_transport::{PeerContext, PeerHandler};
+
+    fn test_direct_profile() -> LinkProfileConfig {
+        LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_cohort": "slow",
+                "cohorts": {
+                    "fiber": { "preset": "institutional_fiber" },
+                    "slow": {
+                        "downlink_bps": 1000000,
+                        "uplink_bps": 1000000,
+                        "base_rtt_ms": 200,
+                        "max_jitter_ms": 0
+                    }
+                }
+            }"#,
+        )
+        .expect("valid test profile")
+    }
+
+    #[test]
+    fn overlapping_warmup_and_tail_reads_do_not_pollute_eligible_wire_bytes() {
+        let profile = test_direct_profile();
+        // With 200ms base RTT per object (2 remote fetches = ~400+ ms per read):
+        // - Warmup read starts at 900ms (< t_warm = 1000ms) and finishes AFTER
+        //   the eligible read starts at 1000ms.
+        // - Eligible read starts at 1000ms and finishes around ~1450ms.
+        // - Tail read starts at 1100ms (> t_end - T_read_max = 1050ms) and
+        //   transfers bytes BEFORE the eligible read finishes.
+        let baseline_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "overlap-baseline",
+                "windows": {
+                    "warmup_ms": 1000,
+                    "measurement_ms": 1050,
+                    "read_timeout_ms": 1000
+                },
+                "hosts": {
+                    "count": 2,
+                    "storage_budget_bytes": 1048576,
+                    "cohorts": [
+                        { "cohort": "fiber", "count": 1 },
+                        { "cohort": "slow", "count": 1 }
+                    ],
+                    "cache_policy": "disabled",
+                    "peer_order": "configured",
+                    "request_timeout_ms": 900,
+                    "max_retries_per_peer": 0
+                },
+                "collection": {
+                    "books": [{ "title": "Town History", "page_count": 3, "page_bytes": 4096 }],
+                    "publisher_hosts": [0]
+                },
+                "workload": {
+                    "requests": [
+                        { "at_ms": 1000, "reader_host": 1, "book": "Town History", "page": 2 }
+                    ]
+                }
+            }"#,
+        )
+        .expect("valid baseline manifest");
+
+        let overlapping_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "overlap-with-excluded",
+                "windows": {
+                    "warmup_ms": 1000,
+                    "measurement_ms": 1050,
+                    "read_timeout_ms": 1000
+                },
+                "hosts": {
+                    "count": 2,
+                    "storage_budget_bytes": 1048576,
+                    "cohorts": [
+                        { "cohort": "fiber", "count": 1 },
+                        { "cohort": "slow", "count": 1 }
+                    ],
+                    "cache_policy": "disabled",
+                    "peer_order": "configured",
+                    "request_timeout_ms": 900,
+                    "max_retries_per_peer": 0
+                },
+                "collection": {
+                    "books": [{ "title": "Town History", "page_count": 3, "page_bytes": 4096 }],
+                    "publisher_hosts": [0]
+                },
+                "workload": {
+                    "requests": [
+                        { "at_ms": 900,  "reader_host": 1, "book": "Town History", "page": 1 },
+                        { "at_ms": 1000, "reader_host": 1, "book": "Town History", "page": 2 },
+                        { "at_ms": 1100, "reader_host": 1, "book": "Town History", "page": 3 }
+                    ]
+                }
+            }"#,
+        )
+        .expect("valid overlapping manifest");
+
+        let baseline = run_single_seed(&baseline_manifest, &profile, 11).expect("baseline run");
+        let overlapping =
+            run_single_seed(&overlapping_manifest, &profile, 11).expect("overlapping run");
+
+        assert_eq!(baseline.opening_speed.eligible_read_attempts, 1);
+        assert_eq!(baseline.opening_speed.verified_complete_reads, 1);
+        assert_eq!(overlapping.opening_speed.eligible_read_attempts, 1);
+        assert_eq!(overlapping.opening_speed.verified_complete_reads, 1);
+        assert_eq!(overlapping.opening_speed.excluded_warmup_attempts, 1);
+        assert_eq!(overlapping.opening_speed.excluded_tail_attempts, 1);
+
+        // Excluded warmup and tail reads genuinely sent wire traffic...
+        assert!(
+            overlapping.total_honest_tx_bytes + overlapping.total_honest_rx_bytes
+                > baseline.total_honest_tx_bytes + baseline.total_honest_rx_bytes
+        );
+        // ...yet eligible read wire bytes and plaintext bytes remain exact!
+        assert_eq!(
+            overlapping.opening_speed.total_honest_read_wire_bytes,
+            baseline.opening_speed.total_honest_read_wire_bytes,
+            "overlapping warmup/tail reads must not inflate eligible wire bytes"
+        );
+        assert_eq!(
+            overlapping.opening_speed.verified_useful_read_bytes,
+            baseline.opening_speed.verified_useful_read_bytes
+        );
+    }
+
+    struct FixedBytesHandler(Bytes);
+
+    impl PeerHandler for FixedBytesHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+            let body = self.0.clone();
+            Box::pin(async move { Ok(body) })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            Box::pin(async move { Err(TransportError::NotFound) })
+        }
+    }
+
+    #[test]
+    fn exact_wire_accounting_with_inbound_serving_oversized_prefail_and_cancellation() {
+        let mut sim = Simulator::with_seed(99);
+        // 15 Mbps uplink, 1 Gbps downlink, 10 ms RTT (5 ms each leg), zero jitter.
+        let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+        let server = sim
+            .add_host(SimHostConfig::new(8192).with_link_profile(link))
+            .unwrap();
+        let reader = sim
+            .add_host(SimHostConfig::new(8192).with_link_profile(link))
+            .unwrap();
+        let inbound_peer = sim
+            .add_host(SimHostConfig::new(8192).with_link_profile(link))
+            .unwrap();
+
+        server.register_handler(Arc::new(FixedBytesHandler(Bytes::from(vec![0x11u8; 512]))));
+        reader.register_handler(Arc::new(FixedBytesHandler(Bytes::from(vec![
+            0x22u8;
+            3_000
+        ]))));
+
+        let scoped_transport = AttemptScopedTransport::new(reader.transport().clone());
+        let server_peer = server.peer_id().clone();
+        let reader_peer = reader.peer_id().clone();
+        let reader_id = reader.host_id();
+        let server_id = server.host_id();
+
+        // Reader serves an inbound request so requests_received > 0.
+        let served = sim
+            .block_on({
+                let t = inbound_peer.transport().clone();
+                let p = reader_peer.clone();
+                async move {
+                    t.request(
+                        &p,
+                        OP_GET_OBJECT,
+                        Bytes::from(vec![0xAAu8; 250]),
+                        CallOptions::default(),
+                    )
+                    .await
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(served.len(), 3_000);
+        assert_eq!(
+            sim.host_network_telemetry(reader_id)
+                .unwrap()
+                .requests_received,
+            1
+        );
+
+        // 1. Oversized response while concurrently serving an inbound request on the same reader.
+        sim.inject_next_fault(
+            Some(reader_id),
+            Some(server_id),
+            Some(OP_GET_OBJECT),
+            SimFaultAction::oversized(512),
+        );
+        let inbound_done = Arc::new(Mutex::new(None));
+        inbound_peer
+            .spawn({
+                let t_in = inbound_peer.transport().clone();
+                let p_in = reader_peer;
+                let slot = Arc::clone(&inbound_done);
+                async move {
+                    let res = t_in
+                        .request(
+                            &p_in,
+                            OP_GET_OBJECT,
+                            Bytes::from(vec![2u8; 100]),
+                            CallOptions::default(),
+                        )
+                        .await;
+                    *slot.lock().unwrap() = Some(res);
+                }
+            })
+            .unwrap();
+        let c_oversized = OutboundWireCounter::new();
+        let out_res = sim
+            .block_on({
+                let p_out = server_peer.clone();
+                let c = c_oversized.clone();
+                async move {
+                    WithWireCounter::new(
+                        c,
+                        pin!(scoped_transport.request(
+                            &p_out,
+                            OP_GET_OBJECT,
+                            Bytes::from(vec![1u8; 48]),
+                            CallOptions::default().with_max_response_bytes(256),
+                        )),
+                    )
+                    .await
+                }
+            })
+            .unwrap();
+        sim.run_until_idle().unwrap();
+        assert_eq!(out_res, Err(TransportError::MalformedResponse));
+        assert_eq!(
+            inbound_done
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .len(),
+            3_000
+        );
+        assert_eq!(
+            sim.host_network_telemetry(reader_id)
+                .unwrap()
+                .requests_received,
+            2
+        );
+        assert_eq!(c_oversized.tx_bytes(), 48);
+        assert_eq!(c_oversized.rx_bytes(), 257);
+        assert_eq!(c_oversized.total_wire_bytes(), 48 + 257);
+
+        // 2. Pre-transmission injected Fail(NotFound) charges 0 bytes.
+        sim.inject_next_fault(
+            Some(reader_id),
+            Some(server_id),
+            Some(OP_GET_OBJECT),
+            SimFaultAction::Fail(TransportError::NotFound),
+        );
+        let c_prefail = OutboundWireCounter::new();
+        let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+        let scoped_transport2 = AttemptScopedTransport::new(reader.transport().clone());
+        let prefail_res = sim
+            .block_on({
+                let p = server_peer.clone();
+                let c = c_prefail.clone();
+                async move {
+                    WithWireCounter::new(
+                        c,
+                        pin!(scoped_transport2.request(
+                            &p,
+                            OP_GET_OBJECT,
+                            Bytes::from(vec![3u8; 48]),
+                            CallOptions::default(),
+                        )),
+                    )
+                    .await
+                }
+            })
+            .unwrap();
+        assert_eq!(prefail_res, Err(TransportError::NotFound));
+        let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+        assert_eq!(c_prefail.total_wire_bytes(), 0);
+        assert_eq!(
+            tel_after.total_wire_bytes() - tel_before.total_wire_bytes(),
+            0
+        );
+
+        // 3. Cancellation / drop mid-transfer records exact partial bytes.
+        let c_cancel = OutboundWireCounter::new();
+        let tel_before = sim.host_network_telemetry(reader_id).unwrap();
+        let scoped_transport3 = AttemptScopedTransport::new(reader.transport().clone());
+        let clock = reader.clock().clone();
+        let payload_len = 60_000usize; // 32 ms on 15 Mbps uplink (within 64 KiB cap)
+        sim.block_on({
+            let p = server_peer;
+            let c = c_cancel.clone();
+            async move {
+                let inner_req = pin!(scoped_transport3.request(
+                    &p,
+                    OP_GET_OBJECT,
+                    Bytes::from(vec![4u8; payload_len]),
+                    CallOptions::default(),
+                ));
+                let req = pin!(WithWireCounter::new(c, inner_req));
+                let sleep = pin!(clock.sleep(DurationNs::from_millis(16)));
+                let _ = select_biased(sleep, req).await;
+            }
+        })
+        .unwrap();
+        let tel_after = sim.host_network_telemetry(reader_id).unwrap();
+        let expected_partial =
+            serialized_bytes_in(DurationNs::from_millis(16), mbps(15), payload_len as u64);
+        assert!(expected_partial > 0 && expected_partial < payload_len as u64);
+        assert_eq!(c_cancel.tx_bytes(), expected_partial);
+        assert_eq!(c_cancel.rx_bytes(), 0);
+        assert_eq!(
+            c_cancel.total_wire_bytes(),
+            tel_after.total_wire_bytes() - tel_before.total_wire_bytes()
+        );
+    }
+
+    #[test]
+    fn excluded_warmup_and_tail_corrupt_reads_fail_safety_without_altering_opening_speed() {
+        let mut acc = OpeningSpeedAccumulator {
+            eligible_read_attempts: 1,
+            pending_eligible_reads: 1,
+            ..OpeningSpeedAccumulator::default()
+        };
+
+        // 1. Valid eligible remote read.
+        acc.record_completed(CompletedReadEvent {
+            eligible: true,
+            ttfp_ns: 25_000_000,
+            wire_bytes: 5_000,
+            outcome: ReadAttemptOutcome::Verified {
+                plaintext_bytes: 4_096,
+                remote_fetches: 2,
+                content_matches_truth: true,
+                cids_match_truth: true,
+                corrupt_rejections: 0,
+            },
+        });
+
+        // 2. Excluded warmup read returning mismatched plaintext bytes.
+        acc.record_completed(CompletedReadEvent {
+            eligible: false,
+            ttfp_ns: 10_000_000,
+            wire_bytes: 4_500,
+            outcome: ReadAttemptOutcome::Verified {
+                plaintext_bytes: 4_096,
+                remote_fetches: 2,
+                content_matches_truth: false,
+                cids_match_truth: true,
+                corrupt_rejections: 1,
+            },
+        });
+
+        // 3. Excluded tail read returning mismatched verified CID path.
+        acc.record_completed(CompletedReadEvent {
+            eligible: false,
+            ttfp_ns: 15_000_000,
+            wire_bytes: 4_600,
+            outcome: ReadAttemptOutcome::Verified {
+                plaintext_bytes: 4_096,
+                remote_fetches: 2,
+                content_matches_truth: true,
+                cids_match_truth: false,
+                corrupt_rejections: 2,
+            },
+        });
+
+        // 4. Excluded read observing local store corruption.
+        acc.record_completed(CompletedReadEvent {
+            eligible: false,
+            ttfp_ns: 5_000_000,
+            wire_bytes: 0,
+            outcome: ReadAttemptOutcome::Failed {
+                corrupt_rejections: 1,
+                local_corrupt: true,
+            },
+        });
+
+        // Safety invariant MUST fail with all 3 corrupt outcomes counted.
+        assert_eq!(acc.corrupt_accepted_from_reads, 3);
+        let safety = SeedSafetyInvariants {
+            corrupt_accepted_count: acc.corrupt_accepted_from_reads,
+            storage_budget_violations: 0,
+            pinned_eviction_count: 0,
+            max_honest_durable_bytes: 0,
+            honest_host_checks: Vec::new(),
+        };
+        assert!(!safety.all_passed());
+
+        // Opening Speed counters remain strictly scoped to the single eligible read.
+        assert_eq!(acc.eligible_read_attempts, 1);
+        assert_eq!(acc.pending_eligible_reads, 0);
+        assert_eq!(acc.verified_complete_reads, 1);
+        assert_eq!(acc.completed_remote_reads, 1);
+        assert_eq!(acc.local_only_reads, 0);
+        assert_eq!(acc.corrupt_rejections, 0);
+        assert_eq!(acc.ttfp_samples_ns, vec![25_000_000]);
+        assert_eq!(acc.total_honest_read_wire_bytes, 5_000);
+        assert_eq!(acc.verified_useful_read_bytes, 4_096);
+    }
+
+    #[test]
+    fn keyed_envelope_scheduled_reads_share_resolver_storage() {
+        let mut resolvers = BTreeMap::new();
+        for idx in 0..8usize {
+            let mut key_bytes = [0u8; 32];
+            key_bytes[0] = idx as u8;
+            resolvers.insert(
+                idx,
+                Arc::new(DraftAccessGrantResolver::new(ObjectKey::from_array(
+                    key_bytes,
+                ))),
+            );
+        }
+        let shared_map = Arc::new(resolvers);
+        let handle = ReadRootHandle::ViaEnvelope {
+            envelope_cid: Cid::from_draft_sha256(b"test-envelope"),
+            resolvers: Arc::clone(&shared_map),
+        };
+
+        // Cloning the handle shares the underlying resolver map via Arc.
+        let cloned_handle = handle.clone();
+        match (&handle, &cloned_handle) {
+            (
+                ReadRootHandle::ViaEnvelope { resolvers: a, .. },
+                ReadRootHandle::ViaEnvelope { resolvers: b, .. },
+            ) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected ViaEnvelope handle"),
+        }
+
+        // Scheduling many reads for the same reader captures only that reader's
+        // shared Arc<DraftAccessGrantResolver> without duplicating the map.
+        let mut targets = Vec::new();
+        for _ in 0..32 {
+            targets.push(handle.for_reader(3));
+        }
+        let expected_resolver = &shared_map[&3];
+        for target in &targets {
+            match target {
+                ReadRootTarget::ViaEnvelope { resolver, .. } => {
+                    assert!(Arc::ptr_eq(resolver, expected_resolver));
+                }
+                ReadRootTarget::Direct(_) => panic!("expected ViaEnvelope target"),
+            }
+        }
+        // Only the original handle, cloned_handle, and shared_map hold the BTreeMap.
+        assert_eq!(Arc::strong_count(&shared_map), 3);
+    }
 }

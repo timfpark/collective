@@ -365,12 +365,6 @@ impl<'a> Parser<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn bump(&mut self) -> Option<u8> {
-        let b = self.peek()?;
-        self.pos += 1;
-        Some(b)
-    }
-
     fn skip_ws(&mut self) {
         while let Some(b) = self.peek() {
             if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
@@ -382,7 +376,11 @@ impl<'a> Parser<'a> {
     }
 
     fn line_col(&self) -> (usize, usize) {
-        let prefix = &self.src[..self.pos];
+        let mut end = self.pos.min(self.src.len());
+        while end > 0 && !self.src.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = &self.src[..end];
         let mut line = 1usize;
         let mut col = 1usize;
         for ch in prefix.chars() {
@@ -424,7 +422,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_literal(&mut self, expected: &str, value: JsonValue) -> Result<JsonValue, JsonError> {
-        if self.src[self.pos..].starts_with(expected) {
+        if self.bytes[self.pos..].starts_with(expected.as_bytes()) {
             self.pos += expected.len();
             Ok(value)
         } else {
@@ -433,9 +431,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<String, JsonError> {
-        if self.bump() != Some(b'"') {
+        if self.peek() != Some(b'"') {
             return Err(self.error("expected '\"'"));
         }
+        self.pos += 1;
         let mut out = String::new();
         while let Some(b) = self.peek() {
             match b {
@@ -446,22 +445,47 @@ impl<'a> Parser<'a> {
                 b'\\' => {
                     self.pos += 1;
                     let esc = self
-                        .bump()
+                        .peek()
                         .ok_or_else(|| self.error("unterminated string escape"))?;
                     match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
+                        b'"' => {
+                            self.pos += 1;
+                            out.push('"');
+                        }
+                        b'\\' => {
+                            self.pos += 1;
+                            out.push('\\');
+                        }
+                        b'/' => {
+                            self.pos += 1;
+                            out.push('/');
+                        }
+                        b'b' => {
+                            self.pos += 1;
+                            out.push('\u{0008}');
+                        }
+                        b'f' => {
+                            self.pos += 1;
+                            out.push('\u{000C}');
+                        }
+                        b'n' => {
+                            self.pos += 1;
+                            out.push('\n');
+                        }
+                        b'r' => {
+                            self.pos += 1;
+                            out.push('\r');
+                        }
+                        b't' => {
+                            self.pos += 1;
+                            out.push('\t');
+                        }
                         b'u' => {
+                            self.pos += 1;
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
                                 // High surrogate: must be followed by `\u` + low surrogate.
-                                if !self.src[self.pos..].starts_with("\\u") {
+                                if !self.bytes[self.pos..].starts_with(b"\\u") {
                                     return Err(self.error("unpaired UTF-16 high surrogate"));
                                 }
                                 self.pos += 2;
@@ -505,13 +529,25 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, JsonError> {
-        if self.pos + 4 > self.bytes.len() {
+        let Some(end) = self.pos.checked_add(4) else {
             return Err(self.error("truncated \\uXXXX unicode escape"));
+        };
+        let Some(raw) = self.bytes.get(self.pos..end) else {
+            return Err(self.error("truncated \\uXXXX unicode escape"));
+        };
+        let mut val = 0u16;
+        for &byte in raw {
+            let digit = match byte {
+                b'0'..=b'9' => u16::from(byte - b'0'),
+                b'a'..=b'f' => u16::from(byte - b'a' + 10),
+                b'A'..=b'F' => u16::from(byte - b'A' + 10),
+                _ => {
+                    return Err(self.error("invalid hex digits in \\uXXXX unicode escape"));
+                }
+            };
+            val = (val << 4) | digit;
         }
-        let hex = &self.src[self.pos..self.pos + 4];
-        let val = u16::from_str_radix(hex, 16)
-            .map_err(|_| self.error(format!("invalid hex digits '{hex}' in \\uXXXX escape")))?;
-        self.pos += 4;
+        self.pos = end;
         Ok(val)
     }
 
@@ -598,9 +634,12 @@ impl<'a> Parser<'a> {
             let value = self.parse_value(depth)?;
             items.push(value);
             self.skip_ws();
-            match self.bump() {
-                Some(b',') => {}
-                Some(b']') => return Ok(JsonValue::Array(items)),
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array(items));
+                }
                 _ => return Err(self.error("expected ',' or ']' in array")),
             }
         }
@@ -621,17 +660,21 @@ impl<'a> Parser<'a> {
             }
             let key = self.parse_string()?;
             self.skip_ws();
-            if self.bump() != Some(b':') {
+            if self.peek() != Some(b':') {
                 return Err(self.error("expected ':' after object key"));
             }
+            self.pos += 1;
             let value = self.parse_value(depth)?;
             if map.insert(key.clone(), value).is_some() {
                 return Err(self.error(format!("duplicate object key '{key}'")));
             }
             self.skip_ws();
-            match self.bump() {
-                Some(b',') => {}
-                Some(b'}') => return Ok(JsonValue::Object(map)),
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(map));
+                }
                 _ => return Err(self.error("expected ',' or '}' in object")),
             }
         }
@@ -682,5 +725,22 @@ mod tests {
         assert!(JsonValue::parse(r#"{"a": 1} extra"#).is_err());
         assert!(JsonValue::parse(r#"01"#).is_err());
         assert!(JsonValue::parse(r#"{"x": "\uD800"}"#).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_unicode_escapes_and_non_ascii_delimiters_without_panicking() {
+        // Multibyte UTF-8 inside a \uXXXX slice must return JsonError, never panic.
+        assert!(JsonValue::parse(r#""\u123é""#).is_err());
+        assert!(JsonValue::parse(r#""\u12é""#).is_err());
+        assert!(JsonValue::parse(r#""\ué""#).is_err());
+        // Leading '+' or '-' is not valid RFC 8259 hex.
+        assert!(JsonValue::parse(r#""\u+041""#).is_err());
+        assert!(JsonValue::parse(r#""\u-041""#).is_err());
+        // Invalid non-ASCII escape and unexpected non-ASCII delimiters.
+        assert!(JsonValue::parse(r#""\é""#).is_err());
+        assert!(JsonValue::parse("[1é]").is_err());
+        assert!(JsonValue::parse(r#"{"a"é: 1}"#).is_err());
+        assert!(JsonValue::parse(r#"{"a": 1é}"#).is_err());
+        assert!(JsonValue::parse("é").is_err());
     }
 }

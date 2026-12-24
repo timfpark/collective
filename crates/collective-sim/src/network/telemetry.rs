@@ -3,10 +3,78 @@
 //! uplink utilization, Attack survival error counts, and Tor circuit reuse).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use collective_transport::TransportError;
 
 use crate::host::HostId;
+
+/// Exact integer wire-byte counter attached to one or more simulated outbound
+/// [`collective_transport::PeerTransport`] calls (`request` or `open_stream`)
+/// (ADRs 0005 and 0008).
+///
+/// Records exact bytes serialized onto the caller's uplink (`tx_bytes`) and
+/// exact bytes received on the caller's downlink (`rx_bytes`) for the attached
+/// outbound calls only — excluding inbound requests served by the same host
+/// and excluding concurrent unrelated outbound calls on the same host.
+///
+/// Bytes are committed as each wire frame finishes or is cancelled, timed out,
+/// dropped, or disconnected, matching [`HostNetworkTelemetry`] byte-for-byte
+/// (including oversized responses delivering `max_response_bytes + 1` bytes,
+/// pre-transmission failures committing `0` bytes, and partial transfers
+/// committing exact elapsed serialized/received bytes).
+#[derive(Clone, Debug, Default)]
+pub struct OutboundWireCounter {
+    inner: Arc<OutboundWireCounterInner>,
+}
+
+#[derive(Debug, Default)]
+struct OutboundWireCounterInner {
+    tx_bytes: AtomicU64,
+    rx_bytes: AtomicU64,
+}
+
+impl OutboundWireCounter {
+    /// Construct a zeroed [`OutboundWireCounter`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return exact outbound wire bytes serialized onto the caller's uplink by
+    /// calls attached to this counter.
+    #[must_use]
+    pub fn tx_bytes(&self) -> u64 {
+        self.inner.tx_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Return exact outbound response/chunk wire bytes received on the caller's
+    /// downlink by calls attached to this counter.
+    #[must_use]
+    pub fn rx_bytes(&self) -> u64 {
+        self.inner.rx_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Return exact combined outbound wire bytes (`tx_bytes + rx_bytes`) for
+    /// calls attached to this counter.
+    #[must_use]
+    pub fn total_wire_bytes(&self) -> u64 {
+        self.tx_bytes().saturating_add(self.rx_bytes())
+    }
+
+    pub(crate) fn add_tx(&self, bytes: u64) {
+        if bytes > 0 {
+            self.inner.tx_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn add_rx(&self, bytes: u64) {
+        if bytes > 0 {
+            self.inner.rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Exact integer network telemetry counters recorded for one simulated host
 /// (ADR 0008).

@@ -459,6 +459,58 @@ fn multi_branch_library_oak_pine_direct_and_tor_profiles() {
         );
         assert_eq!(safety["pinned_eviction_count"].obj()["total"].as_u64(), 0);
     }
+
+    // ADR 0008 cold reader default (`root_only`) holds trusted root R locally
+    // and avoids fetching R remotely on every read; explicit `empty` adds one
+    // extra remote root fetch (request + R object) on each of the 3 reads.
+    let empty_cache_scenario = oak_pine_scenario_json("").replace(
+        r#""cache_policy": "disabled","#,
+        r#""cache_policy": "disabled", "reader_initial_cache": "empty","#,
+    );
+    let empty_path = dir.write_file("scenario-empty.json", &empty_cache_scenario);
+    let empty_out = dir.path("empty-out.json");
+    let out_empty = run_cli(&[
+        "run",
+        "--scenario",
+        empty_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "1000",
+        "--output",
+        empty_out.to_str().unwrap(),
+    ]);
+    assert!(out_empty.status.success());
+    let empty_json = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&empty_out).expect("read empty-cache json"),
+    );
+    let empty_metrics = empty_json.obj()["scenarios"].obj()["library-oak-pine-town-history"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj()["opening_speed"]
+        .obj()["metrics"]
+        .obj();
+
+    let root_only_wire =
+        direct_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0].arr()[0]
+            .as_u64();
+    let empty_wire = empty_metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()[0]
+        .arr()[0]
+        .as_u64();
+    assert!(
+        empty_wire > root_only_wire,
+        "explicit empty cache ({empty_wire} bytes) must exceed default ADR 0008 root_only ({root_only_wire} bytes) by 3 remote root fetches"
+    );
+    assert_eq!(
+        (empty_wire - root_only_wire) % 3,
+        0,
+        "3 identical uncached reads must differ by an exact multiple of 3 remote root fetches"
+    );
+    let empty_p50_ns = empty_metrics["ttfp_p50_ms"].obj()["median_ns"].as_u64();
+    assert!(
+        empty_p50_ns > direct_p50_ns,
+        "explicit empty cache TTFP ({empty_p50_ns}ns) must exceed default root_only TTFP ({direct_p50_ns}ns) due to extra root RTT"
+    );
 }
 
 #[test]
@@ -816,6 +868,7 @@ fn end_of_run_truncation_warmup_exclusion_and_p95_censoring() {
       { "cohort": "broadband", "count": 1, "names": ["pine"] },
       { "cohort": "blackhole", "count": 1, "names": ["lost-mobile"] }
     ],
+    "peer_order": "configured",
     "request_timeout_ms": 400,
     "max_retries_per_peer": 0
   },
@@ -882,6 +935,55 @@ fn end_of_run_truncation_warmup_exclusion_and_p95_censoring() {
     assert_eq!(metrics["read_success_rate"].obj()["median"].as_f64(), 0.75);
     assert!(!metrics["ttfp_p50_ms"].obj()["censored"].as_bool());
     assert!(metrics["ttfp_p95_ms"].obj()["censored"].as_bool());
+
+    // Exact wire-byte attribution: removing the excluded warmup (200ms) and
+    // overlapping tail (5001ms) reads must leave eligible read wire bytes
+    // identical.
+    let no_excluded = scenario
+        .replace(
+            r#"{ "at_ms": 200, "reader_host": 1, "book": "Town History", "page": 1 },"#,
+            "",
+        )
+        .replace(
+            r#",
+      { "at_ms": 5001, "reader_host": 1, "book": "Town History", "page": 5 }"#,
+            "",
+        );
+    let clean_path = dir.write_file("scenario-no-excluded.json", &no_excluded);
+    let clean_out = dir.path("out-no-excluded.json");
+    let clean_run = run_cli(&[
+        "run",
+        "--scenario",
+        clean_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "77",
+        "--output",
+        clean_out.to_str().unwrap(),
+    ]);
+    assert!(clean_run.status.success());
+    let clean_parsed =
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(&clean_out).unwrap());
+    let clean_bytes = clean_parsed.obj()["scenarios"].obj()["truncation-censoring-check"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj()["opening_speed"]
+        .obj()["metrics"]
+        .obj()["read_bandwidth_amplification"]
+        .obj()["per_seed_bytes"]
+        .arr()[0]
+        .arr()
+        .iter()
+        .map(TestJson::as_u64)
+        .collect::<Vec<_>>();
+    let with_excluded_bytes = metrics["read_bandwidth_amplification"].obj()["per_seed_bytes"].arr()
+        [0]
+    .arr()
+    .iter()
+    .map(TestJson::as_u64)
+    .collect::<Vec<_>>();
+    assert_eq!(with_excluded_bytes, clean_bytes);
 }
 
 #[test]
@@ -905,7 +1007,7 @@ fn multi_seed_keyed_envelope_and_tight_budget_safety_invariants() {
         "cohort": "broadband",
         "count": 2,
         "names": ["pine", "cedar"],
-        "storage_budget_bytes": 512,
+        "storage_budget_bytes": 1024,
         "cache_policy": "opportunistic_durable"
       }
     ],
