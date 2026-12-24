@@ -2472,7 +2472,9 @@ impl Host {
             });
         }
         if let Some(raw_bytes) = staged_remote.get(cid) {
-            state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
+            // Reusing bytes fetched remotely earlier in this edit transaction
+            // avoids a redundant peer fetch without consulting LocalStore, so
+            // do not count it as a LocalStore hit.
             return Ok(EditRawSource::Staged(Arc::clone(raw_bytes)));
         }
         if allow_remote_fetch {

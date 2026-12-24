@@ -3340,3 +3340,206 @@ fn remote_staged_bytes_shared_by_keyed_noop_checks_and_replace_ref_verification(
         assert!(block_on_ready(bad_store.pinned_cids()).unwrap().is_empty());
     }
 }
+
+// ---------------------------------------------------------------------------
+// 20. Regression (PRRT_kwDOWeBLuM7ItGjY): Reusing transaction-staged remote
+//     objects does not increment ReadTelemetry::local_hits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn staged_remote_object_reuse_does_not_count_as_local_store_hit() {
+    let net = TestNet::new();
+    let origin_id = PeerId::new("staged-telemetry-origin");
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.register_host(
+        HostConfig::new(origin_id.clone()),
+        180,
+        Arc::clone(&origin_store),
+    );
+
+    // Tree A: distinct ancestor branches pointing at the same shared leaf.
+    // R1 -> branch-a -> x -> shared_leaf
+    //    -> branch-b -> y -> shared_leaf
+    let (enc_shared_leaf, ref_shared_leaf) = origin_host
+        .encode_dag_node(
+            &DagNode::leaf(b"shared-remote-leaf"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_branch_a, ref_branch_a) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([("x", ref_shared_leaf.clone())]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_branch_b, ref_branch_b) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([("y", ref_shared_leaf.clone())]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_r1, ref_r1) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([
+                ("branch-a", ref_branch_a.clone()),
+                ("branch-b", ref_branch_b.clone()),
+            ]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(origin_host.write_objects(
+        vec![
+            enc_shared_leaf.clone(),
+            enc_branch_a.clone(),
+            enc_branch_b.clone(),
+            enc_r1.clone(),
+        ],
+        &[ref_r1.cid().clone()],
+    ))
+    .unwrap();
+
+    // Empty editor store with CachePolicy::Disabled: two UpdateLeaf transforms
+    // targeting aliases of the same remotely fetched leaf must report zero
+    // LocalStore hits, one remote fetch for the shared leaf plus its three
+    // ancestor fetches, and no redundant peer requests.
+    let editor_store = Arc::new(MemoryLocalStore::unlimited());
+    let editor = net.host(
+        HostConfig::new(PeerId::new("staged-telemetry-editor"))
+            .with_known_peers([origin_id.clone()])
+            .with_cache_policy(CachePolicy::Disabled),
+        181,
+        Arc::clone(&editor_store),
+    );
+
+    let calls_before = net.total_peer_calls();
+    let outcome = block_on_ready(editor.edit_dag_nodes(
+        &ref_r1,
+        vec![
+            DagNodeEdit::update_leaf(["branch-a", "x"], |bytes| {
+                let mut out = bytes.to_vec();
+                out.extend_from_slice(b"-alpha");
+                out
+            }),
+            DagNodeEdit::update_leaf(["branch-b", "y"], |bytes| {
+                let mut out = bytes.to_vec();
+                out.extend_from_slice(b"-beta");
+                out
+            }),
+        ],
+        &EditOptions::new().with_allow_remote_fetch(true),
+    ))
+    .unwrap();
+
+    let expected_bytes = (enc_r1.raw_bytes().len()
+        + enc_branch_a.raw_bytes().len()
+        + enc_branch_b.raw_bytes().len()
+        + enc_shared_leaf.raw_bytes().len()) as u64;
+    assert_eq!(outcome.read_telemetry.local_hits, 0);
+    assert_eq!(outcome.read_telemetry.remote_fetches, 4);
+    assert_eq!(outcome.read_telemetry.corrupt_rejections, 0);
+    assert_eq!(outcome.read_telemetry.bytes_fetched, expected_bytes);
+    assert_eq!(net.total_peer_calls() - calls_before, 4);
+
+    // CachePolicy::Disabled kept all fetched remote objects out of LocalStore,
+    // while the newly rewritten paths were persisted locally.
+    for cid in [
+        ref_r1.cid(),
+        ref_branch_a.cid(),
+        ref_branch_b.cid(),
+        ref_shared_leaf.cid(),
+    ] {
+        assert!(!block_on_ready(editor_store.contains_object(cid)).unwrap());
+    }
+    let r2_node = block_on_ready(editor.read_dag_node(&outcome.root_ref))
+        .unwrap()
+        .node;
+    let new_ba = block_on_ready(editor.read_dag_node(r2_node.child("branch-a").unwrap()))
+        .unwrap()
+        .node;
+    let new_bb = block_on_ready(editor.read_dag_node(r2_node.child("branch-b").unwrap()))
+        .unwrap()
+        .node;
+    let read_alpha = block_on_ready(editor.read_dag_node(new_ba.child("x").unwrap()))
+        .unwrap()
+        .node;
+    let read_beta = block_on_ready(editor.read_dag_node(new_bb.child("y").unwrap()))
+        .unwrap()
+        .node;
+    assert_eq!(
+        read_alpha.as_leaf(),
+        Some(b"shared-remote-leaf-alpha".as_slice())
+    );
+    assert_eq!(
+        read_beta.as_leaf(),
+        Some(b"shared-remote-leaf-beta".as_slice())
+    );
+
+    // Tree B: shared ancestor branch AND shared leaf, exercising
+    // EditRawSource::Staged in both decode_edit_ancestor and
+    // apply_target_mutation under CachePolicy::Disabled.
+    let (enc_shared_branch, ref_shared_branch) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([
+                ("slot-1", ref_shared_leaf.clone()),
+                ("slot-2", ref_shared_leaf.clone()),
+            ]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_r1_shared, ref_r1_shared) = origin_host
+        .encode_dag_node(
+            &DagNode::branch([
+                ("alias-1", ref_shared_branch.clone()),
+                ("alias-2", ref_shared_branch.clone()),
+            ]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(origin_host.write_objects(
+        vec![enc_shared_branch.clone(), enc_r1_shared.clone()],
+        &[ref_r1_shared.cid().clone()],
+    ))
+    .unwrap();
+
+    let editor_b_store = Arc::new(MemoryLocalStore::unlimited());
+    let editor_b = net.host(
+        HostConfig::new(PeerId::new("staged-telemetry-editor-b"))
+            .with_known_peers([origin_id])
+            .with_cache_policy(CachePolicy::Disabled),
+        182,
+        Arc::clone(&editor_b_store),
+    );
+    let calls_before_b = net.total_peer_calls();
+    let outcome_b = block_on_ready(editor_b.edit_dag_nodes(
+        &ref_r1_shared,
+        vec![
+            DagNodeEdit::update_leaf(["alias-1", "slot-1"], |bytes| {
+                let mut out = bytes.to_vec();
+                out.extend_from_slice(b"-1");
+                out
+            }),
+            DagNodeEdit::update_leaf(["alias-2", "slot-2"], |bytes| {
+                let mut out = bytes.to_vec();
+                out.extend_from_slice(b"-2");
+                out
+            }),
+        ],
+        &EditOptions::new().with_allow_remote_fetch(true),
+    ))
+    .unwrap();
+
+    let expected_bytes_b = (enc_r1_shared.raw_bytes().len()
+        + enc_shared_branch.raw_bytes().len()
+        + enc_shared_leaf.raw_bytes().len()) as u64;
+    assert_eq!(outcome_b.read_telemetry.local_hits, 0);
+    assert_eq!(outcome_b.read_telemetry.remote_fetches, 3);
+    assert_eq!(outcome_b.read_telemetry.corrupt_rejections, 0);
+    assert_eq!(outcome_b.read_telemetry.bytes_fetched, expected_bytes_b);
+    assert_eq!(net.total_peer_calls() - calls_before_b, 3);
+}
