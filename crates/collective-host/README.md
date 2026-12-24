@@ -88,6 +88,45 @@ identically inside the deterministic simulator and production binaries.
     subtree fetches), keeping per-read peer quarantine, telemetry, cycle/key
     consistency checks, pre-cache Step 6 writer-fault rejection, and single
     durable cache flushes intact across the entire traversal.
+- **Canonical draft `DagNode` and `Commit` codecs (`dag`):**
+  - `DagNode` (`Leaf` opaque bytes + `Branch` canonical `BTreeMap<Vec<u8>,
+    ObjectRef>`) and minimal immutable `Commit` (`parent: Option<Cid>` +
+    `root: ObjectRef`) in the unstable draft namespace (`0x80..=0xFE`, explicit
+    canonical binary wire codecs without derived serialization traits).
+  - `Commit` places only `[root.cid()]` in visible object `links`, keeping any
+    historical `parent` commit CID strictly inside the payload per ADR 0003 so
+    retiring obsolete editions never breaks completeness of the current commit
+    or leaks historical keys across revocation boundaries. Both codecs reject
+    unencrypted objects carrying `ObjectRef::Keyed` capabilities per ADR 0010.
+- **Generic Merkle DAG path-rewrite edits & offline commit chaining (`edit`):**
+  - `Host::edit_dag`, `Host::edit_dag_with_cancel`, `DagEditCodec`,
+    `DagPathEdit`, `DagMutation`, `EncodedNodeSpec`, `EditOptions`,
+    `DagEditOutcome`, `EditError`: rewrites only affected ancestor paths up to
+    a new root `R2` in a single merged bottom-up pass while copying all
+    unchanged sibling `ObjectRef`s verbatim without re-fetching or re-encoding
+    them, rejects no-op edits (`R2.cid() == R1.cid()`) per ADR 0008, mints
+    fresh random keys for newly written objects in `Keyed` mode while
+    preserving unchanged sibling capabilities (ADR 0010 lazy revocation) and
+    optionally writing an updated `AccessEnvelope` `E2`, flushes atomically
+    with rollback, and returns exact `|Objects(R2) \ Objects(R1)|`, `new_cids`,
+    and `new_bytes`.
+  - Built-in `DagNode` helpers (`Host::encode_dag_node`, `Host::read_dag_node`,
+    `Host::resolve_dag_node_path`, `Host::edit_dag_node`,
+    `Host::edit_dag_nodes`, `DagNodeCodec`, `DagNodeEdit`, `DagNodeEditOp`,
+    `DagNodeNavError`, `DagNodeReadOutcome`) and 100% offline immutable commit
+    APIs (`Host::encode_commit`, `Host::commit_edition`, `Host::read_commit`,
+    `CommitOptions`, `PublishedCommit`, `CommitReadOutcome`).
+- **Edition retirement & blind visible-link garbage collection (`retire`):**
+  - `Host::unpin_root`, `Host::retire_root`, `Host::retire_roots`,
+    `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`,
+    `RetiredEdition`, `RetireError`, `RetireRollbackOperation`,
+    `RetireRollbackFailure`: unpins obsolete root(s) and optionally reclaims
+    locally held objects no longer reachable from any remaining pinned CID or
+    explicit `retained_roots` (operating strictly on bare `Cid` visible links
+    with zero decryption keys, refusing unsafe collection on retained
+    `UnknownEnvelopeVersion` per ADR 0003, leaving orphans explicitly
+    measurable under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, and
+    rolling back atomically on storage failure).
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 peer `OperationId` constants
   (`OP_GET_OBJECT`), draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`),

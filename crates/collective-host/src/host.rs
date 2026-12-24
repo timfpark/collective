@@ -1055,32 +1055,32 @@ enum LifecycleState {
 }
 
 #[derive(Default)]
-struct ReadState {
-    tainted_peers: BTreeSet<PeerId>,
-    last_taint_error: Option<PeerClientError>,
-    telemetry: ReadTelemetry,
-    cached_any: bool,
+pub(crate) struct ReadState {
+    pub(crate) tainted_peers: BTreeSet<PeerId>,
+    pub(crate) last_taint_error: Option<PeerClientError>,
+    pub(crate) telemetry: ReadTelemetry,
+    pub(crate) cached_any: bool,
 }
 
 #[derive(Clone)]
-struct ReadCancel {
+pub(crate) struct ReadCancel {
     host: CancellationToken,
     caller: Option<CancellationToken>,
 }
 
 impl ReadCancel {
-    fn host_only(host: CancellationToken) -> Self {
+    pub(crate) fn host_only(host: CancellationToken) -> Self {
         Self { host, caller: None }
     }
 
-    fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
+    pub(crate) fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
         Self {
             host,
             caller: Some(caller),
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.host.is_cancelled()
             || self
                 .caller
@@ -1088,7 +1088,7 @@ impl ReadCancel {
                 .is_some_and(CancellationToken::is_cancelled)
     }
 
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         match &self.caller {
             Some(caller) => {
                 let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
@@ -1105,7 +1105,7 @@ impl ReadCancel {
     }
 }
 
-enum RawSource {
+pub(crate) enum RawSource {
     Local(Arc<[u8]>),
     Remote(Bytes),
 }
@@ -1120,15 +1120,15 @@ enum RawSource {
 /// [`Host::peer_handler`], and structured background task lifecycle via
 /// [`TaskGroup`].
 pub struct Host {
-    config: HostConfig,
+    pub(crate) config: HostConfig,
     clock: Arc<dyn Clock>,
     rng: Arc<dyn RngSource>,
     peer_order_rng: Mutex<RngStream>,
     retry_backoff_rng: Mutex<RngStream>,
     publish_crypto_rng: Mutex<CryptoRngStream>,
-    tasks: TaskGroup,
-    store: Arc<dyn LocalStore>,
-    storage_write_gate: Semaphore,
+    pub(crate) tasks: TaskGroup,
+    pub(crate) store: Arc<dyn LocalStore>,
+    pub(crate) storage_write_gate: Semaphore,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
     known_peers: Mutex<Vec<PeerId>>,
@@ -2238,7 +2238,7 @@ impl Host {
         })
     }
 
-    async fn fetch_and_unwrap_envelope(
+    pub(crate) async fn fetch_and_unwrap_envelope(
         &self,
         envelope_cid: &Cid,
         resolver: &dyn AccessGrantResolver,
@@ -2644,7 +2644,7 @@ impl Host {
         }
     }
 
-    async fn resolve_and_run_step<Out, E, F>(
+    pub(crate) async fn resolve_and_run_step<Out, E, F>(
         &self,
         depth: usize,
         reference: &ObjectRef,
@@ -2731,7 +2731,7 @@ impl Host {
         }
     }
 
-    async fn cache_remote_arc(
+    pub(crate) async fn cache_remote_arc(
         &self,
         cid: &Cid,
         raw_bytes: Arc<[u8]>,
@@ -2791,7 +2791,7 @@ impl Host {
         }
     }
 
-    async fn flush_cached_reads(
+    pub(crate) async fn flush_cached_reads(
         &self,
         cid: &Cid,
         cancel: &ReadCancel,
@@ -2836,7 +2836,7 @@ impl Host {
         }
     }
 
-    async fn resolve_raw_object(
+    pub(crate) async fn resolve_raw_object(
         &self,
         cid: &Cid,
         cancel: &ReadCancel,
@@ -3066,7 +3066,7 @@ impl Host {
         }
     }
 
-    fn dedup_and_validate_objects(
+    pub(crate) fn dedup_and_validate_objects(
         &self,
         objects: impl IntoIterator<Item = EncodedObject>,
     ) -> Result<Vec<EncodedObject>, ObjectError> {
@@ -3129,7 +3129,7 @@ impl Host {
         rng.gen_duration_ns(lower, upper)
     }
 
-    fn encode_with_mode<F>(
+    pub(crate) fn encode_with_mode<F>(
         &self,
         is_keyed: bool,
         encode: F,
@@ -3167,7 +3167,9 @@ impl Host {
         rng.fill_array::<32>()
     }
 
-    async fn acquire_storage_write_permit(&self) -> Result<SemaphorePermit<'_>, PublishError> {
+    pub(crate) async fn acquire_storage_write_permit(
+        &self,
+    ) -> Result<SemaphorePermit<'_>, PublishError> {
         let host_cancel = self.tasks.cancellation_token();
         let permit = match select_biased(
             pin!(host_cancel.cancelled()),
@@ -3193,7 +3195,7 @@ impl Host {
         self.write_pin_and_flush_locked(objects, pins).await
     }
 
-    async fn write_pin_and_flush_locked(
+    pub(crate) async fn write_pin_and_flush_locked(
         &self,
         objects: &[EncodedObject],
         pins: &[Cid],
@@ -3296,7 +3298,7 @@ fn object_ref_conflict_error(verified_ref: &ObjectRef, conflicting_ref: &ObjectR
     }
 }
 
-fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
+pub(crate) fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
     match source {
         ObjectError::CidMismatch { expected, actual } => {
             PublishError::LocalStore(LocalStoreError::CorruptLocalData(format!(
@@ -3307,7 +3309,11 @@ fn map_local_publish_decode_error(source: ObjectError) -> PublishError {
     }
 }
 
-fn map_local_decode_error(cid: &Cid, source: ObjectError, telemetry: ReadTelemetry) -> ReadError {
+pub(crate) fn map_local_decode_error(
+    cid: &Cid,
+    source: ObjectError,
+    telemetry: ReadTelemetry,
+) -> ReadError {
     match source {
         ObjectError::CidMismatch { expected, actual } => ReadError::LocalStore {
             cid: cid.clone(),
@@ -3324,7 +3330,7 @@ fn map_local_decode_error(cid: &Cid, source: ObjectError, telemetry: ReadTelemet
     }
 }
 
-fn push_unique_object(
+pub(crate) fn push_unique_object(
     out: &mut Vec<EncodedObject>,
     seen: &mut BTreeSet<Cid>,
     encoded: EncodedObject,
@@ -3334,7 +3340,7 @@ fn push_unique_object(
     }
 }
 
-fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
+pub(crate) fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for cid in cids {
@@ -3345,7 +3351,7 @@ fn dedup_cids(cids: impl IntoIterator<Item = Cid>) -> Vec<Cid> {
     out
 }
 
-fn sum_object_bytes(objects: &[EncodedObject]) -> u64 {
+pub(crate) fn sum_object_bytes(objects: &[EncodedObject]) -> u64 {
     objects.iter().fold(0u64, |acc, obj| {
         acc.saturating_add(obj.raw_bytes().len() as u64)
     })
