@@ -7,8 +7,14 @@ definitions or serialization library defaults
 ([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
 
+## Specifications
+
+| Specification | Stability | Scope |
+| --- | --- | --- |
+| [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
+
 ## Status
 
-Directory skeleton initialized per
-[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md). No
-format specifications are published yet.
+`draft-object-v0` is published strictly for unstable Stage 1–2 simulation and
+is rejected by durable readers. No frozen durable specifications are published
+yet.
