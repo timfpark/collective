@@ -1,0 +1,51 @@
+# `collective-object`
+
+Pure `#![no_std]` + `alloc` stored-object and access-reference contract for
+Collective.
+
+## Classification
+
+- **`kind`:** `contract`
+- **`runtime`:** `no_std`
+- **Workspace dependencies:** None
+
+## Responsibility
+
+`collective-object` owns the core immutable-edition data model and invariants
+shared by hosts and application readers, without depending on I/O, clocks,
+randomness, async runtimes, or application entity schemas:
+
+- **Self-describing content identifiers (`Cid`):** Versioned, self-delimiting
+  content identifiers binding a hash algorithm and canonical digest over raw
+  object bytes, with total unsigned-byte lexicographic ordering
+  ([ADR 0002](../../docs/adrs/0002-immutable-content-addressed-merkle-dags.md),
+  [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+- **Host-readable object envelopes (`ObjectEnvelope`):** Envelope version,
+  canonically sorted duplicate-free visible `links`, and an opaque payload
+  section that hosts never interpret
+  ([ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md)).
+- **Composable payload codec headers (`PayloadCodecHeader`):** Versioned
+  three-stage reader codec descriptors (`serialization`, `compression`,
+  `encryption`) with a separate unstable/draft identifier namespace for Stage 1
+  simulation and strict separation from writer-only settings, entity schemas,
+  and keys
+  ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+- **Access-control reference types (`ObjectKey`, `ObjectRef`,
+  `AccessEnvelope`):** Redacted, zeroize-on-drop symmetric keys, tagged
+  `ObjectRef::Public` / `ObjectRef::Keyed` payload references exposing only
+  explicit `.cid() -> &Cid`, and recipient-anonymous access envelopes with
+  bounded nesting depth
+  ([ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md)).
+- **Typed fault attribution (`ObjectError`):** Separates Step 1 raw-byte peer
+  faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
+  post-CID writer, codec, permission, and link faults
+  ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+
+## Boundary
+
+Host, storage, and transport crates accept only bare `Cid` values and never
+receive, store, or inspect `ObjectKey`, `ObjectRef`, or application entity
+payloads
+([ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md),
+[ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md),
+[ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md)).
