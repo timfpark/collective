@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions
 author: Tim Park
-ms.date: 2026-12-23
+ms.date: 2026-12-24
 ms.topic: reference
 keywords:
   - adr
@@ -48,3 +48,4 @@ each amended ADR's `Status` line.
 | [0010](./0010-read-access-control-key-distribution-and-revocation.md) | Read access control, key distribution, and revocation           | Storage, Filesystem, Versioning, Networking             | Entities carry tagged `ObjectRef` capabilities inside opaque payloads while anonymous access envelopes wrap roots for offline reads, delegation, and forward revocation.  | Accepted                   |
 | [0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)          | User walkthrough and Day-1 / Day-2 workflows                    | Storage, Filesystem, Versioning, Networking             | One `collective` binary uses single links, zero-secret envelopes, file grants/bundles, explicit storage/Tor consent, tiered file access, and Stage 4 manifests.           | Accepted (amended by 0012) |
 | [0012](./0012-threat-model-and-privacy-goals.md)                      | Threat model and privacy goals                                  | Storage, Filesystem, Versioning, Networking, Simulation | Two-posture security pairs plaintext/capability-encrypted public commons and private pools with bridged Tor, at-rest storage blinding, and cohort-safe abuse defense.     | Accepted (amends 0011)     |
+| [0013](./0013-shards-as-unit-of-replication.md)                       | Shards as the unit of replication over generic Merkle DAGs      | Storage, Versioning, Networking, Simulation             | A shard is a bare-CID subgraph defined by sorted `entry_roots`, `stop_boundaries`, and verified sizes — omitting edition roots so untouched shards reuse their Shard CID. | Accepted                   |
