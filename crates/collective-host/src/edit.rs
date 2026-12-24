@@ -18,9 +18,11 @@
 //!   `[root.cid()]`, keeping any optional historical `parent` commit mention
 //!   strictly inside the payload (ADR 0003).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::pin::pin;
+use std::sync::Arc;
 
 use collective_object::{
     Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
@@ -34,17 +36,21 @@ use crate::dag::{
     encode_dag_node, encode_dag_node_object,
 };
 use crate::host::{
-    AccessGrantResolver, DagPathOutcome, DagPathStep, DagTraversalError, Host, ObjectEncryption,
-    PublishAccessEnvelope, PublishError, PublishedAccessEnvelope, RawSource, ReadCancel, ReadError,
-    ReadState, ReadTelemetry, RollbackFailure, StepError, dedup_cids, map_local_decode_error,
-    map_local_publish_decode_error, push_unique_object, sum_object_bytes,
+    AccessGrantResolver, CachePolicy, DagPathOutcome, DagPathStep, DagTraversalError, Host,
+    ObjectEncryption, PublishAccessEnvelope, PublishError, PublishedAccessEnvelope, RawSource,
+    ReadCancel, ReadError, ReadState, ReadTelemetry, RollbackFailure, StepError, dedup_cids,
+    map_local_decode_error, map_local_publish_decode_error, push_unique_object, sum_object_bytes,
 };
 use crate::peer::validate_cid_verifiable;
 
 /// Canonical components needed by [`Host`] to encode one Merkle DAG object
 /// using its injected cryptographic randomness, [`ObjectBounds`], and
 /// [`FormatPolicy`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its [`fmt::Debug`] implementation redacts [`Self::payload`] (which may
+/// contain serialized [`ObjectRef::Keyed`] decryption capabilities prior to
+/// encryption per ADR 0010), reporting only `payload_len`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct EncodedNodeSpec {
     /// Canonically sorted, duplicate-free bare [`Cid`] visible links.
     pub links: Vec<Cid>,
@@ -55,6 +61,17 @@ pub struct EncodedNodeSpec {
     /// Optional per-node encryption override (`None` inherits the edit's
     /// effective [`ObjectEncryption`]).
     pub encryption: Option<ObjectEncryption>,
+}
+
+impl fmt::Debug for EncodedNodeSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncodedNodeSpec")
+            .field("links", &self.links)
+            .field("payload_len", &self.payload.len())
+            .field("compression", &self.compression)
+            .field("encryption", &self.encryption)
+            .finish()
+    }
 }
 
 impl EncodedNodeSpec {
@@ -288,6 +305,18 @@ pub struct EditOptions {
     /// locally). Set to `true` to fall back to known peers for unretained
     /// ancestors.
     pub allow_remote_fetch: bool,
+    /// Optional explicit complete membership set `Objects(R1)` for the
+    /// previous edition root `R1` (for example, exported from
+    /// [`Host::edition_members`] or reachability metadata). Enables exact
+    /// cross-branch deduplication (`EditDiff::Exact`) even on shard-local or
+    /// remote-assisted hosts that do not retain untouched sibling subtrees.
+    pub previous_root_members: Option<Arc<BTreeSet<Cid>>>,
+    /// When `true`, reject the edit with
+    /// [`EditError::IncompletePreviousEdition`] before mutating `LocalStore`
+    /// if complete `Objects(R1)` membership cannot be established. When
+    /// `false` (default), shard-local edits still succeed and return
+    /// [`EditDiff::Uncertain`] rather than claiming an exact diff.
+    pub require_exact_diff: bool,
 }
 
 impl EditOptions {
@@ -301,6 +330,8 @@ impl EditOptions {
             pin_roots: None,
             reencrypt_unchanged: false,
             allow_remote_fetch: false,
+            previous_root_members: None,
+            require_exact_diff: false,
         }
     }
 
@@ -343,6 +374,130 @@ impl EditOptions {
         self.allow_remote_fetch = allow;
         self
     }
+
+    /// Supply the verified complete `Objects(R1)` membership set for exact
+    /// deduplication without scanning or fetching untouched sibling subtrees.
+    #[must_use]
+    pub fn with_previous_root_members(mut self, members: impl IntoIterator<Item = Cid>) -> Self {
+        self.previous_root_members = Some(Arc::new(members.into_iter().collect()));
+        self
+    }
+
+    /// Require exact `Objects(R2) \ Objects(R1)` membership accounting,
+    /// failing closed with [`EditError::IncompletePreviousEdition`] before
+    /// writing or pinning when complete `Objects(R1)` membership is unknown.
+    #[must_use]
+    pub const fn with_require_exact_diff(mut self, require: bool) -> Self {
+        self.require_exact_diff = require;
+        self
+    }
+}
+
+/// Typed accounting of `Objects(R2) \ Objects(R1)` produced by
+/// [`Host::edit_dag`], [`Host::edit_dag_node`], and [`Host::edit_dag_nodes`]
+/// (ADR 0008 Stage 2 Edit Cost).
+///
+/// Never presents an incomplete upper bound as an exact diff: when complete
+/// `Objects(R1)` membership cannot be established (for example, on an
+/// unindexed shard without [`EditOptions::previous_root_members`]), returns
+/// [`Self::Uncertain`] (or fails closed with
+/// [`EditError::IncompletePreviousEdition`] when
+/// [`EditOptions::require_exact_diff`] is enabled).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditDiff {
+    /// Complete membership of `Objects(R1)` was established (or the new
+    /// candidate set was empty), so `new_cids` and `new_bytes` are the exact
+    /// set `Objects(R2) \ Objects(R1)` (excluding any outer `AccessEnvelope`).
+    Exact {
+        /// Exact canonically sorted changed DAG object CIDs.
+        new_cids: Vec<Cid>,
+        /// Exact total raw stored object bytes across `new_cids`.
+        new_bytes: u64,
+    },
+    /// Complete membership of `Objects(R1)` could not be established without
+    /// scanning unretained or unindexed subtrees of `R1`.
+    ///
+    /// Every CID in `candidate_new_cids` has verified raw bytes and complete
+    /// subtree reachability, forming a sound upper bound on
+    /// `Objects(R2) \ Objects(R1)`, but one or more entries may already belong
+    /// to `R1` beneath `incomplete_at`.
+    Uncertain {
+        /// Verified upper-bound canonically sorted candidate new DAG CIDs.
+        candidate_new_cids: Vec<Cid>,
+        /// Verified total raw stored bytes across `candidate_new_cids`.
+        candidate_new_bytes: u64,
+        /// First unindexed or unretained `R1` CID (in deterministic BFS order)
+        /// preventing exact cross-branch deduplication.
+        incomplete_at: Cid,
+    },
+}
+
+impl EditDiff {
+    /// Return `true` if this diff is [`Self::Exact`].
+    #[must_use]
+    pub const fn is_exact(&self) -> bool {
+        matches!(self, Self::Exact { .. })
+    }
+
+    /// Borrow exact `new_cids` if [`Self::Exact`], or `None` if uncertain.
+    #[must_use]
+    pub fn exact_new_cids(&self) -> Option<&[Cid]> {
+        match self {
+            Self::Exact { new_cids, .. } => Some(new_cids),
+            Self::Uncertain { .. } => None,
+        }
+    }
+
+    /// Return exact `new_bytes` if [`Self::Exact`], or `None` if uncertain.
+    #[must_use]
+    pub const fn exact_new_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Exact { new_bytes, .. } => Some(*new_bytes),
+            Self::Uncertain { .. } => None,
+        }
+    }
+
+    /// Return exact `|Objects(R2) \ Objects(R1)|` if [`Self::Exact`], or
+    /// `None` if uncertain.
+    #[must_use]
+    pub fn exact_changed_objects(&self) -> Option<usize> {
+        self.exact_new_cids().map(<[Cid]>::len)
+    }
+
+    /// Borrow the verified CIDs (exact if [`Self::Exact`], or upper-bound
+    /// candidates if [`Self::Uncertain`]).
+    #[must_use]
+    pub fn candidate_new_cids(&self) -> &[Cid] {
+        match self {
+            Self::Exact { new_cids, .. } => new_cids,
+            Self::Uncertain {
+                candidate_new_cids, ..
+            } => candidate_new_cids,
+        }
+    }
+
+    /// Return the verified byte sum (exact if [`Self::Exact`], or upper-bound
+    /// candidate bytes if [`Self::Uncertain`]).
+    #[must_use]
+    pub const fn candidate_new_bytes(&self) -> u64 {
+        match self {
+            Self::Exact { new_bytes, .. } => *new_bytes,
+            Self::Uncertain {
+                candidate_new_bytes,
+                ..
+            } => *candidate_new_bytes,
+        }
+    }
+
+    /// Return the first unindexed `R1` CID if [`Self::Uncertain`], or `None`
+    /// if [`Self::Exact`].
+    #[must_use]
+    pub const fn incomplete_at(&self) -> Option<&Cid> {
+        match self {
+            Self::Exact { .. } => None,
+            Self::Uncertain { incomplete_at, .. } => Some(incomplete_at),
+        }
+    }
 }
 
 /// Durable result returned by [`Host::edit_dag`], [`Host::edit_dag_node`], and
@@ -358,14 +513,9 @@ pub struct DagEditOutcome {
     /// Optional updated recipient-anonymous [`AccessEnvelope`] (`E2`) wrapping
     /// `R2` (ADR 0010).
     pub access_envelope: Option<PublishedAccessEnvelope>,
-    /// Exact canonically sorted set of changed DAG object CIDs
-    /// (`Objects(R2) \ Objects(R1)`, excluding any outer `AccessEnvelope`).
-    pub new_cids: Vec<Cid>,
-    /// Exact total raw stored object bytes across all objects in `new_cids`.
-    pub new_bytes: u64,
-    /// Exact count of changed DAG objects (`new_cids.len()`, i.e.,
-    /// `|Objects(R2) \ Objects(R1)|`, matching ADR 0008 Stage 2 Edit Cost).
-    pub changed_objects: usize,
+    /// Typed diff accounting for `Objects(R2) \ Objects(R1)` (excluding any
+    /// outer `AccessEnvelope`).
+    pub diff: EditDiff,
     /// Total distinct content-addressed objects written to `LocalStore` in
     /// this transaction (including any published `AccessEnvelope` `E2`).
     pub objects_written: usize,
@@ -374,6 +524,33 @@ pub struct DagEditOutcome {
     /// Read telemetry accumulated while decoding affected ancestor and target
     /// objects (`remote_fetches == 0` and `bytes_fetched == 0` offline).
     pub read_telemetry: ReadTelemetry,
+}
+
+impl DagEditOutcome {
+    /// Return `true` if [`Self::diff`] is [`EditDiff::Exact`].
+    #[must_use]
+    pub const fn has_exact_diff(&self) -> bool {
+        self.diff.is_exact()
+    }
+
+    /// Borrow exact `new_cids` when [`Self::diff`] is [`EditDiff::Exact`].
+    #[must_use]
+    pub fn exact_new_cids(&self) -> Option<&[Cid]> {
+        self.diff.exact_new_cids()
+    }
+
+    /// Return exact `new_bytes` when [`Self::diff`] is [`EditDiff::Exact`].
+    #[must_use]
+    pub const fn exact_new_bytes(&self) -> Option<u64> {
+        self.diff.exact_new_bytes()
+    }
+
+    /// Return exact `|Objects(R2) \ Objects(R1)|` when [`Self::diff`] is
+    /// [`EditDiff::Exact`].
+    #[must_use]
+    pub fn exact_changed_objects(&self) -> Option<usize> {
+        self.diff.exact_changed_objects()
+    }
 }
 
 /// Typed error returned by [`Host::edit_dag`], [`Host::edit_dag_node`], and
@@ -429,6 +606,27 @@ pub enum EditError<E = ObjectError> {
     /// Encoding or validating a newly created object or [`AccessEnvelope`]
     /// failed.
     Object(ObjectError),
+    /// A newly introduced link in `R2` references an object not supplied in
+    /// the edit and absent from `LocalStore`, so its size and descendants
+    /// cannot be verified; rejected before writing or pinning.
+    UnavailableNewObject {
+        /// Bare [`Cid`] of the missing newly referenced object.
+        cid: Cid,
+    },
+    /// [`EditOptions::require_exact_diff`] was enabled, but complete
+    /// membership of `Objects(R1)` could not be established without scanning
+    /// unretained or unindexed subtrees; rejected before writing or pinning.
+    IncompletePreviousEdition {
+        /// First unindexed or unretained `R1` CID encountered.
+        at: Cid,
+    },
+    /// Caller-supplied [`EditOptions::previous_root_members`] omitted `R1` or
+    /// an observed ancestor/direct link of `R1`; rejected before writing or
+    /// pinning.
+    InvalidPreviousEditionMembers {
+        /// Observed `R1` CID missing from the supplied membership set.
+        missing_cid: Cid,
+    },
     /// Persisting, pinning, or flushing newly created objects failed, and all
     /// volatile writes/pins were cleanly rolled back.
     LocalStore(LocalStoreError),
@@ -473,6 +671,9 @@ impl<E> EditError<E> {
             | Self::ConflictingPaths
             | Self::CannotRemoveRoot
             | Self::Object(_)
+            | Self::UnavailableNewObject { .. }
+            | Self::IncompletePreviousEdition { .. }
+            | Self::InvalidPreviousEditionMembers { .. }
             | Self::LocalStore(_)
             | Self::IncompleteRollback { .. } => None,
         }
@@ -532,6 +733,18 @@ impl<E: fmt::Display> fmt::Display for EditError<E> {
                 "DAG edit callback failed at depth {depth} ({cid}): {error}"
             ),
             Self::Object(err) => write!(f, "DAG edit object error: {err}"),
+            Self::UnavailableNewObject { cid } => write!(
+                f,
+                "cannot verify newly introduced DAG object {cid}: unavailable locally"
+            ),
+            Self::IncompletePreviousEdition { at } => write!(
+                f,
+                "cannot establish exact edit diff: previous edition subtree {at} is not indexed"
+            ),
+            Self::InvalidPreviousEditionMembers { missing_cid } => write!(
+                f,
+                "supplied previous edition membership set omits observed R1 object {missing_cid}"
+            ),
             Self::LocalStore(err) => write!(f, "local store error while editing DAG: {err}"),
             Self::IncompleteRollback {
                 source,
@@ -556,7 +769,10 @@ impl<E: std::error::Error + 'static> std::error::Error for EditError<E> {
             | Self::NoOpEdit { .. }
             | Self::ConflictingPaths
             | Self::CannotRemoveRoot
-            | Self::MissingPathSegment { .. } => None,
+            | Self::MissingPathSegment { .. }
+            | Self::UnavailableNewObject { .. }
+            | Self::IncompletePreviousEdition { .. }
+            | Self::InvalidPreviousEditionMembers { .. } => None,
         }
     }
 }
@@ -1816,6 +2032,8 @@ impl Host {
         let mut pending_cids: BTreeSet<Cid> = BTreeSet::new();
         let mut external_refs_to_verify: Vec<ObjectRef> = Vec::new();
         let mut observed_r1_links: BTreeMap<Cid, Vec<Cid>> = BTreeMap::new();
+        let mut staged_remote_cache: Vec<(Cid, Arc<[u8]>)> = Vec::new();
+        let mut staged_remote_cids: BTreeSet<Cid> = BTreeSet::new();
 
         let new_root_ref = match trie {
             EditTrieNode::Target(mutation) => match self
@@ -1832,6 +2050,8 @@ impl Host {
                     &mut pending_cids,
                     &mut external_refs_to_verify,
                     &mut observed_r1_links,
+                    &mut staged_remote_cache,
+                    &mut staged_remote_cids,
                 )
                 .await?
             {
@@ -1849,6 +2069,8 @@ impl Host {
                         cancel,
                         &mut state,
                         &mut observed_r1_links,
+                        &mut staged_remote_cache,
+                        &mut staged_remote_cids,
                     )
                     .await?;
                 let mut active_cids: BTreeSet<Cid> = [root_ref.cid().clone()].into_iter().collect();
@@ -1909,6 +2131,8 @@ impl Host {
                                         cancel,
                                         &mut state,
                                         &mut observed_r1_links,
+                                        &mut staged_remote_cache,
+                                        &mut staged_remote_cids,
                                     )
                                     .await?;
                                 stack.push(AncestorFrame {
@@ -1944,6 +2168,8 @@ impl Host {
                                         &mut pending_cids,
                                         &mut external_refs_to_verify,
                                         &mut observed_r1_links,
+                                        &mut staged_remote_cache,
+                                        &mut staged_remote_cids,
                                     )
                                     .await?;
                                 let top = stack.last_mut().expect("ancestor stack is non-empty");
@@ -2114,19 +2340,29 @@ impl Host {
                         }
                     });
                 }
-                Either::Second(res) => res?,
+                Either::Second(Ok(raw)) => raw,
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                    return Err(EditError::UnavailableNewObject {
+                        cid: ext_ref.cid().clone(),
+                    });
+                }
+                Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
             };
             decode_object_for_ref(ext_ref, &raw, &self.config.bounds, self.config.policy)
                 .map_err(map_local_publish_decode_error)?;
         }
 
-        // Compute exact changed-object set: Objects(R2) \ Objects(R1).
-        let (new_cids, new_bytes, reachable_pending) = self
+        // Compute typed changed-object diff (`Objects(R2) \ Objects(R1)`)
+        // without scanning untouched sibling subtrees in LocalStore, while
+        // requiring verified size and reachability for every newly introduced
+        // subtree before writing or pinning.
+        let (diff, reachable_pending, newly_verified_links) = self
             .compute_changed_dag_objects(
                 root_ref.cid(),
                 new_root_ref.cid(),
                 &pending_objects,
                 &observed_r1_links,
+                options,
                 cancel,
                 state.telemetry,
             )
@@ -2175,17 +2411,30 @@ impl Host {
 
         let objects_written = objects_to_write.len();
         let bytes_written = sum_object_bytes(&objects_to_write);
-        self.write_pin_and_flush_locked(&objects_to_write, &roots_to_pin)
-            .await?;
+        self.write_pin_cache_and_flush_locked(
+            &objects_to_write,
+            &roots_to_pin,
+            &staged_remote_cache,
+        )
+        .await?;
 
-        let changed_objects = new_cids.len();
+        // Record observed R1 links and any newly verified local subtree links
+        // into the host's reachability index after durable flush succeeds.
+        if !observed_r1_links.is_empty() || !newly_verified_links.is_empty() {
+            let mut extra_entries: Vec<(Cid, Arc<[Cid]>)> =
+                Vec::with_capacity(observed_r1_links.len() + newly_verified_links.len());
+            for (cid, links) in observed_r1_links {
+                extra_entries.push((cid, Arc::from(links)));
+            }
+            extra_entries.extend(newly_verified_links);
+            self.record_verified_links_batch(extra_entries);
+        }
+
         Ok(DagEditOutcome {
             previous_root_ref: root_ref.clone(),
             root_ref: new_root_ref,
             access_envelope: published_envelope,
-            new_cids,
-            new_bytes,
-            changed_objects,
+            diff,
             objects_written,
             bytes_written,
             read_telemetry: state.telemetry,
@@ -2279,6 +2528,8 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
         observed_r1_links: &mut BTreeMap<Cid, Vec<Cid>>,
+        staged_remote_cache: &mut Vec<(Cid, Arc<[u8]>)>,
+        staged_remote_cids: &mut BTreeSet<Cid>,
     ) -> Result<C::Node, EditError<C::Error>>
     where
         C: DagEditCodec<K>,
@@ -2325,11 +2576,11 @@ impl Host {
         match codec.decode_node(depth, reference, decoded) {
             Ok(node) => {
                 observed_r1_links.insert(cid.clone(), verified_links);
-                if let Some(raw_bytes) = remote_bytes {
-                    let raw_arc: std::sync::Arc<[u8]> = std::sync::Arc::from(raw_bytes.as_ref());
-                    self.cache_remote_arc(cid, raw_arc, cancel, state)
-                        .await
-                        .map_err(|source| EditError::Read { depth, source })?;
+                if let Some(raw_bytes) = remote_bytes
+                    && self.config.cache_policy != CachePolicy::Disabled
+                    && staged_remote_cids.insert(cid.clone())
+                {
+                    staged_remote_cache.push((cid.clone(), Arc::from(raw_bytes.as_ref())));
                 }
                 Ok(node)
             }
@@ -2341,20 +2592,12 @@ impl Host {
                     telemetry: state.telemetry,
                 },
             }),
-            Err(StepError::Application(error)) => {
-                if let Some(raw_bytes) = remote_bytes {
-                    let raw_arc: std::sync::Arc<[u8]> = std::sync::Arc::from(raw_bytes.as_ref());
-                    self.cache_remote_arc(cid, raw_arc, cancel, state)
-                        .await
-                        .map_err(|source| EditError::Read { depth, source })?;
-                }
-                Err(EditError::Callback {
-                    depth,
-                    cid: cid.clone(),
-                    error,
-                    read_telemetry: state.telemetry,
-                })
-            }
+            Err(StepError::Application(error)) => Err(EditError::Callback {
+                depth,
+                cid: cid.clone(),
+                error,
+                read_telemetry: state.telemetry,
+            }),
         }
     }
 
@@ -2373,6 +2616,8 @@ impl Host {
         pending_cids: &mut BTreeSet<Cid>,
         external_refs_to_verify: &mut Vec<ObjectRef>,
         observed_r1_links: &mut BTreeMap<Cid, Vec<Cid>>,
+        staged_remote_cache: &mut Vec<(Cid, Arc<[u8]>)>,
+        staged_remote_cids: &mut BTreeSet<Cid>,
     ) -> Result<TargetOutcome, EditError<E>> {
         match mutation {
             DagMutation::Remove => Ok(TargetOutcome::Removed),
@@ -2382,9 +2627,6 @@ impl Host {
             } => {
                 validate_cid_verifiable(new_ref.cid(), self.config.policy)?;
                 let validated = self.dedup_and_validate_objects(new_objects)?;
-                if old_ref == Some(&new_ref) {
-                    return Ok(TargetOutcome::Unchanged);
-                }
                 if let Some(target_obj) = validated
                     .iter()
                     .find(|obj| obj.cid() == new_ref.cid())
@@ -2400,11 +2642,19 @@ impl Host {
                         &self.config.bounds,
                         self.config.policy,
                     )?;
-                } else {
+                } else if old_ref != Some(&new_ref) {
                     external_refs_to_verify.push(new_ref.clone());
                 }
+                // Always retain validated supporting objects in pending_objects
+                // even when the reference itself is unchanged: a wholly
+                // unchanged batch is still rejected as NoOpEdit before writing,
+                // while a mixed batch can supply missing reachable objects for
+                // an unchanged shard sibling.
                 for obj in validated {
                     push_unique_object(pending_objects, pending_cids, obj);
+                }
+                if old_ref == Some(&new_ref) {
+                    return Ok(TargetOutcome::Unchanged);
                 }
                 Ok(TargetOutcome::Updated(new_ref))
             }
@@ -2482,12 +2732,12 @@ impl Host {
 
                 match result {
                     Ok(opt_spec) => {
-                        if let (Some(existing_ref), Some(raw_bytes)) = (old_ref, remote_bytes) {
-                            let raw_arc: std::sync::Arc<[u8]> =
-                                std::sync::Arc::from(raw_bytes.as_ref());
-                            self.cache_remote_arc(existing_ref.cid(), raw_arc, cancel, state)
-                                .await
-                                .map_err(|source| EditError::Read { depth, source })?;
+                        if let (Some(existing_ref), Some(raw_bytes)) = (old_ref, remote_bytes)
+                            && self.config.cache_policy != CachePolicy::Disabled
+                            && staged_remote_cids.insert(existing_ref.cid().clone())
+                        {
+                            staged_remote_cache
+                                .push((existing_ref.cid().clone(), Arc::from(raw_bytes.as_ref())));
                         }
                         match opt_spec {
                             None => {
@@ -2531,13 +2781,6 @@ impl Host {
                         })
                     }
                     Err(StepError::Application(error)) => {
-                        if let (Some(existing_ref), Some(raw_bytes)) = (old_ref, remote_bytes) {
-                            let raw_arc: std::sync::Arc<[u8]> =
-                                std::sync::Arc::from(raw_bytes.as_ref());
-                            self.cache_remote_arc(existing_ref.cid(), raw_arc, cancel, state)
-                                .await
-                                .map_err(|source| EditError::Read { depth, source })?;
-                        }
                         let cid = old_ref.map_or_else(|| context_cid.clone(), |r| r.cid().clone());
                         Err(EditError::Callback {
                             depth,
@@ -2653,49 +2896,109 @@ impl Host {
         }
     }
 
-    /// Compute the exact set `Objects(R2) \ Objects(R1)` using verified links
-    /// observed while decoding `R1`, local host-visible links (`0` peer bytes,
-    /// zero keys), and `pending_objects`, and separately determine every
-    /// object in `pending_objects` reachable from `R2`.
+    /// Compute typed diff accounting for `Objects(R2) \ Objects(R1)` using
+    /// caller-supplied [`EditOptions::previous_root_members`] or the host's
+    /// maintained in-memory verified reachability index (never scanning
+    /// untouched sibling subtrees in `LocalStore`), strictly verify every
+    /// newly introduced object's bytes and envelope, and determine all
+    /// `pending_objects` reachable from `R2`.
     ///
-    /// Returns `(new_cids, new_bytes, reachable_pending_cids)`.
+    /// Returns `(diff, reachable_pending_cids, newly_verified_local_links)`.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     async fn compute_changed_dag_objects<E>(
         &self,
         r1_cid: &Cid,
         r2_cid: &Cid,
         pending_objects: &[EncodedObject],
         observed_r1_links: &BTreeMap<Cid, Vec<Cid>>,
+        options: &EditOptions,
         cancel: &ReadCancel,
         telemetry: ReadTelemetry,
-    ) -> Result<(Vec<Cid>, u64, BTreeSet<Cid>), EditError<E>> {
+    ) -> Result<(EditDiff, BTreeSet<Cid>, Vec<(Cid, Arc<[Cid]>)>), EditError<E>> {
+        enum R1Lookup<'a> {
+            Exact(Cow<'a, BTreeSet<Cid>>),
+            CompleteLazy {
+                observed_direct: BTreeSet<Cid>,
+            },
+            Partial {
+                known_partial: BTreeSet<Cid>,
+                incomplete_at: Cid,
+            },
+        }
+
+        impl R1Lookup<'_> {
+            fn contains(
+                &mut self,
+                cid: &Cid,
+                r1_cid: &Cid,
+                observed_r1_links: &BTreeMap<Cid, Vec<Cid>>,
+                reachability: &std::sync::Mutex<crate::host::ReachabilityIndex>,
+            ) -> bool {
+                match self {
+                    Self::Exact(set) => set.contains(cid),
+                    Self::CompleteLazy { observed_direct } => {
+                        if observed_direct.contains(cid) {
+                            return true;
+                        }
+                        let mut idx = reachability
+                            .lock()
+                            .expect("host reachability lock poisoned");
+                        if !idx.contains_cid(cid) {
+                            // Since R1 is complete in `verified_links`
+                            // (`Objects(R1) ⊆ verified_links`), any CID absent
+                            // from `verified_links` cannot belong to Objects(R1).
+                            return false;
+                        }
+                        match idx.collect_members(r1_cid, observed_r1_links) {
+                            Ok(full_set) => {
+                                let present = full_set.contains(cid);
+                                *self = Self::Exact(Cow::Owned(full_set));
+                                present
+                            }
+                            Err((known_partial, incomplete_at)) => {
+                                let present = known_partial.contains(cid);
+                                *self = Self::Partial {
+                                    known_partial,
+                                    incomplete_at,
+                                };
+                                present
+                            }
+                        }
+                    }
+                    Self::Partial { known_partial, .. } => known_partial.contains(cid),
+                }
+            }
+
+            fn incomplete_at(&self) -> Option<&Cid> {
+                match self {
+                    Self::Exact(_) | Self::CompleteLazy { .. } => None,
+                    Self::Partial { incomplete_at, .. } => Some(incomplete_at),
+                }
+            }
+        }
+
         let pending_by_cid: BTreeMap<Cid, &EncodedObject> = pending_objects
             .iter()
             .map(|obj| (obj.cid().clone(), obj))
             .collect();
 
-        // 1. Collect CIDs belonging to Objects(R1) via observed verified links
-        //    plus local blind visible-link BFS (stopping cleanly at any
-        //    unretained shard boundary).
-        let mut r1_cids: BTreeSet<Cid> = BTreeSet::new();
-        let mut r1_queue: VecDeque<Cid> = VecDeque::new();
-        r1_cids.insert(r1_cid.clone());
-        r1_queue.push_back(r1_cid.clone());
-
-        while let Some(cid) = r1_queue.pop_front() {
-            if let Some(links) = observed_r1_links.get(&cid) {
-                for link in links {
-                    if r1_cids.insert(link.clone()) {
-                        r1_queue.push_back(link.clone());
-                    }
-                }
-                continue;
-            }
-            if validate_cid_verifiable(&cid, self.config.policy).is_err() {
-                continue;
-            }
-            let raw =
-                match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(&cid)))
-                    .await
+        // If the edit targeted the root directly (`path = []`) without
+        // decoding R1, inspect R1's own local envelope (strictly R1 itself,
+        // never any sibling) when R1 is not yet indexed so direct-child root
+        // promotions (e.g. R1 -> branch_b) are recognized as belonging to R1.
+        let mut r1_links_view: Cow<'_, BTreeMap<Cid, Vec<Cid>>> = Cow::Borrowed(observed_r1_links);
+        if options.previous_root_members.is_none() && !observed_r1_links.contains_key(r1_cid) {
+            let r1_already_indexed = self
+                .reachability
+                .lock()
+                .expect("host reachability lock poisoned")
+                .contains_cid(r1_cid);
+            if !r1_already_indexed {
+                match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(self.store.get_object(r1_cid)),
+                )
+                .await
                 {
                     Either::First(()) => {
                         return Err(if self.is_shut_down() {
@@ -2707,35 +3010,93 @@ impl Host {
                             }
                         });
                     }
-                    Either::Second(Ok(bytes)) => bytes,
-                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
-                    Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
-                };
-            match verify_and_decode_envelope(&cid, &raw, &self.config.bounds, self.config.policy) {
-                Ok(envelope) => {
-                    for link in envelope.links() {
-                        if r1_cids.insert(link.clone()) {
-                            r1_queue.push_back(link.clone());
+                    Either::Second(Ok(raw)) => match verify_and_decode_envelope(
+                        r1_cid,
+                        &raw,
+                        &self.config.bounds,
+                        self.config.policy,
+                    ) {
+                        Ok(env) => {
+                            r1_links_view
+                                .to_mut()
+                                .insert(r1_cid.clone(), env.links().to_vec());
                         }
-                    }
+                        Err(ObjectError::CidMismatch { expected, actual }) => {
+                            return Err(EditError::LocalStore(LocalStoreError::CorruptLocalData(
+                                format!(
+                                    "local object CID mismatch: expected {expected}, actual {actual}"
+                                ),
+                            )));
+                        }
+                        Err(_) => {}
+                    },
+                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => {}
+                    Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
                 }
-                Err(ObjectError::CidMismatch { expected, actual }) => {
-                    return Err(EditError::LocalStore(LocalStoreError::CorruptLocalData(
-                        format!("local object CID mismatch: expected {expected}, actual {actual}"),
-                    )));
-                }
-                Err(_) => {}
             }
         }
+        let observed_r1_links = r1_links_view.as_ref();
+
+        // 1. Establish Objects(R1) membership strictly without scanning
+        //    untouched sibling subtrees in LocalStore.
+        let mut r1_lookup = if let Some(supplied) = options.previous_root_members.as_deref() {
+            if !supplied.contains(r1_cid) {
+                return Err(EditError::InvalidPreviousEditionMembers {
+                    missing_cid: r1_cid.clone(),
+                });
+            }
+            for (anc_cid, links) in observed_r1_links {
+                if !supplied.contains(anc_cid) {
+                    return Err(EditError::InvalidPreviousEditionMembers {
+                        missing_cid: anc_cid.clone(),
+                    });
+                }
+                for link in links {
+                    if !supplied.contains(link) {
+                        return Err(EditError::InvalidPreviousEditionMembers {
+                            missing_cid: link.clone(),
+                        });
+                    }
+                }
+            }
+            R1Lookup::Exact(Cow::Borrowed(supplied))
+        } else {
+            let mut idx = self
+                .reachability
+                .lock()
+                .expect("host reachability lock poisoned");
+            if idx.is_complete(r1_cid) {
+                let mut observed_direct: BTreeSet<Cid> = BTreeSet::new();
+                observed_direct.insert(r1_cid.clone());
+                for (anc_cid, links) in observed_r1_links {
+                    observed_direct.insert(anc_cid.clone());
+                    for link in links {
+                        observed_direct.insert(link.clone());
+                    }
+                }
+                R1Lookup::CompleteLazy { observed_direct }
+            } else {
+                match idx.collect_members(r1_cid, observed_r1_links) {
+                    Ok(full_set) => R1Lookup::Exact(Cow::Owned(full_set)),
+                    Err((known_partial, incomplete_at)) => R1Lookup::Partial {
+                        known_partial,
+                        incomplete_at,
+                    },
+                }
+            }
+        };
 
         // 2. Walk R2 stopping strictly at any CID in Objects(R1) (since by
         //    Merkle immutability every descendant of c ∈ Objects(R1) is also
-        //    in Objects(R1)) to compute exact `Objects(R2) \ Objects(R1)`.
+        //    in Objects(R1)). Every newly introduced CID must have verified
+        //    size and supported envelope; unavailable, unverifiable, unknown,
+        //    or malformed newly introduced objects fail closed before writing.
         let mut new_cids_set: BTreeSet<Cid> = BTreeSet::new();
         let mut new_bytes: u64 = 0;
         let mut r2_queue: VecDeque<Cid> = VecDeque::new();
+        let mut newly_verified_links: Vec<(Cid, Arc<[Cid]>)> = Vec::new();
 
-        if !r1_cids.contains(r2_cid) {
+        if !r1_lookup.contains(r2_cid, r1_cid, observed_r1_links, &self.reachability) {
             new_cids_set.insert(r2_cid.clone());
             r2_queue.push_back(r2_cid.clone());
         }
@@ -2750,11 +3111,14 @@ impl Host {
                     self.config.policy,
                 )?;
                 for link in envelope.links() {
-                    if !r1_cids.contains(link) && new_cids_set.insert(link.clone()) {
+                    if !r1_lookup.contains(link, r1_cid, observed_r1_links, &self.reachability)
+                        && new_cids_set.insert(link.clone())
+                    {
                         r2_queue.push_back(link.clone());
                     }
                 }
-            } else if validate_cid_verifiable(&cid, self.config.policy).is_ok() {
+            } else {
+                validate_cid_verifiable(&cid, self.config.policy)?;
                 let raw = match select_biased(
                     pin!(cancel.cancelled()),
                     pin!(self.store.get_object(&cid)),
@@ -2772,23 +3136,18 @@ impl Host {
                         });
                     }
                     Either::Second(Ok(bytes)) => bytes,
-                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
+                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                        return Err(EditError::UnavailableNewObject { cid: cid.clone() });
+                    }
                     Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
                 };
-                new_bytes = new_bytes.saturating_add(raw.len() as u64);
-                match verify_and_decode_envelope(
+                let envelope = match verify_and_decode_envelope(
                     &cid,
                     &raw,
                     &self.config.bounds,
                     self.config.policy,
                 ) {
-                    Ok(envelope) => {
-                        for link in envelope.links() {
-                            if !r1_cids.contains(link) && new_cids_set.insert(link.clone()) {
-                                r2_queue.push_back(link.clone());
-                            }
-                        }
-                    }
+                    Ok(envelope) => envelope,
                     Err(ObjectError::CidMismatch { expected, actual }) => {
                         return Err(EditError::LocalStore(LocalStoreError::CorruptLocalData(
                             format!(
@@ -2796,26 +3155,61 @@ impl Host {
                             ),
                         )));
                     }
-                    Err(_) => {}
+                    Err(source) => return Err(EditError::Object(source)),
+                };
+                new_bytes = new_bytes.saturating_add(raw.len() as u64);
+                newly_verified_links.push((cid.clone(), Arc::from(envelope.links())));
+                for link in envelope.links() {
+                    if !r1_lookup.contains(link, r1_cid, observed_r1_links, &self.reachability)
+                        && new_cids_set.insert(link.clone())
+                    {
+                        r2_queue.push_back(link.clone());
+                    }
                 }
             }
         }
 
+        let diff = match r1_lookup.incomplete_at() {
+            None => EditDiff::Exact {
+                new_cids: new_cids_set.iter().cloned().collect(),
+                new_bytes,
+            },
+            Some(_) if new_cids_set.is_empty() => EditDiff::Exact {
+                new_cids: Vec::new(),
+                new_bytes: 0,
+            },
+            Some(incomplete_at) => {
+                if options.require_exact_diff {
+                    return Err(EditError::IncompletePreviousEdition {
+                        at: incomplete_at.clone(),
+                    });
+                }
+                EditDiff::Uncertain {
+                    candidate_new_cids: new_cids_set.iter().cloned().collect(),
+                    candidate_new_bytes: new_bytes,
+                    incomplete_at: incomplete_at.clone(),
+                }
+            }
+        };
+
         // 3. Determine all objects in `pending_by_cid` reachable from `r2_cid`
         //    without stopping at `r1_cids` (so shard `ReplaceRef::new_objects`
-        //    supplying unretained descendants under an `r1_cids` node are
-        //    never dropped). Fast path when every pending object is already in
-        //    `new_cids_set`.
+        //    or cross-branch deduplicated leaves absent from LocalStore are
+        //    still persisted). Phase 1 expands strictly in memory (pending +
+        //    observed_r1_links + ReachabilityIndex); Phase 2 touches
+        //    LocalStore only if unfound pending objects still remain.
         let reachable_pending = if pending_by_cid.keys().all(|cid| new_cids_set.contains(cid)) {
             pending_by_cid.keys().cloned().collect()
         } else {
             let mut found: BTreeSet<Cid> = BTreeSet::new();
             let mut visited: BTreeSet<Cid> = BTreeSet::new();
-            let mut queue: VecDeque<Cid> = VecDeque::new();
+            let mut mem_queue: VecDeque<Cid> = VecDeque::new();
+            let mut store_frontier: VecDeque<Cid> = VecDeque::new();
             visited.insert(r2_cid.clone());
-            queue.push_back(r2_cid.clone());
+            mem_queue.push_back(r2_cid.clone());
 
-            while let Some(cid) = queue.pop_front() {
+            // Phase 1: in-memory traversal (zero LocalStore reads).
+            while let Some(cid) = mem_queue.pop_front() {
                 if let Some(pending_obj) = pending_by_cid.get(&cid) {
                     found.insert(cid.clone());
                     if found.len() == pending_by_cid.len() {
@@ -2829,45 +3223,86 @@ impl Host {
                     )?;
                     for link in envelope.links() {
                         if visited.insert(link.clone()) {
-                            queue.push_back(link.clone());
+                            mem_queue.push_back(link.clone());
                         }
                     }
                 } else if let Some(links) = observed_r1_links.get(&cid) {
                     for link in links {
                         if visited.insert(link.clone()) {
-                            queue.push_back(link.clone());
+                            mem_queue.push_back(link.clone());
                         }
                     }
-                } else if validate_cid_verifiable(&cid, self.config.policy).is_ok() {
-                    let raw = match select_biased(
-                        pin!(cancel.cancelled()),
-                        pin!(self.store.get_object(&cid)),
-                    )
-                    .await
-                    {
-                        Either::First(()) => {
-                            return Err(if self.is_shut_down() {
-                                EditError::ShutDown
-                            } else {
-                                EditError::Read {
-                                    depth: 0,
-                                    source: ReadError::Cancelled { telemetry },
-                                }
-                            });
+                } else {
+                    let cached_links = self
+                        .reachability
+                        .lock()
+                        .expect("host reachability lock poisoned")
+                        .links_of(&cid)
+                        .map(|links| links.to_vec());
+                    if let Some(links) = cached_links {
+                        for link in links {
+                            if visited.insert(link.clone()) {
+                                mem_queue.push_back(link);
+                            }
                         }
-                        Either::Second(Ok(bytes)) => bytes,
-                        Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
-                        Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
-                    };
-                    if let Ok(envelope) = verify_and_decode_envelope(
-                        &cid,
-                        &raw,
-                        &self.config.bounds,
-                        self.config.policy,
-                    ) {
+                    } else {
+                        store_frontier.push_back(cid);
+                    }
+                }
+            }
+
+            // Phase 2: fallback LocalStore traversal only when supplied
+            // pending objects were not yet located in Phase 1 (for example,
+            // deep shard descendants beneath an unindexed local intermediate).
+            if found.len() < pending_by_cid.len() {
+                while let Some(cid) = store_frontier.pop_front() {
+                    if let Some(pending_obj) = pending_by_cid.get(&cid) {
+                        found.insert(cid.clone());
+                        if found.len() == pending_by_cid.len() {
+                            break;
+                        }
+                        let envelope = verify_and_decode_envelope(
+                            &cid,
+                            pending_obj.raw_bytes(),
+                            &self.config.bounds,
+                            self.config.policy,
+                        )?;
                         for link in envelope.links() {
                             if visited.insert(link.clone()) {
-                                queue.push_back(link.clone());
+                                store_frontier.push_back(link.clone());
+                            }
+                        }
+                    } else if validate_cid_verifiable(&cid, self.config.policy).is_ok() {
+                        let raw = match select_biased(
+                            pin!(cancel.cancelled()),
+                            pin!(self.store.get_object(&cid)),
+                        )
+                        .await
+                        {
+                            Either::First(()) => {
+                                return Err(if self.is_shut_down() {
+                                    EditError::ShutDown
+                                } else {
+                                    EditError::Read {
+                                        depth: 0,
+                                        source: ReadError::Cancelled { telemetry },
+                                    }
+                                });
+                            }
+                            Either::Second(Ok(bytes)) => bytes,
+                            Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
+                            Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
+                        };
+                        if let Ok(envelope) = verify_and_decode_envelope(
+                            &cid,
+                            &raw,
+                            &self.config.bounds,
+                            self.config.policy,
+                        ) {
+                            for link in envelope.links() {
+                                if visited.insert(link.clone()) {
+                                    store_frontier.push_back(link.clone());
+                                }
                             }
                         }
                     }
@@ -2876,11 +3311,7 @@ impl Host {
             found
         };
 
-        Ok((
-            new_cids_set.into_iter().collect(),
-            new_bytes,
-            reachable_pending,
-        ))
+        Ok((diff, reachable_pending, newly_verified_links))
     }
 }
 

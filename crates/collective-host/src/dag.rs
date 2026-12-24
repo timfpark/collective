@@ -22,6 +22,7 @@
 //!   prevent accidental plaintext key exposure.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use collective_object::{
     BoundKind, Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, MIN_CID_WIRE_LEN,
@@ -80,13 +81,29 @@ const MIN_DAG_BRANCH_ENTRY_BYTES: usize = 1 + 1 + MIN_CID_WIRE_LEN;
 ///
 /// Inside `branch_body`, keys must appear in strictly ascending unsigned-byte
 /// lexicographic order (no unsorted or duplicate keys).
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its [`fmt::Debug`] implementation redacts opaque [`Self::Leaf`] bytes to
+/// their byte length (consistent with [`DecodedObject`]) while delegating
+/// [`Self::Branch`] values to [`ObjectRef`]'s redacted [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq)]
 pub enum DagNode {
     /// Opaque leaf payload with zero required child links.
     Leaf(Vec<u8>),
     /// Schema-agnostic interior branch mapping opaque byte keys to required
     /// child [`ObjectRef`] capabilities.
     Branch(BTreeMap<Vec<u8>, ObjectRef>),
+}
+
+impl fmt::Debug for DagNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Leaf(data) => f
+                .debug_struct("Leaf")
+                .field("data_len", &data.len())
+                .finish(),
+            Self::Branch(children) => f.debug_tuple("Branch").field(children).finish(),
+        }
+    }
 }
 
 impl DagNode {
@@ -495,8 +512,9 @@ pub fn encode_dag_node_object(
 }
 
 /// Execute Step 6 decoding on a verified [`DecodedObject`] for a [`DagNode`]:
-/// parses the canonical payload and cross-checks visible `links` against
-/// [`DagNode::required_links`].
+/// parses the canonical payload, rejects unencrypted branches carrying
+/// [`ObjectRef::Keyed`] child capabilities (ADR 0010), and cross-checks
+/// visible `links` against [`DagNode::required_links`].
 ///
 /// # Errors
 ///
@@ -508,6 +526,11 @@ pub fn decode_dag_node_object(
     policy: FormatPolicy,
 ) -> Result<DagNode, ObjectError> {
     let node = decode_dag_node(decoded.entity_bytes(), bounds, policy)?;
+    if decoded.codec_header().encryption().is_none() && node.has_keyed_children() {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
+        });
+    }
     match &node {
         DagNode::Leaf(_) => decoded.verify_required_links(std::iter::empty::<&Cid>())?,
         DagNode::Branch(children) => decoded.verify_required_refs(children.values())?,
@@ -623,9 +646,10 @@ pub fn encode_commit_object(
 }
 
 /// Execute Step 6 decoding on a verified [`DecodedObject`] for a [`Commit`]:
-/// parses the canonical payload and verifies that visible `links` equal
-/// `[commit.root().cid()]` (rejecting any writer that leaked `parent` into
-/// visible `links` with [`ObjectError::LinkMismatch`]).
+/// parses the canonical payload, rejects unencrypted commits carrying a keyed
+/// root [`ObjectRef::Keyed`] capability (ADR 0010), and verifies that visible
+/// `links` equal `[commit.root().cid()]` (rejecting any writer that leaked
+/// `parent` into visible `links` with [`ObjectError::LinkMismatch`]).
 ///
 /// # Errors
 ///
@@ -637,6 +661,11 @@ pub fn decode_commit_object(
     policy: FormatPolicy,
 ) -> Result<Commit, ObjectError> {
     let commit = decode_commit(decoded.entity_bytes(), bounds, policy)?;
+    if decoded.codec_header().encryption().is_none() && commit.root.is_keyed() {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "unencrypted Commit cannot carry a keyed root ObjectRef",
+        });
+    }
     decoded.verify_required_refs(std::iter::once(&commit.root))?;
     Ok(commit)
 }

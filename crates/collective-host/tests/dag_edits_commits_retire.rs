@@ -8,18 +8,19 @@ use collective_host::{
     COMMIT_PARENT_ABSENT, COMMIT_PARENT_PRESENT, CachePolicy, Commit, CommitOptions,
     DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DRAFT_COMMIT_ENTITY_TYPE,
     DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_DAG_NODE_ENTITY_TYPE, DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-    DagEditCodec, DagNode, DagNodeEdit, DagNodeNavError, DagPathEdit, DraftAccessGrantResolver,
-    EditError, EditOptions, EncodedNodeSpec, Host, HostCapabilities, HostConfig, ObjectEncryption,
-    PublishAccessEnvelope, PublishError, PublishOptions, PublishedDag, ReadError, RetireError,
-    RetireMode, RetireOptions, RetireRollbackOperation, StepError, decode_commit,
-    decode_commit_object, decode_dag_node, decode_dag_node_object, encode_commit,
-    encode_commit_object, encode_dag_node, encode_dag_node_object,
+    DagEditCodec, DagMutation, DagNode, DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagPathEdit,
+    DraftAccessGrantResolver, EditDiff, EditError, EditOptions, EncodedNodeSpec, Host,
+    HostCapabilities, HostConfig, ObjectEncryption, PublishAccessEnvelope, PublishError,
+    PublishOptions, PublishedDag, ReadError, RetireError, RetireMode, RetireOptions,
+    RetireRollbackOperation, StepError, decode_commit, decode_commit_object, decode_dag_node,
+    decode_dag_node_object, encode_commit, encode_commit_object, encode_dag_node,
+    encode_dag_node_object,
 };
 use collective_object::{
-    BoundKind, Cid, CompressionCodec, DecodedObject, EncodedObject, EnvelopeVersion, FormatPolicy,
-    ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption, canonical_links_from_refs,
-    decode_object_for_ref, decode_object_ref_prefix, decode_uvarint, encode_object,
-    encode_object_ref_into, encode_uvarint, verify_and_decode_envelope,
+    BoundKind, Cid, CidVersion, CompressionCodec, DecodedObject, EncodedObject, EnvelopeVersion,
+    FormatPolicy, HashAlgorithm, ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption,
+    canonical_links_from_refs, decode_object_for_ref, decode_object_ref_prefix, decode_uvarint,
+    encode_object, encode_object_ref_into, encode_uvarint, verify_and_decode_envelope,
 };
 use collective_runtime::{
     BoxFuture, ChaCha20RngSource, Clock, ManualClock, RngSource, SpawnError, TaskAbortHandle,
@@ -520,10 +521,10 @@ fn offline_public_leaf_edit_reuses_unchanged_siblings_and_reports_exact_changed_
     assert_eq!(outcome.read_telemetry.remote_fetches, 0);
     assert_eq!(outcome.read_telemetry.bytes_fetched, 0);
     assert_eq!(net.total_peer_calls(), 0);
-    assert_eq!(outcome.changed_objects, 3);
-    assert_eq!(outcome.new_cids.len(), 3);
+    assert_eq!(outcome.exact_changed_objects(), Some(3));
+    assert_eq!(outcome.exact_new_cids().unwrap().len(), 3);
     assert_eq!(outcome.objects_written, 3);
-    assert_eq!(outcome.bytes_written, outcome.new_bytes);
+    assert_eq!(outcome.bytes_written, outcome.exact_new_bytes().unwrap());
     assert!(outcome.access_envelope.is_none());
 
     // Durable flush & root pin verified.
@@ -555,13 +556,13 @@ fn offline_public_leaf_edit_reuses_unchanged_siblings_and_reports_exact_changed_
         outcome.root_ref.cid().clone(),
     ];
     expected_new_cids.sort();
-    assert_eq!(outcome.new_cids, expected_new_cids);
+    assert_eq!(outcome.exact_new_cids(), Some(expected_new_cids.as_slice()));
 
     let expected_new_bytes: u64 = expected_new_cids
         .iter()
         .map(|cid| block_on_ready(store.object_size(cid)).unwrap())
         .sum();
-    assert_eq!(outcome.new_bytes, expected_new_bytes);
+    assert_eq!(outcome.exact_new_bytes(), Some(expected_new_bytes));
 
     // Both cited R1 ("1890") and corrected R2 ("1891") remain readable offline.
     assert_eq!(
@@ -592,12 +593,19 @@ fn offline_public_leaf_edit_reuses_unchanged_siblings_and_reports_exact_changed_
         &EditOptions::new(),
     ))
     .unwrap();
-    assert_eq!(dedup_outcome.changed_objects, 2);
-    assert!(!dedup_outcome.new_cids.contains(tree.b_slot_0.cid()));
+    assert_eq!(dedup_outcome.exact_changed_objects(), Some(2));
+    assert!(
+        !dedup_outcome
+            .exact_new_cids()
+            .unwrap()
+            .contains(tree.b_slot_0.cid())
+    );
 
     // Shard-local offline edit: a host retaining ONLY R1, branch-a, and
     // branch-a/slot-0 (missing branch-b, branch-b/slot-0, and branch-a/slot-1)
     // edits branch-a/slot-0 offline without ever fetching untouched siblings.
+    // Without supplied R1 membership, the diff is reported as Uncertain rather
+    // than claiming an exact cross-branch deduplicated diff.
     let shard_store = Arc::new(MemoryLocalStore::unlimited());
     let shard_host = net.host(
         HostConfig::new(PeerId::new("shard-writer")),
@@ -617,7 +625,9 @@ fn offline_public_leaf_edit_reuses_unchanged_siblings_and_reports_exact_changed_
     ))
     .unwrap();
     assert_eq!(shard_edit.read_telemetry.remote_fetches, 0);
-    assert_eq!(shard_edit.changed_objects, 3);
+    assert!(!shard_edit.has_exact_diff());
+    assert_eq!(shard_edit.diff.candidate_new_cids().len(), 3);
+    assert!(shard_edit.diff.incomplete_at().is_some());
     let shard_r2 = block_on_ready(shard_host.read_dag_node(&shard_edit.root_ref))
         .unwrap()
         .node;
@@ -686,11 +696,14 @@ fn offline_keyed_edit_mints_fresh_keys_preserves_sibling_keys_and_rotates_access
     assert_ne!(outcome.root_ref.cid(), r1.cid());
     assert!(outcome.root_ref.is_keyed());
     assert_eq!(outcome.read_telemetry.remote_fetches, 0);
-    assert_eq!(outcome.changed_objects, 3);
+    assert_eq!(outcome.exact_changed_objects(), Some(3));
     assert_eq!(outcome.objects_written, 4); // 3 DAG objects + E2
     let e2 = outcome.access_envelope.as_ref().unwrap().cid.clone();
     let e2_size = block_on_ready(store.object_size(&e2)).unwrap();
-    assert_eq!(outcome.bytes_written, outcome.new_bytes + e2_size);
+    assert_eq!(
+        outcome.bytes_written,
+        outcome.exact_new_bytes().unwrap() + e2_size
+    );
     assert!(block_on_ready(store.is_pinned(&e2)).unwrap());
     assert!(block_on_ready(store.is_pinned(outcome.root_ref.cid())).unwrap());
 
@@ -771,7 +784,7 @@ fn offline_keyed_edit_mints_fresh_keys_preserves_sibling_keys_and_rotates_access
     ))
     .unwrap();
     assert_ne!(eager.root_ref.cid(), outcome.root_ref.cid());
-    assert_eq!(eager.changed_objects, 3);
+    assert_eq!(eager.exact_changed_objects(), Some(3));
     let r3_node = block_on_ready(host.read_dag_node(&eager.root_ref))
         .unwrap()
         .node;
@@ -1153,7 +1166,7 @@ fn multi_path_merged_edit_mixed_compression_and_custom_dag_edit_codec() {
     .unwrap();
 
     // Exactly 5 new objects: slot-0', slot-2, branch-a' (written ONCE!), branch-b', R2.
-    assert_eq!(outcome.changed_objects, 5);
+    assert_eq!(outcome.exact_changed_objects(), Some(5));
     assert_eq!(outcome.objects_written, 5);
 
     assert_eq!(
@@ -1234,7 +1247,7 @@ fn multi_path_merged_edit_mixed_compression_and_custom_dag_edit_codec() {
         &EditOptions::new(),
     ))
     .unwrap();
-    assert_eq!(custom_edit.changed_objects, 3);
+    assert_eq!(custom_edit.exact_changed_objects(), Some(3));
     let updated_root_dec = block_on_ready(host.read_object(&custom_edit.root_ref)).unwrap();
     let updated_root_vec = decode_indexed_vec(&updated_root_dec.object).unwrap();
     let updated_inner_dec = block_on_ready(host.read_object(&updated_root_vec[0])).unwrap();
@@ -1660,7 +1673,8 @@ fn edition_retirement_unpin_only_and_gc_preserve_shared_objects_and_enforce_safe
     );
     // R1 is still pinned and untouched after rejected GC.
     assert!(block_on_ready(unk_store.is_pinned(unk_tree.published.root_ref.cid())).unwrap());
-    // UnpinOnly still succeeds safely without deleting anything.
+    // UnpinOnly still succeeds safely without deleting anything, and does NOT
+    // falsely classify uncertain objects as definitively orphaned.
     let safe_unpin = block_on_ready(unk_host.retire_root(
         unk_tree.published.root_ref.cid(),
         &RetireOptions::new().with_mode(RetireMode::UnpinOnly),
@@ -1671,6 +1685,10 @@ fn edition_retirement_unpin_only_and_gc_preserve_shared_objects_and_enforce_safe
         vec![unk_tree.published.root_ref.cid().clone()]
     );
     assert!(safe_unpin.deleted_cids.is_empty());
+    assert!(safe_unpin.remaining_orphaned_cids.is_empty());
+    assert_eq!(safe_unpin.remaining_orphaned_bytes, 0);
+    assert_eq!(safe_unpin.uncertain_cids.len(), 6);
+    assert!(safe_unpin.uncertain_bytes > 0);
     assert!(block_on_ready(unk_store.contains_object(unk_tree.published.root_ref.cid())).unwrap());
 }
 
@@ -1919,16 +1937,44 @@ fn remote_uncached_edit_diff_and_shard_replace_ref_descendants_are_preserved() {
         Arc::clone(&remote_editor_store),
     );
 
-    let remote_edit = block_on_ready(remote_editor.edit_dag_node(
+    let remote_edit = block_on_ready(
+        remote_editor.edit_dag_node(
+            &r1,
+            DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-remote"),
+            &EditOptions::new()
+                .with_allow_remote_fetch(true)
+                .with_previous_root_members(origin_host.edition_members(r1.cid()).unwrap()),
+        ),
+    )
+    .unwrap();
+    assert_eq!(remote_edit.exact_changed_objects(), Some(3));
+    let remote_new_cids = remote_edit.exact_new_cids().unwrap();
+    assert_eq!(remote_new_cids.len(), 3);
+    assert!(!remote_new_cids.contains(tree.branch_b.cid()));
+    assert!(!remote_new_cids.contains(tree.a_slot_1.cid()));
+
+    // Without supplied R1 membership, the same remote uncached edit reports
+    // EditDiff::Uncertain rather than treating an incomplete R1 view as exact.
+    let remote_edit_uncertain = block_on_ready(remote_editor.edit_dag_node(
         &r1,
-        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-remote"),
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1892-remote"),
         &EditOptions::new().with_allow_remote_fetch(true),
     ))
     .unwrap();
-    assert_eq!(remote_edit.changed_objects, 3);
-    assert_eq!(remote_edit.new_cids.len(), 3);
-    assert!(!remote_edit.new_cids.contains(tree.branch_b.cid()));
-    assert!(!remote_edit.new_cids.contains(tree.a_slot_1.cid()));
+    assert!(!remote_edit_uncertain.has_exact_diff());
+    assert_eq!(remote_edit_uncertain.diff.candidate_new_cids().len(), 3);
+    assert!(
+        !remote_edit_uncertain
+            .diff
+            .candidate_new_cids()
+            .contains(tree.branch_b.cid())
+    );
+    assert!(
+        !remote_edit_uncertain
+            .diff
+            .candidate_new_cids()
+            .contains(tree.a_slot_1.cid())
+    );
 
     // B. Shard host holds only R1 (branch-b and b_slot_0 are unretained, so
     //    branch-b is in r1_cids while b_slot_0 is absent locally). Promoting
@@ -1965,6 +2011,7 @@ fn remote_uncached_edit_diff_and_shard_replace_ref_descendants_are_preserved() {
     ))
     .unwrap();
     assert_eq!(promoted.root_ref, tree.branch_b);
+    assert_eq!(promoted.exact_changed_objects(), Some(0));
     assert_eq!(promoted.objects_written, 2);
     assert!(block_on_ready(shard_store.contains_object(tree.branch_b.cid())).unwrap());
     assert!(block_on_ready(shard_store.contains_object(tree.b_slot_0.cid())).unwrap());
@@ -1972,4 +2019,925 @@ fn remote_uncached_edit_diff_and_shard_replace_ref_descendants_are_preserved() {
         check_completeness(&shard_store, promoted.root_ref.cid()),
         CompletenessStatus::CompleteCopy
     );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Regression (PRRT_kwDOWeBLuM7IsTXO): Redacted Debug on EncodedNodeSpec &
+//     DagNode::Leaf (ADR 0010 capability protection)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn debug_redaction_hides_serialized_keys_and_opaque_leaf_bytes() {
+    let secret_key_bytes: [u8; ObjectKey::RECOMMENDED_LEN] = [
+        0xD1, 0xE2, 0xF3, 0xA4, 0xB5, 0xC6, 0x97, 0x88, 0x79, 0x6A, 0x5B, 0x4C, 0x3D, 0x2E, 0x1F,
+        0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69, 0x5A, 0x4B, 0x3C, 0x2D, 0x1E, 0x0F,
+        0xFE, 0xED,
+    ];
+    let child_key = ObjectKey::from_array(secret_key_bytes);
+    let child_cid = Cid::from_draft_sha256(b"encrypted-child-leaf");
+    let keyed_ref = ObjectRef::keyed(child_cid, child_key);
+
+    let branch = DagNode::branch([("secret-slot", keyed_ref)]);
+    let serialized_branch = encode_dag_node(&branch);
+    let spec = EncodedNodeSpec::new(branch.required_links(), serialized_branch)
+        .with_encryption(ObjectEncryption::Keyed);
+    let mutation: DagMutation<ObjectError> = DagMutation::PutSpec(spec.clone());
+    let path_edit: DagPathEdit<&str, ObjectError> = DagPathEdit::put_spec(["a"], spec.clone());
+
+    let leaf_secret = b"TOP_SECRET_LEAF_PLAINTEXT_98765";
+    let leaf = DagNode::leaf(leaf_secret.to_vec());
+    let set_node_op = DagNodeEditOp::SetNode {
+        node: leaf.clone(),
+        compression: CompressionCodec::NONE,
+    };
+
+    // Check serialized key bytes (distinct decimal sequence) and leaf secret
+    // bytes never appear in any Debug representation.
+    let key_decimal_needle = "209, 226, 243, 164";
+    let leaf_decimal_needle = "84, 79, 80, 95";
+
+    for formatted in [
+        format!("{spec:?}"),
+        format!("{mutation:?}"),
+        format!("{path_edit:?}"),
+        format!("{branch:?}"),
+    ] {
+        assert!(
+            !formatted.contains(key_decimal_needle),
+            "Debug output leaked serialized key bytes: {formatted}"
+        );
+    }
+    assert!(format!("{spec:?}").contains("payload_len"));
+    assert!(format!("{branch:?}").contains("[REDACTED]"));
+
+    for formatted in [format!("{leaf:?}"), format!("{set_node_op:?}")] {
+        assert!(
+            !formatted.contains("TOP_SECRET_LEAF_PLAINTEXT"),
+            "Debug output leaked leaf text: {formatted}"
+        );
+        assert!(
+            !formatted.contains(leaf_decimal_needle),
+            "Debug output leaked raw leaf bytes: {formatted}"
+        );
+        assert!(formatted.contains("data_len"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Regression (PRRT_kwDOWeBLuM7IsTXR): Reader rejects plaintext DagNode
+//     and Commit carrying ObjectRef::Keyed capabilities before caching
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let allow = FormatPolicy::AllowDraft;
+
+    let net = TestNet::new();
+    let origin_id = PeerId::new("malformed-origin");
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let _origin = net.register_host(
+        HostConfig::new(origin_id.clone()),
+        90,
+        Arc::clone(&origin_store),
+    );
+    let reader_store = Arc::new(MemoryLocalStore::unlimited());
+    let reader = net.host(
+        HostConfig::new(PeerId::new("strict-reader")).with_known_peers([origin_id]),
+        91,
+        Arc::clone(&reader_store),
+    );
+
+    let child_key = key_from_byte(0x55);
+    let target_cid = Cid::from_draft_sha256(b"keyed-child");
+    let keyed_ref = ObjectRef::keyed(target_cid, child_key);
+
+    // 1. Construct a plaintext DagNode::Branch carrying a keyed child via the
+    //    generic object encoder (bypassing encode_dag_node_object).
+    let bad_branch = DagNode::branch([("leak", keyed_ref.clone())]);
+    let bad_branch_obj = encode_object(
+        &bad_branch.required_links(),
+        &encode_dag_node(&bad_branch),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &bounds,
+        allow,
+    )
+    .unwrap();
+    let bad_branch_dec = decode_object_for_ref(
+        &bad_branch_obj.public_ref(),
+        bad_branch_obj.raw_bytes(),
+        &bounds,
+        allow,
+    )
+    .unwrap();
+    assert!(matches!(
+        decode_dag_node_object(&bad_branch_dec, &bounds, allow),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+
+    // 2. Construct a plaintext Commit carrying a keyed root via the generic
+    //    object encoder (bypassing encode_commit_object).
+    let bad_commit = Commit::initial(keyed_ref);
+    let bad_commit_obj = encode_object(
+        &bad_commit.required_links(),
+        &encode_commit(&bad_commit),
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &bounds,
+        allow,
+    )
+    .unwrap();
+    let bad_commit_dec = decode_object_for_ref(
+        &bad_commit_obj.public_ref(),
+        bad_commit_obj.raw_bytes(),
+        &bounds,
+        allow,
+    )
+    .unwrap();
+    assert!(matches!(
+        decode_commit_object(&bad_commit_dec, &bounds, allow),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+
+    // 3. Remote reads reject both objects and MUST NOT cache them locally.
+    block_on_ready(
+        origin_store.put_object(bad_branch_obj.cid(), Arc::from(bad_branch_obj.raw_bytes())),
+    )
+    .unwrap();
+    block_on_ready(
+        origin_store.put_object(bad_commit_obj.cid(), Arc::from(bad_commit_obj.raw_bytes())),
+    )
+    .unwrap();
+    block_on_ready(origin_store.flush()).unwrap();
+
+    let branch_err =
+        block_on_ready(reader.read_dag_node(&bad_branch_obj.public_ref())).unwrap_err();
+    assert!(matches!(
+        branch_err,
+        ReadError::Object {
+            source: ObjectError::MalformedEncoding { .. },
+            ..
+        }
+    ));
+    assert!(!block_on_ready(reader_store.contains_object(bad_branch_obj.cid())).unwrap());
+
+    let commit_err = block_on_ready(reader.read_commit(&bad_commit_obj.public_ref())).unwrap_err();
+    assert!(matches!(
+        commit_err,
+        ReadError::Object {
+            source: ObjectError::MalformedEncoding { .. },
+            ..
+        }
+    ));
+    assert!(!block_on_ready(reader_store.contains_object(bad_commit_obj.cid())).unwrap());
+    assert_eq!(reader_store.usage_snapshot().live_object_bytes, 0);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Regression (PRRT_kwDOWeBLuM7IsTXV): Remote-assisted no-op edit stages
+//     remote cache candidates and leaves LocalStore untouched on rejection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn remote_assisted_no_op_edit_leaves_local_store_untouched_with_caching_enabled() {
+    let net = TestNet::new();
+    let origin_id = PeerId::new("noop-origin");
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.register_host(
+        HostConfig::new(origin_id.clone()),
+        100,
+        Arc::clone(&origin_store),
+    );
+    let tree = publish_sample_dag_node_tree(
+        &origin_host,
+        ObjectEncryption::Public,
+        &PublishOptions::new(),
+    );
+    let r1 = tree.published.root_ref.clone();
+
+    for (seed, policy) in [
+        (101u64, CachePolicy::Opportunistic),
+        (102u64, CachePolicy::OpportunisticDurable),
+    ] {
+        let editor_store = Arc::new(MemoryLocalStore::unlimited());
+        let editor = net.host(
+            HostConfig::new(PeerId::new(format!("remote-noop-{seed}")))
+                .with_known_peers([origin_id.clone()])
+                .with_cache_policy(policy),
+            seed,
+            Arc::clone(&editor_store),
+        );
+        let usage_before = editor_store.usage_snapshot();
+
+        // Identical SetLeaf (fetches R1 and branch-a remotely).
+        let err_set = block_on_ready(editor.edit_dag_node(
+            &r1,
+            DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1890"),
+            &EditOptions::new().with_allow_remote_fetch(true),
+        ))
+        .unwrap_err();
+        assert!(err_set.is_no_op());
+        assert_eq!(editor_store.usage_snapshot(), usage_before);
+        assert!(
+            block_on_ready(editor_store.pinned_cids())
+                .unwrap()
+                .is_empty()
+        );
+        for cid in [r1.cid(), tree.branch_a.cid(), tree.a_slot_0.cid()] {
+            assert!(!block_on_ready(editor_store.contains_object(cid)).unwrap());
+        }
+
+        // Identical UpdateLeaf / Transform (fetches R1, branch-a, and slot-0 remotely).
+        let err_transform = block_on_ready(editor.edit_dag_node(
+            &r1,
+            DagNodeEdit::update_leaf(["branch-a", "slot-0"], |b| b.to_vec()),
+            &EditOptions::new().with_allow_remote_fetch(true),
+        ))
+        .unwrap_err();
+        assert!(err_transform.is_no_op());
+        assert_eq!(editor_store.usage_snapshot(), usage_before);
+        assert!(
+            block_on_ready(editor_store.pinned_cids())
+                .unwrap()
+                .is_empty()
+        );
+        for cid in [r1.cid(), tree.branch_a.cid(), tree.a_slot_0.cid()] {
+            assert!(!block_on_ready(editor_store.contains_object(cid)).unwrap());
+        }
+
+        // Non-no-op remote-assisted edit succeeds, writes & pins R2, caches
+        // fetched ancestors, and flushes durably (0 volatile bytes).
+        let ok = block_on_ready(
+            editor.edit_dag_node(
+                &r1,
+                DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-cached"),
+                &EditOptions::new()
+                    .with_allow_remote_fetch(true)
+                    .with_previous_root_members(origin_host.edition_members(r1.cid()).unwrap()),
+            ),
+        )
+        .unwrap();
+        assert_eq!(ok.exact_changed_objects(), Some(3));
+        assert_eq!(editor_store.usage_snapshot().volatile_bytes(), 0);
+        assert!(!editor_store.usage_snapshot().has_unflushed_changes);
+        assert!(block_on_ready(editor_store.contains_object(r1.cid())).unwrap());
+        assert!(block_on_ready(editor_store.contains_object(tree.branch_a.cid())).unwrap());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Regression (PRRT_kwDOWeBLuM7IsTXa): Mixed batch ReplaceRef with
+//     unchanged reference retains validated supporting objects
+// ---------------------------------------------------------------------------
+
+#[test]
+fn replace_ref_mixed_batch_retains_supporting_objects_for_unchanged_sibling() {
+    let net = TestNet::new();
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.host(
+        HostConfig::new(PeerId::new("mixed-origin")),
+        110,
+        Arc::clone(&origin_store),
+    );
+    let tree = publish_sample_dag_node_tree(
+        &origin_host,
+        ObjectEncryption::Public,
+        &PublishOptions::new(),
+    );
+    let r1 = tree.published.root_ref.clone();
+
+    // Shard host holds R1, branch-a, a_slot_0, and a_slot_1 — missing branch-b
+    // and b_slot_0.
+    let shard_store = Arc::new(MemoryLocalStore::unlimited());
+    let shard_host = net.host(
+        HostConfig::new(PeerId::new("mixed-shard")),
+        111,
+        Arc::clone(&shard_store),
+    );
+    for cid in [
+        r1.cid(),
+        tree.branch_a.cid(),
+        tree.a_slot_0.cid(),
+        tree.a_slot_1.cid(),
+    ] {
+        let obj = tree.objects_by_cid.get(cid).unwrap();
+        block_on_ready(shard_store.put_object(cid, Arc::from(obj.raw_bytes()))).unwrap();
+    }
+    block_on_ready(shard_store.flush()).unwrap();
+
+    let enc_branch_b = tree
+        .objects_by_cid
+        .get(tree.branch_b.cid())
+        .unwrap()
+        .clone();
+    let enc_b_slot_0 = tree
+        .objects_by_cid
+        .get(tree.b_slot_0.cid())
+        .unwrap()
+        .clone();
+
+    // Solo identical-reference ReplaceRef supplying supporting objects is STILL
+    // rejected as NoOpEdit before mutating LocalStore.
+    let usage_before = shard_store.usage_snapshot();
+    let noop_err = block_on_ready(shard_host.edit_dag_node(
+        &r1,
+        DagNodeEdit::replace_ref(
+            ["branch-b"],
+            tree.branch_b.clone(),
+            vec![enc_branch_b.clone(), enc_b_slot_0.clone()],
+        ),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert!(noop_err.is_no_op());
+    assert_eq!(shard_store.usage_snapshot(), usage_before);
+    assert!(!block_on_ready(shard_store.contains_object(tree.branch_b.cid())).unwrap());
+
+    // Mixed batch: change branch-a/slot-0 while supplying missing branch-b +
+    // b_slot_0 via identical-reference ReplaceRef -> resulting R2 is CompleteCopy!
+    let outcome = block_on_ready(
+        shard_host.edit_dag_nodes(
+            &r1,
+            vec![
+                DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-mixed"),
+                DagNodeEdit::replace_ref(
+                    ["branch-b"],
+                    tree.branch_b.clone(),
+                    vec![enc_branch_b, enc_b_slot_0],
+                ),
+            ],
+            &EditOptions::new()
+                .with_previous_root_members(origin_host.edition_members(r1.cid()).unwrap()),
+        ),
+    )
+    .unwrap();
+    assert_eq!(outcome.exact_changed_objects(), Some(3));
+    assert_eq!(outcome.objects_written, 5); // 3 new path objects + branch_b + b_slot_0
+    assert!(block_on_ready(shard_store.contains_object(tree.branch_b.cid())).unwrap());
+    assert!(block_on_ready(shard_store.contains_object(tree.b_slot_0.cid())).unwrap());
+    assert_eq!(
+        check_completeness(&shard_store, outcome.root_ref.cid()),
+        CompletenessStatus::CompleteCopy
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 14. Regression (PRRT_kwDOWeBLuM7IsTW1): Retire fails closed on incomplete
+//     retained reachability & does not classify uncertain objects as orphaned
+// ---------------------------------------------------------------------------
+
+#[test]
+fn retire_fails_closed_on_incomplete_retained_reachability_and_marks_unpin_uncertain() {
+    let net = TestNet::new();
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let host = net.host(
+        HostConfig::new(PeerId::new("safe-retirer")),
+        120,
+        Arc::clone(&store),
+    );
+
+    // Construct shared leaf X, intermediate B -> X, R1 -> X, and R2 -> B.
+    // Locally store R1, X, and R2 (pinning R1 and R2), leaving B absent.
+    let (enc_x, ref_x) = host
+        .encode_dag_node(
+            &DagNode::leaf(b"shared-descendant-X"),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_b, ref_b) = host
+        .encode_dag_node(
+            &DagNode::branch([("b-child", ref_x.clone())]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_r1, ref_r1) = host
+        .encode_dag_node(
+            &DagNode::branch([("x", ref_x.clone())]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (enc_r2, ref_r2) = host
+        .encode_dag_node(
+            &DagNode::branch([("b", ref_b.clone())]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let _ = enc_b; // Intentionally unretained locally!
+
+    block_on_ready(host.publish_dag(
+        [enc_x.clone(), enc_r1.clone()],
+        ref_r1.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+    block_on_ready(host.publish_dag([enc_r2], ref_r2.clone(), &PublishOptions::new())).unwrap();
+    let usage_before = store.usage_snapshot();
+
+    // A. CollectUnreferenced MUST fail closed at missing retained intermediate B
+    //    without unpinning R1 or deleting X.
+    let gc_err =
+        block_on_ready(host.retire_root(ref_r1.cid(), &RetireOptions::collect_unreferenced()))
+            .unwrap_err();
+    assert_eq!(
+        gc_err,
+        RetireError::UnavailableRetainedObject {
+            at: ref_b.cid().clone(),
+        }
+    );
+    assert!(block_on_ready(store.is_pinned(ref_r1.cid())).unwrap());
+    assert!(block_on_ready(store.contains_object(ref_r1.cid())).unwrap());
+    assert!(block_on_ready(store.contains_object(ref_x.cid())).unwrap());
+    assert_eq!(store.usage_snapshot(), usage_before);
+
+    // B. UnpinOnly unpins R1 without deleting anything and reports [R1, X] as
+    //    uncertain rather than definitively orphaned.
+    let unpin = block_on_ready(host.unpin_root(ref_r1.cid())).unwrap();
+    assert_eq!(unpin.unpinned_roots, vec![ref_r1.cid().clone()]);
+    assert!(unpin.deleted_cids.is_empty());
+    assert!(unpin.remaining_orphaned_cids.is_empty());
+    assert_eq!(unpin.remaining_orphaned_bytes, 0);
+    let mut expected_uncertain = vec![ref_r1.cid().clone(), ref_x.cid().clone()];
+    expected_uncertain.sort();
+    assert_eq!(unpin.uncertain_cids, expected_uncertain);
+    assert_eq!(
+        unpin.uncertain_bytes,
+        (enc_r1.raw_bytes().len() + enc_x.raw_bytes().len()) as u64
+    );
+    assert!(block_on_ready(store.contains_object(ref_x.cid())).unwrap());
+
+    // C. Unverifiable CID on a surviving pinned root also fails closed under
+    //    CollectUnreferenced and reports uncertain under UnpinOnly.
+    let unv_store = Arc::new(MemoryLocalStore::unlimited());
+    let unv_host = net.host(
+        HostConfig::new(PeerId::new("unverifiable-retirer")),
+        121,
+        Arc::clone(&unv_store),
+    );
+    block_on_ready(unv_host.publish_dag([enc_x, enc_r1], ref_r1.clone(), &PublishOptions::new()))
+        .unwrap();
+    let unverifiable_cid = Cid::from_parts(
+        CidVersion::DRAFT_V1,
+        HashAlgorithm::from_u8(0x7F),
+        &[0xAA; 32],
+    )
+    .unwrap();
+    block_on_ready(unv_store.pin_object(&unverifiable_cid)).unwrap();
+    block_on_ready(unv_store.flush()).unwrap();
+
+    let unv_err =
+        block_on_ready(unv_host.retire_root(ref_r1.cid(), &RetireOptions::collect_unreferenced()))
+            .unwrap_err();
+    assert!(matches!(
+        unv_err,
+        RetireError::UnverifiableRetainedCid {
+            at,
+            source: ObjectError::UnsupportedHashAlgorithm { .. }
+        } if at == unverifiable_cid
+    ));
+    assert!(block_on_ready(unv_store.is_pinned(ref_r1.cid())).unwrap());
+    assert!(block_on_ready(unv_store.contains_object(ref_x.cid())).unwrap());
+
+    let unv_unpin = block_on_ready(unv_host.unpin_root(ref_r1.cid())).unwrap();
+    assert!(unv_unpin.remaining_orphaned_cids.is_empty());
+    assert_eq!(unv_unpin.remaining_orphaned_bytes, 0);
+    assert_eq!(unv_unpin.uncertain_cids, expected_uncertain);
+    let _ = ref_r2;
+}
+
+// ---------------------------------------------------------------------------
+// 15. Regression (PRRT_kwDOWeBLuM7IsTW6): Path-local edit never reads
+//     untouched sibling branches or their descendants from LocalStore
+// ---------------------------------------------------------------------------
+
+struct RecordingLocalStore {
+    inner: Arc<MemoryLocalStore>,
+    get_object_calls: Arc<Mutex<Vec<Cid>>>,
+}
+
+impl RecordingLocalStore {
+    fn new(inner: Arc<MemoryLocalStore>) -> Self {
+        Self {
+            inner,
+            get_object_calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn clear_reads(&self) {
+        self.get_object_calls.lock().unwrap().clear();
+    }
+
+    fn recorded_reads(&self) -> Vec<Cid> {
+        self.get_object_calls.lock().unwrap().clone()
+    }
+}
+
+impl LocalStore for RecordingLocalStore {
+    fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+        self.get_object_calls.lock().unwrap().push(cid.clone());
+        self.inner.get_object(cid)
+    }
+    fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.contains_object(cid)
+    }
+    fn put_object<'a>(
+        &'a self,
+        cid: &'a Cid,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_object(cid, bytes)
+    }
+    fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_object(cid)
+    }
+    fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+        self.inner.object_size(cid)
+    }
+    fn get_metadata<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.get_metadata(namespace, key)
+    }
+    fn put_metadata<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+        key: &'a [u8],
+        value: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_metadata(namespace, key, value)
+    }
+    fn delete_metadata<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_metadata(namespace, key)
+    }
+    fn list_metadata_keys<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+    ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.list_metadata_keys(namespace)
+    }
+    fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.pin_object(cid)
+    }
+    fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.unpin_object(cid)
+    }
+    fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_pinned(cid)
+    }
+    fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+        self.inner.pinned_cids()
+    }
+    fn storage_usage<'a>(
+        &'a self,
+    ) -> BoxFuture<'a, Result<collective_storage::StorageUsage, LocalStoreError>> {
+        self.inner.storage_usage()
+    }
+    fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn leaf_edit_never_reads_untouched_sibling_subtrees_from_local_store() {
+    let net = TestNet::new();
+
+    // 1. Public tree: ordinary leaf edit AND cross-branch deduplicating edit.
+    let pub_mem = Arc::new(MemoryLocalStore::unlimited());
+    let pub_rec = Arc::new(RecordingLocalStore::new(Arc::clone(&pub_mem)));
+    let pub_host = net.host(
+        HostConfig::new(PeerId::new("rec-pub")),
+        130,
+        Arc::clone(&pub_rec),
+    );
+    let pub_tree =
+        publish_sample_dag_node_tree(&pub_host, ObjectEncryption::Public, &PublishOptions::new());
+    let pub_r1 = pub_tree.published.root_ref.clone();
+
+    pub_rec.clear_reads();
+    let edit1 = block_on_ready(pub_host.edit_dag_node(
+        &pub_r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891"),
+        &EditOptions::new(),
+    ))
+    .unwrap();
+    assert_eq!(edit1.exact_changed_objects(), Some(3));
+    let reads1 = pub_rec.recorded_reads();
+    assert_eq!(
+        reads1,
+        vec![pub_r1.cid().clone(), pub_tree.branch_a.cid().clone()]
+    );
+    assert!(!reads1.contains(pub_tree.branch_b.cid()));
+    assert!(!reads1.contains(pub_tree.b_slot_0.cid()));
+    assert!(!reads1.contains(pub_tree.a_slot_1.cid()));
+
+    // Cross-branch deduplicating edit ("watershed") on R2 also never reads
+    // untouched sibling branch-b, b_slot_0, or a_slot_1!
+    pub_rec.clear_reads();
+    let edit2 = block_on_ready(pub_host.edit_dag_node(
+        &edit1.root_ref,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"watershed"),
+        &EditOptions::new(),
+    ))
+    .unwrap();
+    assert_eq!(edit2.exact_changed_objects(), Some(2));
+    let reads2 = pub_rec.recorded_reads();
+    assert_eq!(reads2.len(), 2); // Only R2 and branch-a'
+    assert!(!reads2.contains(pub_tree.branch_b.cid()));
+    assert!(!reads2.contains(pub_tree.b_slot_0.cid()));
+    assert!(!reads2.contains(pub_tree.a_slot_1.cid()));
+
+    // 2. Keyed tree: leaf edit never reads untouched sibling branch-b,
+    //    b_slot_0, or a_slot_1.
+    let key_mem = Arc::new(MemoryLocalStore::unlimited());
+    let key_rec = Arc::new(RecordingLocalStore::new(Arc::clone(&key_mem)));
+    let key_host = net.host(
+        HostConfig::new(PeerId::new("rec-key")),
+        131,
+        Arc::clone(&key_rec),
+    );
+    let key_tree =
+        publish_sample_dag_node_tree(&key_host, ObjectEncryption::Keyed, &PublishOptions::new());
+    let key_r1 = key_tree.published.root_ref.clone();
+
+    key_rec.clear_reads();
+    let key_edit = block_on_ready(key_host.edit_dag_node(
+        &key_r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-keyed"),
+        &EditOptions::new(),
+    ))
+    .unwrap();
+    assert_eq!(key_edit.exact_changed_objects(), Some(3));
+    let key_reads = key_rec.recorded_reads();
+    assert!(!key_reads.contains(key_tree.branch_b.cid()));
+    assert!(!key_reads.contains(key_tree.b_slot_0.cid()));
+    assert!(!key_reads.contains(key_tree.a_slot_1.cid()));
+}
+
+// ---------------------------------------------------------------------------
+// 16. Regression (PRRT_kwDOWeBLuM7IsTXC): Cross-branch shard deduplication
+//     handles typed uncertainty, require_exact_diff, and supplied membership
+// ---------------------------------------------------------------------------
+
+#[test]
+fn shard_cross_branch_deduplication_handles_uncertainty_and_supplied_membership() {
+    let net = TestNet::new();
+    let origin_store = Arc::new(MemoryLocalStore::unlimited());
+    let origin_host = net.host(
+        HostConfig::new(PeerId::new("shard-dedup-origin")),
+        140,
+        Arc::clone(&origin_store),
+    );
+    let tree = publish_sample_dag_node_tree(
+        &origin_host,
+        ObjectEncryption::Public,
+        &PublishOptions::new(),
+    );
+    let r1 = tree.published.root_ref.clone();
+    let r1_members = origin_host.edition_members(r1.cid()).unwrap();
+    assert_eq!(r1_members.len(), 6);
+
+    // Shard host holds ONLY R1, branch-a, and a_slot_0 (missing branch-b,
+    // b_slot_0 = "watershed", and a_slot_1).
+    let shard_mem = Arc::new(MemoryLocalStore::unlimited());
+    let shard_rec = Arc::new(RecordingLocalStore::new(Arc::clone(&shard_mem)));
+    let shard_host = net.host(
+        HostConfig::new(PeerId::new("shard-dedup-writer")),
+        141,
+        Arc::clone(&shard_rec),
+    );
+    for cid in [r1.cid(), tree.branch_a.cid(), tree.a_slot_0.cid()] {
+        let obj = tree.objects_by_cid.get(cid).unwrap();
+        block_on_ready(shard_mem.put_object(cid, Arc::from(obj.raw_bytes()))).unwrap();
+    }
+    block_on_ready(shard_mem.flush()).unwrap();
+
+    // A. Without supplied membership and with require_exact_diff = true:
+    //    rejects before writing or pinning!
+    let usage_before = shard_mem.usage_snapshot();
+    let err_exact = block_on_ready(shard_host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"watershed"),
+        &EditOptions::new().with_require_exact_diff(true),
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        err_exact,
+        EditError::IncompletePreviousEdition { .. }
+    ));
+    assert_eq!(shard_mem.usage_snapshot(), usage_before);
+
+    // B. With an inconsistent supplied membership set omitting R1: rejects
+    //    before mutating LocalStore.
+    let bad_members: BTreeSet<Cid> = [tree.branch_a.cid().clone()].into_iter().collect();
+    let err_bad = block_on_ready(shard_host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"watershed"),
+        &EditOptions::new().with_previous_root_members(bad_members),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err_bad,
+        EditError::InvalidPreviousEditionMembers {
+            missing_cid: r1.cid().clone(),
+        }
+    );
+    assert_eq!(shard_mem.usage_snapshot(), usage_before);
+
+    // C. Without supplied membership (default require_exact_diff = false):
+    //    succeeds with typed EditDiff::Uncertain rather than a false Exact(3).
+    let uncertain = block_on_ready(shard_host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-uncertain"),
+        &EditOptions::new(),
+    ))
+    .unwrap();
+    assert!(matches!(uncertain.diff, EditDiff::Uncertain { .. }));
+    assert!(uncertain.exact_changed_objects().is_none());
+
+    // D. With supplied complete R1 membership, changing branch-a/slot-0 to
+    //    "watershed" (which already belongs to R1 beneath unavailable branch-b)
+    //    returns EXACT diff of 2 objects (new_branch_a + R2) and exact
+    //    new_bytes (excluding "watershed"), while still writing "watershed"
+    //    locally (objects_written == 3) and never reading branch-b or b_slot_0!
+    shard_rec.clear_reads();
+    let exact = block_on_ready(shard_host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"watershed"),
+        &EditOptions::new().with_previous_root_members(r1_members),
+    ))
+    .unwrap();
+    assert!(exact.has_exact_diff());
+    assert_eq!(exact.exact_changed_objects(), Some(2));
+    let r2_node = block_on_ready(shard_host.read_dag_node(&exact.root_ref))
+        .unwrap()
+        .node;
+    let new_ba = r2_node.child("branch-a").unwrap().cid().clone();
+    let mut expected_cids = vec![new_ba.clone(), exact.root_ref.cid().clone()];
+    expected_cids.sort();
+    assert_eq!(exact.exact_new_cids(), Some(expected_cids.as_slice()));
+    assert!(!expected_cids.contains(tree.b_slot_0.cid()));
+    let expected_bytes = block_on_ready(shard_mem.object_size(&new_ba)).unwrap()
+        + block_on_ready(shard_mem.object_size(exact.root_ref.cid())).unwrap();
+    assert_eq!(exact.exact_new_bytes(), Some(expected_bytes));
+    assert_eq!(exact.objects_written, 3);
+    assert!(block_on_ready(shard_mem.contains_object(tree.b_slot_0.cid())).unwrap());
+    let reads = shard_rec.recorded_reads();
+    assert!(!reads.contains(tree.branch_b.cid()));
+    assert!(!reads.contains(tree.b_slot_0.cid()));
+}
+
+// ---------------------------------------------------------------------------
+// 17. Regression (PRRT_kwDOWeBLuM7IsTXI): Newly introduced unavailable,
+//     unverifiable, or unknown-envelope subtrees fail closed before writing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn edit_rejects_unavailable_or_unverifiable_newly_introduced_subtrees_before_writing() {
+    let net = TestNet::new();
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let host = net.host(
+        HostConfig::new(PeerId::new("strict-new-subtree")),
+        150,
+        Arc::clone(&store),
+    );
+    let tree =
+        publish_sample_dag_node_tree(&host, ObjectEncryption::Public, &PublishOptions::new());
+    let r1 = tree.published.root_ref.clone();
+    let baseline = store.usage_snapshot();
+    let pins_before = block_on_ready(store.pinned_cids()).unwrap();
+
+    // A. SetNode installing a new branch referencing an absent leaf.
+    let absent_leaf_cid = Cid::from_draft_sha256(b"absent-newly-referenced-leaf");
+    let branch_with_absent_leaf =
+        DagNode::branch([("missing", ObjectRef::public(absent_leaf_cid.clone()))]);
+    let err_leaf = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_node(["branch-a", "new-sub"], branch_with_absent_leaf),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err_leaf,
+        EditError::UnavailableNewObject {
+            cid: absent_leaf_cid.clone(),
+        }
+    );
+    assert_eq!(store.usage_snapshot(), baseline);
+    assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
+
+    // B. SetNode installing a new branch referencing an unavailable interior
+    //    object.
+    let absent_interior_cid = Cid::from_draft_sha256(b"absent-newly-referenced-interior");
+    let branch_with_absent_interior =
+        DagNode::branch([("sub", ObjectRef::public(absent_interior_cid.clone()))]);
+    let err_interior = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_node(["branch-a", "new-sub"], branch_with_absent_interior),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err_interior,
+        EditError::UnavailableNewObject {
+            cid: absent_interior_cid,
+        }
+    );
+    assert_eq!(store.usage_snapshot(), baseline);
+    assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
+
+    // C. SetNode referencing a locally stored interior object whose own child
+    //    leaf is absent (partial newly introduced subtree).
+    let (enc_partial_interior, partial_interior_ref) = host
+        .encode_dag_node(
+            &DagNode::branch([("dangling", ObjectRef::public(absent_leaf_cid.clone()))]),
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(store.put_object(
+        enc_partial_interior.cid(),
+        Arc::from(enc_partial_interior.raw_bytes()),
+    ))
+    .unwrap();
+    block_on_ready(store.flush()).unwrap();
+    let baseline_with_partial = store.usage_snapshot();
+
+    let err_deep = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_node(
+            ["branch-a", "new-sub"],
+            DagNode::branch([("inner", partial_interior_ref)]),
+        ),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err_deep,
+        EditError::UnavailableNewObject {
+            cid: absent_leaf_cid,
+        }
+    );
+    assert_eq!(store.usage_snapshot(), baseline_with_partial);
+    assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
+
+    // D. SetNode referencing a newly introduced object with an unfamiliar
+    //    envelope version -> fails closed before writing/pinning.
+    let mut future_raw = vec![0x82, 0x00];
+    future_raw.extend_from_slice(b"future-new-child");
+    let future_cid = Cid::from_draft_sha256(&future_raw);
+    block_on_ready(store.put_object(&future_cid, Arc::from(future_raw))).unwrap();
+    block_on_ready(store.flush()).unwrap();
+    let baseline_with_future = store.usage_snapshot();
+
+    let err_future = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_node(
+            ["branch-a", "new-sub"],
+            DagNode::branch([("future", ObjectRef::public(future_cid))]),
+        ),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err_future,
+        EditError::Object(ObjectError::UnknownEnvelopeVersion {
+            version: EnvelopeVersion::from_u8(0x82),
+        })
+    );
+    assert_eq!(store.usage_snapshot(), baseline_with_future);
+    assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
+
+    // E. SetNode referencing an unverifiable newly introduced CID -> fails
+    //    closed before writing/pinning.
+    let unverifiable_cid = Cid::from_parts(
+        CidVersion::DRAFT_V1,
+        HashAlgorithm::from_u8(0x7F),
+        &[0xBB; 32],
+    )
+    .unwrap();
+    let err_unv = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_node(
+            ["branch-a", "new-sub"],
+            DagNode::branch([("unv", ObjectRef::public(unverifiable_cid))]),
+        ),
+        &EditOptions::new(),
+    ))
+    .unwrap_err();
+    assert!(matches!(
+        err_unv,
+        EditError::Object(ObjectError::UnsupportedHashAlgorithm { .. })
+    ));
+    assert_eq!(store.usage_snapshot(), baseline_with_future);
+    assert_eq!(block_on_ready(store.pinned_cids()).unwrap(), pins_before);
 }

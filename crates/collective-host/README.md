@@ -92,24 +92,31 @@ identically inside the deterministic simulator and production binaries.
   - `DagNode` (`Leaf` opaque bytes + `Branch` canonical `BTreeMap<Vec<u8>,
     ObjectRef>`) and minimal immutable `Commit` (`parent: Option<Cid>` +
     `root: ObjectRef`) in the unstable draft namespace (`0x80..=0xFE`, explicit
-    canonical binary wire codecs without derived serialization traits).
+    canonical binary wire codecs without derived serialization traits, and
+    redacted `Debug` for opaque leaf bytes).
   - `Commit` places only `[root.cid()]` in visible object `links`, keeping any
     historical `parent` commit CID strictly inside the payload per ADR 0003 so
     retiring obsolete editions never breaks completeness of the current commit
-    or leaks historical keys across revocation boundaries. Both codecs reject
-    unencrypted objects carrying `ObjectRef::Keyed` capabilities per ADR 0010.
+    or leaks historical keys across revocation boundaries. Both encoders and
+    decoders reject unencrypted objects carrying `ObjectRef::Keyed`
+    capabilities per ADR 0010.
 - **Generic Merkle DAG path-rewrite edits & offline commit chaining (`edit`):**
-  - `Host::edit_dag`, `Host::edit_dag_with_cancel`, `DagEditCodec`,
-    `DagPathEdit`, `DagMutation`, `EncodedNodeSpec`, `EditOptions`,
-    `DagEditOutcome`, `EditError`: rewrites only affected ancestor paths up to
-    a new root `R2` in a single merged bottom-up pass while copying all
-    unchanged sibling `ObjectRef`s verbatim without re-fetching or re-encoding
-    them, rejects no-op edits (`R2.cid() == R1.cid()`) per ADR 0008, mints
-    fresh random keys for newly written objects in `Keyed` mode while
-    preserving unchanged sibling capabilities (ADR 0010 lazy revocation) and
-    optionally writing an updated `AccessEnvelope` `E2`, flushes atomically
-    with rollback, and returns exact `|Objects(R2) \ Objects(R1)|`, `new_cids`,
-    and `new_bytes`.
+  - `Host::edit_dag`, `Host::edit_dag_with_cancel`, `Host::edition_members`,
+    `DagEditCodec`, `DagPathEdit`, `DagMutation`, `EncodedNodeSpec` (with
+    redacted `Debug`), `EditOptions`, `EditDiff`, `DagEditOutcome`,
+    `EditError`: rewrites only affected ancestor paths up to a new root `R2` in
+    a single merged bottom-up pass while copying all unchanged sibling
+    `ObjectRef`s verbatim without reading, re-fetching, or re-encoding
+    untouched sibling subtrees, rejects no-op edits (`R2.cid() == R1.cid()`)
+    before mutating `LocalStore` (staging remote cache candidates until the
+    final transaction), retains validated `ReplaceRef` supporting objects in
+    mixed batches, mints fresh random keys for newly written objects in `Keyed`
+    mode while preserving unchanged sibling capabilities (ADR 0010 lazy
+    revocation) and optionally writing an updated `AccessEnvelope` `E2`,
+    verifies every newly introduced subtree before writing or pinning, flushes
+    atomically with rollback, and returns typed `EditDiff::Exact` (`new_cids`,
+    `new_bytes`) via maintained or supplied reachability membership or
+    `EditDiff::Uncertain` (failing closed under `require_exact_diff`).
   - Built-in `DagNode` helpers (`Host::encode_dag_node`, `Host::read_dag_node`,
     `Host::resolve_dag_node_path`, `Host::edit_dag_node`,
     `Host::edit_dag_nodes`, `DagNodeCodec`, `DagNodeEdit`, `DagNodeEditOp`,
@@ -123,10 +130,12 @@ identically inside the deterministic simulator and production binaries.
     `RetireRollbackFailure`: unpins obsolete root(s) and optionally reclaims
     locally held objects no longer reachable from any remaining pinned CID or
     explicit `retained_roots` (operating strictly on bare `Cid` visible links
-    with zero decryption keys, refusing unsafe collection on retained
-    `UnknownEnvelopeVersion` per ADR 0003, leaving orphans explicitly
-    measurable under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, and
-    rolling back atomically on storage failure).
+    with zero decryption keys, failing closed under `CollectUnreferenced`
+    whenever retained reachability is incomplete due to unavailable objects,
+    unverifiable CIDs, or unfamiliar envelope versions per ADR 0003/0009,
+    reporting uncertain objects separately from definitive orphans under
+    `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, and rolling back atomically
+    on storage failure).
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 peer `OperationId` constants
   (`OP_GET_OBJECT`), draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`),

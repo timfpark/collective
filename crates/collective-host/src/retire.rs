@@ -118,13 +118,26 @@ pub struct RetiredEdition {
     pub reclaimed_bytes: u64,
     /// Canonically sorted unreferenced local object CIDs reachable from
     /// `retired_roots` that remain in `LocalStore` after this call (populated
-    /// under [`RetireMode::UnpinOnly`]; empty under
-    /// [`RetireMode::CollectUnreferenced`]).
+    /// under [`RetireMode::UnpinOnly`] only when surviving retained-root
+    /// reachability was completely established; empty under
+    /// [`RetireMode::CollectUnreferenced`] or when retained reachability was
+    /// incomplete).
     pub remaining_orphaned_cids: Vec<Cid>,
     /// Exact total raw stored object bytes of `remaining_orphaned_cids` still
     /// held in `LocalStore` after this call (`0` under
-    /// [`RetireMode::CollectUnreferenced`]).
+    /// [`RetireMode::CollectUnreferenced`] or when retained reachability was
+    /// incomplete).
     pub remaining_orphaned_bytes: u64,
+    /// Canonically sorted locally held object CIDs reachable from
+    /// `retired_roots` whose orphan status could not be proven because a
+    /// surviving retained root (or one of its reachable descendants) was
+    /// unavailable locally, carried an unverifiable CID, or used an unfamiliar
+    /// envelope version (populated only under [`RetireMode::UnpinOnly`];
+    /// [`RetireMode::CollectUnreferenced`] fails closed instead).
+    pub uncertain_cids: Vec<Cid>,
+    /// Exact total raw stored object bytes of `uncertain_cids` still held in
+    /// `LocalStore` after this call.
+    pub uncertain_bytes: u64,
 }
 
 /// Compensating cleanup operation attempted while rolling back a failed
@@ -182,6 +195,24 @@ pub enum RetireError {
         /// Unfamiliar envelope version observed.
         version: EnvelopeVersion,
     },
+    /// A surviving retained root (or an object reachable from it) is not held
+    /// locally (`UnavailableLocally`), so its descendants cannot be
+    /// determined safely; refusing garbage collection rather than risking
+    /// deletion of a locally stored shared descendant (ADR 0003, ADR 0011).
+    UnavailableRetainedObject {
+        /// First encountered unavailable retained object CID.
+        at: Cid,
+    },
+    /// A surviving retained root (or a child CID reachable from it) uses an
+    /// unsupported CID version or hash algorithm under the active
+    /// [`collective_object::FormatPolicy`], so its envelope cannot be verified
+    /// to establish safe reachability (ADR 0009).
+    UnverifiableRetainedCid {
+        /// First encountered unverifiable retained CID.
+        at: Cid,
+        /// Underlying [`ObjectError`] explaining why the CID is unverifiable.
+        source: ObjectError,
+    },
     /// A locally held object encountered during reachability analysis failed
     /// canonical envelope, bounds, or policy validation.
     Object {
@@ -226,6 +257,14 @@ impl fmt::Display for RetireError {
                 "cannot safely garbage-collect: retained object {at} has unfamiliar envelope version 0x{:02x}",
                 version.as_u8()
             ),
+            Self::UnavailableRetainedObject { at } => write!(
+                f,
+                "cannot safely garbage-collect: retained object {at} is unavailable locally"
+            ),
+            Self::UnverifiableRetainedCid { at, source } => write!(
+                f,
+                "cannot safely garbage-collect: retained CID {at} is unverifiable: {source}"
+            ),
             Self::Object { cid, source } => {
                 write!(f, "invalid local object {cid} during retirement: {source}")
             }
@@ -245,8 +284,12 @@ impl fmt::Display for RetireError {
 impl std::error::Error for RetireError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ShutDown | Self::UnknownRetainedChildren { .. } => None,
-            Self::Object { source, .. } => Some(source),
+            Self::ShutDown
+            | Self::UnknownRetainedChildren { .. }
+            | Self::UnavailableRetainedObject { .. } => None,
+            Self::UnverifiableRetainedCid { source, .. } | Self::Object { source, .. } => {
+                Some(source)
+            }
             Self::LocalStore(err) | Self::IncompleteRollback { source: err, .. } => Some(err),
         }
     }
@@ -326,6 +369,8 @@ impl Host {
                 reclaimed_bytes: 0,
                 remaining_orphaned_cids: Vec::new(),
                 remaining_orphaned_bytes: 0,
+                uncertain_cids: Vec::new(),
+                uncertain_bytes: 0,
             });
         }
 
@@ -363,7 +408,10 @@ impl Host {
 
         // 1. Collect all CIDs reachable from surviving pinned / retained roots
         //    strictly via local host-visible links (zero keys, zero peer I/O).
-        let retained_cids = self
+        //    Fail closed under CollectUnreferenced if retained reachability is
+        //    incomplete (unavailable object, unverifiable CID, or unfamiliar
+        //    envelope version) so shared descendants can never be deleted.
+        let (retained_cids, retained_reachability_complete) = self
             .collect_local_retained_cids(
                 &surviving_retained_roots,
                 options.mode == RetireMode::CollectUnreferenced,
@@ -405,33 +453,47 @@ impl Host {
             newly_unpinned.push(cid.clone());
         }
 
-        let (deleted_cids, reclaimed_bytes, remaining_orphaned_cids, remaining_orphaned_bytes) =
-            match options.mode {
-                RetireMode::UnpinOnly => {
-                    let mut orphaned_cids = Vec::with_capacity(unreferenced_objects.len());
-                    let mut orphaned_bytes: u64 = 0;
-                    for (cid, raw) in unreferenced_objects {
-                        orphaned_bytes = orphaned_bytes.saturating_add(raw.len() as u64);
-                        orphaned_cids.push(cid);
-                    }
-                    (Vec::new(), 0, orphaned_cids, orphaned_bytes)
+        let (
+            deleted_cids,
+            reclaimed_bytes,
+            remaining_orphaned_cids,
+            remaining_orphaned_bytes,
+            uncertain_cids,
+            uncertain_bytes,
+        ) = match options.mode {
+            RetireMode::UnpinOnly => {
+                let mut cids = Vec::with_capacity(unreferenced_objects.len());
+                let mut bytes: u64 = 0;
+                for (cid, raw) in unreferenced_objects {
+                    bytes = bytes.saturating_add(raw.len() as u64);
+                    cids.push(cid);
                 }
-                RetireMode::CollectUnreferenced => {
-                    let mut del_cids = Vec::with_capacity(unreferenced_objects.len());
-                    let mut del_bytes: u64 = 0;
-                    for (cid, raw) in unreferenced_objects {
-                        if let Err(err) = self.store.delete_object(&cid).await {
-                            return Err(self
-                                .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
-                                .await);
-                        }
-                        del_bytes = del_bytes.saturating_add(raw.len() as u64);
-                        del_cids.push(cid.clone());
-                        deleted_backups.push((cid, raw));
-                    }
-                    (del_cids, del_bytes, Vec::new(), 0)
+                if retained_reachability_complete {
+                    (Vec::new(), 0, cids, bytes, Vec::new(), 0)
+                } else {
+                    (Vec::new(), 0, Vec::new(), 0, cids, bytes)
                 }
-            };
+            }
+            RetireMode::CollectUnreferenced => {
+                debug_assert!(
+                    retained_reachability_complete,
+                    "CollectUnreferenced must fail closed when retained reachability is incomplete"
+                );
+                let mut del_cids = Vec::with_capacity(unreferenced_objects.len());
+                let mut del_bytes: u64 = 0;
+                for (cid, raw) in unreferenced_objects {
+                    if let Err(err) = self.store.delete_object(&cid).await {
+                        return Err(self
+                            .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                            .await);
+                    }
+                    del_bytes = del_bytes.saturating_add(raw.len() as u64);
+                    del_cids.push(cid.clone());
+                    deleted_backups.push((cid, raw));
+                }
+                (del_cids, del_bytes, Vec::new(), 0, Vec::new(), 0)
+            }
+        };
 
         if (!newly_unpinned.is_empty() || !deleted_backups.is_empty())
             && let Err(err) = self.store.flush().await
@@ -439,6 +501,10 @@ impl Host {
             return Err(self
                 .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
                 .await);
+        }
+
+        if !deleted_cids.is_empty() {
+            self.remove_reachability_cids(&deleted_cids);
         }
 
         Ok(RetiredEdition {
@@ -449,17 +515,20 @@ impl Host {
             reclaimed_bytes,
             remaining_orphaned_cids,
             remaining_orphaned_bytes,
+            uncertain_cids,
+            uncertain_bytes,
         })
     }
 
     async fn collect_local_retained_cids(
         &self,
         roots: &BTreeSet<Cid>,
-        fail_on_unknown_version: bool,
+        fail_closed_on_incomplete: bool,
         host_cancel: &collective_runtime::CancellationToken,
-    ) -> Result<BTreeSet<Cid>, RetireError> {
+    ) -> Result<(BTreeSet<Cid>, bool), RetireError> {
         let mut retained: BTreeSet<Cid> = BTreeSet::new();
         let mut queue: VecDeque<Cid> = VecDeque::new();
+        let mut complete = true;
         for root in roots {
             if retained.insert(root.clone()) {
                 queue.push_back(root.clone());
@@ -467,9 +536,11 @@ impl Host {
         }
 
         while let Some(cid) = queue.pop_front() {
-            if validate_cid_verifiable(&cid, self.config.policy).is_err() {
-                // Unverifiable child CID: keep it in `retained` conservatively
-                // without attempting local verification (ADR 0009).
+            if let Err(source) = validate_cid_verifiable(&cid, self.config.policy) {
+                if fail_closed_on_incomplete {
+                    return Err(RetireError::UnverifiableRetainedCid { at: cid, source });
+                }
+                complete = false;
                 continue;
             }
             let raw_bytes = match select_biased(
@@ -480,7 +551,13 @@ impl Host {
             {
                 Either::First(()) => return Err(RetireError::ShutDown),
                 Either::Second(Ok(bytes)) => bytes,
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::UnavailableRetainedObject { at: cid.clone() });
+                    }
+                    complete = false;
+                    continue;
+                }
                 Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
             };
 
@@ -498,9 +575,10 @@ impl Host {
                     }
                 }
                 Err(ObjectError::UnknownEnvelopeVersion { version }) => {
-                    if fail_on_unknown_version {
+                    if fail_closed_on_incomplete {
                         return Err(RetireError::UnknownRetainedChildren { at: cid, version });
                     }
+                    complete = false;
                 }
                 Err(ObjectError::CidMismatch { expected, actual }) => {
                     return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
@@ -511,7 +589,7 @@ impl Host {
             }
         }
 
-        Ok(retained)
+        Ok((retained, complete))
     }
 
     async fn collect_local_retired_objects(

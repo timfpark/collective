@@ -58,7 +58,7 @@ pub use dag::{
 pub use edit::{
     CommitOptions, CommitReadOutcome, DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec,
     DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagNodeReadOutcome, DagPathEdit, DagTransformFn,
-    EditError, EditOptions, EncodedNodeSpec, LeafTransformFn, PublishedCommit,
+    EditDiff, EditError, EditOptions, EncodedNodeSpec, LeafTransformFn, PublishedCommit,
 };
 pub use host::{
     AccessGrantBuilder, AccessGrantResolver, CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER,
