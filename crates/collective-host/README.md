@@ -8,15 +8,19 @@
 ## Responsibility
 
 `collective-host` owns Collective's core runtime-neutral host protocol
-orchestration: canonical peer wire codecs, typed outbound peer clients with
-mandatory raw-byte content identifier (CID) verification (`IntegrityMismatch`),
-read-only inbound `PeerHandler` dispatch over `LocalStore`, and Stage 1 library
-application entities (`Collection`, `Book`, `Page`) carrying tagged `ObjectRef`
+orchestration: the Stage 1 `Host` local control and page-read orchestrator,
+canonical peer wire codecs, typed outbound peer clients with mandatory raw-byte
+content identifier (CID) verification (`IntegrityMismatch`), read-only inbound
+`PeerHandler` dispatch over `LocalStore`, and Stage 1 library application
+entities (`Collection`, `Book`, `Page`) carrying tagged `ObjectRef`
 capabilities, as specified in
+[ADR 0001](../../docs/adrs/0001-decentralized-local-first-storage.md),
 [ADR 0002](../../docs/adrs/0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md),
+[ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md),
 [ADR 0006](../../docs/adrs/0006-transport-independent-service-interfaces.md),
 [ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md),
+[ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md),
 and
 [ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md).
@@ -27,6 +31,35 @@ Hyper, HTTP, or Tor — so host protocol logic runs identically inside the
 deterministic simulator and production binaries.
 
 ## Public boundary
+
+- **Stage 1 host orchestration (`host`):**
+  - `Host`, `HostConfig`, `HostCapabilities`, `CachePolicy`, and `PeerOrder`:
+    constructs a host strictly from injected configuration and the five
+    runtime-neutral capabilities (`Clock`, `RngSource`, `TaskGroup`,
+    `PeerTransport`, `LocalStore`) without simulator checks, exposes
+    `peer_handler() -> Arc<dyn PeerHandler>` for transport-agnostic wiring, and
+    manages structured startup, background tasks, and synchronous shutdown via
+    `TaskGroup`.
+  - Local-first publish API (`publish_collection`, `publish_public_collection`,
+    `publish_keyed_collection`, `publish_access_envelope`, `CollectionDraft`,
+    `BookDraft`, `PublishOptions`, `PublishMode`, `PublishAccessEnvelope`,
+    `PublishedCollection`, `PublishError`): encodes pages, books, collection
+    root, and optional recipient-anonymous `AccessEnvelope` bottom-up, persists
+    them into `LocalStore` (with clean rollback on mid-publish errors), pins
+    published roots when configured, and calls `LocalStore::flush()` before
+    returning the trusted root `ObjectRef`.
+  - Local-first verified page-read API (`read_page`, `read_page_with_cancel`,
+    `read_public_page`, `read_public_page_with_cancel`, `PageReadOutcome`,
+    `ReadTelemetry`, `ReadPageError`, `ReadStage`): resolves `R1 -> B1 -> P1`
+    from `LocalStore` first (`0` peer bytes offline), returns
+    `ReadPageError::UnavailableLocally` when unretained and no peers are
+    configured or reachable, falls back one object at a time across known peers
+    using deterministic/seeded peer ordering, bounded backoff retries on
+    `TimedOut`/`Overloaded`, immediate failover on
+    `NotFound`/`Unreachable`/`MalformedResponse`/`IntegrityMismatch`, per-read
+    quarantine of corrupt peers, full ADR 0009/0010 six-step verification,
+    budget-safe opportunistic caching (ignoring `CapacityExceeded` without
+    evicting pinned data), and strict failure on partial-path reads.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 peer `OperationId` constants
   (`OP_GET_OBJECT`), draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`),

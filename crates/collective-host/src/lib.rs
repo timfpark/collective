@@ -1,6 +1,6 @@
-//! Core runtime-neutral host protocol facade, mandatory raw-byte CID
-//! verification, and Stage 1 library entities for Collective (ADRs 0002, 0003,
-//! 0006, 0007, 0009, and 0010).
+//! Core runtime-neutral host orchestration, peer protocol facade, mandatory
+//! raw-byte CID verification, and Stage 1 library entities for Collective
+//! (ADRs 0001, 0002, 0003, 0005, 0006, 0007, 0008, 0009, and 0010).
 //!
 //! `collective-host` (`kind = "implementation"`, `runtime = "deterministic"`)
 //! depends strictly on `contract` and `kit` crates (`collective-object`,
@@ -8,6 +8,12 @@
 //! never on `collective-sim`, Tokio, Hyper, HTTP, or Tor.
 //!
 //! Core components:
+//! - [`host`]: Stage 1 [`Host`] orchestration constructed from [`HostConfig`]
+//!   and the five injected runtime-neutral [`HostCapabilities`] (`Clock`,
+//!   `RngSource`, `TaskGroup`, `PeerTransport`, `LocalStore`), providing local
+//!   collection publishing, local-first verified `R1 -> B1 -> P1` page reads
+//!   with deterministic peer failover and opportunistic caching,
+//!   [`Host::peer_handler`], and structured task startup/shutdown.
 //! - [`wire`]: canonical Stage 1 peer wire encoding for `GetObject(Cid)` where
 //!   responses carry raw unverified object bytes directly without redundant
 //!   outer framing.
@@ -23,6 +29,7 @@
 //!   six-step decoding pipeline.
 
 pub mod entity;
+pub mod host;
 pub mod peer;
 pub mod wire;
 
@@ -34,6 +41,12 @@ pub use entity::{
     decode_library_entity_object, decode_page, decode_page_object, encode_book, encode_book_object,
     encode_collection, encode_collection_object, encode_library_entity,
     encode_library_entity_object, encode_page, encode_page_object,
+};
+pub use host::{
+    BookDraft, CachePolicy, CollectionDraft, DEFAULT_MAX_RETRIES_PER_PEER,
+    DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX, Host, HostCapabilities, HostConfig,
+    PageReadOutcome, PeerOrder, PublishAccessEnvelope, PublishError, PublishMode, PublishOptions,
+    PublishedAccessEnvelope, PublishedCollection, ReadPageError, ReadStage, ReadTelemetry,
 };
 pub use peer::{FetchAndStoreError, HostPeerHandler, PeerClient, PeerClientError};
 pub use wire::{

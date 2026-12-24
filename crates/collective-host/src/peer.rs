@@ -313,20 +313,20 @@ impl std::error::Error for FetchAndStoreError {
     }
 }
 
-fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClientError> {
+pub(crate) fn validate_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ObjectError> {
     let version = cid.version();
     if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-        return Err(PeerClientError::UnverifiableCid(
-            ObjectError::UnsupportedCidVersion { version },
-        ));
+        return Err(ObjectError::UnsupportedCidVersion { version });
     }
     let algorithm = cid.hash_algorithm();
     if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
-        return Err(PeerClientError::UnverifiableCid(
-            ObjectError::UnsupportedHashAlgorithm { algorithm },
-        ));
+        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
     }
     Ok(())
+}
+
+fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClientError> {
+    validate_cid_verifiable(cid, policy).map_err(PeerClientError::UnverifiableCid)
 }
 
 /// Outbound typed peer client wrapping [`PeerTransport`] with mandatory
