@@ -114,12 +114,17 @@ pub trait LocalStore: Send + Sync {
     /// (ADR 0001, ADR 0008).
     ///
     /// A CID may be pinned before its object bytes are stored locally
-    /// (ADR 0011). Pinning an already-pinned CID is idempotent. Pin updates
-    /// become crash-durable on [`Self::flush`].
+    /// (ADR 0011). Persisted pin records count toward local metadata byte
+    /// usage ([`crate::pin_record_bytes`]) and enforce the configured capacity
+    /// budget (returning [`LocalStoreError::CapacityExceeded`] without mutating
+    /// state if inserting a new pin would exceed the budget). Pinning an
+    /// already-pinned CID is idempotent and charges zero additional bytes. Pin
+    /// updates become crash-durable on [`Self::flush`].
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>>;
 
-    /// Remove pin protection from `cid`, making it eligible for deletion or
-    /// eviction under storage pressure.
+    /// Remove pin protection from `cid`, releasing its pin-record metadata
+    /// byte charge and making the object eligible for deletion or eviction
+    /// under storage pressure.
     ///
     /// Unpinning an unpinned CID is idempotent. Pin updates become
     /// crash-durable on [`Self::flush`].

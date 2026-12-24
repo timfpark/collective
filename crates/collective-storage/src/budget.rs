@@ -29,19 +29,20 @@ pub struct StorageUsage {
     /// Exact byte total of crash-durable (flushed) immutable objects.
     pub durable_object_bytes: u64,
     /// Exact byte total of crash-durable (flushed) mutable local metadata
-    /// entries (`namespace.len() + key.len() + value.len()` per entry).
+    /// entries (`namespace.len() + key.len() + value.len()` per namespaced
+    /// entry plus [`pin_record_bytes`] per durably pinned CID).
     pub durable_metadata_bytes: u64,
     /// Exact byte total of immutable objects in the current live view
     /// (reflecting unflushed puts and deletes).
     pub live_object_bytes: u64,
     /// Exact byte total of mutable local metadata entries in the current live
-    /// view (reflecting unflushed puts and deletes).
+    /// view (reflecting unflushed namespaced metadata and pin puts/deletes).
     pub live_metadata_bytes: u64,
     /// Exact byte total of immutable objects in the live view whose bytes are
     /// not yet durably committed by [`crate::LocalStore::flush`].
     pub volatile_object_bytes: u64,
-    /// Exact byte total of mutable local metadata entries in the live view
-    /// that are newly written or modified since the last
+    /// Exact byte total of mutable local metadata entries and pin records in
+    /// the live view that are newly written or modified since the last
     /// [`crate::LocalStore::flush`].
     pub volatile_metadata_bytes: u64,
     /// Exact byte total of currently stored live objects whose CIDs are pinned
@@ -61,20 +62,37 @@ pub struct StorageUsage {
 
 impl StorageUsage {
     /// Total crash-durable (flushed) bytes across immutable objects and local
-    /// metadata (`durable_object_bytes + durable_metadata_bytes`).
+    /// metadata (`durable_object_bytes + durable_metadata_bytes`), saturating
+    /// at `u64::MAX` on overflow.
     #[must_use]
     pub const fn durable_bytes(&self) -> u64 {
         self.durable_object_bytes
             .saturating_add(self.durable_metadata_bytes)
     }
 
+    /// Exact total crash-durable (flushed) bytes across immutable objects and
+    /// local metadata, or `None` if the sum overflows `u64`.
+    #[must_use]
+    pub const fn checked_durable_bytes(&self) -> Option<u64> {
+        self.durable_object_bytes
+            .checked_add(self.durable_metadata_bytes)
+    }
+
     /// Total live bytes across immutable objects and local metadata
     /// (`live_object_bytes + live_metadata_bytes`), which will become
-    /// [`Self::durable_bytes`] upon the next [`crate::LocalStore::flush`].
+    /// [`Self::durable_bytes`] upon the next [`crate::LocalStore::flush`],
+    /// saturating at `u64::MAX` on overflow.
     #[must_use]
     pub const fn live_bytes(&self) -> u64 {
         self.live_object_bytes
             .saturating_add(self.live_metadata_bytes)
+    }
+
+    /// Exact total live bytes across immutable objects and local metadata, or
+    /// `None` if the sum overflows `u64`.
+    #[must_use]
+    pub const fn checked_live_bytes(&self) -> Option<u64> {
+        self.live_object_bytes.checked_add(self.live_metadata_bytes)
     }
 
     /// Total unflushed (volatile) new or modified bytes across objects and
@@ -91,7 +109,10 @@ impl StorageUsage {
     /// [`LocalStoreError::CapacityExceeded`].
     #[must_use]
     pub const fn available_bytes(&self) -> u64 {
-        self.budget_bytes.saturating_sub(self.live_bytes())
+        match self.checked_live_bytes() {
+            Some(live) => self.budget_bytes.saturating_sub(live),
+            None => 0,
+        }
     }
 
     /// Exact byte total of live objects that are currently unpinned and
@@ -111,10 +132,19 @@ impl StorageUsage {
 
     /// Return `true` if both durable and live totals obey the hard capacity
     /// budget invariant (`durable_bytes <= budget_bytes` and
-    /// `live_bytes <= budget_bytes`).
+    /// `live_bytes <= budget_bytes`), using exact overflow-safe addition so
+    /// sums exceeding `u64::MAX` are never falsely reported as within budget.
     #[must_use]
     pub const fn is_within_budget(&self) -> bool {
-        self.durable_bytes() <= self.budget_bytes && self.live_bytes() <= self.budget_bytes
+        let durable_ok = match self.checked_durable_bytes() {
+            Some(total) => total <= self.budget_bytes,
+            None => false,
+        };
+        let live_ok = match self.checked_live_bytes() {
+            Some(total) => total <= self.budget_bytes,
+            None => false,
+        };
+        durable_ok && live_ok
     }
 
     /// Exact integer durable storage utilization in basis points (`0..=10_000`
@@ -125,7 +155,9 @@ impl StorageUsage {
         if self.budget_bytes == 0 {
             return None;
         }
-        let numerator = (self.durable_bytes() as u128) * 10_000;
+        let durable_total =
+            (self.durable_object_bytes as u128) + (self.durable_metadata_bytes as u128);
+        let numerator = durable_total * 10_000;
         let bps = numerator / (self.budget_bytes as u128);
         Some(if bps > u64::MAX as u128 {
             u64::MAX
@@ -145,6 +177,15 @@ impl StorageUsage {
 pub fn len_to_u64(len: usize) -> Result<u64, LocalStoreError> {
     u64::try_from(len)
         .map_err(|_| LocalStoreError::CorruptLocalData("byte length exceeds u64 range".into()))
+}
+
+/// Compute the exact deterministic byte size charged to a host's capacity
+/// budget for one persisted pin record (ADR 0008): the byte length of `cid`'s
+/// canonical self-delimiting binary encoding (`cid.as_canonical_bytes().len()`).
+#[must_use]
+pub fn pin_record_bytes(cid: &Cid) -> u64 {
+    // A canonical CID is at most 3 + u8::MAX (258) bytes, so this never truncates.
+    cid.as_canonical_bytes().len() as u64
 }
 
 /// Compute the exact deterministic byte size charged to a host's capacity

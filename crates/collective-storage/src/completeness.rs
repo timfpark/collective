@@ -94,9 +94,12 @@ pub enum CompletenessStatus {
         boundaries: Vec<Cid>,
     },
     /// One or more required reachable objects (outside the shard stop-set) are
-    /// absent locally (`UnavailableLocally`).
+    /// absent locally (`UnavailableLocally`) or carry an unverifiable child CID
+    /// whose CID version or hash algorithm is unsupported under the active
+    /// [`FormatPolicy`] (ADR 0009).
     Incomplete {
-        /// Canonically sorted, duplicate-free list of missing reachable CIDs.
+        /// Canonically sorted, duplicate-free list of missing or unverifiable
+        /// reachable CIDs.
         missing: Vec<Cid>,
     },
     /// Traversal reached an intact object whose envelope version is unfamiliar
@@ -203,39 +206,62 @@ pub struct LinkGraphReport {
     pub reachable_present: BTreeSet<Cid>,
     /// Stop-set CIDs actually reached during traversal.
     pub boundaries: BTreeSet<Cid>,
-    /// Reachable required CIDs missing locally.
+    /// Reachable required CIDs absent locally (`UnavailableLocally`).
     pub missing: BTreeSet<Cid>,
+    /// Reachable non-boundary child CIDs whose CID version or hash algorithm
+    /// is unsupported under the active [`FormatPolicy`] (unverifiable per
+    /// ADR 0009; skipped so sibling traversal continues and reported under
+    /// [`CompletenessStatus::Incomplete`]).
+    pub unverifiable: BTreeSet<Cid>,
     /// Reachable CIDs whose envelope versions were unfamiliar.
     pub unknown_children: BTreeSet<Cid>,
 }
 
+fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ObjectError> {
+    let version = cid.version();
+    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
+        return Err(ObjectError::UnsupportedCidVersion { version });
+    }
+    let algorithm = cid.hash_algorithm();
+    if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
+        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
+    }
+    Ok(())
+}
+
 /// Evaluate local link-graph completeness starting at `root` with an optional
 /// shard `stop_set` under [`ObjectBounds::DRAFT_DEFAULT`] and
-/// [`FormatPolicy::AllowDraft`] (ADR 0003).
+/// [`FormatPolicy::AllowDraft`] (ADR 0003, ADR 0009).
 ///
 /// Performs zero I/O and requires no decryption keys.
 ///
 /// # Precedence
 ///
-/// 1. Any corrupt, unverifiable, oversized, or non-canonical object fails
-///    immediately with `Err(CompletenessError)`.
-/// 2. If any reachable object (outside `stop_set`) has an unfamiliar envelope
+/// 1. If `root` itself (when not in `stop_set`) has an unsupported CID version
+///    or hash algorithm under `policy`, or if any reachable object fails
+///    integrity, bounds, or canonical-envelope validation, fails immediately
+///    with `Err(CompletenessError)`.
+/// 2. Non-boundary required child CIDs with an unsupported CID version or hash
+///    algorithm under `policy` are skipped so sibling traversal continues and
+///    are recorded as unverifiable/incomplete (ADR 0009).
+/// 3. If any reachable object (outside `stop_set`) has an unfamiliar envelope
 ///    version, returns `Ok(CompletenessStatus::UnknownChildren { at })`, where
 ///    `at` is the first encountered unknown-version CID in deterministic
 ///    breadth-first canonical-link order.
-/// 3. Else if any reachable required object is absent locally, returns
-///    `Ok(CompletenessStatus::Incomplete { missing })` listing all reachable
-///    missing CIDs in canonical sorted order.
-/// 4. Else if one or more `stop_set` CIDs were reached during traversal,
+/// 4. Else if any reachable required object is absent locally or has an
+///    unverifiable child CID, returns
+///    `Ok(CompletenessStatus::Incomplete { missing })` listing all missing and
+///    unverifiable reachable CIDs in canonical sorted order.
+/// 5. Else if one or more `stop_set` CIDs were reached during traversal,
 ///    returns `Ok(CompletenessStatus::WholeShard { boundaries })` listing the
 ///    reached boundaries in canonical sorted order.
-/// 5. Otherwise returns `Ok(CompletenessStatus::CompleteCopy)`.
+/// 6. Otherwise returns `Ok(CompletenessStatus::CompleteCopy)`.
 ///
 /// # Errors
 ///
-/// Returns [`CompletenessError`] if any reachable object fails verification or
-/// canonical envelope validation with an error other than
-/// [`ObjectError::UnknownEnvelopeVersion`].
+/// Returns [`CompletenessError`] if `root` (outside `stop_set`) is
+/// unverifiable under `policy`, or if any reachable object fails integrity,
+/// bounds, or canonical-envelope validation.
 pub fn evaluate_completeness<L: EnvelopeLookup + ?Sized>(
     root: &Cid,
     stop_set: Option<&BTreeSet<Cid>>,
@@ -249,8 +275,9 @@ pub fn evaluate_completeness<L: EnvelopeLookup + ?Sized>(
 ///
 /// # Errors
 ///
-/// Returns [`CompletenessError`] on any non-`UnknownEnvelopeVersion`
-/// verification, bounds, or canonical-envelope failure.
+/// Returns [`CompletenessError`] if `root` (outside `stop_set`) is
+/// unverifiable under `policy`, or on any integrity, bounds, or
+/// canonical-envelope failure.
 pub fn evaluate_completeness_with_policy<L: EnvelopeLookup + ?Sized>(
     root: &Cid,
     stop_set: Option<&BTreeSet<Cid>>,
@@ -265,11 +292,12 @@ pub fn evaluate_completeness_with_policy<L: EnvelopeLookup + ?Sized>(
 /// Inspect the reachable link graph starting at `root` under
 /// [`ObjectBounds::DRAFT_DEFAULT`] and [`FormatPolicy::AllowDraft`], returning
 /// both the [`CompletenessStatus`] and the exact sets of present, boundary,
-/// missing, and unknown-version CIDs.
+/// missing, unverifiable, and unknown-version CIDs.
 ///
 /// # Errors
 ///
-/// Returns [`CompletenessError`] on any non-`UnknownEnvelopeVersion` failure.
+/// Returns [`CompletenessError`] if `root` (outside `stop_set`) is
+/// unverifiable, or on any integrity, bounds, or canonical-envelope failure.
 pub fn inspect_link_graph<L: EnvelopeLookup + ?Sized>(
     root: &Cid,
     stop_set: Option<&BTreeSet<Cid>>,
@@ -293,7 +321,9 @@ pub fn inspect_link_graph<L: EnvelopeLookup + ?Sized>(
 ///
 /// # Errors
 ///
-/// Returns [`CompletenessError`] on any non-`UnknownEnvelopeVersion` failure.
+/// Returns [`CompletenessError`] if `root` (outside `stop_set`) is
+/// unverifiable under `policy`, or on any integrity, bounds, or
+/// canonical-envelope failure.
 pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
     root: &Cid,
     stop_set: Option<&BTreeSet<Cid>>,
@@ -306,6 +336,7 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
     let mut reachable_present = BTreeSet::new();
     let mut boundaries = BTreeSet::new();
     let mut missing = BTreeSet::new();
+    let mut unverifiable = BTreeSet::new();
     let mut unknown_children = BTreeSet::new();
     let mut first_unknown: Option<Cid> = None;
 
@@ -315,6 +346,15 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
     while let Some(cid) = queue.pop_front() {
         if stop_set.is_some_and(|stops| stops.contains(&cid)) {
             boundaries.insert(cid);
+            continue;
+        }
+
+        let is_root = cid == *root;
+        if let Err(error) = check_cid_verifiable(&cid, policy) {
+            if is_root {
+                return Err(CompletenessError { at: cid, error });
+            }
+            unverifiable.insert(cid);
             continue;
         }
 
@@ -350,6 +390,15 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
                 }
                 unknown_children.insert(cid);
             }
+            Err(
+                error @ (ObjectError::UnsupportedHashAlgorithm { .. }
+                | ObjectError::UnsupportedCidVersion { .. }),
+            ) => {
+                if is_root {
+                    return Err(CompletenessError { at: cid, error });
+                }
+                unverifiable.insert(cid);
+            }
             Err(error) => {
                 return Err(CompletenessError { at: cid, error });
             }
@@ -358,9 +407,9 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
 
     let status = if let Some(at) = first_unknown {
         CompletenessStatus::UnknownChildren { at }
-    } else if !missing.is_empty() {
+    } else if !missing.is_empty() || !unverifiable.is_empty() {
         CompletenessStatus::Incomplete {
-            missing: missing.iter().cloned().collect(),
+            missing: missing.union(&unverifiable).cloned().collect(),
         }
     } else if !boundaries.is_empty() {
         CompletenessStatus::WholeShard {
@@ -375,6 +424,7 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
         reachable_present,
         boundaries,
         missing,
+        unverifiable,
         unknown_children,
     })
 }

@@ -16,7 +16,8 @@ use collective_object::Cid;
 use collective_runtime::BoxFuture;
 
 use crate::budget::{
-    CapacityBudget, StorageUsage, len_to_u64, metadata_entry_bytes, validate_delete_allowed,
+    CapacityBudget, StorageUsage, len_to_u64, metadata_entry_bytes, pin_record_bytes,
+    validate_delete_allowed,
 };
 use crate::contract::LocalStore;
 use crate::error::LocalStoreError;
@@ -36,8 +37,12 @@ struct StoreSnapshot {
 }
 
 impl StoreSnapshot {
-    fn total_bytes(&self) -> u64 {
-        self.object_bytes.saturating_add(self.metadata_bytes)
+    fn total_bytes(&self) -> Result<u64, LocalStoreError> {
+        self.object_bytes
+            .checked_add(self.metadata_bytes)
+            .ok_or_else(|| {
+                LocalStoreError::CorruptLocalData("total byte accounting overflowed u64".into())
+            })
     }
 
     fn pinned_object_bytes(&self) -> u64 {
@@ -68,7 +73,13 @@ impl StoreSnapshot {
                     .expect("stored metadata total fits u64");
             }
         }
+        for cid in &self.pins {
+            computed_metadata = computed_metadata
+                .checked_add(pin_record_bytes(cid))
+                .expect("stored pin metadata total fits u64");
+        }
         debug_assert_eq!(self.metadata_bytes, computed_metadata);
+        debug_assert!(self.object_bytes.checked_add(self.metadata_bytes).is_some());
     }
 }
 
@@ -112,6 +123,12 @@ impl MemoryStoreState {
                     let entry_bytes = metadata_entry_bytes(ns, key, value).unwrap_or(u64::MAX);
                     volatile_metadata_bytes = volatile_metadata_bytes.saturating_add(entry_bytes);
                 }
+            }
+        }
+        for cid in &self.live.pins {
+            if !self.durable.pins.contains(cid) {
+                volatile_metadata_bytes =
+                    volatile_metadata_bytes.saturating_add(pin_record_bytes(cid));
             }
         }
 
@@ -219,11 +236,11 @@ impl MemoryLocalStore {
     /// live usage exceeds `new_budget_bytes`.
     pub fn set_budget(&self, new_budget_bytes: u64) -> Result<(), LocalStoreError> {
         let mut state = self.state.lock().expect("memory local store lock poisoned");
-        let resized = state.budget.check_resize(
-            state.durable.total_bytes(),
-            state.live.total_bytes(),
-            new_budget_bytes,
-        )?;
+        let durable_total = state.durable.total_bytes()?;
+        let live_total = state.live.total_bytes()?;
+        let resized = state
+            .budget
+            .check_resize(durable_total, live_total, new_budget_bytes)?;
         state.budget = resized;
         Ok(())
     }
@@ -425,7 +442,7 @@ impl LocalStore for MemoryLocalStore {
                 Some(existing_bytes) => len_to_u64(existing_bytes.len())?,
                 None => 0,
             };
-            let current_total = state.live.total_bytes();
+            let current_total = state.live.total_bytes()?;
             let _projected_total =
                 state
                     .budget
@@ -531,7 +548,7 @@ impl LocalStore for MemoryLocalStore {
                 None => 0,
             };
 
-            let current_total = state.live.total_bytes();
+            let current_total = state.live.total_bytes()?;
             let _projected_total =
                 state
                     .budget
@@ -626,7 +643,26 @@ impl LocalStore for MemoryLocalStore {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
             state.take_injected_io_error()?;
+            if state.live.pins.contains(cid) {
+                return Ok(());
+            }
+
+            let pin_bytes = pin_record_bytes(cid);
+            let current_total = state.live.total_bytes()?;
+            let _projected_total = state.budget.check_addition(current_total, pin_bytes)?;
+
+            state.live.metadata_bytes = state
+                .live
+                .metadata_bytes
+                .checked_add(pin_bytes)
+                .ok_or_else(|| {
+                    LocalStoreError::CorruptLocalData(
+                        "pin metadata byte accounting overflowed".into(),
+                    )
+                })?;
             state.live.pins.insert(cid.clone());
+            #[cfg(debug_assertions)]
+            state.live.debug_assert_accounting();
             Ok(())
         })
     }
@@ -635,7 +671,20 @@ impl LocalStore for MemoryLocalStore {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
             state.take_injected_io_error()?;
-            state.live.pins.remove(cid);
+            if state.live.pins.remove(cid) {
+                let pin_bytes = pin_record_bytes(cid);
+                state.live.metadata_bytes = state
+                    .live
+                    .metadata_bytes
+                    .checked_sub(pin_bytes)
+                    .ok_or_else(|| {
+                        LocalStoreError::CorruptLocalData(
+                            "pin metadata byte accounting underflow on unpin".into(),
+                        )
+                    })?;
+                #[cfg(debug_assertions)]
+                state.live.debug_assert_accounting();
+            }
             Ok(())
         })
     }
@@ -668,7 +717,8 @@ impl LocalStore for MemoryLocalStore {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
             state.take_injected_io_error()?;
-            state.budget.check_total(state.live.total_bytes())?;
+            let live_total = state.live.total_bytes()?;
+            state.budget.check_total(live_total)?;
             state.durable = state.live.clone();
             Ok(())
         })

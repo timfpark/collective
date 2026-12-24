@@ -38,9 +38,11 @@ independent of peer networking) and keys immutable objects strictly by bare
   records, drafts) from immutable content-addressed edition objects.
 - **Capacity budget math (`budget`):** Exact integer `u64` accounting via
   `StorageUsage`, `CapacityBudget`, `metadata_entry_bytes`,
-  `validate_delete_allowed`, `EvictionCandidate`, and `EvictionPlan`, enforcing
-  the hard `durable_bytes <= budget` and `live_bytes <= budget` invariants plus
-  the zero pinned-object eviction invariant (`pinned_eviction_count == 0`).
+  `pin_record_bytes`, `validate_delete_allowed`, `EvictionCandidate`, and
+  `EvictionPlan`, enforcing the hard `durable_bytes <= budget` and
+  `live_bytes <= budget` invariants (across objects, namespaced metadata, and
+  persisted pin records) plus the zero pinned-object eviction invariant
+  (`pinned_eviction_count == 0`).
 - **Link-graph completeness (`completeness`):** Pure, zero-I/O
   `EnvelopeLookup` trait, `evaluate_completeness`,
   `evaluate_completeness_with_policy`, `inspect_link_graph`,

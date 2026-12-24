@@ -17,7 +17,7 @@ pub mod metadata;
 
 pub use budget::{
     CapacityBudget, EvictionCandidate, EvictionPlan, StorageUsage, len_to_u64,
-    metadata_entry_bytes, validate_delete_allowed,
+    metadata_entry_bytes, pin_record_bytes, validate_delete_allowed,
 };
 pub use completeness::{
     CompletenessError, CompletenessStatus, EnvelopeLookup, FnEnvelopeLookup, LinkGraphReport,
