@@ -7,9 +7,10 @@ body:
   - type: markdown
     attributes:
       value: >
-        New bug reports start with the `needs-triage` label per ADR 0002. Issue Agents
-        will not claim this issue until a human triages it, removes `needs-triage`,
-        and adds it to the central Backlog Issue.
+        New bug reports start with the `needs-triage` label per the
+        repository's Fabrica triage workflow. Issue Agents will not claim this
+        issue until a human triages it, removes `needs-triage`, and adds it to
+        the central Backlog Issue.
 
   - type: textarea
     id: summary
