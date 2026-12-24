@@ -118,7 +118,7 @@ prompts:
   budgets:
     issue_body_bytes: 32768
     comments_bytes: 131072
-    adrs_bytes: 32768
+    adrs_bytes: 131072
     scoped_guides_bytes: 32768
     pr_diff_bytes: 524288
     ci_logs_bytes: 49152

@@ -6,9 +6,10 @@ body:
   - type: markdown
     attributes:
       value: >
-        New issues start with the `needs-triage` label per ADR 0002. Issue Agents
-        will not claim this issue until a human triages it, removes `needs-triage`,
-        and adds it to the central Backlog Issue in priority order.
+        New issues start with the `needs-triage` label per the repository's
+        Fabrica triage workflow. Issue Agents will not claim this issue until a
+        human triages it, removes `needs-triage`, and adds it to the central
+        Backlog Issue in priority order.
 
   - type: textarea
     id: context
@@ -30,8 +31,8 @@ body:
     id: subsystems
     attributes:
       label: Subsystems
-      description: Comma-separated subsystem tags.
-      placeholder: "`repo`, `config`"
+      description: Comma-separated Collective subsystem tags (storage, filesystem, versioning, networking, simulation, docs, tooling).
+      placeholder: "`storage`, `networking`, `simulation`"
     validations:
       required: false
 

@@ -30,4 +30,7 @@ Preserve the original rationale and link the records in both directions:
   `amended YYYY-MM-DD by [ADR NNNN](./NNNN-slug.md)` pointing to the new record.
 
 Use the actual date, numbers, and filenames. Update the affected index rows
-so readers can identify the current guidance.
+so readers can identify the current guidance; keep the index `Status` column
+as `Accepted` (recording amendment notes in the `Summary` column and on each
+ADR's `Status` line) so `fabrica render-prompt` continues to include amended
+records.

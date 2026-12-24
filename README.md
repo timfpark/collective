@@ -48,10 +48,37 @@ are built to allow them to evolve.
 
 ## Project status
 
-Collective is in the design stage. These goals describe what we want to make
-possible. The [architecture decision records](./docs/adrs/README.md) track
-the choices we make, the alternatives we consider, and the trade-offs we
-accept along the way.
+Collective is in active workspace implementation. The foundational Rust
+workspace crates — deterministic execution primitives, `#![no_std]` stored
+objects and draft format test vectors, local storage and peer transport
+contracts, schema-agnostic Merkle DAG host orchestration (including edits,
+commits, retirement, and naive replication), and the deterministic simulator
+with Stage 1 pull-request scorecard comparison — are implemented and tested in
+CI. Frozen durable stored formats, production I/O adapters (HTTP, disk storage,
+Tor), and user-facing CLI/mount workflows are not yet built. The
+[architecture decision records](./docs/adrs/README.md) track the choices we
+make, the alternatives we consider, and the trade-offs we accept along the way.
+
+## Repository layout
+
+- [`crates/`](./crates/AGENTS.md) — Rust workspace crates defined in
+  [`Cargo.toml`](./Cargo.toml), each documenting its own responsibility in
+  `crates/<crate>/README.md`.
+- [`spec/`](./spec/README.md) — language-neutral stored-format byte
+  specifications (`spec/formats/`) and binary/JSON test vectors
+  (`spec/vectors/`).
+- [`scenarios/`](./scenarios/README.md) — versioned simulation scenario
+  manifests (`scenarios/smoke/`) and calibrated direct/Tor link profiles
+  (`scenarios/profiles/`).
+- [`scorecard/`](./scorecard/README.md) — eight-dimension scorecard thresholds,
+  locked canonical JSON baselines (`scorecard/baselines/`), and permanent ADR
+  comparison records (`scorecard/records/`).
+- [`docs/adrs/`](./docs/adrs/README.md) — accepted architecture decision
+  records and cross-crate documentation.
+- [`tools/`](./tools/check) — repository verification entrypoint
+  ([`./tools/check`](./tools/check)), workspace dependency policy checker
+  ([`./tools/check-workspace-deps`](./tools/check-workspace-deps)), and Clippy
+  edge overrides.
 
 ## Development
 
@@ -61,10 +88,11 @@ toolchain from [`rust-toolchain.toml`](./rust-toolchain.toml) (`rustc`,
 `cargo`, `rustfmt`, and `clippy`). Run [`./tools/check`](./tools/check) from
 the repository root to lint Markdown, run the
 [`tools/check-workspace-deps`](./tools/check-workspace-deps) policy checker
-and its self-tests, verify the Rust toolchain, and — when workspace crates are
-present — check formatting, `#![no_std]` compilation, dual-pass Clippy, and
-tests. To run the check outside the container, use the same npm registry, tool
-versions, and Rust toolchain as the [Dockerfile](./.devcontainer/Dockerfile).
+and its self-tests, verify the Rust toolchain, and check formatting,
+`#![no_std]` compilation, dual-pass Clippy, tests, and the Stage 1 smoke
+scorecard comparison. To run the check outside the container, use the same npm
+registry, tool versions, and Rust toolchain as the
+[Dockerfile](./.devcontainer/Dockerfile).
 
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
 dev container on pushes and pull requests.
