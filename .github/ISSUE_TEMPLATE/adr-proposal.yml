@@ -8,9 +8,10 @@ body:
   - type: markdown
     attributes:
       value: >
-        New ADR proposals start with the `needs-triage` label per ADR 0002. A human
-        will triage the proposal, remove `needs-triage`, and prioritize it in the
-        central Backlog Issue before authoring begins.
+        New ADR proposals start with the `needs-triage` label per the
+        repository's Fabrica triage workflow. A human will triage the proposal,
+        remove `needs-triage`, and prioritize it in the central Backlog Issue
+        before authoring begins.
 
   - type: textarea
     id: context
