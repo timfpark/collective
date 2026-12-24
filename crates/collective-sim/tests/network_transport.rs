@@ -3951,3 +3951,285 @@ fn outbound_wire_counter_tracks_exact_bytes_across_oversized_prefail_cancel_and_
         tel_after.total_wire_bytes() - tel_before.total_wire_bytes()
     );
 }
+
+#[test]
+fn per_operation_wire_telemetry_tracks_caller_and_responder_across_streams_drops_and_cancels() {
+    const OP_CTRL_HAS: OperationId = OperationId::from_static("v1.object.has");
+    const OP_CTRL_LIST: OperationId = OperationId::from_static("v1.roots.list");
+
+    let mut sim = Simulator::with_seed(91);
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let server = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    let client = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+
+    struct OpAwareHandler;
+    impl PeerHandler for OpAwareHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+            Box::pin(async move {
+                if op == OP_GET_OBJ {
+                    Ok(Bytes::from(vec![0xABu8; 4_096]))
+                } else if op == OP_CTRL_HAS {
+                    Ok(Bytes::from(vec![0x01u8; 2]))
+                } else if op == OP_CTRL_LIST {
+                    Ok(Bytes::from(vec![0x02u8; 70]))
+                } else {
+                    Err(TransportError::Rejected)
+                }
+            })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            Box::pin(async move {
+                Ok(BoxChunkStream::from_chunks([
+                    Ok(Bytes::from(vec![0x33u8; 500])),
+                    Ok(Bytes::from(vec![0x44u8; 700])),
+                ]))
+            })
+        }
+    }
+
+    server.register_handler(Arc::new(OpAwareHandler));
+    let server_id = server.host_id();
+    let client_id = client.host_id();
+    let server_peer = server.peer_id().clone();
+    let client_transport = client.transport().clone();
+
+    // 1. Mixed object-payload (OP_GET_OBJ) and control-plane (OP_CTRL_HAS, OP_CTRL_LIST) requests.
+    sim.block_on({
+        let t = client_transport.clone();
+        let p = server_peer.clone();
+        async move {
+            let _ = t
+                .request(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![1u8; 38]),
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            let _ = t
+                .request(
+                    &p,
+                    OP_CTRL_HAS,
+                    Bytes::from(vec![2u8; 38]),
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            let _ = t
+                .request(
+                    &p,
+                    OP_CTRL_LIST,
+                    Bytes::from(vec![3u8; 1]),
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+        }
+    })
+    .unwrap();
+
+    // 2. Stream transfer on OP_STREAM_SHARD.
+    sim.block_on({
+        let t = client_transport.clone();
+        let p = server_peer.clone();
+        async move {
+            let mut s = t
+                .open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::from(vec![4u8; 25]),
+                    StreamOptions::default(),
+                )
+                .await
+                .unwrap();
+            while let Some(item) = s.next_chunk().await {
+                let _ = item.unwrap();
+            }
+        }
+    })
+    .unwrap();
+
+    // 3. Silent drop on OP_CTRL_HAS (caller commits tx, responder commits 0 rx).
+    sim.inject_next_fault(
+        Some(client_id),
+        Some(server_id),
+        Some(OP_CTRL_HAS),
+        SimFaultAction::SilentDrop,
+    );
+    let drop_res = sim
+        .block_on({
+            let t = client_transport.clone();
+            let p = server_peer.clone();
+            async move {
+                t.request(
+                    &p,
+                    OP_CTRL_HAS,
+                    Bytes::from(vec![5u8; 19]),
+                    CallOptions::default().with_timeout(DurationNs::from_millis(100)),
+                )
+                .await
+            }
+        })
+        .unwrap();
+    assert_eq!(drop_res, Err(TransportError::TimedOut));
+
+    // 4. Mid-serialization partial cancellation on OP_GET_OBJ (16 ms of 187_500 B at 15 Mbps).
+    let partial_req_bytes = 187_500usize;
+    let expected_partial = serialized_bytes_in(
+        DurationNs::from_millis(16),
+        mbps(15),
+        partial_req_bytes as u64,
+    );
+    sim.block_on({
+        let t = client_transport.clone();
+        let p = server_peer.clone();
+        let clock = client.clock().clone();
+        async move {
+            let req = std::pin::pin!(t.request(
+                &p,
+                OP_GET_OBJ,
+                Bytes::from(vec![6u8; partial_req_bytes]),
+                CallOptions::default(),
+            ));
+            let sleep = std::pin::pin!(clock.sleep(DurationNs::from_millis(16)));
+            let _ = collective_runtime::select_biased(sleep, req).await;
+        }
+    })
+    .unwrap();
+
+    // Verify exact caller-side AND responder-side per-OperationId bytes and conservation invariant.
+    let client_tel = sim.host_network_telemetry(client_id).unwrap();
+    let server_tel = sim.host_network_telemetry(server_id).unwrap();
+    assert_eq!(client_tel, client_transport.telemetry());
+    assert_eq!(server_tel, server.transport().telemetry());
+
+    // Caller breakdown:
+    assert_eq!(
+        client_tel.operation_telemetry(&OP_GET_OBJ).tx_bytes,
+        38 + expected_partial
+    );
+    assert_eq!(client_tel.operation_telemetry(&OP_GET_OBJ).rx_bytes, 4_096);
+    assert_eq!(
+        client_tel.operation_telemetry(&OP_CTRL_HAS).tx_bytes,
+        38 + 19
+    );
+    assert_eq!(client_tel.operation_telemetry(&OP_CTRL_HAS).rx_bytes, 2);
+    assert_eq!(client_tel.operation_telemetry(&OP_CTRL_LIST).tx_bytes, 1);
+    assert_eq!(client_tel.operation_telemetry(&OP_CTRL_LIST).rx_bytes, 70);
+    assert_eq!(
+        client_tel.operation_telemetry(&OP_STREAM_SHARD).tx_bytes,
+        25
+    );
+    assert_eq!(
+        client_tel.operation_telemetry(&OP_STREAM_SHARD).rx_bytes,
+        1_200
+    );
+
+    // Responder breakdown (server received inbound requests and transmitted responses/chunks,
+    // including the exact 11 ms = 16 ms - 5 ms one-way delay of pipelined request bytes
+    // that reached the server's downlink before cancellation!):
+    let expected_server_partial_rx = serialized_bytes_in(
+        DurationNs::from_millis(11),
+        mbps(15),
+        partial_req_bytes as u64,
+    );
+    assert_eq!(server_tel.operation_telemetry(&OP_GET_OBJ).tx_bytes, 4_096);
+    assert_eq!(
+        server_tel.operation_telemetry(&OP_GET_OBJ).rx_bytes,
+        38 + expected_server_partial_rx
+    );
+    assert_eq!(server_tel.operation_telemetry(&OP_CTRL_HAS).tx_bytes, 2);
+    assert_eq!(server_tel.operation_telemetry(&OP_CTRL_HAS).rx_bytes, 38);
+    assert_eq!(server_tel.operation_telemetry(&OP_CTRL_LIST).tx_bytes, 70);
+    assert_eq!(server_tel.operation_telemetry(&OP_CTRL_LIST).rx_bytes, 1);
+    assert_eq!(
+        server_tel.operation_telemetry(&OP_STREAM_SHARD).tx_bytes,
+        1_200
+    );
+    assert_eq!(
+        server_tel.operation_telemetry(&OP_STREAM_SHARD).rx_bytes,
+        25
+    );
+
+    // Conservation: sum over per_operation MUST match host totals byte-for-byte.
+    for tel in [&client_tel, &server_tel] {
+        let summed_tx: u64 = tel.per_operation.values().map(|v| v.tx_bytes).sum();
+        let summed_rx: u64 = tel.per_operation.values().map(|v| v.rx_bytes).sum();
+        assert_eq!(summed_tx, tel.tx_bytes);
+        assert_eq!(summed_rx, tel.rx_bytes);
+    }
+
+    // Partition helper (control vs payload) & snapshot aggregate:
+    let client_ctrl =
+        client_tel.wire_bytes_matching(|op| op == &OP_CTRL_HAS || op == &OP_CTRL_LIST);
+    assert_eq!(client_ctrl.tx_bytes, 38 + 19 + 1);
+    assert_eq!(client_ctrl.rx_bytes, 2 + 70);
+
+    let snap = sim.network_telemetry();
+    let agg = snap.per_operation_totals();
+    assert_eq!(
+        agg.values().map(|v| v.tx_bytes).sum::<u64>(),
+        snap.total_tx_bytes()
+    );
+    assert_eq!(
+        agg.values().map(|v| v.rx_bytes).sum::<u64>(),
+        snap.total_rx_bytes()
+    );
+}
+
+#[test]
+fn run_before_stops_strictly_before_boundary_without_perturbing_trace_fingerprint() {
+    for mode in [TieBreakingMode::Strict, TieBreakingMode::Chaos] {
+        let run_test = |split_at: Option<u64>| {
+            let mut sim = Simulator::new(
+                SimConfig::new(777)
+                    .with_tie_breaking(mode)
+                    .with_trace_mode(TraceMode::Full),
+            );
+            let fired = Arc::new(Mutex::new(Vec::<(u64, &'static str)>::new()));
+            for (at_ms, label) in [(100, "a"), (500, "b1"), (500, "b2"), (900, "c")] {
+                let f = Arc::clone(&fired);
+                sim.schedule_action_at(InstantNs::from_nanos(at_ms * 1_000_000), move |s| {
+                    f.lock().unwrap().push((s.now().as_nanos(), label));
+                })
+                .unwrap();
+            }
+            if let Some(boundary_ms) = split_at {
+                let boundary = InstantNs::from_nanos(boundary_ms * 1_000_000);
+                sim.run_before(boundary).unwrap();
+                assert_eq!(sim.now(), boundary);
+                // Only events strictly < 500 ms have executed!
+                assert_eq!(
+                    *fired.lock().unwrap(),
+                    vec![(100 * 1_000_000, "a")],
+                    "run_before must not execute events at boundary ({mode})"
+                );
+            }
+            sim.run_until(InstantNs::from_nanos(1_000 * 1_000_000))
+                .unwrap();
+            let log = fired.lock().unwrap().clone();
+            (sim.trace_fingerprint(), log)
+        };
+
+        let (unsplit_fp, unsplit_log) = run_test(None);
+        let (split_fp, split_log) = run_test(Some(500));
+        assert_eq!(split_fp, unsplit_fp);
+        assert_eq!(split_log, unsplit_log);
+    }
+}

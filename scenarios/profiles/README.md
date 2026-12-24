@@ -16,6 +16,10 @@ links, and host churn — shared across simulation scenarios
   circuit setup delay amortized by circuit reuse, 60 s idle expiry and
   10-minute lifetime rotation, 250 ms base RTT, 2 MB/s per-circuit throughput
   cap, and NAT-crossing inbound reachability across all cohorts.
+- [`dual.json`](./dual.json) — mixed dual-transport profile for Full ADR and
+  Holdout evaluations combining direct clearnet (`direct`, `broadband`),
+  NAT-restricted outbound-only (`nat_broadband`), Tor-only (`tor`, `mobile`),
+  and dual-transport institutional fiber (`fiber`) cohorts in one scenario.
 
 Each profile embeds documented real-world parameter sources per
 [ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md). Any

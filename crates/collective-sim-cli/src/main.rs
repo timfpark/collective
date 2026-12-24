@@ -4,12 +4,14 @@
 mod cli;
 mod compare;
 mod config;
+mod dag_workload;
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
 mod json;
 mod runner;
 mod scorecard;
+mod stage2;
 
 use std::env;
 use std::fs;

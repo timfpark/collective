@@ -7,10 +7,11 @@ use std::fs;
 use std::path::Path;
 
 use collective_host::{
-    CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RETRY_BACKOFF_BASE,
-    DEFAULT_RETRY_BACKOFF_MAX, PeerOrder,
+    CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RECONCILE_INTERVAL,
+    DEFAULT_REPLICATION_K_TARGET, DEFAULT_REPLICATION_WAKE_JITTER_MAX, DEFAULT_RETRY_BACKOFF_BASE,
+    DEFAULT_RETRY_BACKOFF_MAX, MAX_TRACKED_ROOTS_LIMIT, PeerOrder, RetireMode,
 };
-use collective_object::CompressionCodec;
+use collective_object::{CompressionCodec, ObjectBounds};
 use collective_runtime::DurationNs;
 use collective_sim::{
     DropRate, LinkProfile, NetworkProfile, SimFaultAction, TieBreakingMode, TorCircuitProfile,
@@ -25,8 +26,16 @@ use crate::json::JsonValue;
 pub const SUPPORTED_SCHEMA_VERSION: u64 = 1;
 
 const DEFAULT_PAGE_BYTES: usize = 4096;
+const DEFAULT_DAG_LEAF_BYTES: usize = 4096;
 const MAX_PAGES_PER_BOOK: u64 = 10_000;
 const MAX_GENERATED_READS: u64 = 100_000;
+const MAX_DAG_DEPTH: usize = 8;
+const MAX_DAG_LEAVES: usize = 65_536;
+/// Maximum logical leaf payload bytes (2 MiB, safely under the 4 MiB draft raw
+/// object ceiling after envelope, codec, and AEAD framing).
+pub const MAX_DAG_LEAF_BYTES: usize = 2 * 1024 * 1024;
+const DEFAULT_PREPEND_INSERT_BYTES: usize = 64;
+const DEFAULT_STAGE2_READ_TIMEOUT_SECS: u64 = 45;
 
 /// Error returned while loading or validating scenario/profile JSON configs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -512,13 +521,219 @@ pub struct HostilePeerGroupSpec {
     pub include_in_honest_known_peers: bool,
 }
 
-/// Explicit scheduled page read attempt.
+/// Generic synthetic Merkle DAG workload specification (ADR 0008 Stage 2).
+///
+/// Models representative file/directory tree shapes parameterized by depth,
+/// fan-out, leaf payload sizes, and encryption mode using schema-agnostic
+/// `collective_host::DagNode` (`Leaf` / key-sorted `Branch`, entity `0x85`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DagSpec {
+    pub depth: usize,
+    pub fan_out: usize,
+    pub leaf_count: usize,
+    pub min_leaf_bytes: usize,
+    pub max_leaf_bytes: usize,
+    pub publish_mode: FixturePublishMode,
+    pub leaf_compression: CompressionCodec,
+    pub pin_published_roots: bool,
+    pub publisher_hosts: Vec<usize>,
+    pub initial_replica_hosts: Vec<usize>,
+}
+
+impl DagSpec {
+    /// Return all honest host indices holding the initial durable DAG copy at
+    /// `t = 0`.
+    #[must_use]
+    pub fn initial_holder_hosts(&self) -> BTreeSet<usize> {
+        let mut holders = BTreeSet::new();
+        holders.extend(self.publisher_hosts.iter().copied());
+        holders.extend(self.initial_replica_hosts.iter().copied());
+        holders
+    }
+}
+
+/// Dataset declared by a scenario manifest (`collection` and `dag` are
+/// mutually exclusive; exactly one is required).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DatasetSpec {
+    Collection(CollectionSpec),
+    Dag(DagSpec),
+}
+
+impl DatasetSpec {
+    /// Return the configured publisher host indices.
+    #[must_use]
+    pub fn publisher_hosts(&self) -> &[usize] {
+        match self {
+            Self::Collection(c) => &c.publisher_hosts,
+            Self::Dag(d) => &d.publisher_hosts,
+        }
+    }
+
+    /// Return all honest host indices holding the initial durable dataset copy
+    /// at `t = 0`.
+    #[must_use]
+    pub fn initial_holder_hosts(&self) -> BTreeSet<usize> {
+        match self {
+            Self::Collection(c) => c.initial_holder_hosts(),
+            Self::Dag(d) => d.initial_holder_hosts(),
+        }
+    }
+
+    /// Return whether published edition roots should be pinned by default.
+    #[must_use]
+    pub const fn pin_published_roots(&self) -> bool {
+        match self {
+            Self::Collection(c) => c.pin_published_roots,
+            Self::Dag(d) => d.pin_published_roots,
+        }
+    }
+
+    /// Return the encryption / access-envelope publish mode.
+    #[must_use]
+    pub const fn publish_mode(&self) -> FixturePublishMode {
+        match self {
+            Self::Collection(c) => c.publish_mode,
+            Self::Dag(d) => d.publish_mode,
+        }
+    }
+
+    /// Return all addressable read targets in canonical sorted order.
+    #[must_use]
+    pub fn all_read_targets(&self) -> Vec<ReadTarget> {
+        match self {
+            Self::Collection(c) => c
+                .all_targets()
+                .into_iter()
+                .map(|(book, page)| ReadTarget::BookPage { book, page })
+                .collect(),
+            Self::Dag(d) => (0..d.leaf_count)
+                .map(|leaf_index| ReadTarget::DagLeaf { leaf_index })
+                .collect(),
+        }
+    }
+}
+
+/// Target item addressed by a reader workload attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadTarget {
+    BookPage { book: String, page: u64 },
+    DagLeaf { leaf_index: usize },
+}
+
+/// Deterministic honest-host subset selector shared by `departures` and
+/// `sleep_outages`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostSelectionSpec {
+    /// Explicit deduplicated honest host indices.
+    Explicit(Vec<usize>),
+    /// Seeded deterministic fraction of honest hosts in basis points
+    /// (`1..=10_000`), optionally forcing inclusion of the original publisher.
+    Fraction {
+        fraction_bps: u64,
+        include_original_publisher: bool,
+    },
+}
+
+/// Stage 2 background Merkle DAG replication schedule block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplicationScheduleSpec {
+    pub enabled: bool,
+    pub k_target: usize,
+    pub reconcile_interval: DurationNs,
+    pub initial_jitter_max: DurationNs,
+    pub wake_jitter_max: DurationNs,
+    pub participating_hosts: Vec<usize>,
+    pub host_budgets: BTreeMap<usize, u64>,
+    pub volunteer_all_tracked_roots: bool,
+    pub volunteer_hosts: BTreeSet<usize>,
+    pub discover_roots_from_peers: bool,
+    pub accept_announced_roots: bool,
+    pub auto_track_published_roots: bool,
+    pub announce_initial_roots: bool,
+    pub max_tracked_roots: usize,
+    pub warmup_convergence_window: DurationNs,
+}
+
+/// Scheduled permanent host departure wave and repair horizon `W_repair`
+/// (ADR 0008 Dimension 2 Durability).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepartureEventSpec {
+    pub at_ns: u64,
+    pub repair_horizon_ns: u64,
+    pub selection: HostSelectionSpec,
+    pub k_target_override: Option<usize>,
+}
+
+/// Scheduled temporary laptop sleep / wake outage interval (with optional
+/// repeating diurnal period and per-host seeded stagger).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SleepOutageSpec {
+    pub selection: HostSelectionSpec,
+    pub sleep_at_ns: u64,
+    pub duration_ns: u64,
+    pub repeat_interval_ns: Option<u64>,
+    pub until_ns: u64,
+    pub stagger_max_ns: u64,
+}
+
+/// Target leaf or subtree selected by a scheduled Stage 2 DAG edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditTargetSpec {
+    LeafIndex(usize),
+    SeededRandomLeaf,
+    SubtreePrefix(Vec<usize>),
+}
+
+/// Deterministic payload mutation applied to each target leaf during an edit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditMutationSpec {
+    /// Modify bytes in place without changing leaf byte length.
+    #[default]
+    InPlace,
+    /// Generate a fresh deterministic replacement payload of optional target
+    /// byte length (defaults to current leaf length).
+    Replace { new_leaf_bytes: Option<usize> },
+    /// Prepend `insert_bytes` deterministic bytes at the start of the leaf
+    /// (byte-shifting insertion per ADR 0008).
+    PrependInsert { insert_bytes: usize },
+}
+
+/// Scheduled quiet-background Merkle DAG edit event (`R1 -> R2`) with
+/// convergence deadline `W_edit_max` (ADR 0008 Dimension 4 Edit Cost).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditEventSpec {
+    pub at_ns: u64,
+    pub convergence_deadline_ns: u64,
+    pub editor_host: usize,
+    pub target: EditTargetSpec,
+    pub mutation: EditMutationSpec,
+    pub pin_new_root: Option<bool>,
+    pub announce: bool,
+    pub allow_remote_fetch: bool,
+    pub allow_concurrent_reads: bool,
+}
+
+/// Scheduled edition unpinning / garbage-collection retirement event
+/// (ADR 0008 Dimension 3 Hosting Cost).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditionRetirementSpec {
+    pub at_ns: u64,
+    pub edition: usize,
+    pub hosts: Option<Vec<usize>>,
+    pub mode: RetireMode,
+    pub untrack_root: bool,
+    pub grace_period_ns: u64,
+    pub remove_from_u_corpus: bool,
+}
+
+/// Explicit scheduled read attempt (book/page on `collection` or `leaf_index`
+/// on `dag`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplicitReadRequest {
     pub at_ns: u64,
     pub reader_host: usize,
-    pub book: String,
-    pub page: u64,
+    pub target: ReadTarget,
 }
 
 /// Target selection strategy for periodic workload generation.
@@ -571,9 +786,34 @@ pub struct ScenarioManifest {
     pub max_steps: Option<u64>,
     pub windows: ScenarioWindows,
     pub hosts: HostsSpec,
-    pub collection: CollectionSpec,
+    pub dataset: DatasetSpec,
     pub hostile_peers: Vec<HostilePeerGroupSpec>,
-    pub workload: WorkloadSpec,
+    pub workload: Option<WorkloadSpec>,
+    pub replication: Option<ReplicationScheduleSpec>,
+    pub departures: Vec<DepartureEventSpec>,
+    pub sleep_outages: Vec<SleepOutageSpec>,
+    pub edits: Vec<EditEventSpec>,
+    pub edition_retirements: Vec<EditionRetirementSpec>,
+}
+
+impl ScenarioManifest {
+    /// Borrow the generic synthetic [`DagSpec`] if this manifest uses `dag`.
+    #[must_use]
+    pub const fn dag(&self) -> Option<&DagSpec> {
+        match &self.dataset {
+            DatasetSpec::Dag(d) => Some(d),
+            DatasetSpec::Collection(_) => None,
+        }
+    }
+
+    /// Return the effective replication target `k_target` (defaulting to
+    /// [`DEFAULT_REPLICATION_K_TARGET`] when `replication` is absent).
+    #[must_use]
+    pub fn effective_k_target(&self) -> usize {
+        self.replication
+            .as_ref()
+            .map_or(DEFAULT_REPLICATION_K_TARGET, |r| r.k_target)
+    }
 }
 
 /// Loaded scenario manifest paired with its exact file-bytes SHA-256 provenance
@@ -635,8 +875,14 @@ impl ScenarioManifest {
                 "windows",
                 "hosts",
                 "collection",
+                "dag",
                 "hostile_peers",
                 "workload",
+                "replication",
+                "departures",
+                "sleep_outages",
+                "edits",
+                "edition_retirements",
             ],
         )?;
 
@@ -695,19 +941,97 @@ impl ScenarioManifest {
         let windows = parse_windows(windows_val)?;
 
         let hosts_val = require_field(obj, "hosts", "scenario manifest root")?;
-        let hosts = parse_hosts(hosts_val, &windows)?;
+        let (mut hosts, explicit_reader_initial_cache) = parse_hosts(hosts_val, &windows)?;
         let honest_count = hosts.honest_hosts.len();
 
-        let collection_val = require_field(obj, "collection", "scenario manifest root")?;
-        let collection = parse_collection(collection_val, honest_count)?;
+        let has_collection = obj.get("collection").is_some_and(|v| !v.is_null());
+        let has_dag = obj.get("dag").is_some_and(|v| !v.is_null());
+        let dataset = match (has_collection, has_dag) {
+            (true, true) => {
+                return Err(ConfigError::new(
+                    "scenario manifest cannot specify both 'collection' and 'dag' (they are mutually exclusive)",
+                ));
+            }
+            (false, false) => {
+                return Err(ConfigError::new(
+                    "scenario manifest must specify either 'collection' or 'dag'",
+                ));
+            }
+            (true, false) => DatasetSpec::Collection(parse_collection(
+                obj.get("collection").expect("checked present"),
+                honest_count,
+            )?),
+            (false, true) => DatasetSpec::Dag(parse_dag(
+                obj.get("dag").expect("checked present"),
+                honest_count,
+            )?),
+        };
 
         let hostile_peers = match obj.get("hostile_peers") {
             None | Some(JsonValue::Null) => Vec::new(),
             Some(val) => parse_hostile_peers(val, hosts.default_storage_budget_bytes)?,
         };
 
-        let workload_val = require_field(obj, "workload", "scenario manifest root")?;
-        let workload = parse_workload(workload_val, honest_count, &collection, &windows)?;
+        let replication = match obj.get("replication") {
+            None | Some(JsonValue::Null) => None,
+            Some(val) => Some(parse_replication(val, honest_count, &windows)?),
+        };
+
+        // Apply optional per-host storage budget overrides from `replication`
+        // and default `reader_initial_cache` to `Empty` when Stage 2
+        // replication is active (preserving Stage 1's `RootOnly` default when
+        // replication is absent).
+        if let Some(rep) = &replication {
+            for (&host_idx, &budget) in &rep.host_budgets {
+                hosts.honest_hosts[host_idx].storage_budget_bytes = budget;
+            }
+            if rep.enabled && !explicit_reader_initial_cache {
+                hosts.reader_initial_cache = ReaderInitialCache::Empty;
+            }
+        }
+
+        let primary_pub_idx = dataset.publisher_hosts()[0];
+        let departures = match obj.get("departures") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(val) => parse_departures(val, honest_count, primary_pub_idx, &windows)?,
+        };
+
+        let sleep_outages = match obj.get("sleep_outages") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(val) => parse_sleep_outages(val, honest_count, primary_pub_idx, &windows)?,
+        };
+
+        let edits = match obj.get("edits") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(val) => parse_edits(val, honest_count, &dataset, &windows)?,
+        };
+
+        let edition_retirements = match obj.get("edition_retirements") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(val) => parse_edition_retirements(val, honest_count, &edits, &windows)?,
+        };
+
+        let has_stage2 = replication.is_some()
+            || !departures.is_empty()
+            || !sleep_outages.is_empty()
+            || !edits.is_empty()
+            || !edition_retirements.is_empty();
+
+        let workload = match obj.get("workload") {
+            None | Some(JsonValue::Null) => {
+                if !has_stage2 {
+                    return Err(ConfigError::new(
+                        "scenario manifest root: missing required field 'workload' (optional only when Stage 2 schedules are present)",
+                    ));
+                }
+                None
+            }
+            Some(val) => Some(parse_workload(val, honest_count, &dataset, &windows)?),
+        };
+
+        if let Some(wl) = &workload {
+            validate_quiet_edit_windows(wl, &edits)?;
+        }
 
         Ok(Self {
             name,
@@ -721,9 +1045,14 @@ impl ScenarioManifest {
             max_steps,
             windows,
             hosts,
-            collection,
+            dataset,
             hostile_peers,
             workload,
+            replication,
+            departures,
+            sleep_outages,
+            edits,
+            edition_retirements,
         })
     }
 
@@ -1296,11 +1625,13 @@ fn parse_windows(val: &JsonValue) -> Result<ScenarioWindows, ConfigError> {
     let warmup =
         parse_optional_duration(obj, "warmup_ms", "warmup_ns", ctx)?.unwrap_or(DurationNs::ZERO);
     let measurement = parse_required_duration(obj, "measurement_ms", "measurement_ns", ctx)?;
-    let read_timeout = parse_required_duration(obj, "read_timeout_ms", "read_timeout_ns", ctx)?;
-
     if measurement.is_zero() {
         return Err(ConfigError::new("windows.measurement must be > 0"));
     }
+    let read_timeout = parse_optional_duration(obj, "read_timeout_ms", "read_timeout_ns", ctx)?
+        .unwrap_or_else(|| {
+            DurationNs::from_secs(DEFAULT_STAGE2_READ_TIMEOUT_SECS).min(measurement)
+        });
     if read_timeout.is_zero() {
         return Err(ConfigError::new(
             "windows.read_timeout (T_read_max) must be > 0",
@@ -1339,7 +1670,10 @@ fn parse_cache_policy(
     }
 }
 
-fn parse_hosts(val: &JsonValue, windows: &ScenarioWindows) -> Result<HostsSpec, ConfigError> {
+fn parse_hosts(
+    val: &JsonValue,
+    windows: &ScenarioWindows,
+) -> Result<(HostsSpec, bool), ConfigError> {
     let ctx = "hosts";
     let obj = require_object(val, ctx)?;
     reject_unknown_keys(
@@ -1426,9 +1760,14 @@ fn parse_hosts(val: &JsonValue, windows: &ScenarioWindows) -> Result<HostsSpec, 
         ));
     }
 
-    let reader_initial_cache = match optional_str(obj, "reader_initial_cache", ctx)? {
-        None | Some("root_only") => ReaderInitialCache::RootOnly,
-        Some("empty") => ReaderInitialCache::Empty,
+    let (reader_initial_cache, explicit_reader_initial_cache) = match optional_str(
+        obj,
+        "reader_initial_cache",
+        ctx,
+    )? {
+        None => (ReaderInitialCache::RootOnly, false),
+        Some("root_only") => (ReaderInitialCache::RootOnly, true),
+        Some("empty") => (ReaderInitialCache::Empty, true),
         Some(other) => {
             return Err(ConfigError::new(format!(
                 "hosts.reader_initial_cache: invalid value '{other}' (expected 'root_only' or 'empty')"
@@ -1565,17 +1904,20 @@ fn parse_hosts(val: &JsonValue, windows: &ScenarioWindows) -> Result<HostsSpec, 
         }
     }
 
-    Ok(HostsSpec {
-        honest_hosts,
-        default_storage_budget_bytes: default_budget,
-        peer_order,
-        hostile_peer_placement,
-        request_timeout,
-        max_retries_per_peer,
-        retry_backoff_base,
-        retry_backoff_max,
-        reader_initial_cache,
-    })
+    Ok((
+        HostsSpec {
+            honest_hosts,
+            default_storage_budget_bytes: default_budget,
+            peer_order,
+            hostile_peer_placement,
+            request_timeout,
+            max_retries_per_peer,
+            retry_backoff_base,
+            retry_backoff_max,
+            reader_initial_cache,
+        },
+        explicit_reader_initial_cache,
+    ))
 }
 
 fn parse_collection(val: &JsonValue, honest_count: usize) -> Result<CollectionSpec, ConfigError> {
@@ -1875,8 +2217,8 @@ fn parse_single_hostile_group(
     })
 }
 
-fn default_reader_hosts(honest_count: usize, collection: &CollectionSpec) -> Vec<usize> {
-    let holders = collection.initial_holder_hosts();
+fn default_reader_hosts(honest_count: usize, dataset: &DatasetSpec) -> Vec<usize> {
+    let holders = dataset.initial_holder_hosts();
     let non_holders: Vec<usize> = (0..honest_count).filter(|i| !holders.contains(i)).collect();
     if non_holders.is_empty() {
         (0..honest_count).collect()
@@ -1888,18 +2230,17 @@ fn default_reader_hosts(honest_count: usize, collection: &CollectionSpec) -> Vec
 fn parse_workload(
     val: &JsonValue,
     honest_count: usize,
-    collection: &CollectionSpec,
+    dataset: &DatasetSpec,
     windows: &ScenarioWindows,
 ) -> Result<WorkloadSpec, ConfigError> {
     let ctx = "workload";
     let obj = require_object(val, ctx)?;
     reject_unknown_keys(obj, ctx, &["requests", "periodic", "random"])?;
 
-    let book_map: BTreeMap<&str, &BookSpec> = collection
-        .books
-        .iter()
-        .map(|b| (b.title.as_str(), b))
-        .collect();
+    let book_map: BTreeMap<&str, &BookSpec> = match dataset {
+        DatasetSpec::Collection(c) => c.books.iter().map(|b| (b.title.as_str(), b)).collect(),
+        DatasetSpec::Dag(_) => BTreeMap::new(),
+    };
     let t_end = windows.t_end_ns();
 
     let mut requests = Vec::new();
@@ -1913,7 +2254,14 @@ fn parse_workload(
             reject_unknown_keys(
                 robj,
                 &rctx,
-                &["at_ms", "at_ns", "reader_host", "book", "page"],
+                &[
+                    "at_ms",
+                    "at_ns",
+                    "reader_host",
+                    "book",
+                    "page",
+                    "leaf_index",
+                ],
             )?;
             let at = parse_required_duration(robj, "at_ms", "at_ns", &rctx)?;
             if at.as_nanos() > t_end {
@@ -1928,23 +2276,52 @@ fn parse_workload(
                     "{rctx}.reader_host: {reader_host} out of range (honest hosts: 0..{honest_count})"
                 )));
             }
-            let book = require_non_empty_str(robj, "book", &rctx)?;
-            let Some(book_spec) = book_map.get(book) else {
-                return Err(ConfigError::new(format!(
-                    "{rctx}.book: unknown book '{book}'"
-                )));
+            let target = match dataset {
+                DatasetSpec::Collection(_) => {
+                    if robj.get("leaf_index").is_some_and(|v| !v.is_null()) {
+                        return Err(ConfigError::new(format!(
+                            "{rctx}.leaf_index is only valid for 'dag' scenarios"
+                        )));
+                    }
+                    let book = require_non_empty_str(robj, "book", &rctx)?;
+                    let Some(book_spec) = book_map.get(book) else {
+                        return Err(ConfigError::new(format!(
+                            "{rctx}.book: unknown book '{book}'"
+                        )));
+                    };
+                    let page = require_u64(robj, "page", &rctx)?;
+                    if !book_spec.has_page(page) {
+                        return Err(ConfigError::new(format!(
+                            "{rctx}.page: page {page} does not exist in book '{book}'"
+                        )));
+                    }
+                    ReadTarget::BookPage {
+                        book: book.to_owned(),
+                        page,
+                    }
+                }
+                DatasetSpec::Dag(dag) => {
+                    if robj.get("book").is_some_and(|v| !v.is_null())
+                        || robj.get("page").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(ConfigError::new(format!(
+                            "{rctx}: 'book'/'page' fields are only valid for 'collection' scenarios; use 'leaf_index' for 'dag'"
+                        )));
+                    }
+                    let leaf_index = require_usize(robj, "leaf_index", &rctx)?;
+                    if leaf_index >= dag.leaf_count {
+                        return Err(ConfigError::new(format!(
+                            "{rctx}.leaf_index: {leaf_index} out of range (dag leaf_count: {})",
+                            dag.leaf_count
+                        )));
+                    }
+                    ReadTarget::DagLeaf { leaf_index }
+                }
             };
-            let page = require_u64(robj, "page", &rctx)?;
-            if !book_spec.has_page(page) {
-                return Err(ConfigError::new(format!(
-                    "{rctx}.page: page {page} does not exist in book '{book}'"
-                )));
-            }
             requests.push(ExplicitReadRequest {
                 at_ns: at.as_nanos(),
                 reader_host,
-                book: book.to_owned(),
-                page,
+                target,
             });
         }
     }
@@ -1970,7 +2347,7 @@ fn parse_workload(
                 ],
             )?;
             let reader_hosts = match pobj.get("reader_hosts") {
-                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, collection),
+                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, dataset),
                 Some(rv) => {
                     let list =
                         parse_host_index_list(rv, "workload.periodic.reader_hosts", honest_count)?;
@@ -2046,7 +2423,7 @@ fn parse_workload(
                 ],
             )?;
             let reader_hosts = match robj.get("reader_hosts") {
-                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, collection),
+                None | Some(JsonValue::Null) => default_reader_hosts(honest_count, dataset),
                 Some(rv) => {
                     let list =
                         parse_host_index_list(rv, "workload.random.reader_hosts", honest_count)?;
@@ -2096,6 +2473,1111 @@ fn parse_workload(
         periodic,
         random,
     })
+}
+
+fn optional_f64(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<f64>, ConfigError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => match val.as_f64() {
+            Some(v) if v.is_finite() => Ok(Some(v)),
+            Some(_) => Err(ConfigError::new(format!(
+                "{ctx}.{key}: expected finite number"
+            ))),
+            None => Err(ConfigError::new(format!(
+                "{ctx}.{key}: expected number, found {}",
+                val.type_name()
+            ))),
+        },
+    }
+}
+
+fn parse_publish_mode_str(val: &str, ctx: &str) -> Result<FixturePublishMode, ConfigError> {
+    match val {
+        "public" => Ok(FixturePublishMode::Public),
+        "keyed" => Ok(FixturePublishMode::Keyed),
+        "keyed_envelope" => Ok(FixturePublishMode::KeyedEnvelope),
+        other => Err(ConfigError::new(format!(
+            "{ctx}: invalid value '{other}' (expected 'public', 'keyed', or 'keyed_envelope')"
+        ))),
+    }
+}
+
+fn parse_dag(val: &JsonValue, honest_count: usize) -> Result<DagSpec, ConfigError> {
+    let ctx = "dag";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "depth",
+            "fan_out",
+            "leaf_count",
+            "leaf_bytes",
+            "min_leaf_bytes",
+            "max_leaf_bytes",
+            "publish_mode",
+            "encryption_mode",
+            "leaf_compression",
+            "pin_published_roots",
+            "publisher_hosts",
+            "initial_replica_hosts",
+        ],
+    )?;
+
+    let depth = require_usize(obj, "depth", ctx)?;
+    if depth > MAX_DAG_DEPTH {
+        return Err(ConfigError::new(format!(
+            "dag.depth ({depth}) exceeds maximum {MAX_DAG_DEPTH}"
+        )));
+    }
+
+    let max_links = ObjectBounds::DRAFT_DEFAULT.max_links;
+    let fan_out = if depth == 0 {
+        let f = optional_usize(obj, "fan_out", ctx)?.unwrap_or(1);
+        if f != 1 {
+            return Err(ConfigError::new(
+                "dag.fan_out must be 1 (or omitted) when dag.depth == 0",
+            ));
+        }
+        1
+    } else {
+        let f = require_usize(obj, "fan_out", ctx)?;
+        if f == 0 {
+            return Err(ConfigError::new(
+                "dag.fan_out must be >= 1 when dag.depth >= 1",
+            ));
+        }
+        if f > max_links {
+            return Err(ConfigError::new(format!(
+                "dag.fan_out ({f}) exceeds normative max_links ({max_links})"
+            )));
+        }
+        f
+    };
+
+    let max_leaves_for_shape: u128 = if depth == 0 {
+        1
+    } else {
+        let mut prod: u128 = 1;
+        for _ in 0..depth {
+            prod = prod.saturating_mul(fan_out as u128);
+            if prod > MAX_DAG_LEAVES as u128 {
+                break;
+            }
+        }
+        prod
+    };
+
+    let leaf_count = match optional_usize(obj, "leaf_count", ctx)? {
+        Some(explicit) => {
+            if explicit == 0 {
+                return Err(ConfigError::new("dag.leaf_count must be >= 1"));
+            }
+            if explicit > MAX_DAG_LEAVES {
+                return Err(ConfigError::new(format!(
+                    "dag.leaf_count ({explicit}) exceeds maximum {MAX_DAG_LEAVES}"
+                )));
+            }
+            if (explicit as u128) > max_leaves_for_shape {
+                return Err(ConfigError::new(format!(
+                    "dag.leaf_count ({explicit}) exceeds fan_out^depth ({max_leaves_for_shape})"
+                )));
+            }
+            explicit
+        }
+        None => {
+            if max_leaves_for_shape > MAX_DAG_LEAVES as u128 {
+                return Err(ConfigError::new(format!(
+                    "dag fan_out^depth ({fan_out}^{depth}) exceeds maximum {MAX_DAG_LEAVES} leaves; specify an explicit 'leaf_count' or smaller depth/fan_out"
+                )));
+            }
+            max_leaves_for_shape as usize
+        }
+    };
+
+    let fixed_leaf = optional_usize(obj, "leaf_bytes", ctx)?;
+    let min_leaf = optional_usize(obj, "min_leaf_bytes", ctx)?;
+    let max_leaf = optional_usize(obj, "max_leaf_bytes", ctx)?;
+    let (min_leaf_bytes, max_leaf_bytes) = match (fixed_leaf, min_leaf, max_leaf) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+            return Err(ConfigError::new(
+                "dag: specify either 'leaf_bytes' or 'min_leaf_bytes'/'max_leaf_bytes', not both",
+            ));
+        }
+        (Some(bytes), None, None) => (bytes, bytes),
+        (None, Some(min_b), Some(max_b)) => (min_b, max_b),
+        (None, Some(_), None) | (None, None, Some(_)) => {
+            return Err(ConfigError::new(
+                "dag: 'min_leaf_bytes' and 'max_leaf_bytes' must be specified together",
+            ));
+        }
+        (None, None, None) => (DEFAULT_DAG_LEAF_BYTES, DEFAULT_DAG_LEAF_BYTES),
+    };
+    if min_leaf_bytes == 0 {
+        return Err(ConfigError::new("dag leaf byte size must be >= 1"));
+    }
+    if max_leaf_bytes < min_leaf_bytes {
+        return Err(ConfigError::new(format!(
+            "dag.max_leaf_bytes ({max_leaf_bytes}) must be >= dag.min_leaf_bytes ({min_leaf_bytes})"
+        )));
+    }
+    if max_leaf_bytes > MAX_DAG_LEAF_BYTES {
+        return Err(ConfigError::new(format!(
+            "dag leaf byte size ({max_leaf_bytes}) exceeds maximum {MAX_DAG_LEAF_BYTES}"
+        )));
+    }
+
+    let publish_mode_str = optional_str(obj, "publish_mode", ctx)?;
+    let encryption_mode_str = optional_str(obj, "encryption_mode", ctx)?;
+    let publish_mode = match (publish_mode_str, encryption_mode_str) {
+        (Some(_), Some(_)) => {
+            return Err(ConfigError::new(
+                "dag: specify either 'publish_mode' or 'encryption_mode', not both",
+            ));
+        }
+        (Some(s), None) => parse_publish_mode_str(s, "dag.publish_mode")?,
+        (None, Some(s)) => parse_publish_mode_str(s, "dag.encryption_mode")?,
+        (None, None) => FixturePublishMode::Public,
+    };
+
+    let leaf_compression = match optional_str(obj, "leaf_compression", ctx)? {
+        None | Some("none") => CompressionCodec::NONE,
+        Some("draft_v1") => CompressionCodec::DRAFT_V1,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "dag.leaf_compression: invalid value '{other}' (expected 'none' or 'draft_v1')"
+            )));
+        }
+    };
+
+    let pin_published_roots = optional_bool(obj, "pin_published_roots", ctx)?.unwrap_or(true);
+
+    let publisher_hosts = match obj.get("publisher_hosts") {
+        None | Some(JsonValue::Null) => vec![0],
+        Some(v) => {
+            let list = parse_host_index_list(v, "dag.publisher_hosts", honest_count)?;
+            if list.is_empty() {
+                return Err(ConfigError::new(
+                    "dag.publisher_hosts must specify at least one honest host",
+                ));
+            }
+            list
+        }
+    };
+
+    let initial_replica_hosts = match obj.get("initial_replica_hosts") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(v) => parse_host_index_list(v, "dag.initial_replica_hosts", honest_count)?,
+    };
+
+    Ok(DagSpec {
+        depth,
+        fan_out,
+        leaf_count,
+        min_leaf_bytes,
+        max_leaf_bytes,
+        publish_mode,
+        leaf_compression,
+        pin_published_roots,
+        publisher_hosts,
+        initial_replica_hosts,
+    })
+}
+
+fn parse_replication(
+    val: &JsonValue,
+    honest_count: usize,
+    windows: &ScenarioWindows,
+) -> Result<ReplicationScheduleSpec, ConfigError> {
+    let ctx = "replication";
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "enabled",
+            "k_target",
+            "reconcile_interval_ms",
+            "reconcile_interval_ns",
+            "initial_jitter_max_ms",
+            "initial_jitter_max_ns",
+            "wake_jitter_max_ms",
+            "wake_jitter_max_ns",
+            "participating_hosts",
+            "host_budgets",
+            "volunteer_all_tracked_roots",
+            "volunteer_hosts",
+            "discover_roots_from_peers",
+            "accept_announced_roots",
+            "auto_track_published_roots",
+            "announce_initial_roots",
+            "max_tracked_roots",
+            "warmup_convergence_ms",
+            "warmup_convergence_ns",
+        ],
+    )?;
+
+    let enabled = optional_bool(obj, "enabled", ctx)?.unwrap_or(true);
+    let k_target = optional_usize(obj, "k_target", ctx)?.unwrap_or(DEFAULT_REPLICATION_K_TARGET);
+    if k_target == 0 {
+        return Err(ConfigError::new("replication.k_target must be >= 1"));
+    }
+
+    let reconcile_interval =
+        parse_optional_duration(obj, "reconcile_interval_ms", "reconcile_interval_ns", ctx)?
+            .unwrap_or(DEFAULT_RECONCILE_INTERVAL);
+    let initial_jitter_max =
+        parse_optional_duration(obj, "initial_jitter_max_ms", "initial_jitter_max_ns", ctx)?
+            .unwrap_or_else(|| reconcile_interval.min(DEFAULT_RECONCILE_INTERVAL));
+    let wake_jitter_max =
+        parse_optional_duration(obj, "wake_jitter_max_ms", "wake_jitter_max_ns", ctx)?
+            .unwrap_or(DEFAULT_REPLICATION_WAKE_JITTER_MAX);
+
+    let participating_hosts = match obj.get("participating_hosts") {
+        None | Some(JsonValue::Null) => (0..honest_count).collect(),
+        Some(v) => {
+            let list = parse_host_index_list(v, "replication.participating_hosts", honest_count)?;
+            if enabled && list.is_empty() {
+                return Err(ConfigError::new(
+                    "replication.participating_hosts must not be empty when replication is enabled",
+                ));
+            }
+            list
+        }
+    };
+
+    let mut host_budgets = BTreeMap::new();
+    if let Some(bval) = obj.get("host_budgets")
+        && !bval.is_null()
+    {
+        let bobj = require_object(bval, "replication.host_budgets")?;
+        for (k, v) in bobj {
+            let idx = k.parse::<usize>().map_err(|_| {
+                ConfigError::new(format!(
+                    "replication.host_budgets: invalid host index key '{k}'"
+                ))
+            })?;
+            if idx >= honest_count {
+                return Err(ConfigError::new(format!(
+                    "replication.host_budgets.{k}: host index {idx} out of range (honest hosts: 0..{honest_count})"
+                )));
+            }
+            let budget = v.as_u64().ok_or_else(|| {
+                ConfigError::new(format!(
+                    "replication.host_budgets.{k}: expected non-negative integer bytes"
+                ))
+            })?;
+            host_budgets.insert(idx, budget);
+        }
+    }
+
+    let volunteer_all_tracked_roots =
+        optional_bool(obj, "volunteer_all_tracked_roots", ctx)?.unwrap_or(false);
+    let volunteer_hosts: BTreeSet<usize> = match obj.get("volunteer_hosts") {
+        None | Some(JsonValue::Null) => BTreeSet::new(),
+        Some(v) => parse_host_index_list(v, "replication.volunteer_hosts", honest_count)?
+            .into_iter()
+            .collect(),
+    };
+    let discover_roots_from_peers =
+        optional_bool(obj, "discover_roots_from_peers", ctx)?.unwrap_or(true);
+    let accept_announced_roots = optional_bool(obj, "accept_announced_roots", ctx)?.unwrap_or(true);
+    let auto_track_published_roots =
+        optional_bool(obj, "auto_track_published_roots", ctx)?.unwrap_or(true);
+    let announce_initial_roots = optional_bool(obj, "announce_initial_roots", ctx)?.unwrap_or(true);
+
+    let max_tracked_roots =
+        optional_usize(obj, "max_tracked_roots", ctx)?.unwrap_or(MAX_TRACKED_ROOTS_LIMIT);
+    if max_tracked_roots == 0 || max_tracked_roots > MAX_TRACKED_ROOTS_LIMIT {
+        return Err(ConfigError::new(format!(
+            "replication.max_tracked_roots ({max_tracked_roots}) must be in 1..={MAX_TRACKED_ROOTS_LIMIT}"
+        )));
+    }
+
+    let warmup_convergence_window =
+        parse_optional_duration(obj, "warmup_convergence_ms", "warmup_convergence_ns", ctx)?
+            .unwrap_or(windows.warmup);
+    if warmup_convergence_window.as_nanos() > windows.t_end_ns() {
+        return Err(ConfigError::new(format!(
+            "replication.warmup_convergence ({}ns) exceeds scenario window end ({}ns)",
+            warmup_convergence_window.as_nanos(),
+            windows.t_end_ns()
+        )));
+    }
+
+    Ok(ReplicationScheduleSpec {
+        enabled,
+        k_target,
+        reconcile_interval,
+        initial_jitter_max,
+        wake_jitter_max,
+        participating_hosts,
+        host_budgets,
+        volunteer_all_tracked_roots,
+        volunteer_hosts,
+        discover_roots_from_peers,
+        accept_announced_roots,
+        auto_track_published_roots,
+        announce_initial_roots,
+        max_tracked_roots,
+        warmup_convergence_window,
+    })
+}
+
+fn parse_host_selection(
+    obj: &BTreeMap<String, JsonValue>,
+    ctx: &str,
+    honest_count: usize,
+    primary_pub_idx: usize,
+) -> Result<HostSelectionSpec, ConfigError> {
+    let explicit_hosts = match obj.get("hosts") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => Some(parse_host_index_list(
+            v,
+            &format!("{ctx}.hosts"),
+            honest_count,
+        )?),
+    };
+    let fraction_bps = optional_u64(obj, "fraction_bps", ctx)?;
+    let fraction = optional_f64(obj, "fraction", ctx)?;
+    let include_original_publisher =
+        optional_bool(obj, "include_original_publisher", ctx)?.unwrap_or(false);
+
+    if fraction_bps.is_some() && fraction.is_some() {
+        return Err(ConfigError::new(format!(
+            "{ctx}: specify either 'fraction_bps' or 'fraction', not both"
+        )));
+    }
+    let resolved_bps = match (fraction_bps, fraction) {
+        (Some(bps), None) => {
+            if bps == 0 || bps > 10_000 {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.fraction_bps ({bps}) must be in 1..=10000"
+                )));
+            }
+            Some(bps)
+        }
+        (None, Some(f)) => {
+            if !(f > 0.0 && f <= 1.0) {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.fraction ({f}) must be in (0.0, 1.0]"
+                )));
+            }
+            let bps = ((f * 10_000.0).round() as u64).clamp(1, 10_000);
+            Some(bps)
+        }
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!(),
+    };
+
+    match (explicit_hosts, resolved_bps) {
+        (Some(_), Some(_)) => Err(ConfigError::new(format!(
+            "{ctx}: specify either explicit 'hosts' or 'fraction'/'fraction_bps', not both"
+        ))),
+        (Some(mut list), None) => {
+            if include_original_publisher && !list.contains(&primary_pub_idx) {
+                list.push(primary_pub_idx);
+            }
+            if list.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.hosts must specify at least one host"
+                )));
+            }
+            Ok(HostSelectionSpec::Explicit(list))
+        }
+        (None, Some(bps)) => Ok(HostSelectionSpec::Fraction {
+            fraction_bps: bps,
+            include_original_publisher,
+        }),
+        (None, None) => {
+            if include_original_publisher {
+                Ok(HostSelectionSpec::Explicit(vec![primary_pub_idx]))
+            } else {
+                Err(ConfigError::new(format!(
+                    "{ctx}: must specify 'hosts', 'fraction'/'fraction_bps', or 'include_original_publisher: true'"
+                )))
+            }
+        }
+    }
+}
+
+fn parse_departures(
+    val: &JsonValue,
+    honest_count: usize,
+    primary_pub_idx: usize,
+    windows: &ScenarioWindows,
+) -> Result<Vec<DepartureEventSpec>, ConfigError> {
+    match val {
+        JsonValue::Object(_) => Ok(vec![parse_single_departure(
+            val,
+            "departures",
+            honest_count,
+            primary_pub_idx,
+            windows,
+        )?]),
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                parse_single_departure(
+                    item,
+                    &format!("departures[{i}]"),
+                    honest_count,
+                    primary_pub_idx,
+                    windows,
+                )
+            })
+            .collect(),
+        other => Err(ConfigError::new(format!(
+            "departures: expected object or array, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn parse_single_departure(
+    val: &JsonValue,
+    ctx: &str,
+    honest_count: usize,
+    primary_pub_idx: usize,
+    windows: &ScenarioWindows,
+) -> Result<DepartureEventSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "at_ms",
+            "at_ns",
+            "repair_horizon_ms",
+            "repair_horizon_ns",
+            "hosts",
+            "fraction_bps",
+            "fraction",
+            "include_original_publisher",
+            "k_target",
+        ],
+    )?;
+
+    let t_end = windows.t_end_ns();
+    let at = parse_required_duration(obj, "at_ms", "at_ns", ctx)?;
+    if at.as_nanos() >= t_end {
+        return Err(ConfigError::new(format!(
+            "{ctx}: departure time {}ns must be strictly less than window end {t_end}ns",
+            at.as_nanos()
+        )));
+    }
+
+    let repair_horizon =
+        parse_optional_duration(obj, "repair_horizon_ms", "repair_horizon_ns", ctx)?
+            .unwrap_or_else(|| DurationNs::from_nanos(t_end - at.as_nanos()));
+    if repair_horizon.is_zero() {
+        return Err(ConfigError::new(format!(
+            "{ctx}: repair_horizon (W_repair) must be > 0"
+        )));
+    }
+    let deadline = at.as_nanos().checked_add(repair_horizon.as_nanos());
+    if deadline.is_none_or(|d| d > t_end) {
+        return Err(ConfigError::new(format!(
+            "{ctx}: at + repair_horizon exceeds scenario window end {t_end}ns"
+        )));
+    }
+
+    let selection = parse_host_selection(obj, ctx, honest_count, primary_pub_idx)?;
+    let k_target_override = optional_usize(obj, "k_target", ctx)?;
+    if k_target_override == Some(0) {
+        return Err(ConfigError::new(format!("{ctx}.k_target must be >= 1")));
+    }
+
+    Ok(DepartureEventSpec {
+        at_ns: at.as_nanos(),
+        repair_horizon_ns: repair_horizon.as_nanos(),
+        selection,
+        k_target_override,
+    })
+}
+
+fn parse_sleep_outages(
+    val: &JsonValue,
+    honest_count: usize,
+    primary_pub_idx: usize,
+    windows: &ScenarioWindows,
+) -> Result<Vec<SleepOutageSpec>, ConfigError> {
+    match val {
+        JsonValue::Object(_) => Ok(vec![parse_single_sleep_outage(
+            val,
+            "sleep_outages",
+            honest_count,
+            primary_pub_idx,
+            windows,
+        )?]),
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                parse_single_sleep_outage(
+                    item,
+                    &format!("sleep_outages[{i}]"),
+                    honest_count,
+                    primary_pub_idx,
+                    windows,
+                )
+            })
+            .collect(),
+        other => Err(ConfigError::new(format!(
+            "sleep_outages: expected object or array, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn parse_single_sleep_outage(
+    val: &JsonValue,
+    ctx: &str,
+    honest_count: usize,
+    primary_pub_idx: usize,
+    windows: &ScenarioWindows,
+) -> Result<SleepOutageSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "hosts",
+            "fraction_bps",
+            "fraction",
+            "include_original_publisher",
+            "sleep_at_ms",
+            "sleep_at_ns",
+            "duration_ms",
+            "duration_ns",
+            "wake_at_ms",
+            "wake_at_ns",
+            "repeat_interval_ms",
+            "repeat_interval_ns",
+            "until_ms",
+            "until_ns",
+            "stagger_max_ms",
+            "stagger_max_ns",
+        ],
+    )?;
+
+    let t_end = windows.t_end_ns();
+    let selection = parse_host_selection(obj, ctx, honest_count, primary_pub_idx)?;
+    let sleep_at = parse_required_duration(obj, "sleep_at_ms", "sleep_at_ns", ctx)?;
+    if sleep_at.as_nanos() >= t_end {
+        return Err(ConfigError::new(format!(
+            "{ctx}: sleep_at {}ns must be strictly less than window end {t_end}ns",
+            sleep_at.as_nanos()
+        )));
+    }
+
+    let duration_opt = parse_optional_duration(obj, "duration_ms", "duration_ns", ctx)?;
+    let wake_at_opt = parse_optional_duration(obj, "wake_at_ms", "wake_at_ns", ctx)?;
+    let duration = match (duration_opt, wake_at_opt) {
+        (Some(_), Some(_)) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}: specify either 'duration_*' or 'wake_at_*', not both"
+            )));
+        }
+        (Some(d), None) => d,
+        (None, Some(w)) => {
+            if w <= sleep_at {
+                return Err(ConfigError::new(format!(
+                    "{ctx}: wake_at must be strictly greater than sleep_at"
+                )));
+            }
+            DurationNs::from_nanos(w.as_nanos() - sleep_at.as_nanos())
+        }
+        (None, None) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}: must specify 'duration_ms'/'duration_ns' or 'wake_at_ms'/'wake_at_ns'"
+            )));
+        }
+    };
+    if duration.is_zero() {
+        return Err(ConfigError::new(format!("{ctx}: duration must be > 0")));
+    }
+
+    let repeat_interval =
+        parse_optional_duration(obj, "repeat_interval_ms", "repeat_interval_ns", ctx)?;
+    if let Some(rep) = repeat_interval
+        && rep <= duration
+    {
+        return Err(ConfigError::new(format!(
+            "{ctx}: repeat_interval must be strictly greater than sleep duration"
+        )));
+    }
+
+    let until = parse_optional_duration(obj, "until_ms", "until_ns", ctx)?
+        .unwrap_or_else(|| DurationNs::from_nanos(t_end));
+    if until < sleep_at || until.as_nanos() > t_end {
+        return Err(ConfigError::new(format!(
+            "{ctx}: until must lie within [sleep_at, t_end]"
+        )));
+    }
+
+    let stagger_max = parse_optional_duration(obj, "stagger_max_ms", "stagger_max_ns", ctx)?
+        .unwrap_or(DurationNs::ZERO);
+
+    if repeat_interval.is_none()
+        && sleep_at
+            .as_nanos()
+            .checked_add(duration.as_nanos())
+            .is_none_or(|w| w > t_end)
+    {
+        return Err(ConfigError::new(format!(
+            "{ctx}: non-repeating sleep_at + duration exceeds scenario window end {t_end}ns"
+        )));
+    }
+
+    Ok(SleepOutageSpec {
+        selection,
+        sleep_at_ns: sleep_at.as_nanos(),
+        duration_ns: duration.as_nanos(),
+        repeat_interval_ns: repeat_interval.map(DurationNs::as_nanos),
+        until_ns: until.as_nanos(),
+        stagger_max_ns: stagger_max.as_nanos(),
+    })
+}
+
+fn parse_edits(
+    val: &JsonValue,
+    honest_count: usize,
+    dataset: &DatasetSpec,
+    windows: &ScenarioWindows,
+) -> Result<Vec<EditEventSpec>, ConfigError> {
+    let DatasetSpec::Dag(dag) = dataset else {
+        return Err(ConfigError::new(
+            "edits schedule block requires a 'dag' dataset specification",
+        ));
+    };
+
+    let edits = match val {
+        JsonValue::Object(_) => vec![parse_single_edit(val, "edits", honest_count, dag, windows)?],
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                parse_single_edit(item, &format!("edits[{i}]"), honest_count, dag, windows)
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        other => {
+            return Err(ConfigError::new(format!(
+                "edits: expected object or array, found {}",
+                other.type_name()
+            )));
+        }
+    };
+
+    for i in 1..edits.len() {
+        if edits[i].at_ns < edits[i - 1].at_ns {
+            return Err(ConfigError::new(format!(
+                "edits[{i}].at ({}ns) must be >= edits[{}].at ({}ns) so edition indices remain chronological",
+                edits[i].at_ns,
+                i - 1,
+                edits[i - 1].at_ns
+            )));
+        }
+    }
+
+    Ok(edits)
+}
+
+fn parse_single_edit(
+    val: &JsonValue,
+    ctx: &str,
+    honest_count: usize,
+    dag: &DagSpec,
+    windows: &ScenarioWindows,
+) -> Result<EditEventSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "at_ms",
+            "at_ns",
+            "convergence_deadline_ms",
+            "convergence_deadline_ns",
+            "editor_host",
+            "leaf_index",
+            "leaf_selection",
+            "subtree_prefix",
+            "mutation",
+            "new_leaf_bytes",
+            "insert_bytes",
+            "pin_new_root",
+            "announce",
+            "allow_remote_fetch",
+            "allow_concurrent_reads",
+        ],
+    )?;
+
+    let t_end = windows.t_end_ns();
+    let at = parse_required_duration(obj, "at_ms", "at_ns", ctx)?;
+    if at.as_nanos() >= t_end {
+        return Err(ConfigError::new(format!(
+            "{ctx}: edit time {}ns must be strictly less than window end {t_end}ns",
+            at.as_nanos()
+        )));
+    }
+
+    let deadline_dur = parse_optional_duration(
+        obj,
+        "convergence_deadline_ms",
+        "convergence_deadline_ns",
+        ctx,
+    )?
+    .unwrap_or_else(|| DurationNs::from_nanos(t_end - at.as_nanos()));
+    if deadline_dur.is_zero() {
+        return Err(ConfigError::new(format!(
+            "{ctx}: convergence_deadline (W_edit_max) must be > 0"
+        )));
+    }
+    if at
+        .as_nanos()
+        .checked_add(deadline_dur.as_nanos())
+        .is_none_or(|d| d > t_end)
+    {
+        return Err(ConfigError::new(format!(
+            "{ctx}: at + convergence_deadline exceeds scenario window end {t_end}ns"
+        )));
+    }
+
+    let editor_host = optional_usize(obj, "editor_host", ctx)?.unwrap_or(dag.publisher_hosts[0]);
+    if editor_host >= honest_count {
+        return Err(ConfigError::new(format!(
+            "{ctx}.editor_host: {editor_host} out of range (honest hosts: 0..{honest_count})"
+        )));
+    }
+
+    let leaf_index = optional_usize(obj, "leaf_index", ctx)?;
+    let leaf_selection = optional_str(obj, "leaf_selection", ctx)?;
+    let subtree_prefix = match obj.get("subtree_prefix") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => {
+            let arr = require_array(v, &format!("{ctx}.subtree_prefix"))?;
+            if arr.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.subtree_prefix must not be empty"
+                )));
+            }
+            if dag.depth == 0 {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.subtree_prefix is invalid when dag.depth == 0"
+                )));
+            }
+            if arr.len() > dag.depth {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.subtree_prefix length {} exceeds dag.depth ({})",
+                    arr.len(),
+                    dag.depth
+                )));
+            }
+            let mut prefix = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let d = item.as_usize().ok_or_else(|| {
+                    ConfigError::new(format!(
+                        "{ctx}.subtree_prefix[{idx}]: expected non-negative branch digit"
+                    ))
+                })?;
+                if d >= dag.fan_out {
+                    return Err(ConfigError::new(format!(
+                        "{ctx}.subtree_prefix[{idx}]: digit {d} >= dag.fan_out ({})",
+                        dag.fan_out
+                    )));
+                }
+                prefix.push(d);
+            }
+            // Verify at least one leaf in `0..dag.leaf_count` falls under this prefix.
+            let mut min_leaf_under_prefix: u128 = 0;
+            for &digit in &prefix {
+                min_leaf_under_prefix = min_leaf_under_prefix
+                    .saturating_mul(dag.fan_out as u128)
+                    .saturating_add(digit as u128);
+            }
+            for _ in prefix.len()..dag.depth {
+                min_leaf_under_prefix = min_leaf_under_prefix.saturating_mul(dag.fan_out as u128);
+            }
+            if min_leaf_under_prefix >= dag.leaf_count as u128 {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.subtree_prefix {prefix:?} matches zero leaves in dag (leaf_count={})",
+                    dag.leaf_count
+                )));
+            }
+            Some(prefix)
+        }
+    };
+
+    let specified_targets = usize::from(leaf_index.is_some())
+        + usize::from(leaf_selection.is_some())
+        + usize::from(subtree_prefix.is_some());
+    if specified_targets > 1 {
+        return Err(ConfigError::new(format!(
+            "{ctx}: specify at most one of 'leaf_index', 'leaf_selection', or 'subtree_prefix'"
+        )));
+    }
+
+    let target = if let Some(idx) = leaf_index {
+        if idx >= dag.leaf_count {
+            return Err(ConfigError::new(format!(
+                "{ctx}.leaf_index: {idx} out of range (dag leaf_count: {})",
+                dag.leaf_count
+            )));
+        }
+        EditTargetSpec::LeafIndex(idx)
+    } else if let Some(prefix) = subtree_prefix {
+        EditTargetSpec::SubtreePrefix(prefix)
+    } else if let Some(sel) = leaf_selection {
+        match sel {
+            "seeded_random" => EditTargetSpec::SeededRandomLeaf,
+            other => {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.leaf_selection: invalid value '{other}' (expected 'seeded_random')"
+                )));
+            }
+        }
+    } else {
+        EditTargetSpec::SeededRandomLeaf
+    };
+
+    let new_leaf_bytes = optional_usize(obj, "new_leaf_bytes", ctx)?;
+    let insert_bytes = optional_usize(obj, "insert_bytes", ctx)?;
+    let mutation = match optional_str(obj, "mutation", ctx)? {
+        None | Some("in_place") => {
+            if new_leaf_bytes.is_some() || insert_bytes.is_some() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}: 'new_leaf_bytes'/'insert_bytes' are not valid for 'in_place' mutation"
+                )));
+            }
+            EditMutationSpec::InPlace
+        }
+        Some("replace") => {
+            if insert_bytes.is_some() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}: 'insert_bytes' is only valid for 'prepend_insert' mutation"
+                )));
+            }
+            if let Some(bytes) = new_leaf_bytes
+                && (bytes == 0 || bytes > MAX_DAG_LEAF_BYTES)
+            {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.new_leaf_bytes ({bytes}) must be in 1..={MAX_DAG_LEAF_BYTES}"
+                )));
+            }
+            EditMutationSpec::Replace { new_leaf_bytes }
+        }
+        Some("prepend_insert") => {
+            if new_leaf_bytes.is_some() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}: 'new_leaf_bytes' is only valid for 'replace' mutation"
+                )));
+            }
+            let n = insert_bytes.unwrap_or(DEFAULT_PREPEND_INSERT_BYTES);
+            if n == 0 || dag.max_leaf_bytes.saturating_add(n) > MAX_DAG_LEAF_BYTES {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.insert_bytes ({n}) must be >= 1 and keep leaf bytes <= {MAX_DAG_LEAF_BYTES}"
+                )));
+            }
+            EditMutationSpec::PrependInsert { insert_bytes: n }
+        }
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}.mutation: invalid value '{other}' (expected 'in_place', 'replace', or 'prepend_insert')"
+            )));
+        }
+    };
+
+    let pin_new_root = optional_bool(obj, "pin_new_root", ctx)?;
+    let announce = optional_bool(obj, "announce", ctx)?.unwrap_or(true);
+    let allow_remote_fetch = optional_bool(obj, "allow_remote_fetch", ctx)?.unwrap_or(false);
+    let allow_concurrent_reads =
+        optional_bool(obj, "allow_concurrent_reads", ctx)?.unwrap_or(false);
+
+    Ok(EditEventSpec {
+        at_ns: at.as_nanos(),
+        convergence_deadline_ns: deadline_dur.as_nanos(),
+        editor_host,
+        target,
+        mutation,
+        pin_new_root,
+        announce,
+        allow_remote_fetch,
+        allow_concurrent_reads,
+    })
+}
+
+fn parse_edition_retirements(
+    val: &JsonValue,
+    honest_count: usize,
+    edits: &[EditEventSpec],
+    windows: &ScenarioWindows,
+) -> Result<Vec<EditionRetirementSpec>, ConfigError> {
+    match val {
+        JsonValue::Object(_) => Ok(vec![parse_single_retirement(
+            val,
+            "edition_retirements",
+            honest_count,
+            edits,
+            windows,
+        )?]),
+        JsonValue::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                parse_single_retirement(
+                    item,
+                    &format!("edition_retirements[{i}]"),
+                    honest_count,
+                    edits,
+                    windows,
+                )
+            })
+            .collect(),
+        other => Err(ConfigError::new(format!(
+            "edition_retirements: expected object or array, found {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn parse_single_retirement(
+    val: &JsonValue,
+    ctx: &str,
+    honest_count: usize,
+    edits: &[EditEventSpec],
+    windows: &ScenarioWindows,
+) -> Result<EditionRetirementSpec, ConfigError> {
+    let obj = require_object(val, ctx)?;
+    reject_unknown_keys(
+        obj,
+        ctx,
+        &[
+            "at_ms",
+            "at_ns",
+            "edition",
+            "hosts",
+            "mode",
+            "untrack_root",
+            "grace_period_ms",
+            "grace_period_ns",
+            "remove_from_u_corpus",
+        ],
+    )?;
+
+    let t_end = windows.t_end_ns();
+    let at = parse_required_duration(obj, "at_ms", "at_ns", ctx)?;
+    if at.as_nanos() > t_end {
+        return Err(ConfigError::new(format!(
+            "{ctx}: retirement time {}ns exceeds window end {t_end}ns",
+            at.as_nanos()
+        )));
+    }
+
+    let edition = optional_usize(obj, "edition", ctx)?.unwrap_or(0);
+    let total_editions = 1 + edits.len();
+    if edition >= total_editions {
+        return Err(ConfigError::new(format!(
+            "{ctx}.edition ({edition}) out of range (scenario defines {total_editions} edition(s): 0..{total_editions})"
+        )));
+    }
+    if edition > 0 && at.as_nanos() < edits[edition - 1].at_ns {
+        return Err(ConfigError::new(format!(
+            "{ctx}: cannot retire edition {edition} at {}ns before it is created at {}ns",
+            at.as_nanos(),
+            edits[edition - 1].at_ns
+        )));
+    }
+
+    let hosts = match obj.get("hosts") {
+        None | Some(JsonValue::Null) => None,
+        Some(v) => {
+            let list = parse_host_index_list(v, &format!("{ctx}.hosts"), honest_count)?;
+            if list.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "{ctx}.hosts must not be empty when specified"
+                )));
+            }
+            Some(list)
+        }
+    };
+
+    let mode = match optional_str(obj, "mode", ctx)? {
+        None | Some("collect_unreferenced") => RetireMode::CollectUnreferenced,
+        Some("unpin_only") => RetireMode::UnpinOnly,
+        Some(other) => {
+            return Err(ConfigError::new(format!(
+                "{ctx}.mode: invalid value '{other}' (expected 'collect_unreferenced' or 'unpin_only')"
+            )));
+        }
+    };
+
+    let untrack_root = optional_bool(obj, "untrack_root", ctx)?.unwrap_or(true);
+    let grace_period = parse_optional_duration(obj, "grace_period_ms", "grace_period_ns", ctx)?
+        .unwrap_or(DurationNs::ZERO);
+    if at.as_nanos().checked_add(grace_period.as_nanos()).is_none() {
+        return Err(ConfigError::new(format!(
+            "{ctx}: at + grace_period overflows u64 nanoseconds"
+        )));
+    }
+    let remove_from_u_corpus = optional_bool(obj, "remove_from_u_corpus", ctx)?.unwrap_or(true);
+
+    Ok(EditionRetirementSpec {
+        at_ns: at.as_nanos(),
+        edition,
+        hosts,
+        mode,
+        untrack_root,
+        grace_period_ns: grace_period.as_nanos(),
+        remove_from_u_corpus,
+    })
+}
+
+fn validate_quiet_edit_windows(
+    workload: &WorkloadSpec,
+    edits: &[EditEventSpec],
+) -> Result<(), ConfigError> {
+    for (edit_idx, edit) in edits.iter().enumerate() {
+        if edit.allow_concurrent_reads {
+            continue;
+        }
+        let win_start = edit.at_ns;
+        let win_end = edit.at_ns.saturating_add(edit.convergence_deadline_ns);
+
+        for (req_idx, req) in workload.requests.iter().enumerate() {
+            if req.at_ns >= win_start && req.at_ns <= win_end {
+                return Err(ConfigError::new(format!(
+                    "workload.requests[{req_idx}] at {}ns overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008 forbids unrelated concurrent reader traffic during edit windows; set edits[{edit_idx}].allow_concurrent_reads = true to override)",
+                    req.at_ns
+                )));
+            }
+        }
+        if let Some(periodic) = &workload.periodic
+            && periodic.start_ns <= win_end
+            && periodic.end_ns >= win_start
+        {
+            return Err(ConfigError::new(format!(
+                "workload.periodic [{}ns, {}ns] overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
+                periodic.start_ns, periodic.end_ns
+            )));
+        }
+        if let Some(random) = &workload.random
+            && random.count > 0
+            && random.start_ns <= win_end
+            && random.end_ns >= win_start
+        {
+            return Err(ConfigError::new(format!(
+                "workload.random [{}ns, {}ns] overlaps quiet edit window edits[{edit_idx}] [{win_start}ns, {win_end}ns] (ADR 0008; set allow_concurrent_reads = true to override)",
+                random.start_ns, random.end_ns
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2245,10 +3727,187 @@ mod tests {
         }"#;
         let parsed = ScenarioManifest::parse_str(bounded_full_range)
             .expect("full u64 periodic range with small max_reads must parse cleanly");
-        let periodic = parsed.workload.periodic.expect("periodic workload present");
+        let periodic = parsed
+            .workload
+            .expect("workload present")
+            .periodic
+            .expect("periodic workload present");
         assert_eq!(periodic.start_ns, 0);
         assert_eq!(periodic.end_ns, u64::MAX);
         assert_eq!(periodic.interval_ns, 1);
         assert_eq!(periodic.max_reads, Some(5));
+    }
+
+    #[test]
+    fn dag_and_collection_are_mutually_exclusive_and_stage2_blocks_parse_and_validate() {
+        // 1. Both collection and dag -> rejected.
+        let both = r#"{
+            "schema_version": 1,
+            "name": "both-datasets",
+            "windows": { "warmup_ms": 0, "measurement_ms": 10000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "collection": { "books": [{ "title": "T", "page_count": 1, "page_bytes": 64 }] },
+            "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 4096 },
+            "replication": { "k_target": 3 }
+        }"#;
+        assert!(ScenarioManifest::parse_str(both).is_err());
+
+        // 2. Neither collection nor dag -> rejected.
+        let neither = r#"{
+            "schema_version": 1,
+            "name": "no-dataset",
+            "windows": { "warmup_ms": 0, "measurement_ms": 10000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "replication": { "k_target": 3 }
+        }"#;
+        assert!(ScenarioManifest::parse_str(neither).is_err());
+
+        // 3. DAG without workload AND without Stage 2 blocks -> rejected.
+        let no_work = r#"{
+            "schema_version": 1,
+            "name": "no-workload-no-stage2",
+            "windows": { "warmup_ms": 0, "measurement_ms": 10000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 4096 }
+        }"#;
+        assert!(ScenarioManifest::parse_str(no_work).is_err());
+
+        // 4. Full Stage 2 DAG manifest without workload succeeds and defaults
+        //    reader_initial_cache to Empty when replication is active.
+        let full_stage2 = r#"{
+            "schema_version": 1,
+            "name": "stage2-dag-full",
+            "windows": { "warmup_ms": 5000, "measurement_ms": 60000 },
+            "hosts": { "count": 10, "storage_budget_bytes": 10485760 },
+            "dag": {
+                "depth": 2,
+                "fan_out": 4,
+                "min_leaf_bytes": 4096,
+                "max_leaf_bytes": 262144,
+                "publish_mode": "keyed_envelope",
+                "pin_published_roots": true,
+                "publisher_hosts": [0]
+            },
+            "replication": {
+                "k_target": 3,
+                "reconcile_interval_ms": 2000,
+                "host_budgets": { "1": 20971520 },
+                "warmup_convergence_ms": 5000
+            },
+            "sleep_outages": [
+                {
+                    "fraction_bps": 2000,
+                    "sleep_at_ms": 8000,
+                    "duration_ms": 4000,
+                    "repeat_interval_ms": 10000,
+                    "stagger_max_ms": 500
+                }
+            ],
+            "edits": [
+                {
+                    "at_ms": 10000,
+                    "convergence_deadline_ms": 10000,
+                    "leaf_index": 3,
+                    "mutation": "in_place"
+                },
+                {
+                    "at_ms": 25000,
+                    "convergence_deadline_ms": 10000,
+                    "subtree_prefix": [0],
+                    "mutation": "prepend_insert",
+                    "insert_bytes": 128
+                }
+            ],
+            "edition_retirements": [
+                {
+                    "at_ms": 38000,
+                    "edition": 0,
+                    "mode": "unpin_only",
+                    "grace_period_ms": 2000
+                }
+            ],
+            "departures": [
+                {
+                    "at_ms": 42000,
+                    "repair_horizon_ms": 20000,
+                    "fraction": 0.3,
+                    "include_original_publisher": true
+                }
+            ]
+        }"#;
+        let parsed = ScenarioManifest::parse_str(full_stage2).expect("valid Stage 2 manifest");
+        assert!(parsed.workload.is_none());
+        assert_eq!(parsed.hosts.reader_initial_cache, ReaderInitialCache::Empty);
+        assert_eq!(
+            parsed.hosts.honest_hosts[1].storage_budget_bytes,
+            20_971_520
+        );
+        let dag = parsed.dag().expect("dag dataset");
+        assert_eq!(dag.leaf_count, 16);
+        assert_eq!(dag.min_leaf_bytes, 4096);
+        assert_eq!(dag.max_leaf_bytes, 262_144);
+        assert_eq!(dag.publish_mode, FixturePublishMode::KeyedEnvelope);
+        assert_eq!(parsed.edits.len(), 2);
+        assert_eq!(parsed.edition_retirements.len(), 1);
+        assert_eq!(parsed.edition_retirements[0].mode, RetireMode::UnpinOnly);
+        assert_eq!(parsed.edition_retirements[0].grace_period_ns, 2_000_000_000);
+        assert_eq!(parsed.departures.len(), 1);
+        assert_eq!(
+            parsed.departures[0].selection,
+            HostSelectionSpec::Fraction {
+                fraction_bps: 3000,
+                include_original_publisher: true
+            }
+        );
+
+        // 5. Quiet edit window rejects overlapping reader traffic unless explicitly overridden.
+        let overlapping_read = r#"{
+            "schema_version": 1,
+            "name": "edit-overlap-reject",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000, "read_timeout_ms": 2000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 5000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "workload": {
+                "requests": [{ "at_ms": 7000, "reader_host": 1, "leaf_index": 1 }]
+            }
+        }"#;
+        let err = ScenarioManifest::parse_str(overlapping_read)
+            .expect_err("read inside quiet edit window must be rejected");
+        assert!(err.to_string().contains("quiet edit window"));
+
+        // 6. Retiring an edition before its edit timestamp is rejected.
+        let early_retire = r#"{
+            "schema_version": 1,
+            "name": "early-retire",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 20000 },
+            "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+            "dag": { "depth": 1, "fan_out": 4, "leaf_bytes": 4096 },
+            "edits": [{ "at_ms": 10000, "convergence_deadline_ms": 5000, "leaf_index": 0 }],
+            "edition_retirements": [{ "at_ms": 9000, "edition": 1 }]
+        }"#;
+        assert!(ScenarioManifest::parse_str(early_retire).is_err());
+
+        // 7. Committed calibrated dual.json loads and resolves all cohorts cleanly.
+        let dual_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/profiles/dual.json");
+        let dual =
+            LoadedLinkProfile::from_path(&dual_path).expect("load scenarios/profiles/dual.json");
+        assert_eq!(dual.config.name, "dual");
+        let (p_fiber, r_fiber) = dual.config.resolve_cohort(Some("fiber"), None).unwrap();
+        assert!(p_fiber.can_dial_direct() && p_fiber.can_dial_tor());
+        assert_eq!(r_fiber, ReachabilityMode::TorEnabled);
+        let (p_dir, r_dir) = dual.config.resolve_cohort(Some("direct"), None).unwrap();
+        assert!(p_dir.can_dial_direct() && !p_dir.can_dial_tor());
+        assert_eq!(r_dir, ReachabilityMode::PublicDirect);
+        let (p_nat, r_nat) = dual
+            .config
+            .resolve_cohort(Some("nat_broadband"), None)
+            .unwrap();
+        assert!(p_nat.can_dial_direct() && !p_nat.can_dial_tor());
+        assert_eq!(r_nat, ReachabilityMode::NatRestricted);
+        let (p_tor, r_tor) = dual.config.resolve_cohort(Some("tor"), None).unwrap();
+        assert!(!p_tor.can_dial_direct() && p_tor.can_dial_tor());
+        assert_eq!(r_tor, ReachabilityMode::TorEnabled);
     }
 }
