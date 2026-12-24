@@ -42,10 +42,12 @@ unit of integrity verification and reader fetches
    - **Owned set semantics (`Owned(S)`):** Starting from `entry_roots`, a blind
      host traverses each object's host-visible `ObjectEnvelope::links`
      ([ADR 0003](./0003-storage-objects-and-application-entities.md)) and stops
-     whenever it encounters a CID in `stop_boundaries`, **excluding** every
-     boundary object and its descendants from `Owned(S)`. Every distinct CID in
-     `Owned(S)` is counted once in `total_objects` and contributes its exact
-     verified raw stored byte length once to `total_bytes`.
+     whenever it encounters a CID in `stop_boundaries`, excluding the boundary
+     itself and never following its outgoing links. A descendant still belongs
+     to `Owned(S)` if reachable along a path that crosses no boundary. Every
+     distinct CID in `Owned(S)` is counted once in `total_objects` and
+     contributes its exact verified raw stored byte length once to
+     `total_bytes`.
    - **Canonical minimality:** In every valid descriptor, `entry_roots` is an
      **antichain** (no entry root is reachable from another owned object inside
      the shard), and every CID in `stop_boundaries` is actually reached by at
@@ -61,11 +63,18 @@ unit of integrity verification and reader fetches
      ([ADR 0003](./0003-storage-objects-and-application-entities.md)).
 2. **Preserve cross-edition shard reuse by decoupling shards from edition
    roots.**
-   - Because `ShardDescriptor` depends solely on its own subgraph
-     (`entry_roots`, `stop_boundaries`, and the deterministic totals of
-     `Owned(S)`), any untouched subgraph retains bit-for-bit identical
+   - Because `ShardDescriptor` depends solely on `descriptor_version` and its
+     own subgraph (`entry_roots`, `stop_boundaries`, and the deterministic
+     totals of `Owned(S)`), any untouched cut retains bit-for-bit identical
      descriptor bytes and the **exact same `ShardId`** across edits
-     (`R1 -> R2`) and across access-envelope updates (`E1 -> E1'`).
+     (`R1 -> R2`) and access-envelope updates (`E1 -> E1'`) when encoded with
+     the same `descriptor_version`, CID version, and hash algorithm
+     ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)).
+   - During ordinary edition edits and access-envelope updates, writers must
+     reuse existing `ShardDescriptor`s and `ShardId`s for unchanged cuts
+     whenever their `descriptor_version`, CID version, and hash algorithm
+     remain supported under active policy, keeping deliberate format or
+     hash-algorithm migrations separate from routine edits.
    - Edition-to-shard mappings live strictly outside `ShardDescriptor` in an
      external shard index (deferred to Step 2).
 3. **Allow controlled DAG-diamond overlap, verify edition coverage by boundary
@@ -73,9 +82,11 @@ unit of integrity verification and reader fetches
    - A finite set of valid shards `C = {S_1, ..., S_m}` **completely covers**
      an edition root `R` when `R` is an entry root in `C`, every stop boundary
      of every shard in `C` appears as an entry root of another shard in `C`,
-     and the directed shard-handoff graph is acyclic with every shard reachable
-     from `R` (canonically, `union(entry_roots) == {R} union
-     union(stop_boundaries)`), verifiable from descriptor headers alone.
+     every entry root belongs to `{R}` or a stop boundary
+     (`union(entry_roots) == {R} union union(stop_boundaries)`), and the
+     directed shard-handoff graph is explicitly verified to be acyclic with
+     every shard reachable from `R` — all checkable from descriptor headers
+     alone.
    - When multiple shards reach a shared **DAG diamond** (an object reachable
      along two or more paths) without stopping at it, each shard independently
      owns and counts that object for standalone completeness and repair; a
@@ -84,8 +95,9 @@ unit of integrity verification and reader fetches
      into their own shard via `stop_boundaries`.
    - Shards own only `Owned(S)` and never duplicate ancestor paths back to `R`.
      Readers verify any cited leaf from `R` across shard boundaries by fetching
-     only the objects along the root-to-leaf CID path and verifying each raw
-     object against its parent's CID
+     only the objects along the root-to-leaf CID path, verifying the root's raw
+     bytes against the trusted citation and each child's raw bytes against the
+     child CID recorded in its verified parent's links
      ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)).
 4. **Defend blind hosts against dishonest size claims and unfamiliar envelopes
    with clear fault attribution.**
@@ -100,9 +112,10 @@ unit of integrity verification and reader fetches
      ([ADR 0005](./0005-deterministic-simulated-network.md),
      [ADR 0008](./0008-scorecard-for-evaluating-changes.md)).
    - A missing `stop_boundary` object is expected and leaves the shard
-     complete; a missing or unverifiable interior/entry object yields
-     `Incomplete`; an intact owned object with an unfamiliar
-     `envelope_version` yields `UnknownChildren` (never assumed empty).
+     complete; a missing owned object or an unverifiable non-entry owned CID
+     yields `Incomplete`; an unverifiable entry root causes immediate
+     rejection; an intact owned object with an unfamiliar `envelope_version`
+     yields `UnknownChildren` (never assumed empty).
    - Once `ShardId` and object CIDs verify, any count, byte-size, boundary, or
      envelope-canonicality failure implicates the shard's **publisher** and
      quarantines `ShardId` permanently without penalizing honest serving peers
@@ -278,8 +291,18 @@ Because `ShardDescriptor` omits `edition_root_cid` and because `total_objects`
 and `total_bytes` are deterministic functions of the immutable subgraph
 `Owned(S)`, any two editions `R1` and `R2` (or even two separate collections)
 that partition an identical untouched subgraph using the same `(entry_roots,
-stop_boundaries)` produce **byte-identical `ShardDescriptor`s and the exact
-same `ShardId`**.
+stop_boundaries)` under the same `descriptor_version` (canonical encoding),
+CID version, and hash algorithm produce **byte-identical `ShardDescriptor`s
+and the exact same `ShardId`**
+([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)).
+
+Because changing `descriptor_version`, CID version, or hash algorithm yields
+new descriptor bytes or a distinct `ShardId` even for an unchanged cut,
+ordinary edition edits (`R1 -> R2`) and access-envelope updates (`E1 -> E1'`)
+**must reuse** the existing `ShardDescriptor` and `ShardId` for untouched cuts
+whenever those formats remain supported under active policy. Deliberate
+descriptor-version or hash-algorithm migrations remain explicit, separate
+operations rather than incidental side effects of routine edits.
 
 The same decoupling protects private-edition membership updates
 ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)):
@@ -309,9 +332,9 @@ data objects, Collective requires **canonical boundary-to-entry handoff**:
    Define the directed **shard-handoff graph** on `C` with an edge `S_i -> S_j`
    whenever `S_i.stop_boundaries` intersects `S_j.entry_roots`. Every shard in
    `C` must be reachable from the shard(s) containing `R`, the handoff graph
-   must be acyclic (guaranteed for valid shards over an acyclic Merkle DAG),
-   and every entry root in `C` must belong to `{R}` or some shard's
-   `stop_boundaries`:
+   must be checked independently for acyclicity (multi-root shards can create
+   handoff cycles even over an acyclic object DAG), and every entry root in `C`
+   must belong to `{R}` or some shard's `stop_boundaries`:
 
 ```text
 union_{S in C} S.entry_roots == { R } union (union_{S in C} S.stop_boundaries)
@@ -415,6 +438,7 @@ relay peers from being blamed for malicious descriptors
 | `ShardId` or fetched object fails raw-byte CID hash check | Rejected before parsing (`IntegrityMismatch`) | No | Serving **peer** (discard bytes; retry another peer) |
 | Object in `S.stop_boundaries` absent locally | Complete (`WholeShard { boundaries }`) | Yes (once all `Owned(S)` pass and flush) | None — boundary objects belong to other shards |
 | Any object in `Owned(S)` absent locally | `Incomplete { missing }` | No | Local availability gap (eligible for repair fetch) |
+| Entry root CID has unsupported CID version or hash algorithm under active `FormatPolicy` | Rejected immediately (unverifiable entry root) | No (do not quarantine `ShardId` as malicious) | Host software/policy gap (cannot verify entry root) |
 | Non-boundary child CID has unsupported CID version or hash algorithm under active `FormatPolicy` | `Incomplete` (unverifiable) | No | Host software/policy gap (cannot certify completeness) |
 | Intact owned object has unfamiliar `envelope_version` | `UnknownChildren { at }` | No (never assume empty links) | Host software upgrade required |
 | Owned object has unfamiliar `payload_codec` or entity schema | Complete (hosts ignore `payload_section`) | Yes | None — reader-only concern ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) |
