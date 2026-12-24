@@ -416,6 +416,11 @@ impl ThresholdsConfig {
         let require_trace_determinism =
             optional_bool(safety_obj, "require_trace_determinism", "safety_invariants")?
                 .unwrap_or(true);
+        if !require_trace_determinism {
+            return Err(CompareError::invalid(
+                "ADR 0008 zero-tolerance safety invariants require require_trace_determinism == true",
+            ));
+        }
         let safety_invariants = SafetyInvariantThresholds {
             corrupt_accepted_count_max,
             storage_budget_violations_max,
@@ -497,11 +502,26 @@ impl ThresholdsConfig {
         Ok(config)
     }
 
-    /// Verify that every declared scenario covers both required link profiles
-    /// (`direct` and `tor`), every active rollout dimension, and all required
-    /// Stage 1 Opening Speed metrics (including `read_success_rate` with a
-    /// worst-seed floor) per ADR 0008.
+    /// Verify that zero-tolerance safety invariants cannot be weakened and that
+    /// every declared scenario covers both required link profiles (`direct` and
+    /// `tor`), every active rollout dimension, and all required Stage 1 Opening
+    /// Speed metrics (including `read_success_rate` with a worst-seed floor)
+    /// per ADR 0008.
     pub fn validate_coverage(&self) -> Result<(), CompareError> {
+        if self.safety_invariants.corrupt_accepted_count_max != 0
+            || self.safety_invariants.storage_budget_violations_max != 0
+            || self.safety_invariants.pinned_eviction_count_max != 0
+        {
+            return Err(CompareError::invalid(
+                "ADR 0008 zero-tolerance safety invariants must keep max == 0",
+            ));
+        }
+        if !self.safety_invariants.require_trace_determinism {
+            return Err(CompareError::invalid(
+                "ADR 0008 zero-tolerance safety invariants require require_trace_determinism == true",
+            ));
+        }
+
         if self.scenarios.is_empty() {
             return Err(CompareError::invalid(
                 "scenarios: must declare at least one scenario threshold block",
@@ -1799,41 +1819,39 @@ fn evaluate_safety_invariants(
             && chk.per_seed.len() == seeds.len()
             && seeds.iter().all(|s| chk.per_seed.get(s) == Some(&true))
     });
-    if rules.require_trace_determinism {
-        match &safety.duplicate_seed_trace_check {
-            Some(chk) => {
-                for &seed in seeds {
-                    match chk.per_seed.get(&seed) {
-                        Some(true) => {}
-                        Some(false) => {
-                            reasons.push(format!(
-                                "duplicate-seed trace determinism check failed on seed {seed}"
-                            ));
-                        }
-                        None => {
-                            reasons.push(format!(
-                                "missing duplicate-seed trace determinism check for seed {seed}"
-                            ));
-                        }
-                    }
-                }
-                for &extra_seed in chk.per_seed.keys() {
-                    if !seeds.contains(&extra_seed) {
+    match &safety.duplicate_seed_trace_check {
+        Some(chk) => {
+            for &seed in seeds {
+                match chk.per_seed.get(&seed) {
+                    Some(true) => {}
+                    Some(false) => {
                         reasons.push(format!(
-                            "duplicate-seed trace check seed {extra_seed} is not in provenance.seeds"
+                            "duplicate-seed trace determinism check failed on seed {seed}"
+                        ));
+                    }
+                    None => {
+                        reasons.push(format!(
+                            "missing duplicate-seed trace determinism check for seed {seed}"
                         ));
                     }
                 }
-                if !chk.all_passed {
-                    reasons.push("duplicate_seed_trace_check.all_passed is false".to_owned());
+            }
+            for &extra_seed in chk.per_seed.keys() {
+                if !seeds.contains(&extra_seed) {
+                    reasons.push(format!(
+                        "duplicate-seed trace check seed {extra_seed} is not in provenance.seeds"
+                    ));
                 }
             }
-            None => {
-                reasons.push(
-                    "missing required duplicate_seed_trace_check (require_trace_determinism=true)"
-                        .to_owned(),
-                );
+            if !chk.all_passed {
+                reasons.push("duplicate_seed_trace_check.all_passed is false".to_owned());
             }
+        }
+        None => {
+            reasons.push(
+                "missing required duplicate_seed_trace_check (ADR 0008 trace determinism invariant)"
+                    .to_owned(),
+            );
         }
     }
 
@@ -3153,6 +3171,124 @@ mod tests {
                 .any(|r| r.contains("missing duplicate-seed trace determinism check for seed 1004")),
             "expected seed 1004 missing reason, got: {:?}",
             direct_inv.failure_reasons
+        );
+    }
+
+    #[test]
+    fn require_trace_determinism_false_is_rejected_and_cannot_bypass_replay_check() {
+        // 1. Thresholds JSON explicitly setting require_trace_determinism=false is rejected.
+        let disabled_json = sample_thresholds_json().replacen(
+            "\"require_trace_determinism\": true",
+            "\"require_trace_determinism\": false",
+            1,
+        );
+        assert_ne!(disabled_json, sample_thresholds_json());
+        let err = ThresholdsConfig::parse_str(&disabled_json)
+            .expect_err("require_trace_determinism=false must be rejected");
+        assert!(
+            err.to_string().contains("require_trace_determinism"),
+            "expected require_trace_determinism validation error, got: {err}"
+        );
+
+        let sha = "a".repeat(64);
+        let base = make_report(&sha, [300_000_000; 5], [[100, 100]; 5], [0; 5]);
+
+        // Candidate missing non-first seed 1004 while aggregate flags remain true.
+        let mut missing_1004 = base.clone();
+        missing_1004
+            .scenarios
+            .get_mut("stage1-opening-speed")
+            .unwrap()
+            .get_mut("direct")
+            .unwrap()
+            .safety_invariants
+            .duplicate_seed_trace_check
+            .as_mut()
+            .unwrap()
+            .per_seed
+            .remove(&1004);
+
+        // Candidate with failed non-first seed 1003 while aggregate flags remain true.
+        let mut failed_1003 = base.clone();
+        failed_1003
+            .scenarios
+            .get_mut("stage1-opening-speed")
+            .unwrap()
+            .get_mut("tor")
+            .unwrap()
+            .safety_invariants
+            .duplicate_seed_trace_check
+            .as_mut()
+            .unwrap()
+            .per_seed
+            .insert(1003, false);
+
+        // 2. Programmatically mutated ThresholdsConfig with require_trace_determinism=false
+        //    is rejected before comparison can pass.
+        let mut disabled_thresholds =
+            ThresholdsConfig::parse_str(sample_thresholds_json()).expect("valid thresholds");
+        disabled_thresholds
+            .safety_invariants
+            .require_trace_determinism = false;
+        for cand in [&missing_1004, &failed_1003] {
+            let cmp_err =
+                compare_scorecards(&base, cand, &disabled_thresholds, CompareOptions::default())
+                    .expect_err("compare must reject require_trace_determinism=false");
+            assert!(
+                cmp_err.to_string().contains("require_trace_determinism"),
+                "expected require_trace_determinism error, got: {cmp_err}"
+            );
+        }
+
+        // 3. Even inside evaluate_safety_invariants directly, replay evidence is
+        //    enforced unconditionally regardless of the struct flag.
+        let disabled_rules = SafetyInvariantThresholds {
+            corrupt_accepted_count_max: 0,
+            storage_budget_violations_max: 0,
+            pinned_eviction_count_max: 0,
+            require_trace_determinism: false,
+        };
+        let seeds = [1000, 1001, 1002, 1003, 1004];
+        let base_direct = &base.scenarios["stage1-opening-speed"]["direct"];
+        let miss_direct = &missing_1004.scenarios["stage1-opening-speed"]["direct"];
+        let miss_inv = evaluate_safety_invariants(
+            "stage1-opening-speed",
+            "direct",
+            base_direct,
+            miss_direct,
+            &seeds,
+            disabled_rules,
+        );
+        assert_eq!(miss_inv.status, MetricStatus::InvariantFail);
+        assert_eq!(miss_inv.duplicate_seed_check_passed, Some(false));
+        assert!(
+            miss_inv
+                .failure_reasons
+                .iter()
+                .any(|r| r.contains("missing duplicate-seed trace determinism check for seed 1004")),
+            "expected missing seed 1004 failure reason, got: {:?}",
+            miss_inv.failure_reasons
+        );
+
+        let base_tor = &base.scenarios["stage1-opening-speed"]["tor"];
+        let fail_tor = &failed_1003.scenarios["stage1-opening-speed"]["tor"];
+        let fail_inv = evaluate_safety_invariants(
+            "stage1-opening-speed",
+            "tor",
+            base_tor,
+            fail_tor,
+            &seeds,
+            disabled_rules,
+        );
+        assert_eq!(fail_inv.status, MetricStatus::InvariantFail);
+        assert_eq!(fail_inv.duplicate_seed_check_passed, Some(false));
+        assert!(
+            fail_inv
+                .failure_reasons
+                .iter()
+                .any(|r| r.contains("failed on seed 1003")),
+            "expected failed seed 1003 failure reason, got: {:?}",
+            fail_inv.failure_reasons
         );
     }
 

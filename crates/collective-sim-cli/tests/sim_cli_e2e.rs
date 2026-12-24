@@ -1869,4 +1869,39 @@ fn compare_enforces_provenance_floors_worst_seed_and_corrupt_accepted_invariant(
         "expected missing tor error on stderr:\n{}",
         String::from_utf8_lossy(&no_tor_res.stderr)
     );
+
+    // 9. Explicit require_trace_determinism=false cannot allow missing or failed non-first seeds to pass.
+    let disabled_det_thresholds = thresholds_json.replacen(
+        "\"require_trace_determinism\": true",
+        "\"require_trace_determinism\": false",
+        1,
+    );
+    assert_ne!(
+        disabled_det_thresholds, thresholds_json,
+        "require_trace_determinism mutation must apply"
+    );
+    let disabled_det_path = dir.write_file("thresholds-no-det.json", &disabled_det_thresholds);
+    for (label, cand_path) in [
+        ("missing seed 1004", &dup_missing_path),
+        ("failed seed 1003", &dup_fail_path),
+    ] {
+        let disabled_res = run_cli(&[
+            "compare",
+            "--baseline",
+            baseline_path.to_str().unwrap(),
+            "--candidate",
+            cand_path.to_str().unwrap(),
+            "--thresholds",
+            disabled_det_path.to_str().unwrap(),
+        ]);
+        assert!(
+            !disabled_res.status.success(),
+            "require_trace_determinism=false must fail for {label}"
+        );
+        assert!(
+            String::from_utf8_lossy(&disabled_res.stderr).contains("require_trace_determinism"),
+            "expected require_trace_determinism error on stderr for {label}:\n{}",
+            String::from_utf8_lossy(&disabled_res.stderr)
+        );
+    }
 }
