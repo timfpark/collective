@@ -1161,6 +1161,14 @@ enum StorePullOutcome {
     BudgetExhausted,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FetchStoreIntent {
+    InspectLinksOnly,
+    RepairCorruptInPlace,
+    StoreVolunteered,
+    StoreUnderReplicated,
+}
+
 pub(crate) struct ReplicationEngine {
     config: ReplicationConfig,
     request_timeout: DurationNs,
@@ -1673,7 +1681,13 @@ impl ReplicationEngine {
         let mut bytes_pulled: u64 = 0;
         let mut corrupt_rejections: u64 = 0;
         let mut needs_flush = false;
+        // Separate budget-exhaustion reporting from write gating so an
+        // oversized optional volunteered copy failing capacity does not block
+        // smaller under-replicated descendant repairs when positive headroom
+        // remains.
         let mut budget_exhausted = false;
+        let mut volunteered_budget_exhausted = false;
+        let mut required_budget_exhausted = false;
         let mut unknown_envelope_cids: Vec<Cid> = Vec::new();
         let mut peer_complete_copies_for_root: usize = 0;
 
@@ -1746,26 +1760,30 @@ impl ReplicationEngine {
             //    repair). Determine whether to pull & store, inspect links in
             //    memory, or skip an already-healthy subtree.
             //
-            //    Keep storage distinct from traversal: even for a volunteered
-            //    root, inability to store an additional copy under a full
-            //    budget must not block in-memory traversal of an already
-            //    sufficiently replicated object whose subtree still needs
-            //    repair (such as in-place repair of a corrupted descendant).
+            //    Keep storage distinct from traversal and keep optional
+            //    volunteered budget exhaustion distinct from required
+            //    under-replicated repairs: even for a volunteered root,
+            //    inability to store an oversized optional copy must not block
+            //    in-memory traversal or smaller required descendant repairs
+            //    when positive headroom remains (nor in-place repair of a
+            //    locally corrupted descendant at zero net capacity).
             let mut root_probe_opt = root_probe_opt;
-            let (should_store, preferred_holders) = if was_locally_corrupt {
+            let (store_intent, preferred_holders) = if was_locally_corrupt {
                 let holders = root_probe_opt
                     .take()
                     .map(|probe| probe.present_holders)
                     .unwrap_or_default();
-                (true, holders)
+                (FetchStoreIntent::RepairCorruptInPlace, holders)
             } else {
-                let can_store_volunteered = if !volunteered || budget_exhausted {
+                let can_store_volunteered = if !volunteered || volunteered_budget_exhausted {
                     false
                 } else {
                     let usage = self.read_storage_usage(cancel).await?;
                     if usage.available_bytes() == 0 {
                         budget_exhausted = true;
                         work.budget_exhausted = true;
+                        volunteered_budget_exhausted = true;
+                        required_budget_exhausted = true;
                         false
                     } else {
                         true
@@ -1777,7 +1795,7 @@ impl ReplicationEngine {
                         .as_ref()
                         .map(|probe| probe.present_holders.clone())
                         .unwrap_or_default();
-                    (true, holders)
+                    (FetchStoreIntent::StoreVolunteered, holders)
                 } else {
                     let probe = match root_probe_opt.take() {
                         Some(p) => p,
@@ -1790,8 +1808,8 @@ impl ReplicationEngine {
                     if probe.complete_copy_count >= self.config.k_target {
                         // Entire subtree rooted at `cid` already has
                         // >= k_target complete durable copies on distinct
-                        // peers (and if volunteered, budget is exhausted so we
-                        // cannot store an extra copy anyway).
+                        // peers (and if volunteered, optional volunteered
+                        // storage is already exhausted for this pass).
                         continue;
                     }
 
@@ -1801,18 +1819,23 @@ impl ReplicationEngine {
                         // Fetch `cid` into memory to inspect its visible links
                         // and discover any under-replicated or locally
                         // corrupted descendants without storing `cid`.
-                        (false, probe.present_holders)
+                        (FetchStoreIntent::InspectLinksOnly, probe.present_holders)
                     } else {
-                        if budget_exhausted {
+                        if required_budget_exhausted {
                             continue;
                         }
                         let usage = self.read_storage_usage(cancel).await?;
                         if usage.available_bytes() == 0 {
                             budget_exhausted = true;
                             work.budget_exhausted = true;
+                            volunteered_budget_exhausted = true;
+                            required_budget_exhausted = true;
                             continue;
                         }
-                        (true, probe.present_holders)
+                        (
+                            FetchStoreIntent::StoreUnderReplicated,
+                            probe.present_holders,
+                        )
                     }
                 }
             };
@@ -1834,10 +1857,15 @@ impl ReplicationEngine {
                     raw_bytes,
                     envelope,
                 } => {
-                    if should_store {
+                    if store_intent != FetchStoreIntent::InspectLinksOnly {
                         let raw_len = raw_bytes.len() as u64;
                         match self
-                            .store_pulled_object(&cid, raw_bytes, was_locally_corrupt, cancel)
+                            .store_pulled_object(
+                                &cid,
+                                raw_bytes,
+                                store_intent == FetchStoreIntent::RepairCorruptInPlace,
+                                cancel,
+                            )
                             .await?
                         {
                             StorePullOutcome::Stored => {
@@ -1851,27 +1879,45 @@ impl ReplicationEngine {
                             StorePullOutcome::BudgetExhausted => {
                                 budget_exhausted = true;
                                 work.budget_exhausted = true;
-                                let traverse_on_exhausted =
-                                    if volunteered && !envelope.links().is_empty() {
-                                        let probe = match root_probe_opt.take() {
-                                            Some(p) => p,
-                                            None => {
-                                                self.probe_peers_for_object(
-                                                    &cid,
-                                                    ordered_peers,
-                                                    tainted_peers,
-                                                    cancel,
-                                                )
-                                                .await?
+                                match store_intent {
+                                    FetchStoreIntent::StoreVolunteered => {
+                                        volunteered_budget_exhausted = true;
+                                        let traverse_on_exhausted = if !envelope.links().is_empty()
+                                        {
+                                            let probe = match root_probe_opt.take() {
+                                                Some(p) => p,
+                                                None => {
+                                                    self.probe_peers_for_object(
+                                                        &cid,
+                                                        ordered_peers,
+                                                        tainted_peers,
+                                                        cancel,
+                                                    )
+                                                    .await?
+                                                }
+                                            };
+                                            if probe.present_count < self.config.k_target {
+                                                required_budget_exhausted = true;
+                                                false
+                                            } else {
+                                                probe.complete_copy_count < self.config.k_target
                                             }
+                                        } else {
+                                            false
                                         };
-                                        probe.present_count >= self.config.k_target
-                                            && probe.complete_copy_count < self.config.k_target
-                                    } else {
-                                        false
-                                    };
-                                if !traverse_on_exhausted {
-                                    continue;
+                                        if !traverse_on_exhausted {
+                                            continue;
+                                        }
+                                    }
+                                    FetchStoreIntent::StoreUnderReplicated => {
+                                        volunteered_budget_exhausted = true;
+                                        required_budget_exhausted = true;
+                                        continue;
+                                    }
+                                    FetchStoreIntent::RepairCorruptInPlace => {
+                                        continue;
+                                    }
+                                    FetchStoreIntent::InspectLinksOnly => unreachable!(),
                                 }
                             }
                         }

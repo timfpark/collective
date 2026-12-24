@@ -1289,6 +1289,66 @@ fn volunteered_root_replicates_beyond_k_target_and_partial_root_holder_repairs_c
         assert_eq!(cluster.count_durable_copies(cid), 3);
     }
 
+    // Tight nonzero headroom while STILL volunteered: delete and flush page Q
+    // so freed space accommodates Q but NOT the larger root_cid. Storing the
+    // oversized optional volunteered root hits CapacityExceeded and reports
+    // budget_exhausted, yet positive remaining headroom must still allow
+    // repairing under-replicated page Q back to k_target = 3 without storing
+    // root_cid or evicting pinned data.
+    let vol_tight_deleted_child = dag.page_q_ref.cid().clone();
+    let page_q_size = h0_store
+        .get_durable_object(&vol_tight_deleted_child)
+        .unwrap()
+        .len() as u64;
+    let root_size = h0_store
+        .get_durable_object(dag.root_ref.cid())
+        .unwrap()
+        .len() as u64;
+    assert!(page_q_size + 1 < root_size);
+
+    block_on_ready(h3_store.delete_object(&vol_tight_deleted_child)).unwrap();
+    block_on_ready(h3_store.flush()).unwrap();
+    assert_eq!(h3_store.usage_snapshot().available_bytes(), page_q_size + 1);
+    assert_eq!(cluster.count_durable_copies(&vol_tight_deleted_child), 2);
+
+    let rep_h3_vol_tight_delete = block_on_ready(h3.reconcile_once()).unwrap();
+    assert_eq!(rep_h3_vol_tight_delete.total_objects_pulled, 1);
+    assert_eq!(rep_h3_vol_tight_delete.flushes_completed, 1);
+    assert!(rep_h3_vol_tight_delete.budget_exhausted);
+    assert!(block_on_ready(h3_store.is_object_durable(&vol_tight_deleted_child)).unwrap());
+    assert!(!h3_store.contains_durable_object(dag.root_ref.cid()));
+    let after_vol_tight_delete_usage = h3_store.usage_snapshot();
+    assert_eq!(
+        after_vol_tight_delete_usage.live_bytes(),
+        exact_full_usage.live_bytes()
+    );
+    assert_eq!(
+        after_vol_tight_delete_usage.durable_bytes(),
+        exact_full_usage.durable_bytes()
+    );
+    assert!(after_vol_tight_delete_usage.is_within_budget());
+    assert!(h3_store.contains_durable_object(&pinned_local_cid));
+    assert!(block_on_ready(h3_store.is_pinned(&pinned_local_cid)).unwrap());
+    assert_eq!(
+        block_on_ready(h3_store.get_object(&pinned_local_cid))
+            .unwrap()
+            .len(),
+        pinned_local.bytes_written as usize
+    );
+    for cid in &dag.all_cids {
+        assert_eq!(cluster.count_durable_copies(cid), 3);
+    }
+
+    // Subsequent pass under the same tight budget + volunteering remains
+    // converged with zero additional pulls and intact pins.
+    let rep_h3_vol_tight_follow_up = block_on_ready(h3.reconcile_once()).unwrap();
+    assert_eq!(rep_h3_vol_tight_follow_up.total_objects_pulled, 0);
+    assert_eq!(rep_h3_vol_tight_follow_up.flushes_completed, 0);
+    assert!(rep_h3_vol_tight_follow_up.budget_exhausted);
+    assert!(!h3_store.contains_durable_object(dag.root_ref.cid()));
+    assert!(h3_store.contains_durable_object(&pinned_local_cid));
+    assert!(block_on_ready(h3_store.is_pinned(&pinned_local_cid)).unwrap());
+
     assert!(h3.unvolunteer_root(dag.root_ref.cid()));
 
     // Restore unlimited headroom for the subsequent deletion and departure checks.
