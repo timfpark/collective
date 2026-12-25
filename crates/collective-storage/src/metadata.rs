@@ -100,10 +100,33 @@ impl MetadataNamespace {
     /// Maximum byte length of a [`MetadataNamespace`].
     pub const MAX_LEN: usize = MAX_METADATA_NAMESPACE_BYTES;
 
+    /// Standardized ADR 0013 namespace storing verified governance policy
+    /// chain metadata and detached `PolicyEndorsement` certificates
+    /// (`collection.policies`).
+    pub const COLLECTION_POLICIES: Self = Self::from_static("collection.policies");
+
+    /// Standardized ADR 0013 namespace storing verified mutable collection
+    /// heads and rollback floors (`collection.heads`).
+    pub const COLLECTION_HEADS: Self = Self::from_static("collection.heads");
+
+    /// Standardized ADR 0013 namespace storing persisted head/policy
+    /// equivocation and governance-fork conflict records
+    /// (`collection.equivocations`).
+    pub const COLLECTION_EQUIVOCATIONS: Self = Self::from_static("collection.equivocations");
+
     /// Standardized ADR 0013 namespace storing pending offline local commit
     /// tips (strictly bare [`collective_object::Cid`] pointers, never
     /// decryption keys).
     pub const COLLECTION_LOCAL_COMMITS: Self = Self::from_static("collection.local_commits");
+
+    /// Standardized ADR 0013 namespace mapping self-certifying collection
+    /// identifiers to local human-friendly petnames (`collection.petnames`).
+    pub const COLLECTION_PETNAMES: Self = Self::from_static("collection.petnames");
+
+    /// Standardized ADR 0013 namespace storing opt-in archived history and
+    /// `HistoryIndex` root pins (strictly bare [`collective_object::Cid`]
+    /// values, never decryption keys).
+    pub const COLLECTION_HISTORY_PINS: Self = Self::from_static("collection.history_pins");
 
     /// Construct a compile-time validated [`MetadataNamespace`] from a static
     /// string literal.

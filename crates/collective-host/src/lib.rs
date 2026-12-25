@@ -39,9 +39,13 @@
 //!   history-withholding reader enrollment guard
 //!   (`Host::enroll_commit_readers`,
 //!   `Host::enroll_commit_readers_via_envelope`).
-//! - [`retire`]: local-first edition unpinning and blind visible-link garbage
+//! - [`retire`]: local-first edition unpinning, opt-in history pins, active
+//!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
-//!   [`Host::retire_roots`], [`RetireMode`], [`RetiredEdition`]).
+//!   [`Host::retire_roots`], [`Host::collect_garbage`],
+//!   [`Host::pin_history_root`], [`Host::unpin_history_root`],
+//!   [`Host::reserve_cache_cids`], [`RetireMode`], [`SweepScope`],
+//!   [`GcRetention`], [`RetiredEdition`]).
 //! - [`shard`]: ADR 0014 local five-stage deduplicating shard admission,
 //!   CID-verified incremental `delta_bytes` reservation, in-place
 //!   `CorruptLocalData` repair, separate bounded wire/retry intake, durable
@@ -115,8 +119,8 @@ pub use replication::{
     ReplicationError, ReplicationStats, RootReconciliationReport,
 };
 pub use retire::{
-    RetireError, RetireMode, RetireOptions, RetireRollbackFailure, RetireRollbackOperation,
-    RetiredEdition,
+    CacheReservation, GcRetention, HISTORY_PINS_NAMESPACE, RetireError, RetireMode, RetireOptions,
+    RetireRollbackFailure, RetireRollbackOperation, RetiredEdition, SweepScope,
 };
 pub use shard::{
     CacheReservationGuard, DEFAULT_SHARD_MAX_BATCH_ITEMS, DEFAULT_SHARD_MAX_RETRIES_PER_ITEM,

@@ -1222,3 +1222,179 @@ fn stage2_partial_retirement_prevents_rediscovery_reuses_slots_and_preserves_run
         assert_eq!(diag.retired_roots_count, 0);
     }
 }
+
+#[test]
+fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_peer_io() {
+    use collective_host::{
+        CommitOptions, CommitParentRef, DagNode, DagNodeEdit, EditOptions, Host, HostCapabilities,
+        HostConfig as CollectiveHostConfig, ObjectEncryption, PublishOptions, RetireOptions,
+    };
+    use collective_object::CompressionCodec;
+    use collective_storage::LocalStore;
+    use collective_transport::PeerId;
+
+    let mut sim = Simulator::new(SimConfig::new(8510));
+    let ctx = sim
+        .add_host(SimHostConfig::new(256 * 1024).with_name("gc-sim-host"))
+        .expect("add host");
+    let host_id = ctx.host_id();
+    let store = ctx.store().clone();
+    let transport = ctx.transport().clone();
+
+    let build_host = |ctx: &collective_sim::HostContext| {
+        Arc::new(Host::new(
+            CollectiveHostConfig::new(PeerId::from_static(b"gc-sim-host")),
+            HostCapabilities::new(
+                ctx.clock_arc(),
+                ctx.rng_source_arc(),
+                ctx.tasks().child_group(),
+                ctx.transport_arc(),
+                ctx.store_arc(),
+            ),
+        ))
+    };
+
+    let host = build_host(&ctx);
+    let (c1_cid, r1_cid, c2_cid, r2_cid, shared_cid, stray_cid, history_key) = {
+        let host_ref = Arc::clone(&host);
+        sim.block_on(async move {
+            let (enc_l1, l1) = host_ref
+                .encode_dag_node(
+                    &DagNode::leaf(b"old-leaf"),
+                    CompressionCodec::NONE,
+                    ObjectEncryption::Public,
+                )
+                .unwrap();
+            let (enc_ls, ls) = host_ref
+                .encode_dag_node(
+                    &DagNode::leaf(b"shared-leaf"),
+                    CompressionCodec::NONE,
+                    ObjectEncryption::Public,
+                )
+                .unwrap();
+            let (enc_r1, r1) = host_ref
+                .encode_dag_node(
+                    &DagNode::branch([("a", l1), ("s", ls.clone())]),
+                    CompressionCodec::NONE,
+                    ObjectEncryption::Public,
+                )
+                .unwrap();
+            host_ref
+                .publish_dag([enc_l1, enc_ls, enc_r1], r1.clone(), &PublishOptions::new())
+                .await
+                .unwrap();
+            let c1 = host_ref
+                .commit_edition(Vec::new(), r1.clone(), "v1", &CommitOptions::new())
+                .await
+                .unwrap();
+
+            let edit = host_ref
+                .edit_dag_node(
+                    &r1,
+                    DagNodeEdit::set_leaf(["a"], b"new-leaf"),
+                    &EditOptions::new(),
+                )
+                .await
+                .unwrap();
+            let c2 = host_ref
+                .commit_edition(
+                    vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
+                    edit.root_ref.clone(),
+                    "v2",
+                    &CommitOptions::new(),
+                )
+                .await
+                .unwrap();
+
+            let (stray, stray_ref) = host_ref
+                .encode_object(
+                    &[],
+                    b"stray-sim-orphan",
+                    CompressionCodec::NONE,
+                    ObjectEncryption::Public,
+                )
+                .unwrap();
+            host_ref.write_objects([stray], &[]).await.unwrap();
+
+            // Opt-in history pin prevents reclaiming C1 until released!
+            let key = b"sim-history-pin".to_vec();
+            host_ref
+                .pin_history_root(&key, c1.commit_ref.cid())
+                .await
+                .unwrap();
+            let held = host_ref
+                .retire_roots(
+                    &[c1.commit_ref.cid().clone(), r1.cid().clone()],
+                    &RetireOptions::collect_unreferenced(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(held.deleted_cids, vec![stray_ref.cid().clone()]);
+
+            (
+                c1.commit_ref.cid().clone(),
+                r1.cid().clone(),
+                c2.commit_ref.cid().clone(),
+                edit.root_ref.cid().clone(),
+                ls.cid().clone(),
+                stray_ref.cid().clone(),
+                key,
+            )
+        })
+        .unwrap()
+    };
+
+    // Crash and restart: stray stays deleted, opt-in history pin survives and still protects C1!
+    let restarted_ctx = sim.crash_and_restart_host(host_id).unwrap();
+    let restarted_host = build_host(&restarted_ctx);
+    {
+        let store_ref = store.clone();
+        let host_ref = Arc::clone(&restarted_host);
+        let c1_cid_c = c1_cid.clone();
+        let r1_cid_c = r1_cid.clone();
+        let c2_cid_c = c2_cid.clone();
+        let r2_cid_c = r2_cid.clone();
+        let shared_cid_c = shared_cid.clone();
+        let stray_cid_c = stray_cid.clone();
+        let key_c = history_key.clone();
+        sim.block_on(async move {
+            assert!(!store_ref.contains_object(&stray_cid_c).await.unwrap());
+            assert!(store_ref.contains_object(&c1_cid_c).await.unwrap());
+            assert_eq!(
+                host_ref.history_pin(&key_c).await.unwrap(),
+                Some(c1_cid_c.clone())
+            );
+
+            // Release last history pin and sweep durably.
+            assert!(host_ref.unpin_history_root(&key_c).await.unwrap());
+            let swept = host_ref
+                .collect_garbage(&RetireOptions::collect_unreferenced())
+                .await
+                .unwrap();
+            assert!(swept.deleted_cids.contains(&c1_cid_c));
+            assert!(swept.deleted_cids.contains(&r1_cid_c));
+            assert!(!swept.deleted_cids.contains(&shared_cid_c));
+            assert!(store_ref.is_pinned(&c2_cid_c).await.unwrap());
+            assert!(store_ref.is_pinned(&r2_cid_c).await.unwrap());
+        })
+        .unwrap();
+    }
+
+    // Second crash confirms GC reclamation is crash-durable with zero peer I/O!
+    sim.crash_and_restart_host(host_id).unwrap();
+    {
+        let store_ref = store.clone();
+        sim.block_on(async move {
+            let remaining = store_ref.list_object_cids().await.unwrap();
+            assert!(!remaining.contains(&c1_cid));
+            assert!(!remaining.contains(&r1_cid));
+            assert!(remaining.contains(&c2_cid));
+            assert!(remaining.contains(&r2_cid));
+            assert!(remaining.contains(&shared_cid));
+        })
+        .unwrap();
+    }
+    let net_tel = transport.telemetry();
+    assert_eq!(net_tel.tx_bytes, 0);
+    assert_eq!(net_tel.rx_bytes, 0);
+}

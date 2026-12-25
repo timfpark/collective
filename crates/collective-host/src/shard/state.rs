@@ -344,6 +344,53 @@ impl ShardHostState {
         (committed, newly_preserved, guard)
     }
 
+    /// Increment cache-reservation reference counts for `cids` directly.
+    /// Callers must already hold `Host::storage_write_gate` so no deletion
+    /// transaction is concurrently active.
+    pub(crate) fn add_cache_reservation_cids(&self, cids: &[Cid]) {
+        if cids.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().expect("shard host state lock poisoned");
+        for cid in cids {
+            let count = inner.cache_reservations.entry(cid.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Decrement cache-reservation reference counts for `cids`.
+    pub(crate) fn remove_cache_reservation_cids(&self, cids: &[Cid]) {
+        if cids.is_empty() {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            for cid in cids {
+                if let Some(count) = inner.cache_reservations.get_mut(cid) {
+                    if *count <= 1 {
+                        inner.cache_reservations.remove(cid);
+                    } else {
+                        *count -= 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Return all bare [`Cid`]s currently protected by active cache
+    /// reservations (`CacheReservation` or `CacheReservationGuard`) in
+    /// canonical sorted order.
+    pub(crate) fn reserved_cache_cids(&self) -> BTreeSet<Cid> {
+        let inner = self.inner.lock().expect("shard host state lock poisoned");
+        inner.cache_reservations.keys().cloned().collect()
+    }
+
+    /// Return `true` if `cid` is currently protected by an active cache
+    /// reservation (`CacheReservation` or `CacheReservationGuard`).
+    pub(crate) fn is_cache_reserved(&self, cid: &Cid) -> bool {
+        let inner = self.inner.lock().expect("shard host state lock poisoned");
+        inner.cache_reservations.contains_key(cid)
+    }
+
     /// Create an RAII [`CacheReservationGuard`] protecting every CID in `cids`
     /// from deletion during shard release, edition retirement, or rollback
     /// cleanup until the guard is dropped.

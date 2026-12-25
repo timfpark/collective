@@ -162,6 +162,10 @@ impl LocalStore for UncheckedLocalStore {
         })
     }
 
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        Box::pin(async move { Ok(self.objects.keys().cloned().collect()) })
+    }
+
     fn get_metadata<'a>(
         &'a self,
         _namespace: &'a MetadataNamespace,

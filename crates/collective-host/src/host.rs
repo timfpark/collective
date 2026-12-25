@@ -1118,6 +1118,7 @@ pub(crate) struct ReadState {
     pub(crate) last_taint_error: Option<PeerClientError>,
     pub(crate) telemetry: ReadTelemetry,
     pub(crate) cached_any: bool,
+    pub(crate) cache_reservations: Vec<crate::retire::CacheReservation>,
 }
 
 #[derive(Clone)]
@@ -3502,6 +3503,9 @@ impl Host {
         match put_result {
             Ok(()) => {
                 state.cached_any = true;
+                state
+                    .cache_reservations
+                    .push(self.reserve_cache_cids_locked([cid.clone()]));
                 Ok(())
             }
             Err(LocalStoreError::CapacityExceeded { .. }) => {

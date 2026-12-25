@@ -1782,3 +1782,130 @@ fn plan_eviction_allows_reentrant_lazy_candidate_iterator_over_same_store() {
             .is_capacity_exceeded()
     );
 }
+
+// ---------------------------------------------------------------------------
+// 14. SimLocalStore::list_object_cids determinism, crash recovery & parity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sim_local_store_list_object_cids_is_deterministic_crash_consistent_and_matches_memory_store() {
+    use collective_storage::MemoryLocalStore;
+
+    let objects: Vec<(Cid, Arc<[u8]>)> = (0u8..10)
+        .map(|i| make_object(&[b's', b'i', b'm', b'-', i]))
+        .collect();
+
+    let mem = MemoryLocalStore::unlimited();
+    let mut sim_fwd = Simulator::with_seed(91);
+    let mut sim_rev = Simulator::with_seed(91);
+    let host_fwd = sim_fwd.add_host(HostConfig::new(65_536)).unwrap();
+    let host_rev = sim_rev.add_host(HostConfig::new(65_536)).unwrap();
+    let store_fwd = host_fwd.store().clone();
+    let store_rev = host_rev.store().clone();
+
+    {
+        let s = store_fwd.clone();
+        let objs = objects.clone();
+        sim_fwd
+            .block_on(async move {
+                for (cid, raw) in &objs {
+                    s.put_object(cid, Arc::clone(raw)).await.unwrap();
+                    mem.put_object(cid, Arc::clone(raw)).await.unwrap();
+                }
+                s.flush().await.unwrap();
+                mem.flush().await.unwrap();
+                let sim_cids = s.list_object_cids().await.unwrap();
+                let mem_cids = mem.list_object_cids().await.unwrap();
+                assert_eq!(sim_cids, mem_cids);
+                assert_eq!(sim_cids.len(), 10);
+                assert!(sim_cids.windows(2).all(|w| w[0] < w[1]));
+            })
+            .unwrap();
+    }
+
+    let fp_before_list = sim_fwd.trace_fingerprint();
+    let listed_fwd = {
+        let mut fut = std::pin::pin!(store_fwd.list_object_cids());
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(res) => res.unwrap(),
+            Poll::Pending => {
+                panic!("SimLocalStore::list_object_cids unexpectedly returned Pending")
+            }
+        }
+    };
+    // Read-only enumeration must emit zero trace events (preserving Stage 2 fingerprints).
+    assert_eq!(sim_fwd.trace_fingerprint(), fp_before_list);
+
+    let listed_rev = {
+        let s = store_rev.clone();
+        let objs: Vec<_> = objects.iter().rev().cloned().collect();
+        sim_rev
+            .block_on(async move {
+                for (cid, raw) in objs {
+                    s.put_object(&cid, raw).await.unwrap();
+                }
+                s.flush().await.unwrap();
+                s.list_object_cids().await.unwrap()
+            })
+            .unwrap()
+    };
+    assert_eq!(listed_fwd, listed_rev);
+
+    // Volatile puts/deletes appear in live enumeration and revert cleanly on abrupt crash.
+    let (volatile_cid, volatile_raw) = make_object(b"volatile-sim-obj");
+    let del_cid = listed_fwd[0].clone();
+    {
+        let s = store_fwd.clone();
+        let vc = volatile_cid.clone();
+        let vr = Arc::clone(&volatile_raw);
+        let dc = del_cid.clone();
+        sim_fwd
+            .block_on(async move {
+                s.put_object(&vc, vr).await.unwrap();
+                s.delete_object(&dc).await.unwrap();
+                let live = s.list_object_cids().await.unwrap();
+                assert!(live.contains(&vc));
+                assert!(!live.contains(&dc));
+            })
+            .unwrap();
+    }
+    sim_fwd.crash_and_restart_host(host_fwd.host_id()).unwrap();
+    {
+        let s = store_fwd.clone();
+        let expected = listed_fwd.clone();
+        sim_fwd
+            .block_on(async move {
+                assert_eq!(s.list_object_cids().await.unwrap(), expected);
+            })
+            .unwrap();
+    }
+
+    // Corrupt objects stay enumerable; injected I/O errors and permanent departure fail cleanly.
+    let corrupt_cid = listed_fwd[2].clone();
+    assert!(store_fwd.corrupt_stored_object(&corrupt_cid));
+    {
+        let s = store_fwd.clone();
+        let cc = corrupt_cid.clone();
+        sim_fwd
+            .block_on(async move {
+                assert!(s.list_object_cids().await.unwrap().contains(&cc));
+                s.inject_next_io_error("sim list fault");
+                assert_eq!(
+                    s.list_object_cids().await.unwrap_err(),
+                    LocalStoreError::Io("sim list fault".into())
+                );
+            })
+            .unwrap();
+    }
+    sim_fwd.depart_host(host_fwd.host_id()).unwrap();
+    {
+        let s = store_fwd.clone();
+        sim_fwd
+            .block_on(async move {
+                assert!(s.list_object_cids().await.unwrap_err().is_io());
+            })
+            .unwrap();
+    }
+}

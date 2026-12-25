@@ -687,6 +687,14 @@ impl LocalStore for SimLocalStore {
         })
     }
 
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().expect("sim local store lock poisoned");
+            state.take_injected_io_error()?;
+            Ok(state.live.objects.keys().cloned().collect())
+        })
+    }
+
     fn get_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,
