@@ -3491,6 +3491,7 @@ mod tests {
                     known_peers_count: 2,
                     tracked_roots_count: 2 + host_id * 2,
                     volunteered_roots_count: 0,
+                    retired_roots_count: 0,
                     unflushed_objects_count: 0,
                 },
             );

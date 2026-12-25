@@ -81,8 +81,8 @@ pub use host::{
 };
 pub use peer::{FetchAndStoreError, HostPeerHandler, PeerClient, PeerClientError};
 pub use replication::{
-    AnnounceRootOutcome, DEFAULT_MAX_TRACKED_ROOTS, DEFAULT_RECONCILE_INTERVAL,
-    DEFAULT_REPLICATION_K_TARGET, DEFAULT_REPLICATION_WAKE_JITTER_MAX,
+    AnnounceRootOutcome, DEFAULT_MAX_RETIRED_ROOTS, DEFAULT_MAX_TRACKED_ROOTS,
+    DEFAULT_RECONCILE_INTERVAL, DEFAULT_REPLICATION_K_TARGET, DEFAULT_REPLICATION_WAKE_JITTER_MAX,
     HostProtocolStateDiagnostics, MAX_TRACKED_ROOTS_LIMIT, ReconciliationReport, ReplicationConfig,
     ReplicationError, ReplicationStats, RootReconciliationReport,
 };
