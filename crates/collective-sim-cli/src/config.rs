@@ -93,6 +93,35 @@ pub struct CohortLinkSpec {
     pub reachability: Option<ReachabilityMode>,
 }
 
+/// Optional per-cohort access-link overrides declared on a `hosts.cohorts[]`
+/// entry in a [`ScenarioManifest`], applied on top of the resolved
+/// [`LinkProfileConfig`] cohort at runtime without mutating locked profile
+/// files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CohortLinkOverrides {
+    pub max_jitter: Option<DurationNs>,
+    pub drop_rate: Option<DropRate>,
+    pub mid_stream_drop_rate: Option<DropRate>,
+}
+
+impl CohortLinkOverrides {
+    /// Apply any configured overrides onto `link` while preserving all
+    /// unspecified parameters verbatim.
+    #[must_use]
+    pub const fn apply_to_link(&self, mut link: LinkProfile) -> LinkProfile {
+        if let Some(max_jitter) = self.max_jitter {
+            link = link.with_max_jitter(max_jitter);
+        }
+        if let Some(drop_rate) = self.drop_rate {
+            link = link.with_drop_rate(drop_rate);
+        }
+        if let Some(mid_stream_drop_rate) = self.mid_stream_drop_rate {
+            link = link.with_mid_stream_drop_rate(mid_stream_drop_rate);
+        }
+        link
+    }
+}
+
 /// Versioned (`schema_version: 1`) network link profile configuration
 /// (`direct`, `tor`, or mixed `dual`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +279,21 @@ impl LinkProfileConfig {
         cohort_name: Option<&str>,
         reachability_override: Option<ReachabilityMode>,
     ) -> Result<(NetworkProfile, ReachabilityMode), ConfigError> {
+        self.resolve_cohort_with_overrides(
+            cohort_name,
+            reachability_override,
+            &CohortLinkOverrides::default(),
+        )
+    }
+
+    /// Resolve a cohort's effective `(NetworkProfile, ReachabilityMode)` with
+    /// optional per-cohort access-link overrides from `hosts.cohorts[]`.
+    pub fn resolve_cohort_with_overrides(
+        &self,
+        cohort_name: Option<&str>,
+        reachability_override: Option<ReachabilityMode>,
+        link_overrides: &CohortLinkOverrides,
+    ) -> Result<(NetworkProfile, ReachabilityMode), ConfigError> {
         let key = cohort_name.unwrap_or(&self.default_cohort);
         let spec = self.cohorts.get(key).ok_or_else(|| {
             ConfigError::new(format!(
@@ -258,16 +302,17 @@ impl LinkProfileConfig {
             ))
         })?;
 
+        let link = link_overrides.apply_to_link(spec.link);
         let mode = spec.transport_mode.unwrap_or(self.transport_mode);
         let circuit = spec.tor_circuit.unwrap_or(self.tor_circuit);
         let network_profile = match mode {
-            ProfileTransportMode::Direct => NetworkProfile::Direct(spec.link),
+            ProfileTransportMode::Direct => NetworkProfile::Direct(link),
             ProfileTransportMode::Tor => NetworkProfile::Tor {
-                access_link: spec.link,
+                access_link: link,
                 circuit,
             },
             ProfileTransportMode::Dual { prefer_tor } => NetworkProfile::Dual {
-                access_link: spec.link,
+                access_link: link,
                 circuit,
                 prefer_tor,
             },
@@ -351,6 +396,7 @@ pub struct HonestHostSpec {
     pub cohort: Option<String>,
     pub storage_budget_bytes: u64,
     pub reachability_override: Option<ReachabilityMode>,
+    pub link_overrides: CohortLinkOverrides,
     pub cache_policy: CachePolicy,
     pub max_concurrent_outbound: Option<usize>,
     pub max_concurrent_inbound: Option<usize>,
@@ -1161,7 +1207,11 @@ impl ScenarioManifest {
     /// resolves cleanly against `profile`.
     pub fn validate_against_profile(&self, profile: &LinkProfileConfig) -> Result<(), ConfigError> {
         for host in &self.hosts.honest_hosts {
-            let _ = profile.resolve_cohort(host.cohort.as_deref(), host.reachability_override)?;
+            let _ = profile.resolve_cohort_with_overrides(
+                host.cohort.as_deref(),
+                host.reachability_override,
+                &host.link_overrides,
+            )?;
         }
         for group in &self.hostile_peers {
             if group.count > 0 {
@@ -1923,6 +1973,12 @@ fn parse_hosts(
                     "max_concurrent_outbound",
                     "max_concurrent_inbound",
                     "names",
+                    "max_jitter_ms",
+                    "max_jitter_ns",
+                    "drop_rate_bps",
+                    "drop_rate_ppm",
+                    "mid_stream_drop_rate_bps",
+                    "mid_stream_drop_rate_ppm",
                 ],
             )?;
             let cohort_name = require_non_empty_str(gobj, "cohort", &gctx)?.to_owned();
@@ -1930,6 +1986,16 @@ fn parse_hosts(
             let budget =
                 optional_u64(gobj, "storage_budget_bytes", &gctx)?.unwrap_or(default_budget);
             let reach = parse_reachability(gobj, &gctx)?;
+            let link_overrides = CohortLinkOverrides {
+                max_jitter: parse_optional_duration(gobj, "max_jitter_ms", "max_jitter_ns", &gctx)?,
+                drop_rate: parse_optional_drop_rate(gobj, "drop_rate_bps", "drop_rate_ppm", &gctx)?,
+                mid_stream_drop_rate: parse_optional_drop_rate(
+                    gobj,
+                    "mid_stream_drop_rate_bps",
+                    "mid_stream_drop_rate_ppm",
+                    &gctx,
+                )?,
+            };
             let cache = parse_cache_policy(gobj, &gctx)?.unwrap_or(default_cache_policy);
             let max_out =
                 optional_usize(gobj, "max_concurrent_outbound", &gctx)?.or(default_max_out);
@@ -1978,6 +2044,7 @@ fn parse_hosts(
                     cohort: Some(cohort_name.clone()),
                     storage_budget_bytes: budget,
                     reachability_override: reach,
+                    link_overrides,
                     cache_policy: cache,
                     max_concurrent_outbound: max_out,
                     max_concurrent_inbound: max_in,
@@ -1998,6 +2065,7 @@ fn parse_hosts(
                 cohort: None,
                 storage_budget_bytes: default_budget,
                 reachability_override: None,
+                link_overrides: CohortLinkOverrides::default(),
                 cache_policy: default_cache_policy,
                 max_concurrent_outbound: default_max_out,
                 max_concurrent_inbound: default_max_in,
@@ -5280,5 +5348,168 @@ mod tests {
             ))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn parses_resolves_and_validates_per_cohort_link_overrides() {
+        let manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "cohort-override-test",
+                "windows": { "warmup_ms": 1000, "measurement_ms": 5000 },
+                "hosts": {
+                    "count": 4,
+                    "storage_budget_bytes": 1048576,
+                    "cohorts": [
+                        {
+                            "cohort": "fiber",
+                            "count": 1
+                        },
+                        {
+                            "cohort": "mobile",
+                            "count": 2,
+                            "max_jitter_ms": 180,
+                            "drop_rate_bps": 450,
+                            "mid_stream_drop_rate_ppm": 25000
+                        },
+                        {
+                            "cohort": "broadband",
+                            "count": 1,
+                            "max_jitter_ns": 12500000,
+                            "drop_rate_ppm": 5000,
+                            "mid_stream_drop_rate_bps": 75
+                        }
+                    ]
+                },
+                "dag": { "depth": 2, "fan_out": 2, "leaf_bytes": 512 },
+                "replication": { "enabled": false, "k_target": 2 }
+            }"#,
+        )
+        .expect("valid cohort overrides");
+
+        assert_eq!(
+            manifest.hosts.honest_hosts[0].link_overrides,
+            CohortLinkOverrides::default()
+        );
+        assert_eq!(
+            manifest.hosts.honest_hosts[1].link_overrides,
+            CohortLinkOverrides {
+                max_jitter: Some(DurationNs::from_millis(180)),
+                drop_rate: Some(DropRate::from_basis_points(450)),
+                mid_stream_drop_rate: Some(DropRate::from_ppm(25_000)),
+            }
+        );
+        assert_eq!(
+            manifest.hosts.honest_hosts[2].link_overrides,
+            manifest.hosts.honest_hosts[1].link_overrides
+        );
+        assert_eq!(
+            manifest.hosts.honest_hosts[3].link_overrides,
+            CohortLinkOverrides {
+                max_jitter: Some(DurationNs::from_nanos(12_500_000)),
+                drop_rate: Some(DropRate::from_ppm(5_000)),
+                mid_stream_drop_rate: Some(DropRate::from_basis_points(75)),
+            }
+        );
+
+        let direct = LoadedLinkProfile::from_path(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scenarios/profiles/direct.json"
+        )))
+        .expect("direct profile");
+        let tor = LoadedLinkProfile::from_path(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scenarios/profiles/tor.json"
+        )))
+        .expect("tor profile");
+        let dual = LoadedLinkProfile::from_path(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scenarios/profiles/dual.json"
+        )))
+        .expect("dual profile");
+
+        manifest.validate_against_profile(&direct.config).unwrap();
+        manifest.validate_against_profile(&tor.config).unwrap();
+        manifest.validate_against_profile(&dual.config).unwrap();
+
+        // Omitting overrides yields identical resolved profile.
+        let (base_fiber, base_reach) = direct.config.resolve_cohort(Some("fiber"), None).unwrap();
+        let (ov_fiber, ov_reach) = direct
+            .config
+            .resolve_cohort_with_overrides(
+                Some("fiber"),
+                None,
+                &manifest.hosts.honest_hosts[0].link_overrides,
+            )
+            .unwrap();
+        assert_eq!(ov_fiber, base_fiber);
+        assert_eq!(ov_reach, base_reach);
+
+        // Mobile overrides alter only jitter/drop fields while preserving link bandwidth, RTT, and Tor circuit.
+        let (base_mobile_tor, _) = tor.config.resolve_cohort(Some("mobile"), None).unwrap();
+        let (ov_mobile_tor, ov_mobile_reach) = tor
+            .config
+            .resolve_cohort_with_overrides(
+                Some("mobile"),
+                None,
+                &manifest.hosts.honest_hosts[1].link_overrides,
+            )
+            .unwrap();
+        assert_eq!(ov_mobile_reach, ReachabilityMode::TorEnabled);
+        match (base_mobile_tor, ov_mobile_tor) {
+            (
+                NetworkProfile::Tor {
+                    access_link: base_link,
+                    circuit: base_circuit,
+                },
+                NetworkProfile::Tor {
+                    access_link: ov_link,
+                    circuit: ov_circuit,
+                },
+            ) => {
+                assert_eq!(ov_circuit, base_circuit);
+                assert_eq!(ov_link.downlink_bps, base_link.downlink_bps);
+                assert_eq!(ov_link.uplink_bps, base_link.uplink_bps);
+                assert_eq!(ov_link.base_rtt, base_link.base_rtt);
+                assert_eq!(ov_link.max_jitter, DurationNs::from_millis(180));
+                assert_eq!(ov_link.drop_rate, DropRate::from_basis_points(450));
+                assert_eq!(ov_link.mid_stream_drop_rate, DropRate::from_ppm(25_000));
+            }
+            other => panic!("expected Tor profiles, got {other:?}"),
+        }
+
+        // Invalid override combinations and out-of-range rates are rejected.
+        let wrap_cohort = |extra_fields: &str| {
+            format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "bad-cohort-override",
+                    "windows": {{ "warmup_ms": 1000, "measurement_ms": 5000 }},
+                    "hosts": {{
+                        "count": 2,
+                        "storage_budget_bytes": 1048576,
+                        "cohorts": [{{ "cohort": "mobile", "count": 2, {extra_fields} }}]
+                    }},
+                    "dag": {{ "depth": 2, "fan_out": 2, "leaf_bytes": 512 }},
+                    "replication": {{ "enabled": false, "k_target": 2 }}
+                }}"#
+            )
+        };
+        for bad in [
+            r#""max_jitter_ms": 10, "max_jitter_ns": 1000"#,
+            r#""drop_rate_bps": 10, "drop_rate_ppm": 100"#,
+            r#""mid_stream_drop_rate_bps": 10, "mid_stream_drop_rate_ppm": 100"#,
+            r#""drop_rate_bps": 10001"#,
+            r#""drop_rate_ppm": 1000001"#,
+            r#""mid_stream_drop_rate_bps": 10001"#,
+            r#""mid_stream_drop_rate_ppm": 1000001"#,
+            r#""max_jitter_ms": 18446744073709551615"#,
+            r#""drop_rate_bps": -1"#,
+        ] {
+            assert!(
+                ScenarioManifest::parse_str(&wrap_cohort(bad)).is_err(),
+                "expected invalid cohort override '{bad}' to be rejected"
+            );
+        }
     }
 }

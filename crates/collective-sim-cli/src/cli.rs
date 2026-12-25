@@ -8,11 +8,16 @@ use std::path::PathBuf;
 /// guard against accidental multi-million allocations.
 const MAX_RANGE_SEEDS: u64 = 10_000;
 
+/// Maximum bounded worker threads accepted by `--jobs <n>`.
+const MAX_JOBS: usize = 256;
+
 /// Parsed top-level CLI command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliCommand {
     Run(RunArgs),
     Smoke(SmokeArgs),
+    Full(FullArgs),
+    Holdout(HoldoutArgs),
     Compare(CompareArgs),
     Help,
     Version,
@@ -26,6 +31,7 @@ pub struct RunArgs {
     pub seeds: Vec<u64>,
     pub output: Option<PathBuf>,
     pub seed_set_id: Option<String>,
+    pub jobs: usize,
 }
 
 /// Arguments for `collective-sim-cli smoke`.
@@ -33,8 +39,35 @@ pub struct RunArgs {
 pub struct SmokeArgs {
     pub scenarios_dir: PathBuf,
     pub profiles_dir: PathBuf,
+    pub scenarios: Vec<String>,
     pub seeds: Option<Vec<u64>>,
     pub seed_set_id: Option<String>,
+    pub jobs: usize,
+    pub output: Option<PathBuf>,
+}
+
+/// Arguments for `collective-sim-cli full`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullArgs {
+    pub scenarios_dir: PathBuf,
+    pub profiles_dir: PathBuf,
+    pub scenarios: Vec<String>,
+    pub seeds: Option<Vec<u64>>,
+    pub seed_set_id: Option<String>,
+    pub jobs: usize,
+    pub output: Option<PathBuf>,
+}
+
+/// Arguments for `collective-sim-cli holdout`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldoutArgs {
+    pub scenarios_dir: PathBuf,
+    pub profiles_dir: PathBuf,
+    pub scenarios: Vec<String>,
+    pub seeds: Option<Vec<u64>>,
+    pub extra_seeds: Option<Vec<u64>>,
+    pub seed_set_id: Option<String>,
+    pub jobs: usize,
     pub output: Option<PathBuf>,
 }
 
@@ -76,20 +109,26 @@ impl std::error::Error for CliError {}
 #[must_use]
 pub fn usage_text() -> &'static str {
     "Usage:\n  \
-     collective-sim-cli run --scenario <path> --profile <path> --seeds <list> [--output <json>] [--seed-set-id <id>]\n  \
-     collective-sim-cli smoke [--scenarios-dir <dir>] [--profiles-dir <dir>] [--seeds <list>] [--seed-set-id <id>] [--output <json>]\n  \
+     collective-sim-cli run --scenario <path> --profile <path> --seeds <list> [--jobs <n>] [--output <json>] [--seed-set-id <id>]\n  \
+     collective-sim-cli smoke [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
+     collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
+     collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n\n\
      Run options:\n  \
        --scenario <path>          Path to versioned JSON scenario manifest (required)\n  \
        --profile <path>           Path to versioned JSON network link profile config (required)\n  \
        --seeds <list>             Comma-separated unique u64 seeds or start..=end ranges (required)\n  \
+       --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for ADR 0008 canonical JSON scorecard\n  \
        --seed-set-id <id>         Optional provenance seed set identifier\n\n\
-     Smoke options:\n  \
-       --scenarios-dir <dir>      Directory of PR smoke scenario manifests (default: scenarios/smoke)\n  \
-       --profiles-dir <dir>       Directory holding direct.json and tor.json (default: scenarios/profiles)\n  \
-       --seeds <list>             Optional seed list override (defaults to manifest seeds or 1000..=1004)\n  \
+     Suite options (smoke, full, holdout):\n  \
+       --scenarios-dir <dir>      Manifest directory (defaults: scenarios/smoke, scenarios/full, scenarios/holdout)\n  \
+       --profiles-dir <dir>       Profile directory (default: scenarios/profiles)\n  \
+       --scenario <name>          Repeatable filter selecting matching manifest name(s) only\n  \
+       --seeds <list>             Optional seed list override (defaults: 1000..=1004, 10000..=10019, 90000..=90019)\n  \
+       --extra-seeds <list>       Holdout only: append unseen CI seeds (deduplicated/validated)\n  \
        --seed-set-id <id>         Optional provenance seed set identifier override\n  \
+       --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Compare options:\n  \
        --baseline <path>          Path to authoritative baseline canonical JSON (required)\n  \
@@ -122,12 +161,28 @@ where
         "-V" | "--version" => Ok(CliCommand::Version),
         "run" => parse_run_args(&items[1..]),
         "smoke" => parse_smoke_args(&items[1..]),
+        "full" => parse_full_args(&items[1..]),
+        "holdout" => parse_holdout_args(&items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', or 'compare')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', or 'compare')\n\n{}",
             usage_text()
         ))),
     }
+}
+
+fn parse_jobs_value(raw: &str) -> Result<usize, CliError> {
+    let jobs = raw.parse::<usize>().map_err(|_| {
+        CliError::new(format!(
+            "invalid --jobs value '{raw}' (expected integer 1..={MAX_JOBS})"
+        ))
+    })?;
+    if jobs == 0 || jobs > MAX_JOBS {
+        return Err(CliError::new(format!(
+            "invalid --jobs value {jobs} (must be in 1..={MAX_JOBS})"
+        )));
+    }
+    Ok(jobs)
 }
 
 fn take_flag_value(
@@ -159,6 +214,7 @@ fn parse_run_args(items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds_raw: Option<String> = None;
     let mut output: Option<PathBuf> = None;
     let mut seed_set_id: Option<String> = None;
+    let mut jobs: Option<usize> = None;
 
     let mut idx = 0;
     while idx < items.len() {
@@ -220,6 +276,13 @@ fn parse_run_args(items: &[String]) -> Result<CliCommand, CliError> {
                     "--seed-set-id",
                 )?);
             }
+            "--jobs" => {
+                if jobs.is_some() {
+                    return Err(CliError::new("--jobs specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--jobs")?;
+                jobs = Some(parse_jobs_value(&raw)?);
+            }
             unknown => {
                 return Err(CliError::new(format!(
                     "unknown argument '{unknown}' for 'run'\n\n{}",
@@ -241,21 +304,47 @@ fn parse_run_args(items: &[String]) -> Result<CliCommand, CliError> {
         seeds,
         output,
         seed_set_id,
+        jobs: jobs.unwrap_or(1),
     }))
 }
 
-fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
+struct ParsedSuiteFlags {
+    scenarios_dir: PathBuf,
+    profiles_dir: PathBuf,
+    scenarios: Vec<String>,
+    seeds: Option<Vec<u64>>,
+    extra_seeds: Option<Vec<u64>>,
+    seed_set_id: Option<String>,
+    jobs: usize,
+    output: Option<PathBuf>,
+}
+
+enum SuiteParseOutcome {
+    Help,
+    Flags(ParsedSuiteFlags),
+}
+
+fn parse_suite_flags(
+    subcommand: &str,
+    default_scenarios_dir: &str,
+    allow_extra_seeds: bool,
+    items: &[String],
+) -> Result<SuiteParseOutcome, CliError> {
     let mut scenarios_dir: Option<PathBuf> = None;
     let mut profiles_dir: Option<PathBuf> = None;
+    let mut scenarios: Vec<String> = Vec::new();
+    let mut seen_scenarios: BTreeSet<String> = BTreeSet::new();
     let mut seeds_raw: Option<String> = None;
+    let mut extra_seeds_raw: Option<String> = None;
     let mut seed_set_id: Option<String> = None;
+    let mut jobs: Option<usize> = None;
     let mut output: Option<PathBuf> = None;
 
     let mut idx = 0;
     while idx < items.len() {
         let token = items[idx].as_str();
         if token == "-h" || token == "--help" {
-            return Ok(CliCommand::Help);
+            return Ok(SuiteParseOutcome::Help);
         }
 
         let (flag, inline_val) = match token.split_once('=') {
@@ -286,11 +375,34 @@ fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
                     "--profiles-dir",
                 )?));
             }
+            "--scenario" => {
+                let name = take_flag_value(items, &mut idx, inline_val, "--scenario")?;
+                if name.trim().is_empty() {
+                    return Err(CliError::new("--scenario requires a non-empty value"));
+                }
+                if !seen_scenarios.insert(name.clone()) {
+                    return Err(CliError::new(format!(
+                        "--scenario '{name}' specified more than once"
+                    )));
+                }
+                scenarios.push(name);
+            }
             "--seeds" => {
                 if seeds_raw.is_some() {
                     return Err(CliError::new("--seeds specified more than once"));
                 }
                 seeds_raw = Some(take_flag_value(items, &mut idx, inline_val, "--seeds")?);
+            }
+            "--extra-seeds" if allow_extra_seeds => {
+                if extra_seeds_raw.is_some() {
+                    return Err(CliError::new("--extra-seeds specified more than once"));
+                }
+                extra_seeds_raw = Some(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--extra-seeds",
+                )?);
             }
             "--seed-set-id" => {
                 if seed_set_id.is_some() {
@@ -303,6 +415,13 @@ fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
                     "--seed-set-id",
                 )?);
             }
+            "--jobs" => {
+                if jobs.is_some() {
+                    return Err(CliError::new("--jobs specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--jobs")?;
+                jobs = Some(parse_jobs_value(&raw)?);
+            }
             "--output" => {
                 if output.is_some() {
                     return Err(CliError::new("--output specified more than once"));
@@ -313,7 +432,7 @@ fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
             }
             unknown => {
                 return Err(CliError::new(format!(
-                    "unknown argument '{unknown}' for 'smoke'\n\n{}",
+                    "unknown argument '{unknown}' for '{subcommand}'\n\n{}",
                     usage_text()
                 )));
             }
@@ -322,17 +441,70 @@ fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
     }
 
     let seeds = match seeds_raw {
-        Some(raw) => Some(parse_seed_list(&raw)?),
+        Some(raw) => Some(parse_seed_list_for_flag(&raw, "--seeds")?),
+        None => None,
+    };
+    let extra_seeds = match extra_seeds_raw {
+        Some(raw) => Some(parse_seed_list_for_flag(&raw, "--extra-seeds")?),
         None => None,
     };
 
-    Ok(CliCommand::Smoke(SmokeArgs {
-        scenarios_dir: scenarios_dir.unwrap_or_else(|| PathBuf::from("scenarios/smoke")),
+    Ok(SuiteParseOutcome::Flags(ParsedSuiteFlags {
+        scenarios_dir: scenarios_dir.unwrap_or_else(|| PathBuf::from(default_scenarios_dir)),
         profiles_dir: profiles_dir.unwrap_or_else(|| PathBuf::from("scenarios/profiles")),
+        scenarios,
         seeds,
+        extra_seeds,
         seed_set_id,
+        jobs: jobs.unwrap_or(1),
         output,
     }))
+}
+
+fn parse_smoke_args(items: &[String]) -> Result<CliCommand, CliError> {
+    match parse_suite_flags("smoke", "scenarios/smoke", false, items)? {
+        SuiteParseOutcome::Help => Ok(CliCommand::Help),
+        SuiteParseOutcome::Flags(f) => Ok(CliCommand::Smoke(SmokeArgs {
+            scenarios_dir: f.scenarios_dir,
+            profiles_dir: f.profiles_dir,
+            scenarios: f.scenarios,
+            seeds: f.seeds,
+            seed_set_id: f.seed_set_id,
+            jobs: f.jobs,
+            output: f.output,
+        })),
+    }
+}
+
+fn parse_full_args(items: &[String]) -> Result<CliCommand, CliError> {
+    match parse_suite_flags("full", "scenarios/full", false, items)? {
+        SuiteParseOutcome::Help => Ok(CliCommand::Help),
+        SuiteParseOutcome::Flags(f) => Ok(CliCommand::Full(FullArgs {
+            scenarios_dir: f.scenarios_dir,
+            profiles_dir: f.profiles_dir,
+            scenarios: f.scenarios,
+            seeds: f.seeds,
+            seed_set_id: f.seed_set_id,
+            jobs: f.jobs,
+            output: f.output,
+        })),
+    }
+}
+
+fn parse_holdout_args(items: &[String]) -> Result<CliCommand, CliError> {
+    match parse_suite_flags("holdout", "scenarios/holdout", true, items)? {
+        SuiteParseOutcome::Help => Ok(CliCommand::Help),
+        SuiteParseOutcome::Flags(f) => Ok(CliCommand::Holdout(HoldoutArgs {
+            scenarios_dir: f.scenarios_dir,
+            profiles_dir: f.profiles_dir,
+            scenarios: f.scenarios,
+            seeds: f.seeds,
+            extra_seeds: f.extra_seeds,
+            seed_set_id: f.seed_set_id,
+            jobs: f.jobs,
+            output: f.output,
+        })),
+    }
 }
 
 fn parse_compare_args(items: &[String]) -> Result<CliCommand, CliError> {
@@ -447,6 +619,10 @@ fn parse_compare_args(items: &[String]) -> Result<CliCommand, CliError> {
 /// Parse a comma-separated list of unique `u64` seeds (allowing inclusive
 /// `start..=end` ranges).
 pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
+    parse_seed_list_for_flag(raw, "--seeds")
+}
+
+fn parse_seed_list_for_flag(raw: &str, flag_name: &str) -> Result<Vec<u64>, CliError> {
     let mut seeds = Vec::new();
     let mut seen = BTreeSet::new();
 
@@ -454,7 +630,7 @@ pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
         let token = part.trim();
         if token.is_empty() {
             return Err(CliError::new(format!(
-                "invalid empty seed entry in --seeds '{raw}'"
+                "invalid empty seed entry in {flag_name} '{raw}'"
             )));
         }
         if let Some((start_str, end_str)) = token.split_once("..=") {
@@ -479,7 +655,9 @@ pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
             }
             for seed in start..=end {
                 if !seen.insert(seed) {
-                    return Err(CliError::new(format!("duplicate seed {seed} in --seeds")));
+                    return Err(CliError::new(format!(
+                        "duplicate seed {seed} in {flag_name}"
+                    )));
                 }
                 seeds.push(seed);
             }
@@ -488,14 +666,18 @@ pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
                 .parse::<u64>()
                 .map_err(|_| CliError::new(format!("invalid u64 seed '{token}'")))?;
             if !seen.insert(seed) {
-                return Err(CliError::new(format!("duplicate seed {seed} in --seeds")));
+                return Err(CliError::new(format!(
+                    "duplicate seed {seed} in {flag_name}"
+                )));
             }
             seeds.push(seed);
         }
     }
 
     if seeds.is_empty() {
-        return Err(CliError::new("--seeds must specify at least one seed"));
+        return Err(CliError::new(format!(
+            "{flag_name} must specify at least one seed"
+        )));
     }
 
     Ok(seeds)
@@ -514,6 +696,8 @@ mod tests {
             "--profile=tor.json",
             "--seeds",
             "1000..=1002,2000",
+            "--jobs",
+            "2",
             "--output",
             "out.json",
             "--seed-set-id=pr-smoke-v1",
@@ -528,21 +712,86 @@ mod tests {
                 seeds: vec![1000, 1001, 1002, 2000],
                 output: Some(PathBuf::from("out.json")),
                 seed_set_id: Some("pr-smoke-v1".to_owned()),
+                jobs: 2,
             })
         );
     }
 
     #[test]
-    fn parses_smoke_and_compare_flags() {
+    fn parses_smoke_full_holdout_and_compare_flags() {
         let smoke_default = parse_cli_args(["smoke"]).expect("default smoke");
         assert_eq!(
             smoke_default,
             CliCommand::Smoke(SmokeArgs {
                 scenarios_dir: PathBuf::from("scenarios/smoke"),
                 profiles_dir: PathBuf::from("scenarios/profiles"),
+                scenarios: Vec::new(),
                 seeds: None,
                 seed_set_id: None,
+                jobs: 1,
                 output: None,
+            })
+        );
+
+        let smoke_filtered = parse_cli_args([
+            "smoke",
+            "--scenario",
+            "stage1-opening-speed",
+            "--scenario=stage2-edits",
+            "--jobs=4",
+        ])
+        .expect("filtered smoke");
+        assert_eq!(
+            smoke_filtered,
+            CliCommand::Smoke(SmokeArgs {
+                scenarios_dir: PathBuf::from("scenarios/smoke"),
+                profiles_dir: PathBuf::from("scenarios/profiles"),
+                scenarios: vec!["stage1-opening-speed".to_owned(), "stage2-edits".to_owned()],
+                seeds: None,
+                seed_set_id: None,
+                jobs: 4,
+                output: None,
+            })
+        );
+
+        let full_default = parse_cli_args(["full"]).expect("default full");
+        assert_eq!(
+            full_default,
+            CliCommand::Full(FullArgs {
+                scenarios_dir: PathBuf::from("scenarios/full"),
+                profiles_dir: PathBuf::from("scenarios/profiles"),
+                scenarios: Vec::new(),
+                seeds: None,
+                seed_set_id: None,
+                jobs: 1,
+                output: None,
+            })
+        );
+
+        let holdout = parse_cli_args([
+            "holdout",
+            "--scenario",
+            "h-churn",
+            "--seeds",
+            "90000..=90001",
+            "--extra-seeds=95000,95001..=95002",
+            "--jobs",
+            "3",
+            "--output",
+            "holdout.json",
+        ])
+        .expect("valid holdout args");
+        assert_eq!(
+            holdout,
+            CliCommand::Holdout(HoldoutArgs {
+                scenarios_dir: PathBuf::from("scenarios/holdout"),
+                profiles_dir: PathBuf::from("scenarios/profiles"),
+                scenarios: vec!["h-churn".to_owned()],
+                seeds: Some(vec![90000, 90001]),
+                extra_seeds: Some(vec![95000, 95001, 95002]),
+                seed_set_id: None,
+                jobs: 3,
+                output: Some(PathBuf::from("holdout.json")),
             })
         );
 
@@ -573,12 +822,21 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_seeds_and_missing_required_flags() {
+    fn rejects_invalid_seeds_jobs_filters_and_extra_seeds_misuse() {
         assert!(parse_seed_list("1,2,1").is_err());
         assert!(parse_seed_list("5..=3").is_err());
         assert!(parse_seed_list("").is_err());
         assert!(parse_cli_args(["run", "--scenario", "a.json"]).is_err());
         assert!(parse_cli_args(["compare", "--baseline", "a.json"]).is_err());
         assert!(parse_cli_args(["unknown"]).is_err());
+        assert!(parse_cli_args(["smoke", "--jobs", "0"]).is_err());
+        assert!(parse_cli_args(["full", "--jobs", "257"]).is_err());
+        assert!(parse_cli_args(["holdout", "--jobs", "abc"]).is_err());
+        assert!(parse_cli_args(["smoke", "--scenario", "a", "--scenario", "a"]).is_err());
+        assert!(parse_cli_args(["smoke", "--scenario", "   "]).is_err());
+        assert!(parse_cli_args(["smoke", "--extra-seeds", "95000"]).is_err());
+        assert!(parse_cli_args(["full", "--extra-seeds", "95000"]).is_err());
+        assert!(parse_cli_args(["holdout", "--extra-seeds", "95000,95000"]).is_err());
+        assert!(parse_cli_args(["holdout", "--extra-seeds", "9..=2"]).is_err());
     }
 }

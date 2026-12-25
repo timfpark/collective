@@ -5,9 +5,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::fs;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,14 +52,15 @@ use crate::fixture::{
     read_page_via_envelope_with_cancel, read_page_with_cancel,
 };
 use crate::scorecard::{
-    DuplicateSeedTraceCheck, HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance,
-    ScorecardReport, SeedDuplicateTraceCheck, SeedDurability, SeedEditCost, SeedHostingCost,
-    SeedOpeningSpeed, SeedRunResult, SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
+    HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance, ScorecardReport,
+    SeedDurability, SeedEditCost, SeedHostingCost, SeedOpeningSpeed, SeedRunResult,
+    SeedSafetyInvariants,
 };
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, SamplingLocalStore,
     Stage2Observer, WeakStage2Observer, verified_durable_object,
 };
+use crate::suite::run_parallel_tasks;
 
 /// Error returned while constructing or running a deterministic simulation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,23 +91,35 @@ impl From<SimError> for RunError {
     }
 }
 
-/// Run `scenario` under `profile` across all `seeds` and aggregate the Stage 1
-/// ADR 0008 [`ScorecardReport`].
+/// Run `scenario` under `profile` across all `seeds` sequentially and
+/// aggregate the ADR 0008 [`ScorecardReport`].
+#[allow(dead_code)]
 pub fn run_scenario(
     scenario: &LoadedScenario,
     profile: &LoadedLinkProfile,
     seeds: &[u64],
     seed_set_id: Option<&str>,
 ) -> Result<ScorecardReport, RunError> {
+    run_scenario_with_jobs(scenario, profile, seeds, seed_set_id, 1)
+}
+
+/// Run `scenario` under `profile` across all `seeds` using up to `jobs`
+/// worker threads while assembling results in exact canonical `seeds` order.
+pub fn run_scenario_with_jobs(
+    scenario: &LoadedScenario,
+    profile: &LoadedLinkProfile,
+    seeds: &[u64],
+    seed_set_id: Option<&str>,
+    jobs: usize,
+) -> Result<ScorecardReport, RunError> {
     scenario
         .manifest
         .validate_against_profile(&profile.config)
         .map_err(|err| RunError::new(format!("scenario/profile mismatch: {err}")))?;
 
-    let mut seed_results = Vec::with_capacity(seeds.len());
-    for &seed in seeds {
-        seed_results.push(run_single_seed(&scenario.manifest, &profile.config, seed)?);
-    }
+    let seed_results = run_parallel_tasks(seeds.len(), jobs, |idx| {
+        run_single_seed(&scenario.manifest, &profile.config, seeds[idx])
+    })?;
 
     let resolved_seed_set_id = match seed_set_id {
         Some(explicit) => explicit.to_owned(),
@@ -125,223 +138,6 @@ pub fn run_scenario(
     };
 
     Ok(ScorecardReport::from_seed_results(provenance, seed_results))
-}
-
-/// Default ADR 0008 Stage 1 PR smoke paired seeds (`n = 5`).
-pub const DEFAULT_PR_SMOKE_SEEDS: [u64; 5] = [1000, 1001, 1002, 1003, 1004];
-
-/// Default ADR 0008 PR smoke seed set provenance label.
-pub const DEFAULT_PR_SMOKE_SEED_SET_ID: &str = "pr-smoke-v1";
-
-/// Discover and run all active PR smoke scenarios under `scenarios_dir` across
-/// both `direct.json` and `tor.json` under `profiles_dir`, verifying
-/// duplicate-seed trace repeatability on every declared seed for every
-/// `(scenario, profile)` pair (ADR 0008).
-pub fn run_smoke_suite(
-    scenarios_dir: &Path,
-    profiles_dir: &Path,
-    seeds_override: Option<&[u64]>,
-    seed_set_id_override: Option<&str>,
-) -> Result<SuiteScorecardReport, RunError> {
-    let scenario_paths = discover_json_files(scenarios_dir)?;
-    if scenario_paths.is_empty() {
-        return Err(RunError::new(format!(
-            "no *.json smoke scenario manifests found in '{}'",
-            scenarios_dir.display()
-        )));
-    }
-
-    let mut loaded_scenarios: BTreeMap<String, LoadedScenario> = BTreeMap::new();
-    for path in scenario_paths {
-        let loaded = LoadedScenario::from_path(&path).map_err(|err| RunError::new(err.message))?;
-        let name = loaded.manifest.name.clone();
-        if loaded_scenarios.insert(name.clone(), loaded).is_some() {
-            return Err(RunError::new(format!(
-                "duplicate smoke scenario name '{name}' discovered in '{}'",
-                scenarios_dir.display()
-            )));
-        }
-    }
-
-    let direct_path = profiles_dir.join("direct.json");
-    let tor_path = profiles_dir.join("tor.json");
-    let direct_profile =
-        LoadedLinkProfile::from_path(&direct_path).map_err(|err| RunError::new(err.message))?;
-    let tor_profile =
-        LoadedLinkProfile::from_path(&tor_path).map_err(|err| RunError::new(err.message))?;
-
-    if direct_profile.config.name != "direct" {
-        return Err(RunError::new(format!(
-            "expected link profile '{}' to declare name 'direct', found '{}'",
-            direct_path.display(),
-            direct_profile.config.name
-        )));
-    }
-    if tor_profile.config.name != "tor" {
-        return Err(RunError::new(format!(
-            "expected link profile '{}' to declare name 'tor', found '{}'",
-            tor_path.display(),
-            tor_profile.config.name
-        )));
-    }
-
-    let seeds = resolve_smoke_seeds(&loaded_scenarios, seeds_override)?;
-    let seed_set_id = resolve_smoke_seed_set_id(&loaded_scenarios, seed_set_id_override)?;
-
-    let mut scenario_manifests_sha256 = BTreeMap::new();
-    for (name, loaded) in &loaded_scenarios {
-        scenario_manifests_sha256.insert(name.clone(), loaded.sha256.clone());
-    }
-
-    let mut link_profiles_sha256 = BTreeMap::new();
-    link_profiles_sha256.insert(
-        direct_profile.config.name.clone(),
-        direct_profile.sha256.clone(),
-    );
-    link_profiles_sha256.insert(tor_profile.config.name.clone(), tor_profile.sha256.clone());
-
-    let profiles = [&direct_profile, &tor_profile];
-    let mut suite_scenarios: BTreeMap<String, BTreeMap<String, SuiteProfileEntry>> =
-        BTreeMap::new();
-
-    for (scenario_name, scenario) in &loaded_scenarios {
-        let mut profile_entries = BTreeMap::new();
-        for profile in profiles {
-            let report = run_scenario(scenario, profile, &seeds, Some(&seed_set_id))?;
-            let mut per_seed_checks = Vec::with_capacity(report.seed_results.len());
-            for first in &report.seed_results {
-                let dup = run_single_seed(&scenario.manifest, &profile.config, first.seed)?;
-                let dup_passed = dup.trace_fingerprint == first.trace_fingerprint
-                    && dup.opening_speed_scheduled == first.opening_speed_scheduled
-                    && dup.opening_speed == first.opening_speed
-                    && dup.durability == first.durability
-                    && dup.hosting_cost == first.hosting_cost
-                    && dup.edit_cost == first.edit_cost
-                    && dup.safety == first.safety
-                    && dup.stage2 == first.stage2;
-                per_seed_checks.push(SeedDuplicateTraceCheck {
-                    seed: first.seed,
-                    passed: dup_passed,
-                    first_fingerprint: first.trace_fingerprint.clone(),
-                    second_fingerprint: dup.trace_fingerprint,
-                });
-            }
-            let duplicate_seed_trace_check =
-                DuplicateSeedTraceCheck::from_per_seed(per_seed_checks);
-            profile_entries.insert(
-                profile.config.name.clone(),
-                SuiteProfileEntry {
-                    report,
-                    duplicate_seed_trace_check,
-                },
-            );
-        }
-        suite_scenarios.insert(scenario_name.clone(), profile_entries);
-    }
-
-    Ok(SuiteScorecardReport::new(
-        "pr_smoke",
-        seed_set_id,
-        seeds,
-        scenario_manifests_sha256,
-        link_profiles_sha256,
-        suite_scenarios,
-    ))
-}
-
-fn discover_json_files(dir: &Path) -> Result<Vec<PathBuf>, RunError> {
-    let entries = fs::read_dir(dir).map_err(|err| {
-        RunError::new(format!(
-            "failed to read scenarios directory '{}': {err}",
-            dir.display()
-        ))
-    })?;
-    let mut paths = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| {
-            RunError::new(format!(
-                "failed to iterate scenarios directory '{}': {err}",
-                dir.display()
-            ))
-        })?;
-        let path = entry.path();
-        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    Ok(paths)
-}
-
-fn resolve_smoke_seeds(
-    scenarios: &BTreeMap<String, LoadedScenario>,
-    seeds_override: Option<&[u64]>,
-) -> Result<Vec<u64>, RunError> {
-    if let Some(explicit) = seeds_override {
-        if explicit.is_empty() {
-            return Err(RunError::new("--seeds must specify at least one seed"));
-        }
-        return Ok(explicit.to_vec());
-    }
-
-    let mut resolved: Option<Vec<u64>> = None;
-    let mut saw_missing = false;
-    for (name, loaded) in scenarios {
-        match &loaded.manifest.seeds {
-            Some(s) => {
-                if saw_missing {
-                    return Err(RunError::new(format!(
-                        "smoke scenario '{name}' declares seeds while another scenario omits them; align manifests or pass --seeds"
-                    )));
-                }
-                if let Some(prev) = &resolved {
-                    if prev != s {
-                        return Err(RunError::new(format!(
-                            "smoke scenario '{name}' declares seeds {s:?}, disagreeing with {prev:?}; align manifests or pass --seeds"
-                        )));
-                    }
-                } else {
-                    resolved = Some(s.clone());
-                }
-            }
-            None => {
-                if resolved.is_some() {
-                    return Err(RunError::new(format!(
-                        "smoke scenario '{name}' omits seeds while another scenario declares them; align manifests or pass --seeds"
-                    )));
-                }
-                saw_missing = true;
-            }
-        }
-    }
-
-    Ok(resolved.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEEDS.to_vec()))
-}
-
-fn resolve_smoke_seed_set_id(
-    scenarios: &BTreeMap<String, LoadedScenario>,
-    override_id: Option<&str>,
-) -> Result<String, RunError> {
-    if let Some(explicit) = override_id {
-        return Ok(explicit.to_owned());
-    }
-
-    let mut resolved: Option<String> = None;
-    for (name, loaded) in scenarios {
-        if let Some(id) = &loaded.manifest.seed_set_id {
-            if let Some(prev) = &resolved {
-                if prev != id {
-                    return Err(RunError::new(format!(
-                        "smoke scenario '{name}' declares seed_set_id '{id}', disagreeing with '{prev}'; align manifests or pass --seed-set-id"
-                    )));
-                }
-            } else {
-                resolved = Some(id.clone());
-            }
-        }
-    }
-
-    Ok(resolved.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEED_SET_ID.to_owned()))
 }
 
 fn default_seed_set_id(seeds: &[u64]) -> String {
@@ -1075,7 +871,11 @@ fn run_single_seed_inner(
     let mut honest_ids = Vec::with_capacity(honest_count);
     for spec in &manifest.hosts.honest_hosts {
         let (net_profile, reachability) = profile
-            .resolve_cohort(spec.cohort.as_deref(), spec.reachability_override)
+            .resolve_cohort_with_overrides(
+                spec.cohort.as_deref(),
+                spec.reachability_override,
+                &spec.link_overrides,
+            )
             .map_err(|err| RunError::new(err.to_string()))?;
         let mut sim_host_cfg = SimHostConfig::new(spec.storage_budget_bytes)
             .with_network_profile(net_profile)
@@ -2192,6 +1992,9 @@ fn run_single_seed_inner(
                     let mut total_objects_deleted = 0u64;
                     let mut total_bytes_reclaimed = 0u64;
                     let mut total_remaining_orphaned_bytes = 0u64;
+                    let mut remaining_orphaned_objects: BTreeMap<(u64, Cid), u64> = BTreeMap::new();
+                    let mut deleted_objects: BTreeSet<(u64, Cid)> = BTreeSet::new();
+                    let mut shared_retained_objects: BTreeSet<(u64, Cid)> = BTreeSet::new();
 
                     for (host_id, host, store) in running_targets {
                         let mut retained_roots = Vec::new();
@@ -2216,6 +2019,20 @@ fn run_single_seed_inner(
                                     total_bytes_reclaimed.saturating_add(outcome.reclaimed_bytes);
                                 total_remaining_orphaned_bytes = total_remaining_orphaned_bytes
                                     .saturating_add(outcome.remaining_orphaned_bytes);
+                                let host_u64 = host_id.as_u64();
+                                for cid in &outcome.deleted_cids {
+                                    deleted_objects.insert((host_u64, cid.clone()));
+                                }
+                                for cid in &outcome.shared_retained_cids {
+                                    shared_retained_objects.insert((host_u64, cid.clone()));
+                                }
+                                for cid in &outcome.remaining_orphaned_cids {
+                                    let raw_bytes = store
+                                        .get_durable_object(cid)
+                                        .map_or(0, |raw| raw.len() as u64);
+                                    remaining_orphaned_objects
+                                        .insert((host_u64, cid.clone()), raw_bytes);
+                                }
                                 obs_ret.remove_expected_pins(host_id, &outcome.unpinned_roots);
                             }
                             Err(RetireError::UnavailableRetainedObject { .. }) => {
@@ -2252,6 +2069,9 @@ fn run_single_seed_inner(
                         total_objects_deleted,
                         total_bytes_reclaimed,
                         total_remaining_orphaned_bytes,
+                        remaining_orphaned_objects,
+                        deleted_objects,
+                        shared_retained_objects,
                     });
                 });
             })?;
