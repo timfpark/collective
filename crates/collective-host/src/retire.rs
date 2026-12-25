@@ -233,6 +233,20 @@ pub enum RetireError {
     /// The host has been shut down and no longer accepts local retirement
     /// operations.
     ShutDown,
+    /// Deliberate local retirement ([`RetireOptions::untrack_roots`] = `true`)
+    /// cannot record re-admission suppression for all verifiable roots in this
+    /// deduplicated batch without exceeding the host's configured
+    /// `max_retired_roots` ceiling. Existing suppression entries, storage,
+    /// pins, tracking, and volunteering state are left untouched.
+    RetiredRootsFull {
+        /// Additional suppression entries required by this deduplicated batch
+        /// (excluding roots already present in the suppression table).
+        required_additional: usize,
+        /// Number of suppression entries already occupied before this call.
+        current: usize,
+        /// Configured `max_retired_roots` capacity ceiling.
+        limit: usize,
+    },
     /// A surviving retained root (or an object reachable from it) carries an
     /// unfamiliar envelope version (`UnknownEnvelopeVersion`), so its child
     /// links cannot be determined safely; refusing garbage collection rather
@@ -301,6 +315,14 @@ impl fmt::Display for RetireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ShutDown => f.write_str("cannot retire edition: host is shut down"),
+            Self::RetiredRootsFull {
+                required_additional,
+                current,
+                limit,
+            } => write!(
+                f,
+                "cannot retire edition: local retirement suppression table cannot accommodate {required_additional} additional root(s) ({current}/{limit} occupied)"
+            ),
             Self::UnknownRetainedChildren { at, version } => write!(
                 f,
                 "cannot safely garbage-collect: retained object {at} has unfamiliar envelope version 0x{:02x}",
@@ -334,6 +356,7 @@ impl std::error::Error for RetireError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ShutDown
+            | Self::RetiredRootsFull { .. }
             | Self::UnknownRetainedChildren { .. }
             | Self::UnavailableRetainedObject { .. } => None,
             Self::UnverifiableRetainedCid { source, .. } | Self::Object { source, .. } => {
@@ -445,6 +468,16 @@ impl Host {
             .await
             .map_err(|_| RetireError::ShutDown)?;
         let host_cancel = self.tasks.cancellation_token();
+        if host_cancel.is_cancelled() {
+            return Err(RetireError::ShutDown);
+        }
+
+        // 0. Preflight local retirement-suppression capacity before reading or
+        //    mutating LocalStore so an insufficient budget fails atomically
+        //    without losing existing suppression guarantees or altering storage.
+        if options.untrack_roots {
+            self.control_state.preflight_retire_roots(&retired_roots)?;
+        }
 
         let current_pins = match select_biased(
             pin!(host_cancel.cancelled()),
@@ -485,9 +518,28 @@ impl Host {
             )
             .await?;
 
-        // 2. Collect all locally stored objects reachable from the retired roots.
+        // 2. Collect all locally stored objects reachable from the retired roots
+        //    plus any uncommitted volatile objects written by in-flight
+        //    reconciliation passes for those roots (for example under
+        //    InspectLinksOnly where the retired root itself is absent locally).
+        //    Coordinating their disposition here ensures both retained
+        //    reachability (surviving pinned roots + explicit retained_roots)
+        //    and the selected RetireMode (UnpinOnly vs CollectUnreferenced) are
+        //    honored atomically under the same storage write permit and flush.
+        let retirement_walk_roots = if options.untrack_roots {
+            let in_flight_writes = self
+                .control_state
+                .in_flight_pass_writes_for_roots(&retired_roots);
+            if in_flight_writes.is_empty() {
+                retired_roots.clone()
+            } else {
+                dedup_cids(retired_roots.iter().cloned().chain(in_flight_writes))
+            }
+        } else {
+            retired_roots.clone()
+        };
         let retired_local_objects = self
-            .collect_local_retired_objects(&retired_roots, &host_cancel)
+            .collect_local_retired_objects(&retirement_walk_roots, &host_cancel)
             .await?;
 
         // 3. Partition retired local objects into shared-retained vs unreferenced

@@ -6,10 +6,11 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
     CachePolicy, CommitOptions, DagNode, DagNodeEdit, DraftAccessGrantResolver, EditOptions,
-    HasObjectResponse, Host, HostCapabilities, HostConfig, MAX_TRACKED_ROOTS_LIMIT,
-    OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS, ObjectEncryption, PeerOrder,
-    PublishAccessEnvelope, PublishError, PublishOptions, ReplicationConfig, ReplicationError,
-    RetireError, RetireMode, RetireOptions, is_control_operation,
+    GetObjectRequest, HasObjectResponse, Host, HostCapabilities, HostConfig,
+    MAX_TRACKED_ROOTS_LIMIT, OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS,
+    ObjectEncryption, PeerOrder, PublishAccessEnvelope, PublishError, PublishOptions,
+    ReplicationConfig, ReplicationError, RetireError, RetireMode, RetireOptions,
+    encode_get_object_request, is_control_operation,
 };
 use collective_object::{
     AccessEnvelope, Cid, CompressionCodec, EncodedObject, EnvelopeVersion, FormatPolicy,
@@ -1581,7 +1582,10 @@ fn protocol_state_diagnostics_and_unflushed_cache_durability_accounting() {
     let d2 = reader.protocol_state_diagnostics();
     assert_eq!(d2.tracked_roots_count, 1);
     assert_eq!(d2.volunteered_roots_count, 1);
-    assert!(d2.state_bytes > d1.state_bytes);
+    assert_eq!(
+        d2.state_bytes,
+        d1.state_bytes + leaf_cid.as_canonical_bytes().len() as u64 + 1 + 8
+    );
 
     cluster.transport.clear_recorded_calls();
     let rep = block_on_ready(reader.reconcile_once()).unwrap();
@@ -1885,6 +1889,9 @@ impl Future for ManualGateFuture {
 #[derive(Default)]
 struct FaultStoreHooks {
     put_errors: VecDeque<LocalStoreError>,
+    is_durable_errors: VecDeque<LocalStoreError>,
+    is_pinned_errors: VecDeque<LocalStoreError>,
+    delete_errors: VecDeque<LocalStoreError>,
     flush_outcomes: VecDeque<Result<(), LocalStoreError>>,
     flush_gates: VecDeque<ManualGate>,
 }
@@ -1904,6 +1911,18 @@ impl FaultInjectStore {
 
     fn fail_next_put(&self, err: LocalStoreError) {
         self.hooks.lock().unwrap().put_errors.push_back(err);
+    }
+
+    fn fail_next_is_object_durable(&self, err: LocalStoreError) {
+        self.hooks.lock().unwrap().is_durable_errors.push_back(err);
+    }
+
+    fn fail_next_is_pinned(&self, err: LocalStoreError) {
+        self.hooks.lock().unwrap().is_pinned_errors.push_back(err);
+    }
+
+    fn fail_next_delete(&self, err: LocalStoreError) {
+        self.hooks.lock().unwrap().delete_errors.push_back(err);
     }
 
     fn allow_next_flush(&self) {
@@ -1942,7 +1961,12 @@ impl LocalStore for FaultInjectStore {
         &'a self,
         cid: &'a Cid,
     ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
-        self.inner.is_object_durable(cid)
+        Box::pin(async move {
+            if let Some(err) = self.hooks.lock().unwrap().is_durable_errors.pop_front() {
+                return Err(err);
+            }
+            self.inner.is_object_durable(cid).await
+        })
     }
 
     fn put_object<'a>(
@@ -1959,7 +1983,12 @@ impl LocalStore for FaultInjectStore {
     }
 
     fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
-        self.inner.delete_object(cid)
+        Box::pin(async move {
+            if let Some(err) = self.hooks.lock().unwrap().delete_errors.pop_front() {
+                return Err(err);
+            }
+            self.inner.delete_object(cid).await
+        })
     }
 
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
@@ -2007,7 +2036,12 @@ impl LocalStore for FaultInjectStore {
     }
 
     fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
-        self.inner.is_pinned(cid)
+        Box::pin(async move {
+            if let Some(err) = self.hooks.lock().unwrap().is_pinned_errors.pop_front() {
+                return Err(err);
+            }
+            self.inner.is_pinned(cid).await
+        })
     }
 
     fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
@@ -2846,7 +2880,8 @@ fn dropped_reconciliation_future_preserves_completed_work_accounting() {
 
 struct GatedOpTransport {
     inner: Arc<dyn PeerTransport>,
-    gates: Mutex<VecDeque<(OperationId, ManualGate)>>,
+    gates: Mutex<VecDeque<(OperationId, ManualGate, Option<TransportError>)>>,
+    calls: Mutex<Vec<(PeerId, OperationId, Bytes)>>,
 }
 
 impl GatedOpTransport {
@@ -2854,13 +2889,34 @@ impl GatedOpTransport {
         Self {
             inner,
             gates: Mutex::new(VecDeque::new()),
+            calls: Mutex::new(Vec::new()),
         }
     }
 
     fn gate_next_op(&self, op: OperationId) -> ManualGate {
         let gate = ManualGate::new();
-        self.gates.lock().unwrap().push_back((op, gate.clone()));
+        self.gates
+            .lock()
+            .unwrap()
+            .push_back((op, gate.clone(), None));
         gate
+    }
+
+    fn gate_next_op_failing(&self, op: OperationId, err: TransportError) -> ManualGate {
+        let gate = ManualGate::new();
+        self.gates
+            .lock()
+            .unwrap()
+            .push_back((op, gate.clone(), Some(err)));
+        gate
+    }
+
+    fn recorded_calls(&self) -> Vec<(PeerId, OperationId, Bytes)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn clear_recorded_calls(&self) {
+        self.calls.lock().unwrap().clear();
     }
 }
 
@@ -2872,16 +2928,27 @@ impl PeerTransport for GatedOpTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((peer.clone(), op.clone(), payload.clone()));
         let maybe_gate = {
             let mut gates = self.gates.lock().unwrap();
             gates
                 .iter()
-                .position(|(g_op, _)| *g_op == op)
-                .map(|pos| gates.remove(pos).unwrap().1)
+                .position(|(g_op, _, _)| *g_op == op)
+                .map(|pos| {
+                    let (_, gate, err) = gates.remove(pos).unwrap();
+                    (gate, err)
+                })
         };
         Box::pin(async move {
+            if let Some((gate, Some(forced_err))) = maybe_gate {
+                let _ = gate.wait().await;
+                return Err(forced_err);
+            }
             let resp = self.inner.request(peer, op, payload, opts).await;
-            if let Some(gate) = maybe_gate {
+            if let Some((gate, None)) = maybe_gate {
                 let _ = gate.wait().await;
             }
             resp
@@ -3968,12 +4035,25 @@ fn stale_reconciliation_work_aborts_cleanly_on_concurrent_retirement() {
 fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics() {
     let mut cluster = TestCluster::new();
     let host_id = PeerId::from_static(b"bounded-retirer");
-    let (_, host, _) = cluster.add_host(
-        HostConfig::new(host_id).with_replication(
-            ReplicationConfig::new()
-                .with_max_tracked_roots(4)
-                .with_max_retired_roots(2),
-        ),
+    let keeper_id = PeerId::from_static(b"bounded-keeper");
+
+    let (_, keeper, keeper_store) = cluster.add_host(
+        HostConfig::new(keeper_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        2399,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let (_, host, host_store) = cluster.add_host(
+        HostConfig::new(host_id.clone())
+            .with_known_peers([keeper_id.clone()])
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true)
+                    .with_max_tracked_roots(4)
+                    .with_max_retired_roots(2),
+            ),
         2400,
         Arc::new(MemoryLocalStore::unlimited()),
     );
@@ -3982,6 +4062,7 @@ fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics
     let d0 = host.protocol_state_diagnostics();
     assert_eq!(d0.retired_roots_count, 0);
     assert_eq!(d0.tracked_roots_count, 0);
+    assert_eq!(d0.state_bytes, keeper_id.as_bytes().len() as u64);
 
     let mut roots = Vec::new();
     for i in 0..3 {
@@ -3994,7 +4075,14 @@ fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics
             )
             .unwrap();
         let cid = obj_ref.cid().clone();
+        // Publish on both host and keeper so keeper continues advertising/announcing them.
         block_on_ready(host.publish_dag(
+            [enc.clone()],
+            obj_ref.clone(),
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        block_on_ready(keeper.publish_dag(
             [enc],
             obj_ref,
             &PublishOptions::new().with_pin_roots(true),
@@ -4002,6 +4090,7 @@ fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics
         .unwrap();
         roots.push(cid);
     }
+    assert!(keeper_store.contains_durable_object(&roots[0]));
 
     // Retire R0 and R1: fills the 2-entry local suppression budget.
     block_on_ready(host.retire_root(&roots[0], &RetireOptions::collect_unreferenced())).unwrap();
@@ -4020,37 +4109,143 @@ fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics
             + d_two.retired_roots_count
             + d_two.unflushed_objects_count
     );
+    // Exact canonical protocol-state bytes:
+    // - known peers: PeerId bytes
+    // - tracked root: Cid bytes + 1-byte volunteer flag + 8-byte u64 generation
+    // - retired roots: Cid bytes each (no silent eviction order key)
+    let expected_peer_bytes = keeper_id.as_bytes().len() as u64;
     let expected_retired_bytes: u64 = expected_01
         .iter()
-        .map(|cid| cid.as_canonical_bytes().len() as u64 + 8)
+        .map(|cid| cid.as_canonical_bytes().len() as u64)
         .sum();
-    let expected_tracked_bytes: u64 = roots[2].as_canonical_bytes().len() as u64 + 1;
+    let expected_tracked_bytes: u64 = roots[2].as_canonical_bytes().len() as u64 + 1 + 8;
     assert_eq!(
         d_two.state_bytes,
-        expected_retired_bytes + expected_tracked_bytes
+        expected_peer_bytes + expected_retired_bytes + expected_tracked_bytes
     );
 
-    // Re-retiring roots[0] refreshes its recency ahead of roots[1]; retiring
-    // roots[2] then deterministically evicts oldest roots[1] while keeping cap == 2.
-    block_on_ready(host.retire_root(&roots[0], &RetireOptions::collect_unreferenced())).unwrap();
-    block_on_ready(host.retire_root(&roots[2], &RetireOptions::collect_unreferenced())).unwrap();
-    let mut expected_02 = vec![roots[0].clone(), roots[2].clone()];
-    expected_02.sort();
-    assert_eq!(host.retired_roots(), expected_02);
-    assert_eq!(host.protocol_state_diagnostics().retired_roots_count, 2);
+    // Idempotent re-retire of already-suppressed roots[0] succeeds even when full.
+    let re_ret =
+        block_on_ready(host.retire_root(&roots[0], &RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert!(re_ret.untracked_roots.is_empty());
+    assert_eq!(host.retired_roots(), expected_01);
 
-    // Explicit opt-in on roots[0] removes it from retired_roots and updates diagnostics.
+    // Retiring a third distinct root when suppression budget is full fails atomically
+    // with RetireError::RetiredRootsFull without modifying storage, pins, tracking,
+    // volunteering, or evicting existing suppression entries!
+    assert!(host.volunteer_root(roots[2].clone()));
+    let usage_before = host_store.usage_snapshot();
+    let full_err =
+        block_on_ready(host.retire_root(&roots[2], &RetireOptions::collect_unreferenced()))
+            .unwrap_err();
+    assert_eq!(
+        full_err,
+        RetireError::RetiredRootsFull {
+            required_additional: 1,
+            current: 2,
+            limit: 2,
+        }
+    );
+    assert_eq!(host.retired_roots(), expected_01);
+    assert_eq!(host.tracked_roots(), vec![roots[2].clone()]);
+    assert_eq!(host.volunteered_roots(), vec![roots[2].clone()]);
+    assert!(host_store.contains_durable_object(&roots[2]));
+    assert!(block_on_ready(host_store.is_pinned(&roots[2])).unwrap());
+    assert_eq!(host_store.usage_snapshot(), usage_before);
+
+    // Existing suppressed roots[0] and roots[1] STILL reject peer OP_LIST_ROOTS
+    // discovery and inbound OP_ANNOUNCE_ROOT until explicit local opt-in!
+    for suppressed in &expected_01 {
+        assert!(!block_on_ready(keeper.peer_client().announce_root(&host_id, suppressed)).unwrap());
+    }
+    let rep = block_on_ready(host.reconcile_once()).unwrap();
+    assert_eq!(rep.roots_discovered, 0);
+    assert_eq!(host.tracked_roots(), vec![roots[2].clone()]);
+    assert!(!host_store.contains_durable_object(&roots[0]));
+    assert!(!host_store.contains_durable_object(&roots[1]));
+
+    // Explicit opt-in on roots[0] removes it from retired_roots, updates exact diagnostics,
+    // and frees one suppression slot so retiring roots[2] now succeeds!
     assert!(host.track_root(roots[0].clone()));
-    assert_eq!(host.retired_roots(), vec![roots[2].clone()]);
-    let d_after = host.protocol_state_diagnostics();
-    assert_eq!(d_after.tracked_roots_count, 1);
-    assert_eq!(d_after.retired_roots_count, 1);
+    assert_eq!(host.retired_roots(), vec![roots[1].clone()]);
+    let d_after_opt_in = host.protocol_state_diagnostics();
+    assert_eq!(d_after_opt_in.tracked_roots_count, 2);
+    assert_eq!(d_after_opt_in.retired_roots_count, 1);
+    assert_eq!(
+        d_after_opt_in.state_bytes,
+        expected_peer_bytes
+            + (roots[0].as_canonical_bytes().len() as u64 + 1 + 8)
+            + (roots[2].as_canonical_bytes().len() as u64 + 1 + 8)
+            + (roots[1].as_canonical_bytes().len() as u64)
+    );
+    block_on_ready(host.retire_root(&roots[2], &RetireOptions::collect_unreferenced())).unwrap();
+    let mut expected_12 = vec![roots[1].clone(), roots[2].clone()];
+    expected_12.sort();
+    assert_eq!(host.retired_roots(), expected_12);
 
-    // Zero suppression budget (max_retired_roots = 0) works cleanly without panicking.
-    let (_, zero_host, _) = cluster.add_host(
+    // Oversized deduplicated batch fails preflight atomically before mutating storage.
+    let (_, batch_host, batch_store) = cluster.add_host(
+        HostConfig::new(PeerId::from_static(b"batch-cap-retirer")).with_replication(
+            ReplicationConfig::new()
+                .with_max_tracked_roots(4)
+                .with_max_retired_roots(2),
+        ),
+        2401,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let mut batch_roots = Vec::new();
+    for i in 0..3 {
+        let (enc, obj_ref) = batch_host
+            .encode_object(
+                &[],
+                format!("oversized-batch-root-{i}").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let cid = obj_ref.cid().clone();
+        block_on_ready(batch_host.publish_dag(
+            [enc],
+            obj_ref,
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        batch_roots.push(cid);
+    }
+    let batch_usage_before = batch_store.usage_snapshot();
+    let batch_err = block_on_ready(batch_host.retire_roots(
+        &[
+            batch_roots[0].clone(),
+            batch_roots[1].clone(),
+            batch_roots[2].clone(),
+            batch_roots[0].clone(), // duplicate should be deduplicated before counting
+        ],
+        &RetireOptions::collect_unreferenced(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        batch_err,
+        RetireError::RetiredRootsFull {
+            required_additional: 3,
+            current: 0,
+            limit: 2,
+        }
+    );
+    assert!(batch_host.retired_roots().is_empty());
+    assert_eq!(batch_host.tracked_roots().len(), 3);
+    assert_eq!(batch_store.usage_snapshot(), batch_usage_before);
+    for cid in &batch_roots {
+        assert!(block_on_ready(batch_store.is_pinned(cid)).unwrap());
+    }
+
+    // Zero suppression budget (max_retired_roots = 0) rejects deliberate retirement
+    // without modifying storage or tracking, while mere unpinning (untrack_roots = false)
+    // still succeeds cleanly.
+    let (_, zero_host, zero_store) = cluster.add_host(
         HostConfig::new(PeerId::from_static(b"zero-budget-retirer"))
             .with_replication(ReplicationConfig::new().with_max_retired_roots(0)),
-        2401,
+        2402,
         Arc::new(MemoryLocalStore::unlimited()),
     );
     assert_eq!(zero_host.max_retired_roots(), 0);
@@ -4069,11 +4264,26 @@ fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics
         &PublishOptions::new().with_pin_roots(true),
     ))
     .unwrap();
-    let z_ret =
+    let zero_err =
         block_on_ready(zero_host.retire_root(&z_cid, &RetireOptions::collect_unreferenced()))
-            .unwrap();
-    assert_eq!(z_ret.untracked_roots, vec![z_cid]);
-    assert!(zero_host.tracked_roots().is_empty());
+            .unwrap_err();
+    assert_eq!(
+        zero_err,
+        RetireError::RetiredRootsFull {
+            required_additional: 1,
+            current: 0,
+            limit: 0,
+        }
+    );
+    assert_eq!(zero_host.tracked_roots(), vec![z_cid.clone()]);
+    assert!(zero_host.retired_roots().is_empty());
+    assert!(block_on_ready(zero_store.is_pinned(&z_cid)).unwrap());
+    assert!(zero_store.contains_durable_object(&z_cid));
+
+    let unpin_ok = block_on_ready(zero_host.unpin_root(&z_cid)).unwrap();
+    assert_eq!(unpin_ok.unpinned_roots, vec![z_cid.clone()]);
+    assert!(unpin_ok.untracked_roots.is_empty());
+    assert_eq!(zero_host.tracked_roots(), vec![z_cid]);
     assert!(zero_host.retired_roots().is_empty());
 }
 
@@ -4266,4 +4476,803 @@ fn retirement_modes_preserve_shared_and_pinned_state_and_roll_back_tracking_on_f
 
     run_mode_and_rollback_check(RetireMode::UnpinOnly, 2500, b"mode-unpin-only");
     run_mode_and_rollback_check(RetireMode::CollectUnreferenced, 2501, b"mode-collect-gc");
+}
+
+#[test]
+fn stale_pass_coordination_preserves_retained_reachable_volatile_children_and_unpin_only_orphans() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let gated_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let keeper1_id = PeerId::from_static(b"coord-keeper-1");
+    let keeper2_id = PeerId::from_static(b"coord-keeper-2");
+    let retirer_id = PeerId::from_static(b"coord-retirer");
+
+    let keeper1_store = Arc::new(MemoryLocalStore::unlimited());
+    let keeper1 = Host::new(
+        HostConfig::new(keeper1_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2600)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&keeper1_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(keeper1_id.clone(), keeper1.peer_handler());
+
+    let keeper2_store = Arc::new(MemoryLocalStore::unlimited());
+    let keeper2 = Host::new(
+        HostConfig::new(keeper2_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2601)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&keeper2_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(keeper2_id.clone(), keeper2.peer_handler());
+
+    let retirer_store = Arc::new(MemoryLocalStore::unlimited());
+    let retirer = Host::new(
+        HostConfig::new(retirer_id.clone())
+            .with_known_peers([keeper1_id.clone(), keeper2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_accept_announced_roots(true),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2602)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&gated_transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&retirer_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(retirer_id, retirer.peer_handler());
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // Helper: construct two leaves sorted so child_first < child_second in canonical CID order
+    // (guaranteeing InspectLinksOnly BFS fetches child_first before suspending on child_second).
+    let make_ordered_pair = |tag_a: &[u8], tag_b: &[u8]| {
+        let (e1, r1) = keeper1
+            .encode_object(&[], tag_a, CompressionCodec::NONE, ObjectEncryption::Public)
+            .unwrap();
+        let (e2, r2) = keeper1
+            .encode_object(&[], tag_b, CompressionCodec::NONE, ObjectEncryption::Public)
+            .unwrap();
+        if r1.cid() < r2.cid() {
+            (e1, r1, e2, r2)
+        } else {
+            (e2, r2, e1, r1)
+        }
+    };
+
+    // 1. InspectLinksOnly race where the volatile first child is NOT directly pinned,
+    //    but IS reachable through a surviving pinned root P!
+    let (shared_enc, shared_ref, other_enc, other_ref) =
+        make_ordered_pair(b"pinned-reach-child-a", b"pinned-reach-child-b");
+    let shared_cid = shared_ref.cid().clone();
+    let other_cid = other_ref.cid().clone();
+
+    let (r_pinned_case_enc, r_pinned_case_ref) = keeper1
+        .encode_object(
+            &canonical_links_from_refs([&shared_ref, &other_ref]),
+            b"retired-root-pinned-shared",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r_pinned_case_cid = r_pinned_case_ref.cid().clone();
+    block_on_ready(keeper1.publish_dag(
+        [
+            shared_enc.clone(),
+            other_enc.clone(),
+            r_pinned_case_enc.clone(),
+        ],
+        r_pinned_case_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    // Place only the root on keeper2 so present_count == 2 >= k_target while
+    // complete_copy_count == 1 < k_target -> InspectLinksOnly!
+    block_on_ready(
+        keeper2_store.put_object(&r_pinned_case_cid, Arc::from(r_pinned_case_enc.raw_bytes())),
+    )
+    .unwrap();
+    block_on_ready(keeper2_store.flush()).unwrap();
+
+    // Surviving pinned root P on retirer points to shared_cid (shared_cid itself is
+    // NOT directly pinned and NOT yet in retirer_store before the pass!).
+    let (p_enc, p_ref) = retirer
+        .encode_object(
+            std::slice::from_ref(&shared_cid),
+            b"surviving-pinned-root-p",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let p_cid = p_ref.cid().clone();
+    block_on_ready(retirer_store.put_object(&p_cid, Arc::from(p_enc.raw_bytes()))).unwrap();
+    block_on_ready(retirer_store.pin_object(&p_cid)).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+    assert!(!block_on_ready(retirer_store.contains_object(&shared_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.is_pinned(&shared_cid)).unwrap());
+
+    assert!(retirer.track_root(r_pinned_case_cid.clone()));
+    let g_root = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_first = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_second = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass_pinned = pin!(retirer.reconcile_once());
+    assert!(pass_pinned.as_mut().poll(&mut cx).is_pending());
+    assert!(g_root.is_entered());
+    g_root.release_ok();
+    assert!(pass_pinned.as_mut().poll(&mut cx).is_pending());
+    assert!(g_first.is_entered());
+    g_first.release_ok();
+    assert!(pass_pinned.as_mut().poll(&mut cx).is_pending());
+    assert!(g_second.is_entered());
+
+    // shared_cid is now volatile (unpinned) in retirer_store while r_pinned_case_cid is absent.
+    assert!(!block_on_ready(retirer_store.contains_object(&r_pinned_case_cid)).unwrap());
+    assert!(block_on_ready(retirer_store.contains_object(&shared_cid)).unwrap());
+    assert!(!retirer_store.contains_durable_object(&shared_cid));
+
+    // Retire r_pinned_case_cid under CollectUnreferenced: verifies surviving pinned root P
+    // reaches shared_cid, skips flushing because nothing was unpinned or deleted, and
+    // coordinates stale-write disposition so the resuming pass preserves shared_cid!
+    let ret_pinned = block_on_ready(
+        retirer.retire_root(&r_pinned_case_cid, &RetireOptions::collect_unreferenced()),
+    )
+    .unwrap();
+    assert_eq!(ret_pinned.shared_retained_cids, vec![shared_cid.clone()]);
+    assert!(ret_pinned.deleted_cids.is_empty());
+
+    g_second.release_ok();
+    let rep_pinned = match pass_pinned.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass_pinned Ok, got {other:?}"),
+    };
+    assert_eq!(rep_pinned.flushes_completed, 0);
+    assert!(block_on_ready(retirer_store.contains_object(&shared_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(&other_cid)).unwrap());
+
+    // Clean up P pin and flush before next subcase so it doesn't interfere.
+    block_on_ready(retirer_store.unpin_object(&p_cid)).unwrap();
+    block_on_ready(retirer_store.delete_object(&p_cid)).unwrap();
+    block_on_ready(retirer_store.delete_object(&shared_cid)).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+
+    // 2. InspectLinksOnly race where the volatile first child is reachable ONLY via an
+    //    explicit unpinned options.retained_roots entry U!
+    let (exp_shared_enc, exp_shared_ref, exp_other_enc, exp_other_ref) =
+        make_ordered_pair(b"explicit-retained-child-a", b"explicit-retained-child-b");
+    let exp_shared_cid = exp_shared_ref.cid().clone();
+    let exp_other_cid = exp_other_ref.cid().clone();
+    let (r_explicit_enc, r_explicit_ref) = keeper1
+        .encode_object(
+            &canonical_links_from_refs([&exp_shared_ref, &exp_other_ref]),
+            b"retired-root-explicit-retained",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r_explicit_cid = r_explicit_ref.cid().clone();
+    block_on_ready(keeper1.publish_dag(
+        [exp_shared_enc, exp_other_enc, r_explicit_enc.clone()],
+        r_explicit_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    block_on_ready(
+        keeper2_store.put_object(&r_explicit_cid, Arc::from(r_explicit_enc.raw_bytes())),
+    )
+    .unwrap();
+    block_on_ready(keeper2_store.flush()).unwrap();
+
+    // Unpinned retained root U on retirer pointing to exp_shared_cid.
+    let (u_enc, u_ref) = retirer
+        .encode_object(
+            std::slice::from_ref(&exp_shared_cid),
+            b"explicit-unpinned-retained-u",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let u_cid = u_ref.cid().clone();
+    block_on_ready(retirer_store.put_object(&u_cid, Arc::from(u_enc.raw_bytes()))).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+    assert!(!block_on_ready(retirer_store.is_pinned(&u_cid)).unwrap());
+
+    assert!(retirer.track_root(r_explicit_cid.clone()));
+    let g_root = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_first = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_second = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass_explicit = pin!(retirer.reconcile_once());
+    assert!(pass_explicit.as_mut().poll(&mut cx).is_pending());
+    g_root.release_ok();
+    assert!(pass_explicit.as_mut().poll(&mut cx).is_pending());
+    g_first.release_ok();
+    assert!(pass_explicit.as_mut().poll(&mut cx).is_pending());
+    assert!(g_second.is_entered());
+    assert!(block_on_ready(retirer_store.contains_object(&exp_shared_cid)).unwrap());
+
+    let ret_explicit = block_on_ready(retirer.retire_root(
+        &r_explicit_cid,
+        &RetireOptions::collect_unreferenced().with_retained_roots([u_cid.clone()]),
+    ))
+    .unwrap();
+    assert_eq!(
+        ret_explicit.shared_retained_cids,
+        vec![exp_shared_cid.clone()]
+    );
+    assert!(ret_explicit.deleted_cids.is_empty());
+
+    g_second.release_ok();
+    let rep_explicit = match pass_explicit.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass_explicit Ok, got {other:?}"),
+    };
+    assert_eq!(rep_explicit.flushes_completed, 0);
+    assert!(block_on_ready(retirer_store.contains_object(&exp_shared_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(&exp_other_cid)).unwrap());
+
+    // 3. RetireMode::UnpinOnly during a gated reconciliation pass: objects reported
+    //    as remaining_orphaned_cids must NOT be deleted when the stale pass resumes!
+    let (uo_a_enc, uo_a_ref, uo_b_enc, uo_b_ref) =
+        make_ordered_pair(b"unpin-only-child-a", b"unpin-only-child-b");
+    let uo_a_cid = uo_a_ref.cid().clone();
+    let uo_b_cid = uo_b_ref.cid().clone();
+    let (r_uo_enc, r_uo_ref) = keeper1
+        .encode_object(
+            &canonical_links_from_refs([&uo_a_ref, &uo_b_ref]),
+            b"retired-root-unpin-only",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r_uo_cid = r_uo_ref.cid().clone();
+    block_on_ready(keeper1.publish_dag(
+        [uo_a_enc, uo_b_enc, r_uo_enc.clone()],
+        r_uo_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    block_on_ready(keeper2_store.put_object(&r_uo_cid, Arc::from(r_uo_enc.raw_bytes()))).unwrap();
+    block_on_ready(keeper2_store.flush()).unwrap();
+
+    assert!(retirer.track_root(r_uo_cid.clone()));
+    let g_root = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_first = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g_second = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass_uo = pin!(retirer.reconcile_once());
+    assert!(pass_uo.as_mut().poll(&mut cx).is_pending());
+    g_root.release_ok();
+    assert!(pass_uo.as_mut().poll(&mut cx).is_pending());
+    g_first.release_ok();
+    assert!(pass_uo.as_mut().poll(&mut cx).is_pending());
+    assert!(g_second.is_entered());
+    assert!(block_on_ready(retirer_store.contains_object(&uo_a_cid)).unwrap());
+
+    let ret_uo =
+        block_on_ready(retirer.retire_root(&r_uo_cid, &RetireOptions::unpin_only())).unwrap();
+    assert!(ret_uo.deleted_cids.is_empty());
+    assert_eq!(ret_uo.remaining_orphaned_cids, vec![uo_a_cid.clone()]);
+    assert!(ret_uo.remaining_orphaned_bytes > 0);
+
+    g_second.release_ok();
+    let rep_uo = match pass_uo.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass_uo Ok, got {other:?}"),
+    };
+    assert_eq!(rep_uo.flushes_completed, 0);
+    // Volatile orphan reported by UnpinOnly MUST remain intact after stale pass finishes!
+    assert!(block_on_ready(retirer_store.contains_object(&uo_a_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(&uo_b_cid)).unwrap());
+}
+
+#[test]
+fn stale_cleanup_fails_closed_and_propagates_storage_errors() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let gated_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let keeper_id = PeerId::from_static(b"fault-cleanup-keeper");
+    let worker_id = PeerId::from_static(b"fault-cleanup-worker");
+
+    let keeper_store = Arc::new(MemoryLocalStore::unlimited());
+    let keeper = Host::new(
+        HostConfig::new(keeper_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2700)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&keeper_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(keeper_id.clone(), keeper.peer_handler());
+
+    let mem_store = Arc::new(MemoryLocalStore::unlimited());
+    let fault_store = Arc::new(FaultInjectStore::new(Arc::clone(&mem_store)));
+    let worker = Host::new(
+        HostConfig::new(worker_id.clone())
+            .with_known_peers([keeper_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2701)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&gated_transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&fault_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(worker_id, worker.peer_handler());
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let make_root_with_two_leaves = |label: &str| {
+        let (la_enc, la_ref) = keeper
+            .encode_object(
+                &[],
+                format!("{label}-leaf-a").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let (lb_enc, lb_ref) = keeper
+            .encode_object(
+                &[],
+                format!("{label}-leaf-b").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let (r_enc, r_ref) = keeper
+            .encode_object(
+                &canonical_links_from_refs([&la_ref, &lb_ref]),
+                format!("{label}-root").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let r_cid = r_ref.cid().clone();
+        block_on_ready(keeper.publish_dag(
+            [la_enc, lb_enc, r_enc],
+            r_ref,
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        r_cid
+    };
+
+    // 1. Durability lookup failure on a previously volatile object made durable by a
+    //    concurrent publication BEFORE stale cleanup resumes: must fail closed (never
+    //    delete the now-durable unpinned object!) and propagate ReplicationError::LocalStore.
+    let r1_cid = make_root_with_two_leaves("durable-io");
+    assert!(worker.track_root(r1_cid.clone()));
+    let g1 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g2 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass1 = pin!(worker.reconcile_once());
+    assert!(pass1.as_mut().poll(&mut cx).is_pending());
+    g1.release_ok();
+    assert!(pass1.as_mut().poll(&mut cx).is_pending());
+    assert!(g2.is_entered());
+    assert!(block_on_ready(mem_store.contains_object(&r1_cid)).unwrap());
+    assert!(!mem_store.contains_durable_object(&r1_cid));
+
+    // Concurrent publication flushes LocalStore, making r1_cid durable (not directly pinned).
+    let (q_enc, q_ref) = worker
+        .encode_object(
+            &[],
+            b"concurrent-publish-flushing-store",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(worker.publish_dag([q_enc], q_ref, &PublishOptions::new().with_pin_roots(true)))
+        .unwrap();
+    assert!(mem_store.contains_durable_object(&r1_cid));
+    assert!(!block_on_ready(mem_store.is_pinned(&r1_cid)).unwrap());
+
+    // Invalidate r1_cid and inject is_object_durable I/O error before releasing gate.
+    assert!(worker.untrack_root(&r1_cid));
+    fault_store
+        .fail_next_is_object_durable(LocalStoreError::Io("injected durable check io".into()));
+    g2.release_ok();
+    let err1 = match pass1.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(e)) => e,
+        other => panic!("expected LocalStore error on durability lookup, got {other:?}"),
+    };
+    assert!(matches!(
+        err1,
+        ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    // Now-durable unpinned r1_cid MUST still exist (failed closed)!
+    assert!(mem_store.contains_durable_object(&r1_cid));
+    assert_eq!(worker.replication_stats().passes_failed, 1);
+    assert_eq!(worker.replication_stats().local_store_errors, 1);
+    assert_eq!(worker.last_replication_error(), Some(err1));
+
+    // 2. Pin-check I/O failure during stale volatile cleanup: fails closed and propagates error.
+    let r2_cid = make_root_with_two_leaves("pin-io");
+    assert!(worker.track_root(r2_cid.clone()));
+    let g1 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g2 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass2 = pin!(worker.reconcile_once());
+    assert!(pass2.as_mut().poll(&mut cx).is_pending());
+    g1.release_ok();
+    assert!(pass2.as_mut().poll(&mut cx).is_pending());
+    assert!(g2.is_entered());
+    assert!(block_on_ready(mem_store.contains_object(&r2_cid)).unwrap());
+    assert!(!mem_store.contains_durable_object(&r2_cid));
+
+    assert!(worker.untrack_root(&r2_cid));
+    fault_store.fail_next_is_pinned(LocalStoreError::Io("injected pin check io".into()));
+    g2.release_ok();
+    let err2 = match pass2.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(e)) => e,
+        other => panic!("expected LocalStore error on pin lookup, got {other:?}"),
+    };
+    assert!(matches!(
+        err2,
+        ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    assert!(block_on_ready(mem_store.contains_object(&r2_cid)).unwrap());
+    assert_eq!(worker.replication_stats().passes_failed, 2);
+    assert_eq!(worker.replication_stats().local_store_errors, 2);
+    assert_eq!(worker.last_replication_error(), Some(err2));
+
+    // 3. Deletion I/O failure during stale volatile cleanup: propagates error & updates stats.
+    let r3_cid = make_root_with_two_leaves("delete-io");
+    assert!(worker.track_root(r3_cid.clone()));
+    let g1 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let g2 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass3 = pin!(worker.reconcile_once());
+    assert!(pass3.as_mut().poll(&mut cx).is_pending());
+    g1.release_ok();
+    assert!(pass3.as_mut().poll(&mut cx).is_pending());
+    assert!(g2.is_entered());
+    assert!(block_on_ready(mem_store.contains_object(&r3_cid)).unwrap());
+
+    assert!(worker.untrack_root(&r3_cid));
+    fault_store.fail_next_delete(LocalStoreError::Io("injected delete io".into()));
+    g2.release_ok();
+    let err3 = match pass3.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(e)) => e,
+        other => panic!("expected LocalStore error on delete, got {other:?}"),
+    };
+    assert!(matches!(
+        err3,
+        ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    assert_eq!(worker.replication_stats().passes_failed, 3);
+    assert_eq!(worker.replication_stats().local_store_errors, 3);
+    assert_eq!(worker.last_replication_error(), Some(err3));
+}
+
+#[test]
+fn outbound_announce_root_stops_immediately_when_root_is_retired_mid_broadcast() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let gated_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let pub_id = PeerId::from_static(b"ann-publisher");
+    let peer1_id = PeerId::from_static(b"ann-peer-1");
+    let peer2_id = PeerId::from_static(b"ann-peer-2");
+
+    let peer1 = Host::new(
+        HostConfig::new(peer1_id.clone())
+            .with_replication(ReplicationConfig::new().with_accept_announced_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2800)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let peer2 = Host::new(
+        HostConfig::new(peer2_id.clone())
+            .with_replication(ReplicationConfig::new().with_accept_announced_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2801)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(peer2_id.clone(), peer2.peer_handler());
+
+    let publisher = Host::new(
+        HostConfig::new(pub_id.clone())
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(ReplicationConfig::new().with_auto_track_published_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2802)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&gated_transport) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(pub_id, publisher.peer_handler());
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // Case 1: Retire R1 while OP_ANNOUNCE_ROOT to peer1 is pending, then release gate.
+    let (r1_enc, r1_ref) = publisher
+        .encode_object(
+            &[],
+            b"announce-race-root-1",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r1_cid = r1_ref.cid().clone();
+    block_on_ready(publisher.publish_dag(
+        [r1_enc],
+        r1_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    gated_transport.clear_recorded_calls();
+    let ann_gate = gated_transport.gate_next_op(OP_ANNOUNCE_ROOT);
+    let mut ann_fut = pin!(publisher.announce_root(&r1_cid));
+    assert!(ann_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(ann_gate.is_entered());
+
+    // Deliberately retire R1 while peer1's announcement is still pending.
+    block_on_ready(publisher.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert!(!publisher.tracked_roots().contains(&r1_cid));
+
+    ann_gate.release_ok();
+    let outcome = match ann_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(o)) => o,
+        other => panic!("expected announce_root Ok after mid-broadcast retire, got {other:?}"),
+    };
+    assert_eq!(outcome.peers_contacted, 1);
+    assert_eq!(outcome.peers_accepted + outcome.peers_failed, 1);
+    let calls = gated_transport.recorded_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, peer1_id);
+    assert_eq!(calls[0].1, OP_ANNOUNCE_ROOT);
+    // Peer 2 must NEVER receive an announcement for the retired root!
+    assert!(!peer2.tracked_roots().contains(&r1_cid));
+
+    // Case 2: Retire R2 while OP_ANNOUNCE_ROOT to peer1 is pending and poll BEFORE
+    //         gate release — broadcast aborts promptly without contacting peer2!
+    let (r2_enc, r2_ref) = publisher
+        .encode_object(
+            &[],
+            b"announce-race-root-2",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r2_cid = r2_ref.cid().clone();
+    block_on_ready(publisher.publish_dag(
+        [r2_enc],
+        r2_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    gated_transport.clear_recorded_calls();
+    let ann_gate2 = gated_transport.gate_next_op(OP_ANNOUNCE_ROOT);
+    let mut ann_fut2 = pin!(publisher.announce_root(&r2_cid));
+    assert!(ann_fut2.as_mut().poll(&mut cx).is_pending());
+    assert!(ann_gate2.is_entered());
+
+    block_on_ready(publisher.retire_root(&r2_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    let outcome2 = match ann_fut2.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(o)) => o,
+        other => panic!("expected prompt announce_root stop on retirement, got {other:?}"),
+    };
+    assert_eq!(outcome2.peers_contacted, 1);
+    assert_eq!(outcome2.peers_failed, 1);
+    assert_eq!(gated_transport.recorded_calls().len(), 1);
+    assert!(!peer2.tracked_roots().contains(&r2_cid));
+}
+
+#[test]
+fn retired_root_emits_no_retry_or_fallback_get_while_unrelated_roots_reconcile() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let gated_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let peer1_id = PeerId::from_static(b"fetch-peer-1");
+    let peer2_id = PeerId::from_static(b"fetch-peer-2");
+    let retirer_id = PeerId::from_static(b"fetch-retirer");
+
+    let peer1_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer1 = Host::new(
+        HostConfig::new(peer1_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2900)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&peer1_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let peer2_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer2 = Host::new(
+        HostConfig::new(peer2_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2901)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&peer2_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(peer2_id.clone(), peer2.peer_handler());
+
+    let retirer_store = Arc::new(MemoryLocalStore::unlimited());
+    let retirer = Host::new(
+        HostConfig::new(retirer_id.clone())
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_max_retries_per_peer(2)
+            .with_retry_backoff(DurationNs::ZERO, DurationNs::ZERO)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2902)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&gated_transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&retirer_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(retirer_id, retirer.peer_handler());
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let mut run_failure_case = |label: &str, err: TransportError| {
+        // Produce two roots where retired_cid < unrelated_cid in canonical CID order so
+        // reconcile_once visits retired_cid first and unrelated_cid second!
+        let (e1, r1) = peer1
+            .encode_object(
+                &[],
+                format!("{label}-cand-1").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let (e2, r2) = peer1
+            .encode_object(
+                &[],
+                format!("{label}-cand-2").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let (ret_enc, ret_ref, unrel_enc, unrel_ref) = if r1.cid() < r2.cid() {
+            (e1, r1, e2, r2)
+        } else {
+            (e2, r2, e1, r1)
+        };
+        let ret_cid = ret_ref.cid().clone();
+        let unrel_cid = unrel_ref.cid().clone();
+
+        // Publish ret_cid on peer1 (so present_count == 1 < k_target) and unrel_cid on peer2.
+        block_on_ready(peer1.publish_dag(
+            [ret_enc],
+            ret_ref,
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        block_on_ready(peer2.publish_dag(
+            [unrel_enc],
+            unrel_ref,
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+
+        assert!(retirer.track_root(ret_cid.clone()));
+        assert!(retirer.track_root(unrel_cid.clone()));
+        gated_transport.clear_recorded_calls();
+
+        // Gate the first OP_GET_OBJECT (for ret_cid on peer1) so it fails with `err` on release.
+        let get_gate = gated_transport.gate_next_op_failing(OP_GET_OBJECT, err);
+        let mut pass = pin!(retirer.reconcile_once());
+        assert!(pass.as_mut().poll(&mut cx).is_pending());
+        assert!(get_gate.is_entered());
+
+        // Retire ret_cid while the first GET is pending.
+        block_on_ready(retirer.retire_root(&ret_cid, &RetireOptions::collect_unreferenced()))
+            .unwrap();
+
+        // Release the failed GET and complete the pass.
+        get_gate.release_ok();
+        let rep = match pass.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(r)) => r,
+            other => panic!("expected reconcile_once Ok for {label}, got {other:?}"),
+        };
+
+        // Count OP_GET_OBJECT calls targeting ret_cid vs unrel_cid.
+        let ret_req_payload = encode_get_object_request(&GetObjectRequest::new(ret_cid.clone()));
+        let unrel_req_payload =
+            encode_get_object_request(&GetObjectRequest::new(unrel_cid.clone()));
+        let get_calls_for_ret: Vec<_> = gated_transport
+            .recorded_calls()
+            .into_iter()
+            .filter(|(_, op, payload)| *op == OP_GET_OBJECT && *payload == ret_req_payload)
+            .collect();
+        let get_calls_for_unrel: Vec<_> = gated_transport
+            .recorded_calls()
+            .into_iter()
+            .filter(|(_, op, payload)| *op == OP_GET_OBJECT && *payload == unrel_req_payload)
+            .collect();
+
+        // Exactly ONE GET for ret_cid (the in-flight one before retirement): ZERO retries on
+        // peer1 and ZERO fallback GETs to peer2!
+        assert_eq!(get_calls_for_ret.len(), 1);
+        assert_eq!(get_calls_for_ret[0].0, peer1_id);
+        assert!(!block_on_ready(retirer_store.contains_object(&ret_cid)).unwrap());
+        assert!(!retirer.tracked_roots().contains(&ret_cid));
+
+        // Meanwhile, unrelated root unrel_cid STILL reconciled and flushed cleanly!
+        assert_eq!(get_calls_for_unrel.len(), 1);
+        assert!(retirer_store.contains_durable_object(&unrel_cid));
+        assert!(
+            rep.roots
+                .iter()
+                .any(|r| r.root_cid == unrel_cid && r.flushed)
+        );
+    };
+
+    run_failure_case("timed-out-no-retry", TransportError::TimedOut);
+    run_failure_case("not-found-no-fallback", TransportError::NotFound);
 }

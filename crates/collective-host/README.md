@@ -202,9 +202,11 @@ identically inside the deterministic simulator and production binaries.
     per-CID durable presence (`LocalStore::is_object_durable`), wire-consistent
     tracked-root limits (`<= MAX_LIST_ROOTS_ENTRIES`, reporting overflow via
     `PublishError::TrackedRootsFull` / `ReplicationError::TrackedRootsFull`),
-    bounded local retirement-suppression state (`max_retired_roots` with
-    deterministic oldest-first eviction, keeping deliberately retired roots out
-    of `OP_LIST_ROOTS` discovery, stale reconciliation passes, and inbound
+    bounded local retirement-suppression state (`max_retired_roots`,
+    preflighted before storage mutation and returning
+    `RetireError::RetiredRootsFull` without evicting existing suppression
+    entries, keeping deliberately retired roots out of `OP_LIST_ROOTS`
+    discovery, stale reconciliation/broadcast work, and inbound
     `OP_ANNOUNCE_ROOT` until explicit local opt-in),
     walks visible `links` of tracked bare root `Cid`s blindly without
     decryption keys or entity schemas (handling `UnknownEnvelopeVersion` per

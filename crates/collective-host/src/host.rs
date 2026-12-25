@@ -1751,7 +1751,10 @@ impl Host {
     /// Suppressed roots are ignored during peer `OP_LIST_ROOTS` discovery and
     /// rejected on inbound `OP_ANNOUNCE_ROOT` hints until an explicit local
     /// opt-in (`track_root`, `volunteer_root`, `announce_root`, or
-    /// auto-tracked publication) or bounded oldest-first eviction.
+    /// auto-tracked publication). Existing suppression entries are never
+    /// silently evicted; deliberate retirement fails with
+    /// [`RetireError::RetiredRootsFull`] if the configured `max_retired_roots`
+    /// budget cannot accommodate the deduplicated batch.
     #[must_use]
     pub fn retired_roots(&self) -> Vec<Cid> {
         self.control_state.retired_roots_snapshot()
