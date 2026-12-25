@@ -506,17 +506,29 @@ impl Host {
         }
 
         // 1. Collect all CIDs reachable from surviving pinned / retained roots
-        //    strictly via local host-visible links (zero keys, zero peer I/O).
+        //    strictly via local host-visible links (zero keys, zero peer I/O),
+        //    plus all objects owned by retained shards, active concurrent shard
+        //    admissions, and active cache reservations (ADR 0014).
         //    Fail closed under CollectUnreferenced if retained reachability is
         //    incomplete (unavailable object, unverifiable CID, or unfamiliar
         //    envelope version) so shared descendants can never be deleted.
-        let (retained_cids, retained_reachability_complete) = self
+        let (mut retained_cids, mut retained_reachability_complete) = self
             .collect_local_retained_cids(
                 &surviving_retained_roots,
                 options.mode == RetireMode::CollectUnreferenced,
                 &host_cancel,
             )
             .await?;
+        let shard_protected = self
+            .collect_retained_shard_protected_refs(
+                &BTreeSet::new(),
+                None,
+                options.mode == RetireMode::CollectUnreferenced,
+                &host_cancel,
+            )
+            .await?;
+        retained_cids.extend(shard_protected.object_cids);
+        retained_reachability_complete &= shard_protected.complete;
 
         // 2. Collect all locally stored objects reachable from the retired roots
         //    plus any uncommitted volatile objects written by in-flight
@@ -646,7 +658,7 @@ impl Host {
         })
     }
 
-    async fn collect_local_retained_cids(
+    pub(crate) async fn collect_local_retained_cids(
         &self,
         roots: &BTreeSet<Cid>,
         fail_closed_on_incomplete: bool,

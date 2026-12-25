@@ -42,6 +42,7 @@ use crate::replication::{
     ReconciliationReport, ReplicationCancel, ReplicationConfig, ReplicationEngine,
     ReplicationError, ReplicationStats, evaluate_durable_completeness,
 };
+use crate::shard::state::ShardHostState;
 
 /// Default maximum same-peer retries on transient [`TransportError::TimedOut`]
 /// or [`TransportError::Overloaded`] responses before failing over.
@@ -1322,10 +1323,12 @@ pub struct Host {
     pub(crate) storage_write_gate: Arc<Semaphore>,
     reconcile_gate: Arc<Semaphore>,
     pub(crate) reachability: Mutex<ReachabilityIndex>,
+    pub(crate) transport: Arc<dyn PeerTransport>,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
-    known_peers: Arc<Mutex<Vec<PeerId>>>,
+    pub(crate) known_peers: Arc<Mutex<Vec<PeerId>>>,
     pub(crate) control_state: Arc<HostControlState>,
+    pub(crate) shard_state: Arc<ShardHostState>,
     replication_engine: Arc<ReplicationEngine>,
     replication_wake_rx: Mutex<Option<Receiver<()>>>,
     lifecycle: Mutex<LifecycleState>,
@@ -1363,7 +1366,8 @@ impl Host {
         let publish_crypto_rng = capabilities.rng.crypto_stream(RNG_TAG_PUBLISH_CRYPTO);
         let replication_rng = capabilities.rng.substream(RNG_TAG_REPLICATION);
 
-        let peer_client = PeerClient::new(capabilities.transport)
+        let transport = capabilities.transport;
+        let peer_client = PeerClient::new(Arc::clone(&transport))
             .with_bounds(config.bounds)
             .with_policy(config.policy)
             .with_default_timeout(config.request_timeout);
@@ -1433,10 +1437,12 @@ impl Host {
             storage_write_gate,
             reconcile_gate,
             reachability: Mutex::new(ReachabilityIndex::default()),
+            transport,
             peer_client,
             peer_handler,
             known_peers,
             control_state,
+            shard_state: Arc::new(ShardHostState::new()),
             replication_engine,
             replication_wake_rx: Mutex::new(wake_rx),
             lifecycle: Mutex::new(initial_lifecycle),
@@ -3391,6 +3397,49 @@ impl Host {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
             });
+        }
+        // Respect active concurrent shard admission delta_bytes reservations so
+        // opportunistic read caching never steals reserved headroom (ADR 0014).
+        let reserved = self.shard_state.total_reserved_bytes();
+        if reserved > 0 {
+            let usage =
+                match select_biased(pin!(cancel.cancelled()), pin!(self.store.storage_usage()))
+                    .await
+                {
+                    Either::First(()) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Either::Second(Ok(usage)) => usage,
+                    Either::Second(Err(source)) => {
+                        return Err(ReadError::LocalStore {
+                            cid: cid.clone(),
+                            source,
+                            telemetry: state.telemetry,
+                        });
+                    }
+                };
+            let unreserved_available = usage.available_bytes().saturating_sub(reserved);
+            if (raw_bytes.len() as u64) > unreserved_available {
+                let already_present = match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(self.store.contains_object(cid)),
+                )
+                .await
+                {
+                    Either::First(()) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Either::Second(Ok(present)) => present,
+                    Either::Second(Err(_)) => false,
+                };
+                if !already_present {
+                    return Ok(());
+                }
+            }
         }
         // Track as unflushed BEFORE put_object so OP_HAS_OBJECT never claims
         // durability for an opportunistic volatile cache entry (ADR 0005).
