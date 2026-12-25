@@ -11,12 +11,12 @@ use std::task::{Context, Poll, Waker};
 
 use collective_host::{
     CachePolicy, FetchedShardObject, FetchedShardObjectBatch, FetchedShardRecord, Host,
-    HostCapabilities, HostConfig, RETAINED_SHARD_RECORD_LEN, RetainedShardKind,
+    HostCapabilities, HostConfig, ObjectEncryption, RETAINED_SHARD_RECORD_LEN, RetainedShardKind,
     RetainedShardRecord, RetireOptions, SHARD_DESCRIPTORS_NAMESPACE,
     SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_QUARANTINE_NAMESPACE, SHARD_RETENTION_NAMESPACE,
     ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionError, ShardAdmissionOptions,
     ShardFetchError, ShardFetchRequest, ShardFetchSource, ShardIntakeCaps, ShardQuarantineReason,
-    ShardReleaseError, ShardReleaseOptions, ShardRetentionStatus,
+    ShardReleaseError, ShardReleaseOptions, ShardRetentionStatus, ShardRollbackOperation,
 };
 use collective_object::{
     BuiltShard, Cid, CidVersion, CompressionCodec, EncodedObject, EncryptionCodec, EnvelopeVersion,
@@ -1763,6 +1763,20 @@ impl LocalStore for FlushHookStore {
     ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
         self.inner.list_metadata_keys(namespace)
     }
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
+    }
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         self.inner.pin_object(cid)
     }
@@ -1969,7 +1983,9 @@ fn shared_object_safe_release_preserves_overlap_pins_cache_reservations_and_boun
     // Pin L1 independently AND hold a CacheReservationGuard on L2.
     block_on_ready(store.pin_object(fixture.l1.cid())).unwrap();
     block_on_ready(store.flush()).unwrap();
-    let cache_guard = oak.reserve_cached_object(fixture.l2.cid().clone());
+    let cache_guard = oak
+        .reserve_cached_object(fixture.l2.cid().clone())
+        .expect("cache reservation succeeds");
 
     // Release S1 while S2 is retained, L1 is pinned, and L2 has a cache guard:
     // - D preserved (owned by surviving S2)
@@ -2386,4 +2402,1139 @@ fn quarantine_at_full_capacity_preserves_budget_and_policy_gap_never_quarantines
         ShardVerificationFault::PolicyGap
     );
     assert!(!dur_err.is_quarantined());
+}
+
+// ---------------------------------------------------------------------------
+// 11. Peer-review regressions: durability, write-permit rollback, whole-batch
+//     wire caps, reservation-safe quarantine, cache-guard races, pin errors,
+//     oversized local length contradictions, and exact-capacity metadata repair
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct StoreOpGate {
+    released: Arc<Mutex<bool>>,
+    paused: Arc<Mutex<bool>>,
+    result_err: Arc<Mutex<Option<LocalStoreError>>>,
+}
+
+impl StoreOpGate {
+    fn new(err: Option<LocalStoreError>) -> Self {
+        Self {
+            released: Arc::new(Mutex::new(false)),
+            paused: Arc::new(Mutex::new(false)),
+            result_err: Arc::new(Mutex::new(err)),
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        *self.paused.lock().unwrap()
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+    }
+
+    async fn wait(&self) -> Result<(), LocalStoreError> {
+        GateFuture {
+            gate: Arc::clone(&self.released),
+            paused: Arc::clone(&self.paused),
+        }
+        .await;
+        if let Some(err) = self.result_err.lock().unwrap().take() {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct GatedLocalStore {
+    inner: Arc<MemoryLocalStore>,
+    flush_gates: Mutex<VecDeque<StoreOpGate>>,
+    pinned_cids_gates: Mutex<VecDeque<StoreOpGate>>,
+    get_object_gates: Mutex<BTreeMap<Cid, StoreOpGate>>,
+    delete_object_gates: Mutex<BTreeMap<Cid, StoreOpGate>>,
+    pinned_cids_errors: Mutex<VecDeque<LocalStoreError>>,
+}
+
+impl GatedLocalStore {
+    fn new(inner: Arc<MemoryLocalStore>) -> Self {
+        Self {
+            inner,
+            flush_gates: Mutex::new(VecDeque::new()),
+            pinned_cids_gates: Mutex::new(VecDeque::new()),
+            get_object_gates: Mutex::new(BTreeMap::new()),
+            delete_object_gates: Mutex::new(BTreeMap::new()),
+            pinned_cids_errors: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn push_flush_gate(&self, gate: StoreOpGate) {
+        self.flush_gates.lock().unwrap().push_back(gate);
+    }
+
+    fn push_pinned_cids_gate(&self, gate: StoreOpGate) {
+        self.pinned_cids_gates.lock().unwrap().push_back(gate);
+    }
+
+    fn set_get_object_gate(&self, cid: Cid, gate: StoreOpGate) {
+        self.get_object_gates.lock().unwrap().insert(cid, gate);
+    }
+
+    fn set_delete_object_gate(&self, cid: Cid, gate: StoreOpGate) {
+        self.delete_object_gates.lock().unwrap().insert(cid, gate);
+    }
+
+    fn push_pinned_cids_error(&self, err: LocalStoreError) {
+        self.pinned_cids_errors.lock().unwrap().push_back(err);
+    }
+}
+
+impl LocalStore for GatedLocalStore {
+    fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+        let gate = self.get_object_gates.lock().unwrap().remove(cid);
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await?;
+            }
+            self.inner.get_object(cid).await
+        })
+    }
+    fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.contains_object(cid)
+    }
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
+    }
+    fn put_object<'a>(
+        &'a self,
+        cid: &'a Cid,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_object(cid, bytes)
+    }
+    fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        let gate = self.delete_object_gates.lock().unwrap().remove(cid);
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await?;
+            }
+            self.inner.delete_object(cid).await
+        })
+    }
+    fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+        self.inner.object_size(cid)
+    }
+    fn get_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.get_metadata(namespace, key)
+    }
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
+    }
+    fn put_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+        value: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_metadata(namespace, key, value)
+    }
+    fn delete_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_metadata(namespace, key)
+    }
+    fn list_metadata_keys<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+    ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.list_metadata_keys(namespace)
+    }
+    fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.pin_object(cid)
+    }
+    fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.unpin_object(cid)
+    }
+    fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_pinned(cid)
+    }
+    fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+        let gate = self.pinned_cids_gates.lock().unwrap().pop_front();
+        let err = self.pinned_cids_errors.lock().unwrap().pop_front();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await?;
+            }
+            if let Some(err) = err {
+                return Err(err);
+            }
+            self.inner.pinned_cids().await
+        })
+    }
+    fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
+        self.inner.storage_usage()
+    }
+    fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        let gate = self.flush_gates.lock().unwrap().pop_front();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await?;
+            }
+            self.inner.flush().await
+        })
+    }
+}
+
+#[test]
+fn unflushed_metadata_over_flushed_objects_is_not_durable_and_inspection_serializes() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    // A. Flush ALL owned objects of S1 first, then write ONLY S1's shard
+    //    metadata without flushing, and inspect via a brand-new Host instance.
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    for obj in [
+        &fixture.r1,
+        &fixture.n1,
+        &fixture.d,
+        &fixture.l1,
+        &fixture.l2,
+    ] {
+        block_on_ready(raw_store.put_object(obj.cid(), Arc::from(obj.raw_bytes()))).unwrap();
+    }
+    block_on_ready(raw_store.flush()).unwrap();
+
+    // Write descriptor, manifest page(s), and retention record WITHOUT flush.
+    block_on_ready(raw_store.put_metadata(
+        &SHARD_DESCRIPTORS_NAMESPACE,
+        fixture.s1.shard_id().as_canonical_bytes(),
+        Arc::from(fixture.s1.descriptor_bytes()),
+    ))
+    .unwrap();
+    for (page_cid, raw) in fixture.s1.manifest().pages() {
+        block_on_ready(raw_store.put_metadata(
+            &SHARD_MANIFEST_PAGES_NAMESPACE,
+            page_cid.as_canonical_bytes(),
+            Arc::from(raw.as_slice()),
+        ))
+        .unwrap();
+    }
+    block_on_ready(
+        raw_store.put_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            fixture.s1.shard_id().as_canonical_bytes(),
+            Arc::from(
+                RetainedShardRecord::new(RetainedShardKind::WholeShard)
+                    .encode()
+                    .as_slice(),
+            ),
+        ),
+    )
+    .unwrap();
+
+    let fresh_host = make_host(
+        "oak-fresh",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&raw_store),
+    );
+    assert!(
+        !block_on_ready(fresh_host.is_shard_durably_retained(fixture.s1.shard_id())).unwrap(),
+        "flushed objects with unflushed metadata must NEVER report durable retention"
+    );
+    assert_eq!(
+        block_on_ready(
+            fresh_host.verify_retained_shard(fixture.s1.shard_id(), &ShardAdmissionOptions::new())
+        )
+        .unwrap(),
+        ShardRetentionStatus::Unflushed
+    );
+    assert!(
+        block_on_ready(fresh_host.retained_shards())
+            .unwrap()
+            .is_empty()
+    );
+
+    // Pre-flush crash loses the metadata claim completely.
+    raw_store.simulate_crash();
+    let crashed_host = make_host(
+        "oak-crashed",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&raw_store),
+    );
+    assert_eq!(
+        block_on_ready(
+            crashed_host
+                .verify_retained_shard(fixture.s1.shard_id(), &ShardAdmissionOptions::new())
+        )
+        .unwrap(),
+        ShardRetentionStatus::NotRetained
+    );
+    assert!(
+        !block_on_ready(crashed_host.is_shard_durably_retained(fixture.s1.shard_id())).unwrap()
+    );
+
+    // Re-writing metadata and flushing makes the shard durably retained.
+    block_on_ready(raw_store.put_metadata(
+        &SHARD_DESCRIPTORS_NAMESPACE,
+        fixture.s1.shard_id().as_canonical_bytes(),
+        Arc::from(fixture.s1.descriptor_bytes()),
+    ))
+    .unwrap();
+    for (page_cid, raw) in fixture.s1.manifest().pages() {
+        block_on_ready(raw_store.put_metadata(
+            &SHARD_MANIFEST_PAGES_NAMESPACE,
+            page_cid.as_canonical_bytes(),
+            Arc::from(raw.as_slice()),
+        ))
+        .unwrap();
+    }
+    block_on_ready(
+        raw_store.put_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            fixture.s1.shard_id().as_canonical_bytes(),
+            Arc::from(
+                RetainedShardRecord::new(RetainedShardKind::WholeShard)
+                    .encode()
+                    .as_slice(),
+            ),
+        ),
+    )
+    .unwrap();
+    block_on_ready(raw_store.flush()).unwrap();
+    assert!(block_on_ready(crashed_host.is_shard_durably_retained(fixture.s1.shard_id())).unwrap());
+    assert_eq!(
+        block_on_ready(crashed_host.retained_shards()).unwrap(),
+        BTreeSet::from([fixture.s1.shard_id().clone()])
+    );
+
+    // B. Inspection must serialize against locked admission writes/flush.
+    let raw_store_b = Arc::new(MemoryLocalStore::unlimited());
+    let gated_b = Arc::new(GatedLocalStore::new(Arc::clone(&raw_store_b)));
+    let flush_gate = StoreOpGate::new(None);
+    gated_b.push_flush_gate(flush_gate.clone());
+    let oak_b = make_host(
+        "oak-serial",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&gated_b),
+    );
+    let src_b = fixture.fetch_source("cedar");
+    let opts = ShardAdmissionOptions::new();
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut admit_fut = pin!(oak_b.admit_shard(fixture.s1.shard_id(), &src_b, &opts));
+    assert!(admit_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(flush_gate.is_paused());
+
+    let mut inspect_fut = pin!(oak_b.verify_retained_shard(fixture.s1.shard_id(), &opts));
+    assert!(
+        inspect_fut.as_mut().poll(&mut cx).is_pending(),
+        "verify_retained_shard must wait on storage_write_gate instead of racing admission flush"
+    );
+
+    flush_gate.release();
+    assert!(matches!(
+        admit_fut.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(_))
+    ));
+    match inspect_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(status)) => assert!(status.is_durable_complete_replica()),
+        other => panic!("expected durable Retained status after flush, got {other:?}"),
+    }
+}
+
+#[test]
+fn failed_admission_flush_keeps_write_permit_through_rollback_against_queued_flush() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    let gated_store = Arc::new(GatedLocalStore::new(Arc::clone(&raw_store)));
+    let failing_flush_gate = StoreOpGate::new(Some(LocalStoreError::Io(
+        "injected admission flush failure".into(),
+    )));
+    gated_store.push_flush_gate(failing_flush_gate.clone());
+
+    let oak = make_host(
+        "oak",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&gated_store),
+    );
+    let src = fixture.fetch_source("cedar");
+    let opts = ShardAdmissionOptions::new();
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // 1. Poll admission until paused inside Stage 4 flush() (retention record
+    //    is live in MemoryLocalStore and storage_write_gate is held).
+    let mut admit_fut = pin!(oak.admit_shard(fixture.s1.shard_id(), &src, &opts));
+    assert!(admit_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(failing_flush_gate.is_paused());
+    assert!(
+        block_on_ready(raw_store.get_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            fixture.s1.shard_id().as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_some()
+    );
+
+    // 2. Queue an independent writer on the FIFO storage_write_gate that will
+    //    succeed in calling flush() as soon as it obtains the write permit.
+    let mut queued_writer = pin!(oak.write_object(
+        &[],
+        b"independent-durable-write",
+        CompressionCodec::NONE,
+        ObjectEncryption::Public,
+        true,
+    ));
+    assert!(queued_writer.as_mut().poll(&mut cx).is_pending());
+
+    // 3. Fail admission's flush(). Rollback MUST run BEFORE write_permit is
+    //    released to `queued_writer`!
+    failing_flush_gate.release();
+    match admit_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(ShardAdmissionError::LocalStore {
+            source: LocalStoreError::Io(_),
+            ..
+        })) => {}
+        other => panic!("expected LocalStore Io error from failed flush, got {other:?}"),
+    }
+
+    // 4. Now the queued writer acquires the gate and flushes cleanly.
+    let published = match queued_writer.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(obj)) => obj,
+        other => panic!("expected queued writer flush to succeed, got {other:?}"),
+    };
+
+    // 5. Simulate an abrupt crash: the independent write MUST survive, while
+    //    the failed shard admission MUST NOT be resurrected!
+    raw_store.simulate_crash();
+    let restarted = make_host(
+        "oak-restarted",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&raw_store),
+    );
+    assert!(block_on_ready(raw_store.is_object_durable(published.object_ref.cid())).unwrap());
+    assert!(
+        !block_on_ready(restarted.is_shard_durably_retained(fixture.s1.shard_id())).unwrap(),
+        "crash must never resurrect a shard whose admission returned an error"
+    );
+    assert_eq!(
+        block_on_ready(
+            restarted.verify_retained_shard(fixture.s1.shard_id(), &ShardAdmissionOptions::new())
+        )
+        .unwrap(),
+        ShardRetentionStatus::NotRetained
+    );
+    assert!(
+        block_on_ready(raw_store.get_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            fixture.s1.shard_id().as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn rejected_batch_accounts_entire_received_batch_wire_bytes_before_breaking() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let s2_desc_len = fixture.s2.descriptor_bytes().len() as u64;
+    let s2_manifest_len: u64 = fixture
+        .s2
+        .manifest()
+        .pages()
+        .values()
+        .map(|p| p.len() as u64)
+        .sum();
+
+    // Small invalid first item (16 B) + large trailing payload (4,000 B) = 4,016 B.
+    // Ceiling allows descriptor + manifest + 500 B: first item alone would fit,
+    // but the full received batch pushes cumulative intake over max_total_wire_bytes.
+    let wire_limit = s2_desc_len + s2_manifest_len + 500;
+    let trailing_bytes = Bytes::from(vec![0xABu8; 4_000]);
+
+    // Case A: small unsolicited first item + large trailing item.
+    let store_a = Arc::new(MemoryLocalStore::unlimited());
+    let oak_a = make_host(
+        "oak-wire-a",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&store_a),
+    );
+    let scripted_a = ScriptedFetchSource::new(fixture.fetch_source("honest-cedar"));
+    scripted_a
+        .object_replies
+        .lock()
+        .unwrap()
+        .push_back(ScriptedObjectReply::Batch(FetchedShardObjectBatch {
+            peer: Some(peer("flood-peer")),
+            items: vec![
+                FetchedShardObject {
+                    cid: Cid::from_draft_sha256(b"unsolicited-small-item"),
+                    raw_bytes: Bytes::from(vec![0x01u8; 16]),
+                },
+                FetchedShardObject {
+                    cid: fixture.l3.cid().clone(),
+                    raw_bytes: trailing_bytes.clone(),
+                },
+            ],
+        }));
+    // Even if a valid retry batch is queued behind it, admission MUST stop on
+    // WireIntakeBudgetExceeded instead of retrying!
+    scripted_a
+        .object_replies
+        .lock()
+        .unwrap()
+        .push_back(ScriptedObjectReply::Batch(FetchedShardObjectBatch {
+            peer: Some(peer("honest-cedar")),
+            items: vec![
+                FetchedShardObject {
+                    cid: fixture.d.cid().clone(),
+                    raw_bytes: Bytes::copy_from_slice(fixture.d.raw_bytes()),
+                },
+                FetchedShardObject {
+                    cid: fixture.l3.cid().clone(),
+                    raw_bytes: Bytes::copy_from_slice(fixture.l3.raw_bytes()),
+                },
+                FetchedShardObject {
+                    cid: fixture.n2.cid().clone(),
+                    raw_bytes: Bytes::copy_from_slice(fixture.n2.raw_bytes()),
+                },
+            ],
+        }));
+
+    let opts = ShardAdmissionOptions::new()
+        .with_intake_caps(ShardIntakeCaps::new().with_max_total_wire_bytes(wire_limit));
+    let err_a = block_on_ready(oak_a.admit_shard(fixture.s2.shard_id(), &scripted_a, &opts))
+        .expect_err("oversized rejected batch must trigger WireIntakeBudgetExceeded");
+    match err_a {
+        ShardAdmissionError::WireIntakeBudgetExceeded {
+            received_bytes,
+            limit_bytes,
+            telemetry,
+            ..
+        } => {
+            assert_eq!(limit_bytes, wire_limit);
+            assert_eq!(received_bytes, s2_desc_len + s2_manifest_len + 4_016);
+            assert_eq!(telemetry.object_wire_bytes, 4_016);
+            assert_eq!(telemetry.total_retries, 0);
+        }
+        other => panic!("expected WireIntakeBudgetExceeded, got {other:?}"),
+    }
+    assert_eq!(store_a.usage_snapshot().live_bytes(), 0);
+
+    // Case B: small corrupt first item + large trailing item.
+    let store_b = Arc::new(MemoryLocalStore::unlimited());
+    let oak_b = make_host(
+        "oak-wire-b",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&store_b),
+    );
+    let scripted_b = ScriptedFetchSource::new(fixture.fetch_source("honest-cedar"));
+    scripted_b
+        .object_replies
+        .lock()
+        .unwrap()
+        .push_back(ScriptedObjectReply::Batch(FetchedShardObjectBatch {
+            peer: Some(peer("corrupt-peer")),
+            items: vec![
+                FetchedShardObject {
+                    cid: fixture.d.cid().clone(),
+                    raw_bytes: Bytes::from(vec![0xFFu8; 16]),
+                },
+                FetchedShardObject {
+                    cid: fixture.l3.cid().clone(),
+                    raw_bytes: trailing_bytes,
+                },
+            ],
+        }));
+    let err_b = block_on_ready(oak_b.admit_shard(fixture.s2.shard_id(), &scripted_b, &opts))
+        .expect_err("corrupt first item with large trailing payload must exceed wire cap");
+    assert!(matches!(
+        err_b,
+        ShardAdmissionError::WireIntakeBudgetExceeded {
+            received_bytes,
+            limit_bytes,
+            ..
+        } if received_bytes == s2_desc_len + s2_manifest_len + 4_016 && limit_bytes == wire_limit
+    ));
+}
+
+#[test]
+fn quarantine_persistence_respects_active_shard_reservation_and_persists_when_capacity_frees() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let meta_s1 = expected_new_shard_metadata_bytes(&fixture.s1);
+    let exact_s1_budget = 5_900 + meta_s1;
+    let store = Arc::new(MemoryLocalStore::new(exact_s1_budget));
+    let oak = make_host(
+        "oak",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&store),
+    );
+
+    // 1. Start admission A (S1) reserving 100% of available budget, paused in
+    //    Stage 3 fetch_objects.
+    let gated_src_a = GatedFetchSource::new(fixture.fetch_source("cedar"));
+    let opts = ShardAdmissionOptions::new();
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let mut admit_a = pin!(oak.admit_shard(fixture.s1.shard_id(), &gated_src_a, &opts));
+    assert!(admit_a.as_mut().poll(&mut cx).is_pending());
+    assert!(gated_src_a.is_paused());
+    assert_eq!(oak.active_shard_reserved_bytes(), exact_s1_budget);
+
+    // 2. While A is paused holding its exact reservation, admission B fails
+    //    Stage 1 descriptor verification (publisher fault).
+    let leaf_raw = fixture
+        .s2
+        .manifest()
+        .pages()
+        .get(fixture.s2.descriptor().manifest_root())
+        .unwrap()
+        .clone();
+    let bogus_shard_id = ShardId::from_draft_sha256(&leaf_raw);
+    let mut bogus_src = RecordingFetchSource::new(peer("honest-cedar"));
+    bogus_src
+        .descriptors
+        .insert(bogus_shard_id.clone(), Bytes::from(leaf_raw));
+
+    let err_b = block_on_ready(oak.admit_shard(&bogus_shard_id, &bogus_src, &opts))
+        .expect_err("malformed descriptor must fail as publisher fault");
+    assert!(matches!(
+        err_b,
+        ShardAdmissionError::Verification {
+            quarantined: true,
+            quarantine_persisted: false,
+            quarantine_persist_error: Some(ref err),
+            ..
+        } if matches!(err.as_ref(), LocalStoreError::CapacityExceeded { available_bytes: 0, .. })
+    ));
+
+    // Immediate in-memory quarantine is active, while A's reserved headroom is
+    // untouched in LocalStore!
+    assert!(block_on_ready(oak.is_shard_quarantined(&bogus_shard_id)).unwrap());
+    assert_eq!(store.usage_snapshot().live_bytes(), 0);
+    assert!(
+        block_on_ready(store.get_metadata(
+            &SHARD_QUARANTINE_NAMESPACE,
+            bogus_shard_id.as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_none()
+    );
+
+    // 3. Resume A: succeeds cleanly at 100% capacity with zero CapacityExceeded!
+    gated_src_a.release();
+    let outcome_a = match admit_a.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(out)) => out,
+        other => panic!("expected reserved admission A to succeed, got {other:?}"),
+    };
+    assert_eq!(outcome_a.accepted_storage_delta_bytes, exact_s1_budget);
+    assert_eq!(
+        store.usage_snapshot().durable_utilization_bps(),
+        Some(10_000)
+    );
+
+    // Still at 100% capacity: flush_pending_quarantines defers cleanly.
+    assert!(
+        block_on_ready(oak.flush_pending_quarantines())
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. Release S1 to free capacity, then flush_pending_quarantines persists B
+    //    durably so quarantine survives a simulated crash and host restart!
+    block_on_ready(oak.release_shard(fixture.s1.shard_id())).unwrap();
+    let persisted = block_on_ready(oak.flush_pending_quarantines()).unwrap();
+    assert_eq!(persisted, vec![bogus_shard_id.clone()]);
+    assert!(
+        block_on_ready(store.is_metadata_durable(
+            &SHARD_QUARANTINE_NAMESPACE,
+            bogus_shard_id.as_canonical_bytes(),
+        ))
+        .unwrap()
+    );
+
+    store.simulate_crash();
+    let restarted = make_host(
+        "oak-restarted",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&store),
+    );
+    assert!(block_on_ready(restarted.is_shard_quarantined(&bogus_shard_id)).unwrap());
+    assert!(matches!(
+        block_on_ready(restarted.admit_shard(&bogus_shard_id, &bogus_src, &opts)),
+        Err(ShardAdmissionError::Quarantined { .. })
+    ));
+}
+
+#[test]
+fn cache_reservation_guards_coordinate_with_release_retirement_and_rollback() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let src = fixture.fetch_source("cedar");
+    let opts = ShardAdmissionOptions::new();
+
+    // --- (a) release_shard ---
+    let raw_rel = Arc::new(MemoryLocalStore::unlimited());
+    let gated_rel = Arc::new(GatedLocalStore::new(Arc::clone(&raw_rel)));
+    let oak_rel = make_host(
+        "oak-rel",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&gated_rel),
+    );
+    block_on_ready(oak_rel.admit_shard(fixture.s1.shard_id(), &src, &opts)).unwrap();
+
+    // (a1) Pause release_shard after its initial reference snapshot (at
+    //      pinned_cids), acquire a cache guard on L1 -> L1 MUST be preserved!
+    let pin_gate = StoreOpGate::new(None);
+    gated_rel.push_pinned_cids_gate(pin_gate.clone());
+    let mut rel_fut = pin!(oak_rel.release_shard(fixture.s1.shard_id()));
+    assert!(rel_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(pin_gate.is_paused());
+
+    let guard_l1 = oak_rel
+        .reserve_cached_object(fixture.l1.cid().clone())
+        .expect("guard acquired before deletion commit must succeed");
+    pin_gate.release();
+    let rel_out = match rel_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(out)) => out,
+        other => panic!("expected release_shard to succeed, got {other:?}"),
+    };
+    assert!(rel_out.preserved_objects.contains(fixture.l1.cid()));
+    assert!(!rel_out.deleted_objects.contains(fixture.l1.cid()));
+    assert!(block_on_ready(raw_rel.get_object(fixture.l1.cid())).is_ok());
+
+    // (a2) Drop guard, re-admit S1, pause release_shard inside delete_object(L1)
+    //      (after deletion commit) -> reserve_cached_object(L1) MUST return None!
+    drop(guard_l1);
+    block_on_ready(oak_rel.admit_shard(fixture.s1.shard_id(), &src, &opts)).unwrap();
+    let del_gate = StoreOpGate::new(None);
+    gated_rel.set_delete_object_gate(fixture.l1.cid().clone(), del_gate.clone());
+    let mut rel_fut2 = pin!(oak_rel.release_shard(fixture.s1.shard_id()));
+    assert!(rel_fut2.as_mut().poll(&mut cx).is_pending());
+    assert!(del_gate.is_paused());
+
+    assert!(
+        oak_rel
+            .reserve_cached_object(fixture.l1.cid().clone())
+            .is_none(),
+        "guard must not be granted for a CID concurrently committed to deletion"
+    );
+    assert!(
+        oak_rel
+            .reserve_cached_objects([fixture.l1.cid().clone(), fixture.l2.cid().clone()])
+            .is_none(),
+        "multi-CID guard must fail atomically if any CID is committed to deletion"
+    );
+    del_gate.release();
+    assert!(matches!(
+        rel_fut2.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(_))
+    ));
+    assert!(matches!(
+        block_on_ready(raw_rel.get_object(fixture.l1.cid())),
+        Err(LocalStoreError::UnavailableLocally)
+    ));
+
+    // --- (b) retire_root ---
+    let raw_ret = Arc::new(MemoryLocalStore::unlimited());
+    let gated_ret = Arc::new(GatedLocalStore::new(Arc::clone(&raw_ret)));
+    let oak_ret = make_host(
+        "oak-ret",
+        Vec::new(),
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&gated_ret),
+    );
+    for o in [
+        &fixture.r1,
+        &fixture.n1,
+        &fixture.d,
+        &fixture.l1,
+        &fixture.l2,
+    ] {
+        block_on_ready(raw_ret.put_object(o.cid(), Arc::from(o.raw_bytes()))).unwrap();
+    }
+    block_on_ready(raw_ret.pin_object(fixture.r1.cid())).unwrap();
+    block_on_ready(raw_ret.flush()).unwrap();
+
+    // (b1) Pause retire_root after initial protected snapshot (during get_object(L1)),
+    //      acquire guard on L1 -> L1 MUST be preserved!
+    let get_gate = StoreOpGate::new(None);
+    gated_ret.set_get_object_gate(fixture.l1.cid().clone(), get_gate.clone());
+    let retire_opts = RetireOptions::collect_unreferenced();
+    let mut ret_fut = pin!(oak_ret.retire_root(fixture.r1.cid(), &retire_opts));
+    assert!(ret_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(get_gate.is_paused());
+
+    let ret_guard = oak_ret
+        .reserve_cached_object(fixture.l1.cid().clone())
+        .expect("guard acquired before retire deletion commit must succeed");
+    get_gate.release();
+    let ret_out = match ret_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(out)) => out,
+        other => panic!("expected retire_root to succeed, got {other:?}"),
+    };
+    assert!(ret_out.shared_retained_cids.contains(fixture.l1.cid()));
+    assert!(!ret_out.deleted_cids.contains(fixture.l1.cid()));
+    assert!(block_on_ready(raw_ret.get_object(fixture.l1.cid())).is_ok());
+
+    // (b2) Pause retire_root during delete_object(L1) -> guard MUST return None!
+    drop(ret_guard);
+    block_on_ready(raw_ret.pin_object(fixture.l1.cid())).unwrap();
+    block_on_ready(raw_ret.flush()).unwrap();
+    let ret_del_gate = StoreOpGate::new(None);
+    gated_ret.set_delete_object_gate(fixture.l1.cid().clone(), ret_del_gate.clone());
+    let mut ret_fut2 = pin!(oak_ret.retire_root(fixture.l1.cid(), &retire_opts));
+    assert!(ret_fut2.as_mut().poll(&mut cx).is_pending());
+    assert!(ret_del_gate.is_paused());
+    assert!(
+        oak_ret
+            .reserve_cached_object(fixture.l1.cid().clone())
+            .is_none()
+    );
+    ret_del_gate.release();
+    assert!(matches!(
+        ret_fut2.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(_))
+    ));
+
+    // --- (c) admission rollback ---
+    let raw_rb = Arc::new(MemoryLocalStore::unlimited());
+    let gated_rb = Arc::new(GatedLocalStore::new(Arc::clone(&raw_rb)));
+    let oak_rb = make_host(
+        "oak-rb",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&gated_rb),
+    );
+
+    // (c1) Pause rollback at pinned_cids (after initial snapshot, before
+    //      delete_object) and acquire guard on L3 -> L3 MUST survive rollback!
+    let fail_flush = StoreOpGate::new(Some(LocalStoreError::Io("flush fail".into())));
+    fail_flush.release();
+    gated_rb.push_flush_gate(fail_flush);
+    let rb_pin_gate = StoreOpGate::new(None);
+    gated_rb.push_pinned_cids_gate(rb_pin_gate.clone());
+    let mut rb_fut = pin!(oak_rb.admit_shard(fixture.s2.shard_id(), &src, &opts));
+    assert!(rb_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(rb_pin_gate.is_paused());
+
+    let rb_guard = oak_rb
+        .reserve_cached_object(fixture.l3.cid().clone())
+        .expect("guard acquired before rollback deletion commit must succeed");
+    rb_pin_gate.release();
+    assert!(matches!(rb_fut.as_mut().poll(&mut cx), Poll::Ready(Err(_))));
+    assert!(block_on_ready(raw_rb.get_object(fixture.l3.cid())).is_ok());
+
+    // (c2) Drop guard, remove L3, and pause rollback inside delete_object(L3)
+    //      -> reserve_cached_object(L3) MUST return None!
+    drop(rb_guard);
+    block_on_ready(raw_rb.delete_object(fixture.l3.cid())).unwrap();
+    let fail_flush2 = StoreOpGate::new(Some(LocalStoreError::Io("flush fail 2".into())));
+    fail_flush2.release();
+    gated_rb.push_flush_gate(fail_flush2);
+    let rb_del_gate = StoreOpGate::new(None);
+    gated_rb.set_delete_object_gate(fixture.l3.cid().clone(), rb_del_gate.clone());
+    let mut rb_fut2 = pin!(oak_rb.admit_shard(fixture.s2.shard_id(), &src, &opts));
+    assert!(rb_fut2.as_mut().poll(&mut cx).is_pending());
+    assert!(rb_del_gate.is_paused());
+    assert!(
+        oak_rb
+            .reserve_cached_object(fixture.l3.cid().clone())
+            .is_none(),
+        "guard must not be granted for a CID committed to rollback deletion"
+    );
+    rb_del_gate.release();
+    assert!(matches!(
+        rb_fut2.as_mut().poll(&mut cx),
+        Poll::Ready(Err(_))
+    ));
+    assert!(matches!(
+        block_on_ready(raw_rb.get_object(fixture.l3.cid())),
+        Err(LocalStoreError::UnavailableLocally)
+    ));
+}
+
+#[test]
+fn rollback_fails_closed_on_pinned_cids_error_preserving_fetched_pinned_descendant() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    // Pre-store and pin ancestor N1 (which links to [D, L1, L2]), while D is
+    // absent locally.
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    block_on_ready(raw_store.put_object(fixture.n1.cid(), Arc::from(fixture.n1.raw_bytes())))
+        .unwrap();
+    block_on_ready(raw_store.pin_object(fixture.n1.cid())).unwrap();
+    block_on_ready(raw_store.flush()).unwrap();
+
+    let gated_store = Arc::new(GatedLocalStore::new(Arc::clone(&raw_store)));
+    // Fail S2's Stage 4 flush so rollback executes, and fail rollback's
+    // pinned_cids() enumeration!
+    let fail_flush = StoreOpGate::new(Some(LocalStoreError::Io("flush failure".into())));
+    fail_flush.release();
+    gated_store.push_flush_gate(fail_flush);
+    gated_store.push_pinned_cids_error(LocalStoreError::Io("pinned_cids read error".into()));
+
+    let oak = make_host(
+        "oak",
+        Vec::new(),
+        transport,
+        clock,
+        Arc::clone(&gated_store),
+    );
+    let src = fixture.fetch_source("cedar");
+    let err =
+        block_on_ready(oak.admit_shard(fixture.s2.shard_id(), &src, &ShardAdmissionOptions::new()))
+            .expect_err("failed flush + failed pinned_cids must return IncompleteRollback");
+
+    match err {
+        ShardAdmissionError::IncompleteRollback {
+            source,
+            cleanup_errors,
+            ..
+        } => {
+            assert!(matches!(
+                source.as_ref(),
+                ShardAdmissionError::LocalStore {
+                    source: LocalStoreError::Io(_),
+                    ..
+                }
+            ));
+            assert!(cleanup_errors.iter().any(|f| {
+                f.operation == ShardRollbackOperation::InspectProtectedReferences
+                    && matches!(f.error, LocalStoreError::Io(_))
+            }));
+        }
+        other => panic!("expected IncompleteRollback, got {other:?}"),
+    }
+
+    // D (the newly fetched descendant of independently pinned N1) MUST be
+    // preserved intact, while S2's retention record was rolled back!
+    assert!(
+        block_on_ready(raw_store.get_object(fixture.d.cid())).is_ok(),
+        "rollback must fail closed and preserve fetched descendant D of pinned N1"
+    );
+    assert!(
+        block_on_ready(raw_store.get_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            fixture.s2.shard_id().as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn local_intact_object_exceeding_max_raw_object_bytes_quarantines_publisher_without_fetch() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    // Pre-store an intact 2,000 B object locally, then configure shard admission
+    // with a tighter 1,024 B max_raw_object_bytes bound and a dishonest manifest
+    // claiming the object is 512 B (in-bounds).
+    let big_obj = encode_exact_len_object(&[], 2_000, 0x77);
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    block_on_ready(store.put_object(big_obj.cid(), Arc::from(big_obj.raw_bytes()))).unwrap();
+    block_on_ready(store.flush()).unwrap();
+
+    let tight_bounds = ShardBounds {
+        max_raw_object_bytes: 1_024,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let dishonest = build_shard(
+        ShardFormat::DRAFT_V1,
+        [entry(big_obj.cid(), 512)],
+        [big_obj.cid().clone()],
+        [],
+        &tight_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("dishonest in-bounds manifest encodes");
+
+    let oak = make_host("oak", Vec::new(), transport, clock, Arc::clone(&store));
+    let mut src = RecordingFetchSource::new(peer("honest-cedar"));
+    src.add_built_shard(&dishonest);
+
+    let opts = ShardAdmissionOptions::new().with_shard_bounds(tight_bounds);
+    let err = block_on_ready(oak.admit_shard(dishonest.shard_id(), &src, &opts))
+        .expect_err("CID-verified local length contradiction must quarantine publisher");
+
+    match err {
+        ShardAdmissionError::Verification {
+            source,
+            quarantined,
+            quarantine_persisted,
+            telemetry,
+            ..
+        } => {
+            assert!(matches!(
+                source.as_ref(),
+                ShardVerificationError::Shard(ShardError::EntryByteLengthMismatch {
+                    expected: 512,
+                    actual: 2_000,
+                    ..
+                })
+            ));
+            assert!(quarantined);
+            assert!(quarantine_persisted);
+            assert!(telemetry.penalized_peers.is_empty());
+            assert_eq!(telemetry.object_wire_bytes, 0);
+        }
+        other => panic!("expected quarantined EntryByteLengthMismatch, got {other:?}"),
+    }
+
+    assert!(
+        src.fetched_objects().is_empty(),
+        "must perform ZERO object fetches when local intact object proves length lie"
+    );
+    let record = block_on_ready(oak.shard_quarantine_record(dishonest.shard_id()))
+        .unwrap()
+        .expect("quarantine record persisted");
+    assert_eq!(
+        record.reason,
+        ShardQuarantineReason::EntryByteLengthMismatch
+    );
+}
+
+#[test]
+fn exact_capacity_metadata_corruption_repairs_in_place_at_zero_net_metadata_growth() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let meta_s1 = expected_new_shard_metadata_bytes(&fixture.s1);
+    let exact_budget = 5_900 + meta_s1;
+    let store = Arc::new(MemoryLocalStore::new(exact_budget));
+    let oak = make_host("oak", Vec::new(), transport, clock, Arc::clone(&store));
+    let src = fixture.fetch_source("cedar");
+
+    // 1. Admit S1 to exact 100% capacity (0 available bytes).
+    block_on_ready(oak.admit_shard(fixture.s1.shard_id(), &src, &ShardAdmissionOptions::new()))
+        .unwrap();
+    assert_eq!(store.usage_snapshot().available_bytes(), 0);
+    assert_eq!(
+        store.usage_snapshot().durable_utilization_bps(),
+        Some(10_000)
+    );
+
+    // 2. Corrupt S1's descriptor, manifest page, AND retention record via
+    //    MemoryLocalStore::corrupt_metadata while keeping exact 100% capacity.
+    assert!(store.corrupt_metadata(
+        &SHARD_DESCRIPTORS_NAMESPACE,
+        fixture.s1.shard_id().as_canonical_bytes(),
+    ));
+    for page_cid in fixture.s1.manifest().pages().keys() {
+        assert!(store.corrupt_metadata(
+            &SHARD_MANIFEST_PAGES_NAMESPACE,
+            page_cid.as_canonical_bytes(),
+        ));
+    }
+    assert!(store.corrupt_metadata(
+        &SHARD_RETENTION_NAMESPACE,
+        fixture.s1.shard_id().as_canonical_bytes(),
+    ));
+    assert_eq!(store.usage_snapshot().available_bytes(), 0);
+    assert!(
+        block_on_ready(oak.is_shard_durably_retained(fixture.s1.shard_id())).is_err(),
+        "corrupt retention metadata surfaces CorruptLocalData until repaired"
+    );
+
+    // 3. Repair S1 in place at 0 available bytes: exact net metadata delta is 0!
+    let repaired = block_on_ready(oak.repair_shard(
+        fixture.s1.shard_id(),
+        &src,
+        &ShardAdmissionOptions::new(),
+    ))
+    .expect("in-place metadata corruption repair must succeed at exact capacity");
+
+    assert_eq!(repaired.reserved_metadata_bytes, 0);
+    assert_eq!(repaired.reserved_delta_bytes, 0);
+    assert_eq!(repaired.accepted_metadata_delta_bytes, 0);
+    assert_eq!(repaired.accepted_storage_delta_bytes, 0);
+    assert_eq!(repaired.deduplicated_objects.len(), 5);
+    assert!(repaired.fetched_missing_objects.is_empty());
+    assert!(repaired.repaired_corrupt_objects.is_empty());
+    assert!(repaired.flushed);
+    assert!(store.usage_snapshot().is_within_budget());
+    assert_eq!(
+        store.usage_snapshot().durable_utilization_bps(),
+        Some(10_000)
+    );
+    assert!(block_on_ready(oak.is_shard_durably_retained(fixture.s1.shard_id())).unwrap());
 }

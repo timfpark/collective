@@ -148,8 +148,11 @@ impl Host {
     /// Reserve one cached bare [`Cid`] against deletion by shard release,
     /// edition retirement, or admission rollback cleanup until the returned
     /// [`CacheReservationGuard`] is dropped (ADR 0014).
+    ///
+    /// Returns `None` if `cid` is already committed to deletion by an
+    /// in-progress release, retirement, or rollback transaction.
     #[must_use]
-    pub fn reserve_cached_object(&self, cid: Cid) -> CacheReservationGuard {
+    pub fn reserve_cached_object(&self, cid: Cid) -> Option<CacheReservationGuard> {
         self.shard_state
             .reserve_cached_objects(std::iter::once(cid))
     }
@@ -157,11 +160,15 @@ impl Host {
     /// Reserve one or more cached bare [`Cid`]s against deletion by shard
     /// release, edition retirement, or admission rollback cleanup until the
     /// returned [`CacheReservationGuard`] is dropped (ADR 0014).
+    ///
+    /// Returns `None` (without registering any partial reservation) if any
+    /// requested CID is already committed to deletion by an in-progress
+    /// release, retirement, or rollback transaction.
     #[must_use]
     pub fn reserve_cached_objects(
         &self,
         cids: impl IntoIterator<Item = Cid>,
-    ) -> CacheReservationGuard {
+    ) -> Option<CacheReservationGuard> {
         self.shard_state.reserve_cached_objects(cids)
     }
 
@@ -474,6 +481,20 @@ impl Host {
 
         if self.is_shut_down() {
             return Err(ShardReleaseError::ShutDown);
+        }
+
+        // Atomically re-check live cache reservations and active admissions
+        // right before entering the deletion phase, committing remaining
+        // objects to `pending_deletions` under `_deletion_guard` so no
+        // concurrent `reserve_cached_object(s)` call can obtain a guard for a
+        // CID committed to deletion while deletes/flush/rollback execute.
+        let (objects_to_delete, newly_preserved, _deletion_guard) = self
+            .shard_state
+            .begin_object_deletions(objects_to_delete, |(cid, _, _)| cid, None);
+        if !newly_preserved.is_empty() {
+            preserved_objects.extend(newly_preserved);
+            preserved_objects.sort();
+            preserved_objects.dedup();
         }
 
         // 4. Transactional metadata + object deletion + flush with full rollback.

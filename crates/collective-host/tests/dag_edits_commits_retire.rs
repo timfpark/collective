@@ -1870,6 +1870,20 @@ fn edit_and_retire_roll_back_cleanly_on_storage_failure() {
         ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
             self.inner.list_metadata_keys(namespace)
         }
+        fn is_metadata_durable<'a>(
+            &'a self,
+            namespace: &'a collective_storage::MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.is_metadata_durable(namespace, key)
+        }
+        fn metadata_size<'a>(
+            &'a self,
+            namespace: &'a collective_storage::MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+            self.inner.metadata_size(namespace, key)
+        }
         fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
             self.inner.pin_object(cid)
         }
@@ -2642,6 +2656,20 @@ impl LocalStore for RecordingLocalStore {
         namespace: &'a collective_storage::MetadataNamespace,
     ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
         self.inner.list_metadata_keys(namespace)
+    }
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a collective_storage::MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
     }
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         self.inner.pin_object(cid)

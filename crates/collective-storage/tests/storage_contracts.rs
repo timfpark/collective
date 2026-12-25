@@ -801,6 +801,76 @@ fn is_object_durable_tracks_per_cid_durability_across_mixed_volatile_corrupt_and
 }
 
 #[test]
+fn is_metadata_durable_and_metadata_size_track_volatile_corrupt_and_delete() {
+    const SHARDS: MetadataNamespace = MetadataNamespace::from_static("shard.test");
+    let store = MemoryLocalStore::unlimited();
+    let key_a = b"shard-a";
+    let key_b = b"shard-b";
+    let val_a = Arc::<[u8]>::from(b"descriptor-a".as_slice());
+    let val_a_v2 = Arc::<[u8]>::from(b"descriptor-a-updated".as_slice());
+    let val_b = Arc::<[u8]>::from(b"descriptor-b".as_slice());
+    let expected_a_bytes = metadata_entry_bytes(&SHARDS, key_a, &val_a).unwrap();
+
+    // Absent entry is neither durable nor sized.
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert_eq!(
+        block_on_ready(store.metadata_size(&SHARDS, key_a)).unwrap(),
+        None
+    );
+
+    // Volatile write has exact live charged size, but is not yet durable.
+    block_on_ready(store.put_metadata(&SHARDS, key_a, Arc::clone(&val_a))).unwrap();
+    assert_eq!(
+        block_on_ready(store.metadata_size(&SHARDS, key_a)).unwrap(),
+        Some(expected_a_bytes)
+    );
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+
+    // Flush commits A durably; unrelated volatile B remains non-durable.
+    block_on_ready(store.flush()).unwrap();
+    block_on_ready(store.put_metadata(&SHARDS, key_b, Arc::clone(&val_b))).unwrap();
+    assert!(block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_b)).unwrap());
+
+    // Corrupting A preserves its charged metadata_size while marking it non-durable.
+    assert!(store.corrupt_metadata(&SHARDS, key_a));
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert_eq!(
+        block_on_ready(store.metadata_size(&SHARDS, key_a)).unwrap(),
+        Some(expected_a_bytes)
+    );
+    assert!(matches!(
+        block_on_ready(store.get_metadata(&SHARDS, key_a)),
+        Err(LocalStoreError::CorruptLocalData(_))
+    ));
+
+    // Overwriting A without flush clears live corruption but stays non-durable until flush.
+    block_on_ready(store.put_metadata(&SHARDS, key_a, Arc::clone(&val_a))).unwrap();
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    block_on_ready(store.flush()).unwrap();
+    assert!(block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert!(block_on_ready(store.is_metadata_durable(&SHARDS, key_b)).unwrap());
+
+    // Unflushed value modification or deletion marks A non-durable immediately.
+    block_on_ready(store.put_metadata(&SHARDS, key_a, Arc::clone(&val_a_v2))).unwrap();
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    block_on_ready(store.delete_metadata(&SHARDS, key_a)).unwrap();
+    assert!(!block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert_eq!(
+        block_on_ready(store.metadata_size(&SHARDS, key_a)).unwrap(),
+        None
+    );
+
+    // Crash before flush restores durable A.
+    store.simulate_crash();
+    assert!(block_on_ready(store.is_metadata_durable(&SHARDS, key_a)).unwrap());
+    assert_eq!(
+        block_on_ready(store.metadata_size(&SHARDS, key_a)).unwrap(),
+        Some(expected_a_bytes)
+    );
+}
+
+#[test]
 fn link_graph_completeness_classifies_all_four_adr0003_outcomes_without_keys() {
     // Model ADR 0003's town history collection with opaque encrypted payloads:
     //   R1 -> [A (atlas), B1 (book)]

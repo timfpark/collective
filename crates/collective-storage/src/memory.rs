@@ -552,6 +552,60 @@ impl LocalStore for MemoryLocalStore {
         })
     }
 
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().expect("memory local store lock poisoned");
+            state.take_injected_io_error()?;
+
+            let (Some(live_val), Some(durable_val)) = (
+                state
+                    .live
+                    .metadata
+                    .get(namespace)
+                    .and_then(|entries| entries.get(key)),
+                state
+                    .durable
+                    .metadata
+                    .get(namespace)
+                    .and_then(|entries| entries.get(key)),
+            ) else {
+                return Ok(false);
+            };
+            let corrupt_key = (namespace.clone(), Box::<[u8]>::from(key));
+            if state.live.corrupt_metadata.contains(&corrupt_key)
+                || state.durable.corrupt_metadata.contains(&corrupt_key)
+            {
+                return Ok(false);
+            }
+            Ok(live_val.as_ref() == durable_val.as_ref())
+        })
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().expect("memory local store lock poisoned");
+            state.take_injected_io_error()?;
+
+            let Some(val) = state
+                .live
+                .metadata
+                .get(namespace)
+                .and_then(|entries| entries.get(key))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(metadata_entry_bytes(namespace, key, val)?))
+        })
+    }
+
     fn put_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,

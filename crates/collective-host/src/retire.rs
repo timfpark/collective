@@ -570,6 +570,45 @@ impl Host {
             return Err(RetireError::ShutDown);
         }
 
+        // Atomically re-check live cache reservations and active shard
+        // admissions right before entering the mutation phase. Under
+        // CollectUnreferenced, commit the final deletion set under
+        // `_deletion_guard` so concurrent `reserve_cached_object(s)` calls
+        // cannot acquire a guard for a CID committed to deletion while
+        // deletes/flush/rollback execute.
+        let (unreferenced_objects, _deletion_guard) =
+            match options.mode {
+                RetireMode::CollectUnreferenced => {
+                    let (committed, newly_preserved, guard) = self
+                        .shard_state
+                        .begin_object_deletions(unreferenced_objects, |(cid, _)| cid, None);
+                    if !newly_preserved.is_empty() {
+                        shared_retained_cids.extend(newly_preserved);
+                        shared_retained_cids.sort();
+                        shared_retained_cids.dedup();
+                    }
+                    (committed, Some(guard))
+                }
+                RetireMode::UnpinOnly => {
+                    let fresh_protected = self.shard_state.protected_object_cids(None);
+                    let mut still_unreferenced = Vec::with_capacity(unreferenced_objects.len());
+                    let mut added_shared = false;
+                    for (cid, raw_bytes) in unreferenced_objects {
+                        if fresh_protected.contains(&cid) {
+                            shared_retained_cids.push(cid);
+                            added_shared = true;
+                        } else {
+                            still_unreferenced.push((cid, raw_bytes));
+                        }
+                    }
+                    if added_shared {
+                        shared_retained_cids.sort();
+                        shared_retained_cids.dedup();
+                    }
+                    (still_unreferenced, None)
+                }
+            };
+
         // 4. Execute transactional unpin (+ optional delete) + flush with rollback.
         let mut newly_unpinned: Vec<Cid> = Vec::new();
         let mut deleted_backups: Vec<(Cid, Arc<[u8]>)> = Vec::new();

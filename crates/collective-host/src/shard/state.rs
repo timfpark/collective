@@ -31,13 +31,22 @@ struct ShardHostStateInner {
     /// Explicit cache-reservation reference counts protecting cached CIDs from
     /// deletion during shard release, edition retirement, or rollback cleanup.
     cache_reservations: BTreeMap<Cid, usize>,
+    /// Reference-counted set of object CIDs currently committed to deletion by
+    /// an active release, retirement, or rollback transaction. While a CID is
+    /// in this set, `reserve_cached_objects` refuses to grant a guard for it.
+    pending_deletions: BTreeMap<Cid, usize>,
     /// Shards whose `SHARD_RETENTION_NAMESPACE` write has started in volatile
     /// memory and has not yet completed `LocalStore::flush()`.
     unflushed_shards: BTreeSet<ShardId>,
     /// In-memory mirror of permanently quarantined `ShardId`s (kept in sync
     /// with durable `SHARD_QUARANTINE_NAMESPACE` and still active even if
-    /// `LocalStore` hits 100% capacity when persisting a quarantine entry).
+    /// `LocalStore` hits 100% capacity or active shard reservations leave
+    /// insufficient unreserved headroom when persisting a quarantine entry).
     quarantined: BTreeMap<ShardId, ShardQuarantineRecord>,
+    /// Quarantined shards whose durable `SHARD_QUARANTINE_NAMESPACE` write was
+    /// deferred due to capacity or active shard reservations and remains
+    /// eligible for persistence via `Host::flush_pending_quarantines`.
+    pending_quarantine_persist: BTreeSet<ShardId>,
 }
 
 /// Shared host-local coordination state for concurrent shard admissions,
@@ -78,10 +87,20 @@ impl ShardHostState {
     /// Return exact sum of remaining unspent `delta_bytes` reserved across all
     /// concurrent in-flight shard admissions.
     pub(crate) fn total_reserved_bytes(&self) -> u64 {
+        self.reserved_bytes_excluding(None)
+    }
+
+    /// Return exact sum of remaining unspent `delta_bytes` reserved across all
+    /// concurrent in-flight shard admissions excluding `exclude_shard`.
+    pub(crate) fn reserved_bytes_excluding(&self, exclude_shard: Option<&ShardId>) -> u64 {
         let inner = self.inner.lock().expect("shard host state lock poisoned");
-        inner.active_admissions.values().fold(0u64, |acc, r| {
-            acc.saturating_add(r.remaining_reserved_bytes)
-        })
+        inner
+            .active_admissions
+            .iter()
+            .filter(|(id, _)| exclude_shard != Some(*id))
+            .fold(0u64, |acc, (_, r)| {
+                acc.saturating_add(r.remaining_reserved_bytes)
+            })
     }
 
     /// Return `true` if `shard_id` currently has an active in-flight
@@ -97,10 +116,39 @@ impl ShardHostState {
         inner.quarantined.get(shard_id).copied()
     }
 
-    /// Record `shard_id` as permanently quarantined in memory.
-    pub(crate) fn record_quarantined(&self, shard_id: ShardId, record: ShardQuarantineRecord) {
+    /// Record `shard_id` as permanently quarantined in memory, optionally
+    /// marking it pending durable persistence.
+    pub(crate) fn record_quarantined(
+        &self,
+        shard_id: ShardId,
+        record: ShardQuarantineRecord,
+        persisted: bool,
+    ) {
         let mut inner = self.inner.lock().expect("shard host state lock poisoned");
-        inner.quarantined.entry(shard_id).or_insert(record);
+        inner.quarantined.entry(shard_id.clone()).or_insert(record);
+        if persisted {
+            inner.pending_quarantine_persist.remove(&shard_id);
+        } else {
+            inner.pending_quarantine_persist.insert(shard_id);
+        }
+    }
+
+    /// Mark an in-memory quarantined `shard_id` as durably persisted in
+    /// `LocalStore`.
+    pub(crate) fn mark_quarantine_persisted(&self, shard_id: &ShardId) {
+        let mut inner = self.inner.lock().expect("shard host state lock poisoned");
+        inner.pending_quarantine_persist.remove(shard_id);
+    }
+
+    /// Snapshot all in-memory quarantined shards whose durable persistence is
+    /// still pending, in canonical sorted order.
+    pub(crate) fn pending_quarantines_snapshot(&self) -> BTreeMap<ShardId, ShardQuarantineRecord> {
+        let inner = self.inner.lock().expect("shard host state lock poisoned");
+        inner
+            .pending_quarantine_persist
+            .iter()
+            .filter_map(|id| inner.quarantined.get(id).map(|rec| (id.clone(), *rec)))
+            .collect()
     }
 
     /// Snapshot all in-memory quarantined shards.
@@ -253,23 +301,103 @@ impl ShardHostState {
         protected
     }
 
+    /// Atomically re-check live cache reservations and active shard admissions
+    /// immediately before committing object deletions, partitioning
+    /// `candidates` into `(committed_deletes, newly_preserved_cids)` and
+    /// registering every committed CID in `pending_deletions` under an RAII
+    /// [`PendingDeletionGuard`] so concurrent `reserve_cached_object(s)` calls
+    /// cannot acquire a guard for a CID committed to deletion.
+    pub(crate) fn begin_object_deletions<T, F>(
+        self: &Arc<Self>,
+        candidates: Vec<T>,
+        cid_of: F,
+        exclude_shard: Option<&ShardId>,
+    ) -> (Vec<T>, Vec<Cid>, PendingDeletionGuard)
+    where
+        F: Fn(&T) -> &Cid,
+    {
+        let mut inner = self.inner.lock().expect("shard host state lock poisoned");
+        let mut committed = Vec::with_capacity(candidates.len());
+        let mut newly_preserved = Vec::new();
+        let mut guarded_cids = Vec::with_capacity(candidates.len());
+
+        for item in candidates {
+            let cid = cid_of(&item);
+            let is_reserved = inner.cache_reservations.contains_key(cid)
+                || inner
+                    .active_admissions
+                    .iter()
+                    .any(|(id, slot)| exclude_shard != Some(id) && slot.owned_cids.contains(cid));
+            if is_reserved {
+                newly_preserved.push(cid.clone());
+            } else {
+                *inner.pending_deletions.entry(cid.clone()).or_insert(0) += 1;
+                guarded_cids.push(cid.clone());
+                committed.push(item);
+            }
+        }
+
+        let guard = PendingDeletionGuard {
+            state: Arc::clone(self),
+            cids: guarded_cids,
+        };
+        (committed, newly_preserved, guard)
+    }
+
     /// Create an RAII [`CacheReservationGuard`] protecting every CID in `cids`
     /// from deletion during shard release, edition retirement, or rollback
     /// cleanup until the guard is dropped.
+    ///
+    /// Returns `None` (mutating nothing) if any requested CID is currently
+    /// committed to deletion by an in-progress release, retirement, or
+    /// rollback transaction.
     pub(crate) fn reserve_cached_objects(
         self: &Arc<Self>,
         cids: impl IntoIterator<Item = Cid>,
-    ) -> CacheReservationGuard {
+    ) -> Option<CacheReservationGuard> {
         let deduped: BTreeSet<Cid> = cids.into_iter().collect();
         if !deduped.is_empty() {
             let mut inner = self.inner.lock().expect("shard host state lock poisoned");
+            if deduped
+                .iter()
+                .any(|cid| inner.pending_deletions.contains_key(cid))
+            {
+                return None;
+            }
             for cid in &deduped {
                 *inner.cache_reservations.entry(cid.clone()).or_insert(0) += 1;
             }
         }
-        CacheReservationGuard {
+        Some(CacheReservationGuard {
             state: Arc::clone(self),
             cids: deduped.into_iter().collect(),
+        })
+    }
+}
+
+/// RAII guard tracking object CIDs committed to deletion by an active release,
+/// retirement, or rollback transaction so concurrent cache reservations cannot
+/// be granted for them until deletion and flush (or rollback) complete.
+pub(crate) struct PendingDeletionGuard {
+    state: Arc<ShardHostState>,
+    cids: Vec<Cid>,
+}
+
+impl Drop for PendingDeletionGuard {
+    fn drop(&mut self) {
+        if self.cids.is_empty() {
+            return;
+        }
+        if let Ok(mut inner) = self.state.inner.lock() {
+            for cid in &self.cids {
+                if let Some(count) = inner.pending_deletions.get_mut(cid) {
+                    if *count <= 1 {
+                        inner.pending_deletions.remove(cid);
+                    } else {
+                        *count -= 1;
+                    }
+                }
+            }
         }
     }
 }

@@ -198,6 +198,7 @@ identically inside the deterministic simulator and production binaries.
   - `Host::admit_shard`, `Host::admit_shard_with_cancel`, `Host::repair_shard`,
     `Host::peer_object_fetch_source`, `Host::is_shard_quarantined`,
     `Host::shard_quarantine_record`, `Host::quarantined_shards`,
+    `Host::flush_pending_quarantines`,
     `Host::retained_shards`, `Host::is_shard_durably_retained`,
     `Host::verify_retained_shard`, `Host::release_shard`,
     `Host::release_shard_with_options`, `Host::release_shards`,
@@ -235,11 +236,17 @@ identically inside the deterministic simulator and production binaries.
     `collective-storage` structural link verification before writing
     `SHARD_RETENTION_NAMESPACE` and calling `LocalStore::flush()`
     (`UnknownChildren` is never quarantined and never claimed structurally
-    complete), persisting permanent publisher-fault quarantine under
-    `SHARD_QUARANTINE_NAMESPACE`, and releasing shards safely by reclaiming
-    metadata and owned objects only when unreferenced by any surviving retained
-    shard, independent pin, `retained_roots`, active admission, or
-    `CacheReservationGuard` while strictly respecting `stop_boundaries`.
+    complete), auditing both `LocalStore::is_metadata_durable` and
+    `LocalStore::is_object_durable` under `storage_write_gate` before claiming
+    durable retention, persisting permanent publisher-fault quarantine under
+    `SHARD_QUARANTINE_NAMESPACE` while respecting active shard reservations
+    (with deferred persistence via `Host::flush_pending_quarantines`),
+    coordinating `CacheReservationGuard` acquisition (`Option<CacheReservationGuard>`)
+    with active release/retirement/rollback deletion sets, and releasing shards
+    safely by reclaiming metadata and owned objects only when unreferenced by
+    any surviving retained shard, independent pin, `retained_roots`, active
+    admission, or `CacheReservationGuard` while strictly respecting
+    `stop_boundaries`.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw

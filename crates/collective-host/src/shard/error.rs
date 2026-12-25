@@ -86,6 +86,10 @@ pub enum ShardRollbackOperation {
         /// Target metadata namespace.
         namespace: MetadataNamespace,
     },
+    /// Inspecting surviving pinned roots or retained shards to determine which
+    /// newly written objects or manifest pages can be safely deleted during
+    /// rollback (failing closed to preserve potentially referenced data).
+    InspectProtectedReferences,
 }
 
 impl fmt::Display for ShardRollbackOperation {
@@ -99,6 +103,7 @@ impl fmt::Display for ShardRollbackOperation {
             Self::RestoreMetadata { namespace } => {
                 write!(f, "restore metadata in `{namespace}`")
             }
+            Self::InspectProtectedReferences => f.write_str("inspect protected references"),
         }
     }
 }

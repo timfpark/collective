@@ -341,10 +341,10 @@ pub(crate) struct MetadataWritePlan {
     /// `true` when the store already holds an intact byte-identical value
     /// under `(namespace, key)` so no write and `0` net bytes are needed.
     pub(crate) already_identical: bool,
-    /// Exact conservative incremental byte growth (`0` when identical or
-    /// shrinking; `new_bytes - old_bytes` when growing; `new_bytes` when
-    /// absent or overwriting a locally corrupted entry whose old length cannot
-    /// be read).
+    /// Exact incremental byte growth (`0` when identical, shrinking, or
+    /// replacing a corrupt entry of equal or greater charged size;
+    /// `new_bytes - old_bytes` when growing; `new_bytes` when absent or when a
+    /// corrupt entry has no readable charged size).
     pub(crate) net_growth_bytes: u64,
     /// Previous intact value for rollback restoration if overwritten.
     pub(crate) existing_value: Option<Arc<[u8]>>,
@@ -386,12 +386,19 @@ pub(crate) async fn plan_metadata_write(
             existing_value: None,
             existed_corrupt: false,
         }),
-        Err(LocalStoreError::CorruptLocalData(_)) => Ok(MetadataWritePlan {
-            already_identical: false,
-            net_growth_bytes: new_bytes,
-            existing_value: None,
-            existed_corrupt: true,
-        }),
+        Err(LocalStoreError::CorruptLocalData(_)) => {
+            let old_bytes = match store.metadata_size(namespace, key).await {
+                Ok(Some(sz)) => sz,
+                Ok(None) | Err(LocalStoreError::CorruptLocalData(_)) => 0,
+                Err(err) => return Err(err),
+            };
+            Ok(MetadataWritePlan {
+                already_identical: false,
+                net_growth_bytes: new_bytes.saturating_sub(old_bytes),
+                existing_value: None,
+                existed_corrupt: true,
+            })
+        }
         Err(err) => Err(err),
     }
 }

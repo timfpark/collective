@@ -75,9 +75,8 @@ pub(crate) fn account_wire_bytes(
     telemetry: &mut ShardAdmissionTelemetry,
     intake_caps: ShardIntakeCaps,
     stage: WireStage,
-    len: usize,
+    added: u64,
 ) -> Result<(), ShardAdmissionError> {
-    let added = len as u64;
     let next_total = telemetry.wire_bytes_received.saturating_add(added);
     telemetry.wire_bytes_received = next_total;
     match stage {
@@ -423,7 +422,7 @@ impl Host {
                 telemetry,
                 intake_caps,
                 WireStage::Descriptor,
-                fetched.raw_bytes.len(),
+                fetched.raw_bytes.len() as u64,
             )?;
 
             match verify_and_decode_shard_descriptor(
@@ -643,7 +642,7 @@ impl Host {
                 telemetry,
                 intake_caps,
                 WireStage::Manifest,
-                fetched.raw_bytes.len(),
+                fetched.raw_bytes.len() as u64,
             )?;
 
             match verify_page_cid_within_bounds(

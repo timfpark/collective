@@ -25,8 +25,8 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, ManifestEntry, ShardBounds, ShardDescriptor, ShardError, ShardId, ShardOverflowField,
-    VerifiedManifest, verify_manifest_entry_bytes,
+    Cid, ManifestEntry, ObjectError, ShardBounds, ShardDescriptor, ShardError, ShardId,
+    ShardOverflowField, VerifiedManifest, verify_manifest_entry_bytes,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::{
@@ -489,25 +489,23 @@ impl Host {
                 continue;
             }
 
+            let batch_wire_bytes: u64 = batch.items.iter().fold(0u64, |acc, item| {
+                acc.saturating_add(item.raw_bytes.len() as u64)
+            });
+            if let Err(wire_err) = account_wire_bytes(
+                shard_id,
+                &mut telemetry,
+                intake_caps,
+                WireStage::Object,
+                batch_wire_bytes,
+            ) {
+                return Err(self
+                    .abort_with_rollback(shard_id, wire_err, &mut uncommitted, &reservation_guard)
+                    .await);
+            }
+
             let batch_peer = batch.peer;
             for item in batch.items {
-                if let Err(wire_err) = account_wire_bytes(
-                    shard_id,
-                    &mut telemetry,
-                    intake_caps,
-                    WireStage::Object,
-                    item.raw_bytes.len(),
-                ) {
-                    return Err(self
-                        .abort_with_rollback(
-                            shard_id,
-                            wire_err,
-                            &mut uncommitted,
-                            &reservation_guard,
-                        )
-                        .await);
-                }
-
                 // Reject unsolicited CIDs absent from M(S) as peer MalformedResponse.
                 if verified_manifest.get_entry(&item.cid).is_none() {
                     telemetry.unsolicited_objects_rejected =
@@ -702,14 +700,19 @@ impl Host {
             Either::Second(Ok(permit)) => permit,
         };
         if self.is_shut_down() || cancel.is_cancelled() {
-            drop(write_permit);
             let primary = if self.is_shut_down() {
                 ShardAdmissionError::ShutDown
             } else {
                 ShardAdmissionError::cancelled(telemetry)
             };
             return Err(self
-                .abort_with_rollback(shard_id, primary, &mut uncommitted, &reservation_guard)
+                .abort_with_rollback_locked(
+                    shard_id,
+                    primary,
+                    &mut uncommitted,
+                    &reservation_guard,
+                    write_permit,
+                )
                 .await);
         }
 
@@ -728,13 +731,13 @@ impl Host {
             {
                 Ok(g) => g,
                 Err(store_err) => {
-                    drop(write_permit);
                     return Err(self
-                        .abort_with_rollback(
+                        .abort_with_rollback_locked(
                             shard_id,
                             store_err,
                             &mut uncommitted,
                             &reservation_guard,
+                            write_permit,
                         )
                         .await);
                 }
@@ -765,13 +768,13 @@ impl Host {
                 {
                     Ok(g) => g,
                     Err(store_err) => {
-                        drop(write_permit);
                         return Err(self
-                            .abort_with_rollback(
+                            .abort_with_rollback_locked(
                                 shard_id,
                                 store_err,
                                 &mut uncommitted,
                                 &reservation_guard,
+                                write_permit,
                             )
                             .await);
                     }
@@ -795,15 +798,15 @@ impl Host {
         {
             Ok(report) => report,
             Err(ver_err) => {
-                drop(write_permit);
                 return Err(self
-                    .handle_verification_failure(
+                    .handle_verification_failure_locked(
                         shard_id,
                         ver_err,
                         false,
                         &mut uncommitted,
                         &reservation_guard,
                         telemetry,
+                        write_permit,
                     )
                     .await);
             }
@@ -813,9 +816,8 @@ impl Host {
             ShardStructuralStatus::CompleteCopy | ShardStructuralStatus::WholeShard { .. } => {}
             ShardStructuralStatus::UnknownChildren { at } => {
                 let at = at.clone();
-                drop(write_permit);
                 return Err(self
-                    .abort_with_rollback(
+                    .abort_with_rollback_locked(
                         shard_id,
                         ShardAdmissionError::UnknownChildren {
                             shard_id: shard_id.clone(),
@@ -825,13 +827,13 @@ impl Host {
                         },
                         &mut uncommitted,
                         &reservation_guard,
+                        write_permit,
                     )
                     .await);
             }
             ShardStructuralStatus::Incomplete { .. } => {
-                drop(write_permit);
                 return Err(self
-                    .abort_with_rollback(
+                    .abort_with_rollback_locked(
                         shard_id,
                         ShardAdmissionError::IncompleteAfterFetch {
                             shard_id: shard_id.clone(),
@@ -840,6 +842,7 @@ impl Host {
                         },
                         &mut uncommitted,
                         &reservation_guard,
+                        write_permit,
                     )
                     .await);
             }
@@ -863,13 +866,13 @@ impl Host {
             {
                 Ok(g) => g,
                 Err(store_err) => {
-                    drop(write_permit);
                     return Err(self
-                        .abort_with_rollback(
+                        .abort_with_rollback_locked(
                             shard_id,
                             store_err,
                             &mut uncommitted,
                             &reservation_guard,
+                            write_permit,
                         )
                         .await);
                 }
@@ -882,13 +885,13 @@ impl Host {
         debug_assert!(accepted_storage_delta_bytes <= reserved_delta_bytes);
 
         if let Err(flush_err) = self.store.flush().await {
-            drop(write_permit);
             return Err(self
-                .abort_with_rollback(
+                .abort_with_rollback_locked(
                     shard_id,
                     ShardAdmissionError::local_store(shard_id, flush_err, telemetry),
                     &mut uncommitted,
                     &reservation_guard,
+                    write_permit,
                 )
                 .await);
         }
@@ -930,7 +933,7 @@ impl Host {
         cancel: &AdmissionCancel,
         telemetry: &mut ShardAdmissionTelemetry,
     ) -> Result<Stage2Plan, ShardAdmissionError> {
-        let _write_permit = match select_biased(
+        let write_permit = match select_biased(
             pin!(cancel.cancelled()),
             pin!(self.storage_write_gate.acquire()),
         )
@@ -977,27 +980,42 @@ impl Host {
 
             match get_res {
                 Ok(raw_bytes) => {
-                    match verify_manifest_entry_bytes(
-                        entry,
-                        &raw_bytes,
-                        shard_bounds,
-                        self.config.policy,
-                    ) {
+                    // Verify raw CID integrity directly without applying the
+                    // peer wire-intake size cap first: if an intact local
+                    // object verifies against `cid` yet disagrees with the
+                    // manifest's declared `raw_byte_length` (even if the real
+                    // object exceeds `shard_bounds.max_raw_object_bytes`), that
+                    // proves a publisher length contradiction and must
+                    // immediately quarantine `ShardId` with zero object fetches.
+                    match cid.verify_raw_bytes(&raw_bytes) {
                         Ok(()) => {
+                            let actual_len = raw_bytes.len() as u64;
+                            if actual_len != entry.raw_byte_length() {
+                                let err = ShardError::EntryByteLengthMismatch {
+                                    object_cid: cid.clone(),
+                                    expected: entry.raw_byte_length(),
+                                    actual: actual_len,
+                                };
+                                return Err(self
+                                    .quarantine_if_publisher_fault_locked(
+                                        shard_id,
+                                        ShardVerificationError::Shard(err),
+                                        false,
+                                        telemetry.clone(),
+                                        &write_permit,
+                                    )
+                                    .await);
+                            }
+                            debug_assert!(raw_bytes.len() <= shard_bounds.max_raw_object_bytes);
                             deduplicated_objects.insert(cid.clone());
                         }
-                        Err(err) if err.is_publisher_fault() => {
-                            drop(_write_permit);
-                            return Err(self
-                                .quarantine_if_publisher_fault(
-                                    shard_id,
-                                    ShardVerificationError::Shard(err),
-                                    false,
-                                    telemetry.clone(),
-                                )
-                                .await);
+                        Err(
+                            ObjectError::UnsupportedCidVersion { .. }
+                            | ObjectError::UnsupportedHashAlgorithm { .. },
+                        ) => {
+                            unverifiable_cids.push(cid.clone());
                         }
-                        Err(err) if err.is_peer_fault() => {
+                        Err(_) => {
                             let corrupt_len = raw_bytes.len() as u64;
                             let net_repair = entry.raw_byte_length().saturating_sub(corrupt_len);
                             reserved_repair_object_bytes = reserved_repair_object_bytes
@@ -1017,9 +1035,6 @@ impl Host {
                                     reserved_bytes: net_repair,
                                 },
                             );
-                        }
-                        Err(_) => {
-                            unverifiable_cids.push(cid.clone());
                         }
                     }
                 }
