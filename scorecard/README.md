@@ -16,8 +16,14 @@ separately rather than collapsing them into one composite score
 - [`baselines/`](./baselines/README.md) — authoritative canonical sorted-key
   JSON baselines for each scenario tier (`smoke.json`, `full.json`, and
   `holdout.json`).
-- [`records/`](./records/README.md) — permanent before/after comparison
-  snapshots for accepted ADRs and non-simulated real-machine reports.
+- [`records/`](./records/README.md) — permanent canonical JSON milestone
+  snapshots for stage promotions and accepted ADRs, plus non-simulated
+  companion reports.
+- [`HISTORY.md`](./HISTORY.md) — deterministic progression ledger generated
+  from [`records/`](./records/README.md) and [`thresholds.json`](./thresholds.json)
+  with separate `direct`, `tor`, and `dual` tables and marked series boundaries
+  (verified in [`./tools/check`](../tools/check) via `collective-sim-cli
+  history --check`).
 
 ## Status
 

@@ -89,7 +89,17 @@ function withTempCheckRepo(fn) {
       '}',
       'const isSmoke = args.includes("smoke");',
       'const isCompare = args.includes("compare");',
+      'const isHistory = args.includes("history");',
       'const isFiltered = args.includes("--scenario");',
+      'if (isHistory) {',
+      '  const mode = process.env.FAKE_HISTORY_MODE || "pass";',
+      '  if (mode === "fail") {',
+      '    process.stderr.write("error: scorecard history ledger out of sync\\n");',
+      '    process.exit(9);',
+      '  }',
+      '  process.stdout.write("Verified scorecard/HISTORY.md is in sync.\\n");',
+      '  process.exit(0);',
+      '}',
       'if (isSmoke && !isFiltered) {',
       '  const mode = process.env.FAKE_SMOKE_MODE || "pass";',
       '  if (mode === "fail") {',
@@ -513,6 +523,74 @@ describe("tools/check PR smoke runtime budget integration", () => {
         res.stderr,
         /error: PR smoke suite exceeded runtime budget: 0\.\d+s > 0\.040s/
       );
+    });
+  });
+
+  it("verifies scorecard/HISTORY.md sync when records exist and fails on drift", () => {
+    withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
+      // Without records or HISTORY.md, history --check is skipped.
+      const resNoRecords = spawnSync(path.join(repoDir, "tools", "check"), [], {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
+          FAKE_CARGO_LOG: logFile,
+        },
+      });
+      assert.equal(resNoRecords.status, 0, resNoRecords.stderr);
+      const callsBefore = fs
+        .readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.ok(
+        !callsBefore.some((args) => args.includes("history")),
+        "history --check should not run when no records or HISTORY.md exist"
+      );
+
+      // With a committed milestone record, tools/check invokes history --check.
+      fs.mkdirSync(path.join(repoDir, "scorecard", "records"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repoDir, "scorecard", "records", "0001-stage1-baseline.json"),
+        "{}\n",
+        "utf8"
+      );
+      fs.writeFileSync(logFile, "", "utf8");
+      const resPass = spawnSync(path.join(repoDir, "tools", "check"), [], {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
+          FAKE_CARGO_LOG: logFile,
+          FAKE_HISTORY_MODE: "pass",
+        },
+      });
+      assert.equal(resPass.status, 0, resPass.stderr);
+      const callsAfter = fs
+        .readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const historyCall = callsAfter.find((args) => args.includes("history"));
+      assert.ok(historyCall, "expected tools/check to invoke collective-sim-cli history");
+      assert.ok(historyCall.includes("--check"), "tools/check must pass --check");
+      assert.ok(historyCall.includes("scorecard/HISTORY.md"));
+
+      // Drift causes tools/check to fail non-zero without mutating Git state.
+      const resDrift = spawnSync(path.join(repoDir, "tools", "check"), [], {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
+          FAKE_CARGO_LOG: logFile,
+          FAKE_HISTORY_MODE: "fail",
+        },
+      });
+      assert.equal(resDrift.status, 9);
+      assert.match(resDrift.stderr, /scorecard history ledger out of sync/);
     });
   });
 });

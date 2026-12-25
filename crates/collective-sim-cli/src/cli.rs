@@ -1,8 +1,10 @@
 //! Command-line argument parsing for `collective-sim-cli`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
+
+use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
 /// guard against accidental multi-million allocations.
@@ -19,6 +21,8 @@ pub enum CliCommand {
     Full(FullArgs),
     Holdout(HoldoutArgs),
     Compare(CompareArgs),
+    Record(RecordArgs),
+    History(HistoryArgs),
     Help,
     Version,
 }
@@ -82,6 +86,34 @@ pub struct CompareArgs {
     pub allow_rebaseline_audit: bool,
 }
 
+/// Arguments for `collective-sim-cli record`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordArgs {
+    pub id: String,
+    pub title: String,
+    pub suite: String,
+    pub baseline: PathBuf,
+    pub previous: Option<PathBuf>,
+    pub thresholds: PathBuf,
+    pub out: PathBuf,
+    pub adr: Option<String>,
+    pub pr: Option<String>,
+    pub rebaseline_id: Option<String>,
+    pub definition_overrides: BTreeMap<MetricSelector, String>,
+    pub amendment_overrides: BTreeMap<MetricSelector, String>,
+    pub milestone_amendment: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Arguments for `collective-sim-cli history`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryArgs {
+    pub records_dir: PathBuf,
+    pub thresholds: PathBuf,
+    pub out: PathBuf,
+    pub check: bool,
+}
+
 /// CLI argument parsing error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliError {
@@ -113,7 +145,9 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli smoke [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
-     collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n\n\
+     collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
+     collective-sim-cli record --id <milestone-id> --title <label> --suite <smoke|full|holdout> --baseline <json> [--previous <json>] --thresholds <json> --out <json> [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] [--definition-override <sel>=<id>]... [--amendment <ref-or-sel=ref>]... [--notes <text>]\n  \
+     collective-sim-cli history [--records-dir <dir>] [--thresholds <json>] [--out <md>] [--check]\n\n\
      Run options:\n  \
        --scenario <path>          Path to versioned JSON scenario manifest (required)\n  \
        --profile <path>           Path to versioned JSON network link profile config (required)\n  \
@@ -137,6 +171,25 @@ pub fn usage_text() -> &'static str {
        --markdown-out <path>      Optional output path for Markdown comparison table\n  \
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
+     Record options:\n  \
+       --id <milestone-id>        Ordered milestone identifier (e.g., 0001-stage1-baseline) (required)\n  \
+       --title <label>            Human-readable milestone title (required)\n  \
+       --suite <smoke|full|holdout> Scorecard suite tier matching baseline provenance (required)\n  \
+       --baseline <json>          Path to canonical baseline JSON (required)\n  \
+       --previous <json>          Optional previous milestone record or raw baseline JSON for deltas\n  \
+       --thresholds <json>        Path to scorecard/thresholds.json active at this milestone (required)\n  \
+       --out <json>               Output path for canonical sorted-key milestone record (required)\n  \
+       --adr <ref>                Optional ADR reference (e.g., 'ADR 0008')\n  \
+       --pr <ref>                 Optional PR/issue reference (e.g., '#121')\n  \
+       --rebaseline-id <id>       Optional explicit re-baseline identity tag\n  \
+       --definition-override <sel>=<id> Repeatable formula definition override (<dim> or <dim>.<metric>)\n  \
+       --amendment <ref|sel=ref>  Repeatable amendment reference (milestone-wide or scoped <sel>=<ref>)\n  \
+       --notes <text>             Optional concise note about this milestone\n\n\
+     History options:\n  \
+       --records-dir <dir>        Milestone records directory (default: scorecard/records)\n  \
+       --thresholds <json>        Current authoritative thresholds.json (default: scorecard/thresholds.json)\n  \
+       --out <md>                 Output path for generated Markdown ledger (default: scorecard/HISTORY.md)\n  \
+       --check                    Verify --out matches deterministic output without writing\n\n\
      Global options:\n  \
        -h, --help                 Show this help text\n  \
        -V, --version              Show binary version\n"
@@ -164,8 +217,10 @@ where
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
         "compare" => parse_compare_args(&items[1..]),
+        "record" => parse_record_args(&items[1..]),
+        "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', or 'compare')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -616,6 +671,304 @@ fn parse_compare_args(items: &[String]) -> Result<CliCommand, CliError> {
     }))
 }
 
+fn parse_record_args(items: &[String]) -> Result<CliCommand, CliError> {
+    let mut id: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut suite: Option<String> = None;
+    let mut baseline: Option<PathBuf> = None;
+    let mut previous: Option<PathBuf> = None;
+    let mut thresholds: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut adr: Option<String> = None;
+    let mut pr: Option<String> = None;
+    let mut rebaseline_id: Option<String> = None;
+    let mut definition_overrides: BTreeMap<MetricSelector, String> = BTreeMap::new();
+    let mut amendment_overrides: BTreeMap<MetricSelector, String> = BTreeMap::new();
+    let mut milestone_amendment: Option<String> = None;
+    let mut notes: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < items.len() {
+        let token = items[idx].as_str();
+        if token == "-h" || token == "--help" {
+            return Ok(CliCommand::Help);
+        }
+
+        let (flag, inline_val) = match token.split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (token, None),
+        };
+
+        match flag {
+            "--id" => {
+                if id.is_some() {
+                    return Err(CliError::new("--id specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--id")?;
+                validate_milestone_id(&raw).map_err(|e| CliError::new(e.to_string()))?;
+                id = Some(raw);
+            }
+            "--title" => {
+                if title.is_some() {
+                    return Err(CliError::new("--title specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--title")?;
+                if raw.trim().is_empty() {
+                    return Err(CliError::new("--title requires a non-empty value"));
+                }
+                title = Some(raw);
+            }
+            "--suite" => {
+                if suite.is_some() {
+                    return Err(CliError::new("--suite specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--suite")?;
+                let norm = normalize_suite_name(&raw).map_err(|e| CliError::new(e.to_string()))?;
+                suite = Some(norm.to_owned());
+            }
+            "--baseline" => {
+                if baseline.is_some() {
+                    return Err(CliError::new("--baseline specified more than once"));
+                }
+                baseline = Some(PathBuf::from(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--baseline",
+                )?));
+            }
+            "--previous" => {
+                if previous.is_some() {
+                    return Err(CliError::new("--previous specified more than once"));
+                }
+                previous = Some(PathBuf::from(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--previous",
+                )?));
+            }
+            "--thresholds" => {
+                if thresholds.is_some() {
+                    return Err(CliError::new("--thresholds specified more than once"));
+                }
+                thresholds = Some(PathBuf::from(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--thresholds",
+                )?));
+            }
+            "--out" => {
+                if out.is_some() {
+                    return Err(CliError::new("--out specified more than once"));
+                }
+                out = Some(PathBuf::from(take_flag_value(
+                    items, &mut idx, inline_val, "--out",
+                )?));
+            }
+            "--adr" => {
+                if adr.is_some() {
+                    return Err(CliError::new("--adr specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--adr")?;
+                if raw.trim().is_empty() {
+                    return Err(CliError::new("--adr requires a non-empty value"));
+                }
+                adr = Some(raw);
+            }
+            "--pr" => {
+                if pr.is_some() {
+                    return Err(CliError::new("--pr specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--pr")?;
+                if raw.trim().is_empty() {
+                    return Err(CliError::new("--pr requires a non-empty value"));
+                }
+                pr = Some(raw);
+            }
+            "--rebaseline-id" => {
+                if rebaseline_id.is_some() {
+                    return Err(CliError::new("--rebaseline-id specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--rebaseline-id")?;
+                if raw.trim().is_empty() {
+                    return Err(CliError::new("--rebaseline-id requires a non-empty value"));
+                }
+                rebaseline_id = Some(raw);
+            }
+            "--definition-override" => {
+                let raw = take_flag_value(items, &mut idx, inline_val, "--definition-override")?;
+                let Some((sel_raw, def_id)) = raw.split_once('=') else {
+                    return Err(CliError::new(format!(
+                        "invalid --definition-override '{raw}' (expected '<dimension>[.<metric>]=<definition_id>')"
+                    )));
+                };
+                if def_id.trim().is_empty() {
+                    return Err(CliError::new(
+                        "--definition-override requires a non-empty definition id after '='",
+                    ));
+                }
+                let sel = MetricSelector::parse(sel_raw)
+                    .map_err(|e| CliError::new(format!("invalid --definition-override: {e}")))?;
+                if definition_overrides
+                    .insert(sel.clone(), def_id.trim().to_owned())
+                    .is_some()
+                {
+                    return Err(CliError::new(format!(
+                        "duplicate --definition-override for selector '{sel_raw}'"
+                    )));
+                }
+            }
+            "--amendment" => {
+                let raw = take_flag_value(items, &mut idx, inline_val, "--amendment")?;
+                if let Some((sel_raw, am_ref)) = raw.split_once('=') {
+                    if am_ref.trim().is_empty() {
+                        return Err(CliError::new(
+                            "--amendment requires a non-empty amendment reference after '='",
+                        ));
+                    }
+                    let sel = MetricSelector::parse(sel_raw)
+                        .map_err(|e| CliError::new(format!("invalid --amendment: {e}")))?;
+                    if amendment_overrides
+                        .insert(sel, am_ref.trim().to_owned())
+                        .is_some()
+                    {
+                        return Err(CliError::new(format!(
+                            "duplicate --amendment for selector '{sel_raw}'"
+                        )));
+                    }
+                } else {
+                    if raw.trim().is_empty() {
+                        return Err(CliError::new("--amendment requires a non-empty value"));
+                    }
+                    if milestone_amendment.is_some() {
+                        return Err(CliError::new(
+                            "unscoped --amendment specified more than once",
+                        ));
+                    }
+                    milestone_amendment = Some(raw.trim().to_owned());
+                }
+            }
+            "--notes" => {
+                if notes.is_some() {
+                    return Err(CliError::new("--notes specified more than once"));
+                }
+                let raw = take_flag_value(items, &mut idx, inline_val, "--notes")?;
+                if raw.trim().is_empty() {
+                    return Err(CliError::new("--notes requires a non-empty value"));
+                }
+                notes = Some(raw);
+            }
+            unknown => {
+                return Err(CliError::new(format!(
+                    "unknown argument '{unknown}' for 'record'\n\n{}",
+                    usage_text()
+                )));
+            }
+        }
+        idx += 1;
+    }
+
+    let id = id.ok_or_else(|| CliError::new("missing required flag --id"))?;
+    let title = title.ok_or_else(|| CliError::new("missing required flag --title"))?;
+    let suite = suite.ok_or_else(|| CliError::new("missing required flag --suite"))?;
+    let baseline = baseline.ok_or_else(|| CliError::new("missing required flag --baseline"))?;
+    let thresholds =
+        thresholds.ok_or_else(|| CliError::new("missing required flag --thresholds"))?;
+    let out = out.ok_or_else(|| CliError::new("missing required flag --out"))?;
+
+    Ok(CliCommand::Record(RecordArgs {
+        id,
+        title,
+        suite,
+        baseline,
+        previous,
+        thresholds,
+        out,
+        adr,
+        pr,
+        rebaseline_id,
+        definition_overrides,
+        amendment_overrides,
+        milestone_amendment,
+        notes,
+    }))
+}
+
+fn parse_history_args(items: &[String]) -> Result<CliCommand, CliError> {
+    let mut records_dir: Option<PathBuf> = None;
+    let mut thresholds: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut check = false;
+
+    let mut idx = 0;
+    while idx < items.len() {
+        let token = items[idx].as_str();
+        if token == "-h" || token == "--help" {
+            return Ok(CliCommand::Help);
+        }
+
+        let (flag, inline_val) = match token.split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (token, None),
+        };
+
+        match flag {
+            "--records-dir" => {
+                if records_dir.is_some() {
+                    return Err(CliError::new("--records-dir specified more than once"));
+                }
+                records_dir = Some(PathBuf::from(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--records-dir",
+                )?));
+            }
+            "--thresholds" => {
+                if thresholds.is_some() {
+                    return Err(CliError::new("--thresholds specified more than once"));
+                }
+                thresholds = Some(PathBuf::from(take_flag_value(
+                    items,
+                    &mut idx,
+                    inline_val,
+                    "--thresholds",
+                )?));
+            }
+            "--out" => {
+                if out.is_some() {
+                    return Err(CliError::new("--out specified more than once"));
+                }
+                out = Some(PathBuf::from(take_flag_value(
+                    items, &mut idx, inline_val, "--out",
+                )?));
+            }
+            "--check" => {
+                if inline_val.is_some() {
+                    return Err(CliError::new("--check does not take a value"));
+                }
+                check = true;
+            }
+            unknown => {
+                return Err(CliError::new(format!(
+                    "unknown argument '{unknown}' for 'history'\n\n{}",
+                    usage_text()
+                )));
+            }
+        }
+        idx += 1;
+    }
+
+    Ok(CliCommand::History(HistoryArgs {
+        records_dir: records_dir.unwrap_or_else(|| PathBuf::from("scorecard/records")),
+        thresholds: thresholds.unwrap_or_else(|| PathBuf::from("scorecard/thresholds.json")),
+        out: out.unwrap_or_else(|| PathBuf::from("scorecard/HISTORY.md")),
+        check,
+    }))
+}
+
 /// Parse a comma-separated list of unique `u64` seeds (allowing inclusive
 /// `start..=end` ranges).
 pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
@@ -819,6 +1172,102 @@ mod tests {
                 allow_rebaseline_audit: true,
             })
         );
+    }
+
+    #[test]
+    fn parses_record_and_history_flags() {
+        let rec = parse_cli_args([
+            "record",
+            "--id",
+            "0002-stage2-baseline",
+            "--title",
+            "Stage 2 baseline",
+            "--suite",
+            "smoke",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--previous=scorecard/records/0001-stage1-baseline.json",
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            "scorecard/records/0002-stage2-baseline.json",
+            "--adr",
+            "ADR 0008",
+            "--pr=#121",
+            "--rebaseline-id",
+            "stage2-v1",
+            "--definition-override",
+            "durability.data_loss_fraction=durability.data_loss_fraction.ec.v2",
+            "--amendment",
+            "durability=ADR 0008#78",
+            "--notes",
+            "Stage 2 baseline lock",
+        ])
+        .expect("valid record args");
+
+        match rec {
+            CliCommand::Record(args) => {
+                assert_eq!(args.id, "0002-stage2-baseline");
+                assert_eq!(args.title, "Stage 2 baseline");
+                assert_eq!(args.suite, "pr_smoke");
+                assert_eq!(
+                    args.previous,
+                    Some(PathBuf::from("scorecard/records/0001-stage1-baseline.json"))
+                );
+                assert_eq!(args.adr.as_deref(), Some("ADR 0008"));
+                assert_eq!(args.pr.as_deref(), Some("#121"));
+                assert_eq!(args.rebaseline_id.as_deref(), Some("stage2-v1"));
+                assert_eq!(
+                    args.definition_overrides
+                        .get(&MetricSelector::DimensionMetric(
+                            "durability".to_owned(),
+                            "data_loss_fraction".to_owned()
+                        )),
+                    Some(&"durability.data_loss_fraction.ec.v2".to_owned())
+                );
+                assert_eq!(
+                    args.amendment_overrides
+                        .get(&MetricSelector::Dimension("durability".to_owned())),
+                    Some(&"ADR 0008#78".to_owned())
+                );
+                assert_eq!(args.notes.as_deref(), Some("Stage 2 baseline lock"));
+            }
+            other => panic!("expected Record, got {other:?}"),
+        }
+
+        let hist_default = parse_cli_args(["history"]).expect("default history");
+        assert_eq!(
+            hist_default,
+            CliCommand::History(HistoryArgs {
+                records_dir: PathBuf::from("scorecard/records"),
+                thresholds: PathBuf::from("scorecard/thresholds.json"),
+                out: PathBuf::from("scorecard/HISTORY.md"),
+                check: false,
+            })
+        );
+
+        let hist_check = parse_cli_args([
+            "history",
+            "--records-dir",
+            "r",
+            "--thresholds=t.json",
+            "--out",
+            "H.md",
+            "--check",
+        ])
+        .expect("history check args");
+        assert_eq!(
+            hist_check,
+            CliCommand::History(HistoryArgs {
+                records_dir: PathBuf::from("r"),
+                thresholds: PathBuf::from("t.json"),
+                out: PathBuf::from("H.md"),
+                check: true,
+            })
+        );
+
+        assert!(parse_cli_args(["record", "--id", "bad id"]).is_err());
+        assert!(parse_cli_args(["history", "--check=true"]).is_err());
     }
 
     #[test]

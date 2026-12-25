@@ -168,6 +168,26 @@ EOF
                 ' sh "$smoke_candidate"
             rm -f "$smoke_candidate"
             trap - EXIT INT TERM
+
+            # Verify committed scorecard/HISTORY.md stays bit-for-bit in sync
+            # with scorecard/records/ whenever milestone records (or HISTORY.md)
+            # exist, without mutating Git state on everyday PRs.
+            has_scorecard_records="no"
+            if [ -d scorecard/records ]; then
+                for record_file in scorecard/records/*.json; do
+                    if [ -f "$record_file" ]; then
+                        has_scorecard_records="yes"
+                        break
+                    fi
+                done
+            fi
+            if [ "$has_scorecard_records" = "yes" ] || [ -f scorecard/HISTORY.md ]; then
+                cargo run --locked -q -p collective-sim-cli -- history \
+                    --records-dir scorecard/records \
+                    --thresholds scorecard/thresholds.json \
+                    --out scorecard/HISTORY.md \
+                    --check
+            fi
         fi
     fi
 fi
