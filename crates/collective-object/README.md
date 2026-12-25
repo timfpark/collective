@@ -63,6 +63,21 @@ randomness, async runtimes, or application entity schemas:
   and locked by
   [`spec/vectors/draft-collection-v0/`](../../spec/vectors/draft-collection-v0/README.md)
   ([ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
+- **Conflict/equivocation proof codecs and order-independent classifiers
+  (`collection::conflict`):** Pure `#![no_std]` types, bounded canonical draft
+  codecs (`0x83..=0x86`), direct clock-free proof verifiers (including
+  late-arriving historical proofs), and delivery-order-independent classifiers
+  (`classify_policy_conflict`, `classify_head_conflict`) for
+  `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, and
+  `GovernanceForkConflict` — enforcing pre-classification `PolicyFormatSpec`
+  validation (`NonCanonicalFormat` vs. `UnsupportedFormat`), idempotent
+  equivalent-body signer-union merges, order-independent overlap escalation,
+  and full canonical head-body retention across 3+ concurrent candidates,
+  implementing
+  [`spec/formats/draft-collection-conflict-v0.md`](../../spec/formats/draft-collection-conflict-v0.md)
+  and locked by
+  [`spec/vectors/draft-collection-conflict-v0/`](../../spec/vectors/draft-collection-conflict-v0/README.md)
+  ([ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
 - **Typed fault attribution (`ObjectError`):** Separates Step 1 raw-byte peer
   faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
   post-CID writer, codec, permission, key-in-plaintext, signature, and link

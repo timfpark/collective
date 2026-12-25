@@ -19,10 +19,12 @@
 //!   schema-agnostic immutable commit history and opt-in blind archival index
 //!   entities with draft canonical codecs and pure validators (ADR 0013).
 //! - [`CollectionId`], [`PolicyFormatSpec`], [`PolicyRecord`],
-//!   [`PolicyEndorsement`], and [`SignedHead`]: self-certifying living
-//!   collection identifiers, two-tier governance policy chains, detached
-//!   endorsements, bounded mutable heads, clock-free verifiers, and soft
-//!   freshness evaluation (ADR 0013).
+//!   [`PolicyEndorsement`], [`SignedHead`], [`EquivocationProof`],
+//!   [`ConcurrentHeadConflict`], [`PolicyEquivocationProof`], and
+//!   [`GovernanceForkConflict`]: self-certifying living collection identifiers,
+//!   two-tier governance policy chains, detached endorsements, bounded mutable
+//!   heads, conflict/equivocation proofs, clock-free verifiers, order-
+//!   independent conflict classifiers, and soft freshness evaluation (ADR 0013).
 //! - [`ObjectError`]: typed error hierarchy separating Step 1 serving-peer
 //!   faults ([`ObjectError::CidMismatch`], [`ObjectError::RawObjectTooLarge`])
 //!   from unverifiable CIDs and post-CID writer/codec/permission faults.
@@ -54,24 +56,32 @@ pub use collection::{
     COLLECTION_RECORD_DOMAIN_MAGIC, COLLECTION_RECORD_HEADER_LEN, CollectionBoundKind,
     CollectionBounds, CollectionError, CollectionFaultAttribution, CollectionFormatField,
     CollectionId, CollectionIdVersion, CollectionKeyListField, CollectionRecordKind,
-    DRAFT_POLICY_RECORD_ENTITY_TYPE, EncodedGenesisPolicy, EncodedPolicyRecord, EndorsementVersion,
-    GENESIS_CID_FORMAT_WIRE_LEN, GENESIS_SALT_LEN, GenesisCidFormat, GovernancePublicKey,
-    GovernanceSignature, HEAD_HASH_HEADER_LEN, HeadFreshness, HeadHash, HeadOrdering, HeadPosition,
-    HeadVersion, MIN_COLLECTION_ID_WIRE_LEN, MIN_HEAD_HASH_WIRE_LEN, OPTIONAL_FIELD_ABSENT,
-    OPTIONAL_FIELD_PRESENT, POLICY_ENDORSEMENT_SIGNING_DOMAIN, POLICY_FORMAT_SPEC_WIRE_LEN,
-    PolicyAnchor, PolicyChainInput, PolicyChainStep, PolicyEndorsement, PolicyFormatSpec,
-    PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion, PublisherPublicKey,
-    PublisherSignature, SIGNED_HEAD_HASH_DOMAIN, SIGNED_HEAD_SIGNING_DOMAIN,
+    ConcurrentHeadConflict, ConflictBounds, ConflictVersion, DRAFT_POLICY_RECORD_ENTITY_TYPE,
+    EncodedGenesisPolicy, EncodedPolicyRecord, EndorsementVersion, EquivocationProof,
+    GENESIS_CID_FORMAT_WIRE_LEN, GENESIS_SALT_LEN, GenesisCidFormat, GovernanceForkConflict,
+    GovernancePublicKey, GovernanceSignature, HEAD_HASH_HEADER_LEN, HeadConflictClassification,
+    HeadFreshness, HeadHash, HeadOrdering, HeadPosition, HeadVersion, MIN_COLLECTION_ID_WIRE_LEN,
+    MIN_CONFLICT_CANDIDATES, MIN_HEAD_HASH_WIRE_LEN, OPTIONAL_FIELD_ABSENT, OPTIONAL_FIELD_PRESENT,
+    POLICY_ENDORSEMENT_SIGNING_DOMAIN, POLICY_FORMAT_SPEC_WIRE_LEN, PolicyAnchor, PolicyChainInput,
+    PolicyChainStep, PolicyConflictClassification, PolicyEndorsement, PolicyEquivocationProof,
+    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion,
+    PublisherPublicKey, PublisherSignature, SIGNED_HEAD_HASH_DOMAIN, SIGNED_HEAD_SIGNING_DOMAIN,
     STALE_HEAD_WARNING_BANNER, SignatureBytes, SignedHead, SignedHeadParams, ThresholdRole,
-    UnsupportedFormatReason, VerifiedPolicyChain, VerifiedPolicyEntry, VerifiedSignedHead,
+    UnsupportedFormatReason, VerifiedConcurrentHeadConflict, VerifiedEquivocationProof,
+    VerifiedGovernanceForkConflict, VerifiedHeadCandidate, VerifiedPolicyCandidate,
+    VerifiedPolicyChain, VerifiedPolicyEntry, VerifiedPolicyEquivocationProof, VerifiedSignedHead,
     canonicalize_governance_keys, canonicalize_governance_signatures, canonicalize_publisher_keys,
-    canonicalize_publisher_signatures, compute_signed_head_hash, decode_policy_endorsement,
+    canonicalize_publisher_signatures, classify_head_conflict, classify_policy_conflict,
+    compute_signed_head_hash, decode_concurrent_head_conflict, decode_equivocation_proof,
+    decode_governance_fork_conflict, decode_policy_endorsement, decode_policy_equivocation_proof,
     decode_policy_format_spec, decode_policy_record_payload, decode_signed_head,
-    encode_genesis_policy_object, encode_policy_endorsement, encode_policy_format_spec,
-    encode_policy_record_payload, encode_signed_head, encode_signed_head_body,
-    encode_signed_head_body_into, encode_successor_policy_object, evaluate_head_freshness,
-    policy_endorsement_signing_transcript, signed_head_signing_transcript, verify_policy_chain,
-    verify_signed_head,
+    encode_concurrent_head_conflict, encode_equivocation_proof, encode_genesis_policy_object,
+    encode_governance_fork_conflict, encode_policy_endorsement, encode_policy_equivocation_proof,
+    encode_policy_format_spec, encode_policy_record_payload, encode_signed_head,
+    encode_signed_head_body, encode_signed_head_body_into, encode_successor_policy_object,
+    evaluate_head_freshness, policy_endorsement_signing_transcript, signed_head_signing_transcript,
+    verify_concurrent_head_conflict, verify_equivocation_proof, verify_governance_fork_conflict,
+    verify_policy_chain, verify_policy_equivocation_proof, verify_signed_head,
 };
 pub use commit::{
     AuthorVerificationStatus, COMMIT_AUTHOR_SIGNING_DOMAIN, COMMIT_AUTHOR_TAG_ADVISORY_LABEL,

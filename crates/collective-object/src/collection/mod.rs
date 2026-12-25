@@ -30,12 +30,26 @@
 //! `0x84`, `0x89`) live strictly in the unstable draft namespace (`0x80..=0xFE`)
 //! and are rejected under [`crate::FormatPolicy::DurableOnly`].
 
+pub mod conflict;
 pub mod error;
 pub mod head;
 pub mod id;
 pub mod policy;
 pub mod verify;
 pub mod wire;
+
+pub use conflict::{
+    ConcurrentHeadConflict, ConflictBounds, ConflictVersion, EquivocationProof,
+    GovernanceForkConflict, HeadConflictClassification, MIN_CONFLICT_CANDIDATES,
+    PolicyConflictClassification, PolicyEquivocationProof, VerifiedConcurrentHeadConflict,
+    VerifiedEquivocationProof, VerifiedGovernanceForkConflict, VerifiedHeadCandidate,
+    VerifiedPolicyCandidate, VerifiedPolicyEquivocationProof, classify_head_conflict,
+    classify_policy_conflict, decode_concurrent_head_conflict, decode_equivocation_proof,
+    decode_governance_fork_conflict, decode_policy_equivocation_proof,
+    encode_concurrent_head_conflict, encode_equivocation_proof, encode_governance_fork_conflict,
+    encode_policy_equivocation_proof, verify_concurrent_head_conflict, verify_equivocation_proof,
+    verify_governance_fork_conflict, verify_policy_equivocation_proof,
+};
 
 pub use error::{
     COLLECTION_RECORD_HEADER_LEN, CollectionBoundKind, CollectionBounds, CollectionError,
