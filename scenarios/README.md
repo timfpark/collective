@@ -16,9 +16,15 @@ same order
 
 ## Status
 
-Stage 1 calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json)
-and [`profiles/tor.json`](./profiles/tor.json)) and the initial pull-request
-smoke scenario ([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json))
-are active and run automatically via [`./tools/check`](../tools/check).
-`full/` and protected `holdout/` scenario tiers will be added in later
-scorecard rollout stages.
+Calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json),
+[`profiles/tor.json`](./profiles/tor.json), and
+[`profiles/dual.json`](./profiles/dual.json)) and the pull-request smoke
+scenarios
+([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json) and
+[`smoke/stage2-edits-and-departures.json`](./smoke/stage2-edits-and-departures.json))
+are active and run automatically via [`./tools/check`](../tools/check). Until
+the standalone Stage 2 re-baseline lands, `./tools/check` validates safety
+invariants, determinism, and the 120 s PR smoke runtime budget across all
+`smoke/*.json` scenarios and compares `--scenario stage1-opening-speed` against
+the locked Stage 1 baseline. `full/` and protected `holdout/` scenario tiers
+will be added in later scorecard rollout stages.

@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const os = require("node:os");
+
+const USAGE =
+  "Usage: run-within-budget --max-seconds <positive-number> [--label <name>] -- <command> [args...]\n\n" +
+  "Execute <command>, measure elapsed wall execution using a portable monotonic\n" +
+  "clock (process.hrtime.bigint), preserve non-zero exit behavior, and fail if\n" +
+  "a zero-exit command exceeds the runtime budget.\n";
+
+function parseMaxSeconds(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new Error(`--max-seconds must be a positive number, got ${JSON.stringify(raw)}`);
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`--max-seconds must be a positive finite number, got ${JSON.stringify(raw)}`);
+  }
+  const roundedNs = Math.round(value * 1e9);
+  if (!Number.isSafeInteger(roundedNs) || roundedNs <= 0) {
+    throw new Error(
+      `--max-seconds out of representable nanosecond range: ${JSON.stringify(raw)}`
+    );
+  }
+  return {
+    maxSeconds: value,
+    maxNs: BigInt(roundedNs),
+  };
+}
+
+function parseArgs(argv) {
+  let maxSecondsRaw = null;
+  let label = null;
+  let commandIndex = -1;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--") {
+      commandIndex = i + 1;
+      break;
+    }
+    if (arg === "-h" || arg === "--help") {
+      return { help: true };
+    }
+    if (arg === "--max-seconds") {
+      if (i + 1 >= argv.length) {
+        throw new Error("missing value for --max-seconds");
+      }
+      maxSecondsRaw = argv[i + 1];
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--max-seconds=")) {
+      maxSecondsRaw = arg.slice("--max-seconds=".length);
+      continue;
+    }
+    if (arg === "--label") {
+      if (i + 1 >= argv.length) {
+        throw new Error("missing value for --label");
+      }
+      label = argv[i + 1];
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--label=")) {
+      label = arg.slice("--label=".length);
+      continue;
+    }
+    throw new Error(`unknown option before '--': ${arg}`);
+  }
+
+  if (maxSecondsRaw === null) {
+    throw new Error("missing required --max-seconds <positive-number>");
+  }
+  const { maxSeconds, maxNs } = parseMaxSeconds(maxSecondsRaw);
+
+  if (commandIndex === -1 || commandIndex >= argv.length) {
+    throw new Error("missing command after '--'");
+  }
+  const command = argv[commandIndex];
+  if (!command) {
+    throw new Error("command after '--' must not be empty");
+  }
+  const commandArgs = argv.slice(commandIndex + 1);
+
+  if (label !== null && label.trim() === "") {
+    throw new Error("--label must not be empty");
+  }
+
+  return {
+    help: false,
+    maxSeconds,
+    maxNs,
+    label: label ?? command,
+    command,
+    commandArgs,
+  };
+}
+
+function formatSeconds(ns, decimals = 3) {
+  const scale = 10n ** BigInt(9 - decimals);
+  const rounded = (ns + scale / 2n) / scale;
+  const divisor = 10n ** BigInt(decimals);
+  const whole = rounded / divisor;
+  const frac = (rounded % divisor).toString().padStart(decimals, "0");
+  return `${whole}.${frac}`;
+}
+
+function runWithinBudget(options, deps = {}) {
+  const nowNs = deps.nowNs ?? (() => process.hrtime.bigint());
+  const spawnSyncFn = deps.spawnSyncFn ?? spawnSync;
+  const stderr = deps.stderr ?? process.stderr;
+  const stdio = deps.stdio ?? "inherit";
+
+  const { maxNs, label, command, commandArgs } = options;
+
+  const startNs = nowNs();
+  const result = spawnSyncFn(command, commandArgs, { stdio });
+  const endNs = nowNs();
+  const elapsedNs = endNs >= startNs ? endNs - startNs : 0n;
+  const elapsedSeconds = Number(elapsedNs) / 1e9;
+
+  if (result.error) {
+    stderr.write(
+      `error: failed to execute ${label} (${command}): ${result.error.message}\n`
+    );
+    const code = result.error.code;
+    const exitCode = code === "ENOENT" ? 127 : code === "EACCES" ? 126 : 1;
+    return { exitCode, elapsedNs, elapsedSeconds, exceededBudget: false };
+  }
+
+  if (result.signal) {
+    stderr.write(
+      `error: ${label} terminated by signal ${result.signal} after ${formatSeconds(elapsedNs)}s\n`
+    );
+    const signalNumber = os.constants.signals[result.signal];
+    const exitCode = typeof signalNumber === "number" ? 128 + signalNumber : 1;
+    return { exitCode, elapsedNs, elapsedSeconds, exceededBudget: false };
+  }
+
+  if (result.status !== 0) {
+    const exitCode = typeof result.status === "number" ? result.status : 1;
+    return {
+      exitCode,
+      elapsedNs,
+      elapsedSeconds,
+      exceededBudget: elapsedNs > maxNs,
+    };
+  }
+
+  if (elapsedNs > maxNs) {
+    let elapsedText = formatSeconds(elapsedNs, 3);
+    let budgetText = formatSeconds(maxNs, 3);
+    if (elapsedText === budgetText) {
+      elapsedText = formatSeconds(elapsedNs, 9);
+      budgetText = formatSeconds(maxNs, 9);
+    }
+    stderr.write(
+      `error: ${label} exceeded runtime budget: ${elapsedText}s > ${budgetText}s\n`
+    );
+    return { exitCode: 1, elapsedNs, elapsedSeconds, exceededBudget: true };
+  }
+
+  return { exitCode: 0, elapsedNs, elapsedSeconds, exceededBudget: false };
+}
+
+function main(argv = process.argv.slice(2)) {
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    process.stderr.write(`error: ${err.message}\n${USAGE}`);
+    return 2;
+  }
+
+  if (parsed.help) {
+    process.stdout.write(USAGE);
+    return 0;
+  }
+
+  const outcome = runWithinBudget(parsed);
+  return outcome.exitCode;
+}
+
+if (require.main === module) {
+  process.exitCode = main();
+} else {
+  module.exports = {
+    USAGE,
+    formatSeconds,
+    main,
+    parseArgs,
+    parseMaxSeconds,
+    runWithinBudget,
+  };
+}
