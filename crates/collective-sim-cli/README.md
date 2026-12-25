@@ -34,7 +34,7 @@ deterministic multi-seed evaluations and multi-profile ADR 0008 suite tiers
 (`smoke`, `full`, and `holdout` with bounded `--jobs` parallelism in
 `src/suite.rs`), computes ADR 0008 Dimension 1 (Opening Speed), Dimension 2
 (Durability), Dimension 3 (Hosting Cost), and Dimension 4 (Edit Cost) scorecard
-metrics, enforces zero-tolerance safety invariants,
+metrics (`src/scorecard/`), enforces zero-tolerance safety invariants,
 compares Dimensions 1–4 with deterministic paired bootstrap CIs and Full ADR
 Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
@@ -45,18 +45,64 @@ Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
 ## Internal module layout
 
-| Path | Responsibility |
-| --- | --- |
-| `src/main.rs`, `src/cli.rs` | Binary entrypoint, CLI argument parsing, seed-range expansion, and command dispatch (`run`, `smoke`, `full`, `holdout`, `compare`) |
-| `src/config.rs`, `src/json.rs` | Versioned JSON scenario manifest and link profile loader with SHA-256 provenance hashing, plus RFC 8259 parser and canonical sorted-key JSON serializer |
-| `src/fixture.rs`, `src/fixture_tests.rs`, `src/dag_workload.rs` | Stage 1 library collection fixture (`Collection` -> `Book` -> `Page`) and Stage 2 synthetic `DagNode` Merkle DAG generator (including opt-in bounded `dag.sharing`) |
-| `src/runner/mod.rs` | Runner public boundary (`RunError`, `run_scenario`, `run_scenario_with_jobs`, `run_single_seed`), host wiring, initial seeding, simulation stepping loop, and end-of-run safety-invariant verification |
-| `src/runner/wire.rs` | Zero-perturbation per-read-attempt `PeerTransport` wire attribution (`ActiveWireCounterGuard`, `WithWireCounter`, `AttemptScopedTransport`) |
-| `src/runner/workload.rs` | Initial dataset publishing, collection fixture builder, deterministic reader workload scheduling, read target execution, and `OpeningSpeedAccumulator` |
-| `src/runner/lifecycle.rs` | Stage 2 lifecycle event scheduling and helpers: sleep/wake outages, permanent departures and repair horizons, quiet-background DAG edits (with runner-boundary no-op rejection), and edition retirements |
-| `src/runner/tests/` | Runner unit and composition test suites split by domain (`opening_speed_and_wire.rs`, `departures.rs`, `durability.rs`, `edits.rs`, `hosting_and_retirements.rs`, `shared_dag.rs`) |
-| `src/stage2.rs` | Zero-timer continuous durable-storage sampling, logical `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path survival verification, and control-vs.-payload wire telemetry |
-| `src/scorecard.rs`, `src/suite.rs`, `src/compare.rs` | Exact integer ADR 0008 Dimensions 1–4 scorer, parallel `smoke`/`full`/`holdout` suite orchestration, and statistical scorecard comparator |
+- `src/main.rs` / `src/cli.rs` — Binary entrypoint, CLI flag parsing, seed
+  range expansion, command dispatch, and usage text for `run`, `smoke`, `full`,
+  `holdout`, and `compare`.
+- `src/config.rs` — Versioned (`schema_version: 1`) scenario manifest and link
+  profile loading, validation, and SHA-256 provenance hashing.
+- `src/fixture.rs` / `src/fixture_tests.rs` — Internal Stage 1 library workload
+  fixture (`Collection` -> `Book` -> `Page`) and its unit tests.
+- `src/dag_workload.rs` — Generic Stage 2 synthetic `DagNode` Merkle DAG
+  generator (unshared trees and opt-in bounded DAG diamonds).
+- `src/stage2.rs` — Zero-timer continuous durable-storage timeline, logical
+  `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path survival
+  verification, and Stage 2 lifecycle telemetry.
+- `src/runner/` — Composition root wiring `collective-host::Host` instances
+  into `collective-sim::Simulator` capabilities and executing seeds:
+  - `src/runner/mod.rs` — Runner public boundary (`RunError`, `run_scenario`,
+    `run_scenario_with_jobs`, `run_single_seed`), host wiring, initial seeding,
+    simulation stepping loop, and end-of-run safety-invariant verification.
+  - `src/runner/wire.rs` — Zero-perturbation per-read-attempt `PeerTransport`
+    wire attribution (`ActiveWireCounterGuard`, `WithWireCounter`,
+    `AttemptScopedTransport`).
+  - `src/runner/workload.rs` — Initial dataset publishing, collection fixture
+    builder, deterministic reader workload scheduling, read target execution,
+    and `OpeningSpeedAccumulator`.
+  - `src/runner/lifecycle.rs` — Stage 2 lifecycle event scheduling and helpers:
+    sleep/wake outages, permanent departures and repair horizons,
+    quiet-background DAG edits (with runner-boundary no-op rejection), and
+    edition retirements.
+  - `src/runner/tests/` — Extracted runner unit and composition test suites
+    split by domain (`opening_speed_and_wire.rs`, `departures.rs`,
+    `durability.rs`, `edits.rs`, `hosting_and_retirements.rs`, `shared_dag.rs`).
+- `src/suite.rs` — Multi-scenario, multi-profile `smoke`, `full`, and `holdout`
+  suite orchestration, holdout isolation guards, duplicate-seed trace checks,
+  and bounded `--jobs` parallel execution.
+- `src/scorecard/` — ADR 0008 exact-integer scorecard aggregation, canonical
+  JSON output, and summary rendering:
+  - `src/scorecard/mod.rs` — Schema/unit constants, `ScorecardError`,
+    `ScorecardProvenance`, `SeedRunResult`, `ScorecardReport`,
+    `SeedSafetyInvariants`, and facade re-exports.
+  - `src/scorecard/summaries.rs` — Exact nearest-rank integer percentiles, unit
+    conversions, and across-seed latency/ratio/duration/scalar summary types.
+  - `src/scorecard/opening_speed.rs` — Dimension 1 (Opening Speed) per-seed
+    scoring and canonical JSON serialization.
+  - `src/scorecard/durability.rs` — Dimension 2 (Durability) per-seed scoring
+    and `DurabilityReport` aggregation.
+  - `src/scorecard/hosting_cost.rs` — Dimension 3 (Hosting Cost) per-seed
+    scoring, `EditionRetirementDiagnosticsReport`, and `HostingCostReport`.
+  - `src/scorecard/edit_cost.rs` — Dimension 4 (Edit Cost) per-seed scoring and
+    `EditCostReport` aggregation.
+  - `src/scorecard/suite_report.rs` — `SuiteProvenance`, `SuiteProfileEntry`,
+    `SuiteScorecardReport`, `DuplicateSeedTraceCheck`, provenance hashing, and
+    safety-invariant JSON assembly.
+  - `src/scorecard/render.rs` — Human-readable terminal summary rendering and
+    formatting helpers.
+  - `src/scorecard/tests.rs` — Extracted unit tests for `src/scorecard/`.
+- `src/compare.rs` — Dimensions 1–4 scorecard comparison, provenance/unit/floor
+  enforcement, paired bootstrap CIs, Wilcoxon/sign tests, and Markdown diffing.
+- `src/json.rs` — RFC 8259 JSON parser and deterministic sorted-key canonical
+  UTF-8 serializer preserving exact `u64`/`u128` counters.
 
 ## Usage
 
