@@ -1,18 +1,28 @@
 //! End-to-end integration tests and separate-process identical-seed
 //! determinism verification for `collective-sim-cli` (ADRs 0005, 0007, 0008).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[allow(dead_code)]
+#[path = "../src/config.rs"]
+mod config;
+#[allow(dead_code)]
+#[path = "../src/dag_workload.rs"]
+mod dag_workload;
+#[allow(dead_code)]
 #[path = "../src/fixture.rs"]
 mod fixture;
+#[allow(dead_code)]
+#[path = "../src/json.rs"]
+mod json;
 
-use collective_host::{GetObjectRequest, encode_get_object_request};
+use collective_host::{GetObjectRequest, RetireMode, encode_get_object_request};
 use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
+use config::{DatasetSpec, EditMutationSpec, HostSelectionSpec, LoadedLinkProfile, LoadedScenario};
 use fixture::{
     Book, Collection, Page, encode_book_object, encode_collection_object, encode_page_object,
 };
@@ -3325,4 +3335,344 @@ fn committed_stage2_smoke_scenario_runs_deterministically_across_direct_and_tor(
     }
 
     assert!(ttfp_p50_by_profile["tor"] > ttfp_p50_by_profile["direct"]);
+}
+
+fn discover_committed_json_files(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("read scenario dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn holdout_manifests_static_validation_and_isolation() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let holdout_dir = repo_root.join("scenarios/holdout");
+    let profiles_dir = repo_root.join("scenarios/profiles");
+    let smoke_dir = repo_root.join("scenarios/smoke");
+    let full_dir = repo_root.join("scenarios/full");
+
+    assert!(
+        holdout_dir.join("README.md").is_file(),
+        "scenarios/holdout/README.md must exist"
+    );
+
+    let profiles: Vec<LoadedLinkProfile> = ["direct", "tor", "dual"]
+        .iter()
+        .map(|name| {
+            LoadedLinkProfile::from_path(&profiles_dir.join(format!("{name}.json")))
+                .expect("committed link profile must parse")
+        })
+        .collect();
+
+    let mut other_suite_seeds = BTreeSet::new();
+    for dir in [&smoke_dir, &full_dir] {
+        if dir.is_dir() {
+            for path in discover_committed_json_files(dir) {
+                let loaded = LoadedScenario::from_path(&path).expect("committed suite manifest");
+                assert_ne!(
+                    loaded.manifest.suite,
+                    "holdout",
+                    "non-holdout directory '{}' must not contain holdout manifests",
+                    dir.display()
+                );
+                if let Some(seeds) = loaded.manifest.seeds {
+                    other_suite_seeds.extend(seeds);
+                }
+            }
+        }
+    }
+
+    let holdout_paths = discover_committed_json_files(&holdout_dir);
+    assert!(
+        !holdout_paths.is_empty(),
+        "scenarios/holdout/ must contain committed Stage 2 Holdout manifests"
+    );
+
+    let expected_seeds: Vec<u64> = (90000..=90019).collect();
+    let mut holdout_names = BTreeSet::new();
+    let (mut has_open, mut has_dur, mut has_host, mut has_edit) = (false, false, false, false);
+    let (mut has_harsh_mobile, mut has_multi_wave, mut has_correlated, mut has_sharing) =
+        (false, false, false, false);
+    let (mut has_in_place, mut has_prepend, mut has_unpin, mut has_collect) =
+        (false, false, false, false);
+    let mut has_daily_window_and_sleep = false;
+    let mut loaded_by_name: BTreeMap<String, config::ScenarioManifest> = BTreeMap::new();
+
+    for path in &holdout_paths {
+        let raw = fs::read_to_string(path).expect("read holdout manifest");
+        let _ = TestJson::parse_and_assert_canonical_key_order(&raw);
+        let loaded = LoadedScenario::from_path(path).unwrap_or_else(|e| {
+            panic!("invalid holdout manifest '{}': {e}", path.display());
+        });
+        let m = &loaded.manifest;
+        assert!(
+            holdout_names.insert(m.name.clone()),
+            "duplicate holdout name '{}'",
+            m.name
+        );
+        assert_eq!(m.suite, "holdout");
+        assert_eq!(m.seed_set_id.as_deref(), Some("holdout-v1"));
+        assert!(
+            !m.sources.is_empty() && m.sources.iter().all(|s| !s.trim().is_empty()),
+            "holdout manifest '{}' must declare non-empty sources",
+            m.name
+        );
+        assert_eq!(
+            m.seeds.as_deref(),
+            Some(expected_seeds.as_slice()),
+            "holdout manifest '{}' must declare seeds 90000..=90019",
+            m.name
+        );
+        for &seed in &expected_seeds {
+            assert!(!(1_000..=1_099).contains(&seed));
+            assert!(!(10_000..=10_999).contains(&seed));
+            assert!(
+                !other_suite_seeds.contains(&seed),
+                "holdout seed {seed} overlaps committed smoke/full manifest seeds"
+            );
+        }
+        for profile in &profiles {
+            m.validate_against_profile(&profile.config)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "holdout '{}' incompatible with profile '{}': {e}",
+                        m.name, profile.config.name
+                    )
+                });
+        }
+
+        has_open |= m.has_opening_speed();
+        has_dur |= m.has_stage2_durability();
+        has_host |= m.has_stage2_hosting_cost();
+        has_edit |= m.has_stage2_edit_cost();
+        has_harsh_mobile |= m.hosts.honest_hosts.iter().any(|h| {
+            h.cohort.as_deref() == Some("mobile")
+                && h.link_overrides.max_jitter.is_some()
+                && h.link_overrides.drop_rate.is_some()
+                && h.link_overrides.mid_stream_drop_rate.is_some()
+        });
+        has_multi_wave |= m.departures.len() >= 2;
+        has_correlated |= m
+            .departures
+            .iter()
+            .any(|d| matches!(d.selection, HostSelectionSpec::Explicit(ref ids) if ids.len() >= 2));
+        has_sharing |= matches!(&m.dataset, DatasetSpec::Dag(dag) if dag.sharing.is_some());
+        has_in_place |= m
+            .edits
+            .iter()
+            .any(|e| matches!(e.mutation, EditMutationSpec::InPlace));
+        has_prepend |= m
+            .edits
+            .iter()
+            .any(|e| matches!(e.mutation, EditMutationSpec::PrependInsert { .. }));
+        has_unpin |= m
+            .edition_retirements
+            .iter()
+            .any(|r| r.mode == RetireMode::UnpinOnly);
+        has_collect |= m
+            .edition_retirements
+            .iter()
+            .any(|r| r.mode == RetireMode::CollectUnreferenced);
+        has_daily_window_and_sleep |=
+            m.windows.measurement.as_nanos() >= 21_600_000_000_000 && !m.sleep_outages.is_empty();
+        loaded_by_name.insert(m.name.clone(), loaded.manifest);
+    }
+
+    assert!(has_open && has_dur && has_host && has_edit);
+    assert!(has_harsh_mobile && has_multi_wave && has_correlated && has_sharing);
+    assert!(has_in_place && has_prepend && has_unpin && has_collect && has_daily_window_and_sleep);
+
+    let unpin_m = loaded_by_name
+        .get("holdout-retirement-unpin-only")
+        .expect("matched unpin_only holdout manifest");
+    let collect_m = loaded_by_name
+        .get("holdout-retirement-collect-unreferenced")
+        .expect("matched collect_unreferenced holdout manifest");
+    assert_eq!(unpin_m.windows, collect_m.windows);
+    assert_eq!(unpin_m.hosts, collect_m.hosts);
+    assert_eq!(unpin_m.dataset, collect_m.dataset);
+    assert_eq!(unpin_m.replication, collect_m.replication);
+    assert_eq!(unpin_m.edits, collect_m.edits);
+    assert_eq!(unpin_m.workload, collect_m.workload);
+    assert_eq!(
+        unpin_m.edition_retirements.len(),
+        collect_m.edition_retirements.len()
+    );
+
+    // Holdout isolation: `smoke` and `full` refuse scenarios/holdout before loading,
+    // and default `smoke` discovery never discovers committed holdout scenarios.
+    for subcmd in ["smoke", "full"] {
+        let res = run_cli(&[
+            subcmd,
+            "--scenarios-dir",
+            holdout_dir.to_str().unwrap(),
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+        ]);
+        assert!(!res.status.success(), "{subcmd} must refuse holdout dir");
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("refusing to load holdout directory"),
+            "unexpected stderr for {subcmd}: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    let first_holdout = holdout_names
+        .iter()
+        .next()
+        .expect("non-empty holdout names");
+    let smoke_default = Command::new(BIN_PATH)
+        .current_dir(&repo_root)
+        .args(["smoke", "--scenario", first_holdout])
+        .output()
+        .expect("spawn default smoke discovery");
+    assert!(
+        !smoke_default.status.success(),
+        "default smoke must never discover holdout scenario '{first_holdout}'"
+    );
+    let smoke_stderr = String::from_utf8_lossy(&smoke_default.stderr);
+    assert!(smoke_stderr.contains("not found"));
+    let available_part = smoke_stderr
+        .split("available scenarios:")
+        .nth(1)
+        .expect("available scenarios list in stderr");
+    for name in &holdout_names {
+        assert!(
+            !available_part.contains(name),
+            "default smoke unexpectedly discovered holdout scenario '{name}': {smoke_stderr}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "ADR 0008 Holdout acceptance/milestone gate only; never run in default cargo test"]
+fn holdout_acceptance_gate_extra_seeds_over_committed_manifests() {
+    let dir = TempTestDir::new("holdout-acceptance-gate");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let holdout_dir = repo_root.join("scenarios/holdout");
+    let profiles_dir = repo_root.join("scenarios/profiles");
+    let out_path = dir.path("holdout-gate.json");
+    let jobs = std::thread::available_parallelism()
+        .map_or(2, |n| n.get().min(8))
+        .to_string();
+
+    let res = run_cli(&[
+        "holdout",
+        "--scenarios-dir",
+        holdout_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+        "--seeds",
+        "90000",
+        "--extra-seeds",
+        "95000",
+        "--jobs",
+        &jobs,
+        "--output",
+        out_path.to_str().unwrap(),
+    ]);
+    assert!(
+        res.status.success(),
+        "holdout acceptance gate failed:\nstderr={}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&out_path).expect("read holdout gate json"),
+    );
+    let prov = parsed.obj()["provenance"].obj();
+    assert_eq!(prov["suite"].as_str(), "holdout");
+    assert_eq!(prov["seed_set_id"].as_str(), "holdout-v1");
+    let seeds: Vec<u64> = prov["seeds"].arr().iter().map(TestJson::as_u64).collect();
+    assert_eq!(seeds, vec![90000, 95000]);
+
+    let scenarios_obj = parsed.obj()["scenarios"].obj();
+    let expected_count = discover_committed_json_files(&holdout_dir).len();
+    assert_eq!(scenarios_obj.len(), expected_count);
+
+    for (scen_name, profiles_val) in scenarios_obj {
+        let profiles_obj = profiles_val.obj();
+        for prof in ["direct", "tor", "dual"] {
+            let entry = profiles_obj
+                .get(prof)
+                .unwrap_or_else(|| panic!("missing profile '{prof}' for '{scen_name}'"))
+                .obj();
+            assert!(
+                entry["safety_invariants"].obj()["all_passed"].as_bool(),
+                "safety invariants failed for {scen_name}/{prof}"
+            );
+            let dup_check = entry["safety_invariants"].obj()["duplicate_seed_trace_check"].obj();
+            assert!(
+                dup_check["all_passed"].as_bool(),
+                "duplicate-seed trace check failed for {scen_name}/{prof}"
+            );
+            assert!(dup_check["per_seed"].obj()["90000"].as_bool());
+            assert!(dup_check["per_seed"].obj()["95000"].as_bool());
+            let dims = entry["dimensions"].obj();
+            if dims["opening_speed"].obj()["status"].as_str() == "active" {
+                let om = dims["opening_speed"].obj()["metrics"].obj();
+                assert!(om["read_success_rate"].obj()["median"].as_f64() > 0.0);
+                assert!(!om["ttfp_p50_ms"].obj()["median"].is_null());
+            }
+            if dims["durability"].obj()["status"].as_str() == "active" {
+                assert!(
+                    dims["durability"].obj()["recovery_completed"].as_bool(),
+                    "durability did not recover for {scen_name}/{prof}"
+                );
+                assert_eq!(
+                    dims["durability"].obj()["metrics"].obj()["data_loss_fraction"].obj()["worst"]
+                        .as_f64(),
+                    0.0,
+                    "data_loss_fraction > 0 for {scen_name}/{prof}"
+                );
+            }
+            if dims["edit_cost"].obj()["status"].as_str() == "active" {
+                assert!(
+                    dims["edit_cost"].obj()["edit_converged"].as_bool(),
+                    "edits did not converge for {scen_name}/{prof}"
+                );
+            }
+        }
+    }
+
+    for prof in ["direct", "tor", "dual"] {
+        let unpin_ret = scenarios_obj["holdout-retirement-unpin-only"].obj()[prof].obj()
+            ["dimensions"]
+            .obj()["hosting_cost"]
+            .obj()["diagnostics"]
+            .obj()["edition_retirements"]
+            .obj();
+        let collect_ret = scenarios_obj["holdout-retirement-collect-unreferenced"].obj()[prof]
+            .obj()["dimensions"]
+            .obj()["hosting_cost"]
+            .obj()["diagnostics"]
+            .obj()["edition_retirements"]
+            .obj();
+        assert_eq!(
+            unpin_ret["total_bytes_reclaimed"].obj()["median"].as_u64(),
+            0
+        );
+        assert!(
+            unpin_ret["total_remaining_orphaned_bytes"].obj()["median"].as_u64() > 0,
+            "unpin_only must retain uncollected orphan bytes on {prof}"
+        );
+        assert!(
+            collect_ret["total_bytes_reclaimed"].obj()["median"].as_u64() > 0,
+            "collect_unreferenced must reclaim physical bytes on {prof}"
+        );
+        assert_eq!(
+            collect_ret["total_remaining_orphaned_bytes"].obj()["median"].as_u64(),
+            0,
+            "collect_unreferenced must leave zero orphan bytes on {prof}"
+        );
+        assert!(
+            collect_ret["post_grace_storage_gb_per_useful_gb"].obj()["median"].as_f64()
+                < unpin_ret["post_grace_storage_gb_per_useful_gb"].obj()["median"].as_f64(),
+            "collect_unreferenced must reduce post-grace storage ratio on {prof}"
+        );
+    }
 }
