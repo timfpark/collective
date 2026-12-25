@@ -33,6 +33,10 @@
   durability recovery, or edit convergence.
 - **Measured zero:** Genuine zero observations render with their explicit unit
   (for example `0.00%`, `0.00 s`, `0 B`).
+- **Deltas:** Plain deltas (for example `-50.00 ms`) show the difference of
+  medians against the prior milestone in the same series; `paired` deltas (for
+  example `paired +1.00 ms`) show the median of per-seed paired differences
+  recorded against the prior milestone's raw baseline.
 - **Series boundaries (`NEW SERIES` / `SUPERSEDED`):** Any change in unit,
   formula definition, amendment, re-baseline identity, scenario manifest
   SHA-256, link profile SHA-256, simulator version, or seed set starts a new

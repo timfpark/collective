@@ -300,7 +300,7 @@ fn load_previous_source(
             )));
         }
         let sha = sha256_hex_bytes(&bytes);
-        let label = format!("baseline:{}", &sha[..12]);
+        let label = format!("baseline:{sha}");
         Ok(PreviousSource::RawBaseline {
             label,
             report: Box::new(report),
@@ -383,15 +383,13 @@ fn build_milestone_record(
             }
             profile_safety_map.insert(profile_name.clone(), prof_safety);
 
-            let effective_rebaseline_id = options.rebaseline_id.clone().unwrap_or_else(|| {
-                derive_default_rebaseline_id(
-                    &baseline.provenance.simulator_version,
-                    &scenario_sha,
-                    &profile_sha,
-                    &baseline.provenance.seed_set_id,
-                    &baseline.provenance.seeds,
-                )
-            });
+            let profile_default_rebaseline_id = derive_default_rebaseline_id(
+                &baseline.provenance.simulator_version,
+                &scenario_sha,
+                &profile_sha,
+                &baseline.provenance.seed_set_id,
+                &baseline.provenance.seeds,
+            );
 
             let mut dimensions_out = BTreeMap::new();
             for (dim_name, _) in ALL_DIMENSIONS {
@@ -441,6 +439,7 @@ fn build_milestone_record(
                             metric_name,
                             &mut matched_def_selectors,
                         )
+                        .or_else(|| threshold.definition_id.clone())
                         .unwrap_or_else(|| default_definition_id(dim_name, metric_name, &unit));
 
                         let amendment = resolve_override(
@@ -448,7 +447,15 @@ fn build_milestone_record(
                             dim_name,
                             metric_name,
                             &mut matched_amend_selectors,
-                        );
+                        )
+                        .or_else(|| options.milestone_amendment.clone())
+                        .or_else(|| threshold.amendment.clone());
+
+                        let metric_rebaseline_id = options
+                            .rebaseline_id
+                            .clone()
+                            .or_else(|| threshold.rebaseline_id.clone())
+                            .unwrap_or_else(|| profile_default_rebaseline_id.clone());
 
                         let (measurement_state, status) = evaluate_metric_state_and_status(
                             dim_name,
@@ -462,7 +469,7 @@ fn build_milestone_record(
                             unit: unit.clone(),
                             definition_id: definition_id.clone(),
                             amendment: amendment.clone(),
-                            rebaseline_id: effective_rebaseline_id.clone(),
+                            rebaseline_id: metric_rebaseline_id.clone(),
                             scenario_manifest_sha256: scenario_sha.clone(),
                             link_profile_sha256: profile_sha.clone(),
                             simulator_version: baseline.provenance.simulator_version.clone(),
@@ -491,7 +498,7 @@ fn build_milestone_record(
                                 direction: threshold.direction,
                                 unit,
                                 definition_id,
-                                rebaseline_id: effective_rebaseline_id.clone(),
+                                rebaseline_id: metric_rebaseline_id,
                                 amendment,
                                 measurement_state,
                                 median: base_metric.median,

@@ -320,9 +320,12 @@ collective-sim-cli record \
   [--notes <text>]
 ```
 
-Validates `--baseline` against `--thresholds` for `--suite`, persists exact
-raw-recomputed summaries (`median`/`p25`/`p75`/`worst`), zero-tolerance safety
-invariants, per-measurement `unit`, `definition_id`, `rebaseline_id`,
+Validates `--baseline` against `--thresholds` for `--suite` (resolving
+optional per-metric `definition_id`, `amendment`, and `rebaseline_id` metadata
+from CLI overrides — with unscoped `--amendment <ref>` falling back across all
+active metrics — then from `--thresholds`, then canonical defaults), persists
+exact raw-recomputed summaries (`median`/`p25`/`p75`/`worst`), zero-tolerance
+safety invariants, per-measurement `unit`, `definition_id`, `rebaseline_id`,
 `amendment`, `measurement_state` (`measured`, `unmeasurable`, `failed`), and
 Floor/Target status in canonical sorted-key JSON, and computes deltas against
 `--previous` only across fully compatible series (emitting explicit
@@ -339,11 +342,15 @@ collective-sim-cli history \
   [--check]
 ```
 
-Loads all committed milestone records in deterministic chronological order,
-segments each `(suite, scenario, profile, dimension, metric)` trajectory into
-strictly compatible series across unit, formula-definition, amendment,
-re-baseline, and provenance boundaries, renders separate `direct`, `tor`, and
-`dual` tables against current Floor and Target without retrospective
+Loads all committed milestone records in deterministic chronological order
+(skipping canonical `compare --json-out` ADR comparison reports and
+`non_simulated_report` companion files while validating milestone records and
+stored `median_diff` consistency), segments each
+`(suite, scenario, profile, dimension, metric)` trajectory into strictly
+compatible series across unit, formula-definition, amendment, re-baseline, and
+provenance boundaries, preserves matching raw-baseline `paired` deltas
+distinctly from plain differences of medians, renders separate `direct`,
+`tor`, and `dual` tables against current Floor and Target without retrospective
 comparisons across superseded or incompatible series, distinguishes
 `not yet active`, `UNMEASURABLE`/`FAILED`, and measured zero, and writes
 `markdownlint-cli2`-clean Markdown. Passing `--check` verifies `--out` matches

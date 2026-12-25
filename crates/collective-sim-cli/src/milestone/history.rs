@@ -9,13 +9,14 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::compare::{ALL_DIMENSIONS, DimensionStatus};
+use crate::compare::{ALL_DIMENSIONS, ALLOWED_SUITES, DimensionStatus};
 use crate::json::JsonValue;
+use crate::scorecard::SCORECARD_SCHEMA_VERSION;
 
 use super::record::evaluate_against_current_threshold;
 use super::schema::{HistoryMetricThreshold, HistoryThresholds};
 use super::{
-    MILESTONE_RECORD_KIND, MeasurementState, MilestoneError, MilestoneMetricRecord,
+    DeltaKind, MILESTONE_RECORD_KIND, MeasurementState, MilestoneError, MilestoneMetricRecord,
     MilestoneRecord, NON_SIMULATED_RECORD_KIND, SeriesIdentity, TransitionKind,
     canonical_dimension_order, canonical_profile_order, canonical_suite_order,
     dimension_display_label,
@@ -147,6 +148,10 @@ pub fn load_milestone_records(
             continue;
         }
 
+        if is_canonical_comparison_report(&root) {
+            continue;
+        }
+
         let record = MilestoneRecord::from_json(&root).map_err(|err| {
             MilestoneError::invalid(format!(
                 "invalid milestone record '{}' (expected record_kind '{MILESTONE_RECORD_KIND}'): {err}",
@@ -180,7 +185,253 @@ pub fn load_milestone_records(
             .then_with(|| a.file_name.cmp(&b.file_name))
     });
 
+    validate_recorded_deltas(&loaded)?;
+
     Ok(loaded)
+}
+
+/// Top-level keys emitted by `collective-sim-cli compare --json-out`
+/// (`ComparisonReport::to_json`).
+const COMPARISON_REPORT_KEYS: &[&str] = &[
+    "active_stage",
+    "inactive_dimensions",
+    "invariant_checks",
+    "metric_rows",
+    "passed",
+    "rebaseline_audit_mode",
+    "schema_version",
+    "seed_set_id",
+    "seeds",
+    "simulator_version",
+    "suite",
+];
+
+/// Return `true` iff `root` is a valid canonical ADR 0008 comparison report
+/// produced by `collective-sim-cli compare --json-out` (for example
+/// `scorecard/records/adr-NNNN-*.json`). Malformed milestone records (which
+/// carry `record_kind` or `milestone_id`, or fail key/type checks) always
+/// return `false` so `load_milestone_records` rejects them.
+fn is_canonical_comparison_report(root: &JsonValue) -> bool {
+    let Some(obj) = root.as_object() else {
+        return false;
+    };
+    if obj.len() != COMPARISON_REPORT_KEYS.len() {
+        return false;
+    }
+    for &key in COMPARISON_REPORT_KEYS {
+        if !obj.contains_key(key) {
+            return false;
+        }
+    }
+
+    if obj.get("schema_version").and_then(JsonValue::as_u64) != Some(SCORECARD_SCHEMA_VERSION) {
+        return false;
+    }
+    if !obj
+        .get("active_stage")
+        .and_then(JsonValue::as_u64)
+        .is_some_and(|s| (1..=4).contains(&s))
+    {
+        return false;
+    }
+    if !obj
+        .get("suite")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|s| ALLOWED_SUITES.contains(&s))
+    {
+        return false;
+    }
+    for str_key in ["simulator_version", "seed_set_id"] {
+        if !obj
+            .get(str_key)
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return false;
+        }
+    }
+    if obj.get("passed").and_then(JsonValue::as_bool).is_none()
+        || obj
+            .get("rebaseline_audit_mode")
+            .and_then(JsonValue::as_bool)
+            .is_none()
+    {
+        return false;
+    }
+    let Some(seeds) = obj.get("seeds").and_then(JsonValue::as_array) else {
+        return false;
+    };
+    if seeds.is_empty() || !seeds.iter().all(|v| v.as_u64().is_some()) {
+        return false;
+    }
+    let Some(inactive) = obj.get("inactive_dimensions").and_then(JsonValue::as_array) else {
+        return false;
+    };
+    if !inactive.iter().all(|item| {
+        item.as_object().is_some_and(|m| {
+            m.get("dimension").and_then(JsonValue::as_str).is_some()
+                && m.get("stage").and_then(JsonValue::as_u64).is_some()
+                && m.get("status").and_then(JsonValue::as_str).is_some()
+        })
+    }) {
+        return false;
+    }
+    let Some(invariants) = obj.get("invariant_checks").and_then(JsonValue::as_array) else {
+        return false;
+    };
+    if !invariants.iter().all(|item| {
+        item.as_object().is_some_and(|m| {
+            m.get("scenario").and_then(JsonValue::as_str).is_some()
+                && m.get("profile").and_then(JsonValue::as_str).is_some()
+                && m.get("status").and_then(JsonValue::as_str).is_some()
+        })
+    }) {
+        return false;
+    }
+    let Some(rows) = obj.get("metric_rows").and_then(JsonValue::as_array) else {
+        return false;
+    };
+    rows.iter().all(|item| {
+        item.as_object().is_some_and(|m| {
+            m.get("scenario").and_then(JsonValue::as_str).is_some()
+                && m.get("profile").and_then(JsonValue::as_str).is_some()
+                && m.get("dimension").and_then(JsonValue::as_str).is_some()
+                && m.get("metric").and_then(JsonValue::as_str).is_some()
+                && m.get("status").and_then(JsonValue::as_str).is_some()
+        })
+    })
+}
+
+/// Return `true` iff `previous_ref` (either a milestone ID or a raw-baseline
+/// `baseline:<sha256>` reference) identifies `prev_record`.
+fn previous_matches_record(previous_ref: &str, prev_record: &MilestoneRecord) -> bool {
+    if previous_ref == prev_record.milestone_id {
+        return true;
+    }
+    if let Some(hash) = previous_ref.strip_prefix("baseline:") {
+        return (12..=64).contains(&hash.len())
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && prev_record.provenance.baseline_sha256.starts_with(hash);
+    }
+    false
+}
+
+/// Verify that stored `delta_vs_previous` entries on any milestone whose
+/// `previous_milestone_id` resolves to another loaded milestone in the same
+/// suite are consistent with the referenced milestone's recorded medians and
+/// series identities.
+fn validate_recorded_deltas(records: &[LoadedMilestoneRecord]) -> Result<(), MilestoneError> {
+    for (curr_idx, loaded) in records.iter().enumerate() {
+        let curr = &loaded.record;
+        let Some(prev_ref) = curr.previous_milestone_id.as_deref() else {
+            continue;
+        };
+
+        // Resolve exact milestone ID anywhere in the suite, or the most recent
+        // prior milestone in the same suite matching `baseline:<sha256>`.
+        let prev_match = if prev_ref.starts_with("baseline:") {
+            records[..curr_idx]
+                .iter()
+                .rev()
+                .find(|cand| {
+                    cand.record.provenance.suite == curr.provenance.suite
+                        && previous_matches_record(prev_ref, &cand.record)
+                })
+                .map(|c| &c.record)
+        } else {
+            records
+                .iter()
+                .find(|cand| {
+                    cand.record.provenance.suite == curr.provenance.suite
+                        && cand.record.milestone_id == prev_ref
+                })
+                .map(|c| &c.record)
+        };
+
+        let Some(prev) = prev_match else {
+            continue;
+        };
+
+        for (sc_name, prof_map) in &curr.scenarios {
+            for (prof_name, curr_prof) in prof_map {
+                for (dim_name, curr_dim) in &curr_prof.dimensions {
+                    if curr_dim.status != DimensionStatus::Active {
+                        continue;
+                    }
+                    for (m_name, curr_metric) in &curr_dim.metrics {
+                        let Some(recorded) = &curr_metric.delta_vs_previous else {
+                            continue;
+                        };
+                        if !recorded.comparable {
+                            continue;
+                        }
+
+                        let ctx = format!(
+                            "milestone '{}' ({sc_name}/{prof_name}/{dim_name}.{m_name}) delta_vs_previous against '{}'",
+                            curr.milestone_id, prev.milestone_id
+                        );
+
+                        let Some((prev_prof, prev_metric)) = prev
+                            .scenarios
+                            .get(sc_name)
+                            .and_then(|ps| ps.get(prof_name))
+                            .and_then(|p| {
+                                let d = p
+                                    .dimensions
+                                    .get(dim_name)
+                                    .filter(|d| d.status == DimensionStatus::Active)?;
+                                Some((p, d.metrics.get(m_name)?))
+                            })
+                        else {
+                            return Err(MilestoneError::invalid(format!(
+                                "{ctx}: stored comparable delta but metric was not active in previous milestone"
+                            )));
+                        };
+
+                        let prev_id =
+                            SeriesIdentity::from_measurement(prev, prev_prof, prev_metric);
+                        let curr_id =
+                            SeriesIdentity::from_measurement(curr, curr_prof, curr_metric);
+                        if let Some(brk) = prev_id.classify_break(&curr_id) {
+                            return Err(MilestoneError::invalid(format!(
+                                "{ctx}: stored comparable delta across incompatible series ({}: {})",
+                                brk.kind.as_str(),
+                                brk.details
+                            )));
+                        }
+
+                        if curr_metric.measurement_state != MeasurementState::Measured
+                            || prev_metric.measurement_state != MeasurementState::Measured
+                        {
+                            return Err(MilestoneError::invalid(format!(
+                                "{ctx}: stored comparable delta requires both measurements to be 'measured'"
+                            )));
+                        }
+
+                        if recorded.kind == DeltaKind::MedianDiff {
+                            let (Some(prev_med), Some(curr_med), Some(rec_delta)) = (
+                                prev_metric.median,
+                                curr_metric.median,
+                                recorded.median_delta,
+                            ) else {
+                                return Err(MilestoneError::invalid(format!(
+                                    "{ctx}: median_diff requires numeric medians and median_delta"
+                                )));
+                            };
+                            let expected = curr_metric.unit.compute_delta(prev_med, curr_med);
+                            let tol = 1e-6 * (1.0 + expected.abs());
+                            if (rec_delta - expected).abs() > tol {
+                                return Err(MilestoneError::invalid(format!(
+                                    "{ctx}: stored median_diff ({rec_delta}) disagrees with recorded medians ({prev_med} -> {curr_med}, expected {expected})"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -439,6 +690,7 @@ pub fn render_history_markdown(
         "**`not yet active`:** Metric, dimension, or scenario was not active in that milestone (never rendered as an invented `0`).",
         "**`UNMEASURABLE` / `FAILED`:** Metric was active but failed measurability, durability recovery, or edit convergence.",
         "**Measured zero:** Genuine zero observations render with their explicit unit (for example `0.00%`, `0.00 s`, `0 B`).",
+        "**Deltas:** Plain deltas (for example `-50.00 ms`) show the difference of medians against the prior milestone in the same series; `paired` deltas (for example `paired +1.00 ms`) show the median of per-seed paired differences recorded against the prior milestone's raw baseline.",
         "**Series boundaries (`NEW SERIES` / `SUPERSEDED`):** Any change in unit, formula definition, amendment, re-baseline identity, scenario manifest SHA-256, link profile SHA-256, simulator version, or seed set starts a new series row with no delta and no retrospective Floor/Target comparison across the boundary.",
     ];
     for item in legend_items {
@@ -725,18 +977,22 @@ fn format_active_cell(
                     return None;
                 }
                 let prev_val = prev.metric.median?;
-                let prev_id = &suite_records[prev.milestone_idx].record.milestone_id;
-                let delta_val = if loaded.record.previous_milestone_id.as_deref()
-                    == Some(prev_id.as_str())
+                let prev_record = &suite_records[prev.milestone_idx].record;
+                if loaded
+                    .record
+                    .previous_milestone_id
+                    .as_deref()
+                    .is_some_and(|prev_ref| previous_matches_record(prev_ref, prev_record))
                     && let Some(recorded) = &m.delta_vs_previous
                     && recorded.comparable
+                    && recorded.kind == DeltaKind::PairedMedian
                     && let Some(d) = recorded.median_delta
                 {
-                    d
+                    Some(format!("paired {}", m.unit.format_delta(d)))
                 } else {
-                    m.unit.compute_delta(prev_val, val_raw)
-                };
-                Some(m.unit.format_delta(delta_val))
+                    let delta_val = m.unit.compute_delta(prev_val, val_raw);
+                    Some(m.unit.format_delta(delta_val))
+                }
             });
 
             match (delta_part, m.worst) {

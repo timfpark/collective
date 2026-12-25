@@ -8,7 +8,8 @@ use std::path::Path;
 
 use crate::compare::{
     ALL_DIMENSIONS, ALLOWED_PROFILES, ALLOWED_SUITES, DimensionRolloutSpec, DimensionStatus,
-    MetricDirection, MetricStatus,
+    METRIC_THRESHOLD_ALLOWED_KEYS, MetricDirection, MetricStatus, MetricUnit,
+    THRESHOLD_ROOT_ALLOWED_KEYS,
 };
 use crate::json::JsonValue;
 
@@ -904,6 +905,7 @@ impl HistoryThresholds {
         let root = JsonValue::parse(input)
             .map_err(|err| MilestoneError::invalid(format!("JSON error: {err}")))?;
         let obj = require_object(&root, "thresholds root")?;
+        reject_unknown_keys(obj, "thresholds root", THRESHOLD_ROOT_ALLOWED_KEYS)?;
 
         let version = require_u64(obj, "schema_version", "thresholds root")?;
         if version != MILESTONE_SCHEMA_VERSION {
@@ -974,6 +976,7 @@ impl HistoryThresholds {
                     for (m_name, m_val) in metrics_obj {
                         let mctx = format!("{dctx}.{m_name}");
                         let mobj = require_object(m_val, &mctx)?;
+                        reject_unknown_keys(mobj, &mctx, METRIC_THRESHOLD_ALLOWED_KEYS)?;
                         let direction = parse_direction(
                             require_str(mobj, "direction", &mctx)?,
                             &format!("{mctx}.direction"),
@@ -995,6 +998,54 @@ impl HistoryThresholds {
                         let worst_seed_floor =
                             optional_finite_f64(mobj, "worst_seed_floor", &mctx)?;
                         let target = require_finite_f64(mobj, "target", &mctx)?;
+
+                        match direction {
+                            MetricDirection::LowerIsBetter => {
+                                if target > floor {
+                                    return Err(MilestoneError::invalid(format!(
+                                        "{mctx}: lower_is_better target ({target}) must be <= floor ({floor})"
+                                    )));
+                                }
+                                if let Some(ws) = worst_seed_floor
+                                    && ws < floor
+                                {
+                                    return Err(MilestoneError::invalid(format!(
+                                        "{mctx}: lower_is_better worst_seed_floor ({ws}) must be >= floor ({floor})"
+                                    )));
+                                }
+                            }
+                            MetricDirection::HigherIsBetter => {
+                                if target < floor {
+                                    return Err(MilestoneError::invalid(format!(
+                                        "{mctx}: higher_is_better target ({target}) must be >= floor ({floor})"
+                                    )));
+                                }
+                                if let Some(ws) = worst_seed_floor
+                                    && ws > floor
+                                {
+                                    return Err(MilestoneError::invalid(format!(
+                                        "{mctx}: higher_is_better worst_seed_floor ({ws}) must be <= floor ({floor})"
+                                    )));
+                                }
+                            }
+                        }
+
+                        if unit == MilestoneUnit::Known(MetricUnit::Rate) {
+                            for (label, v) in [("floor", floor), ("target", target)] {
+                                if !(0.0..=1.0).contains(&v) {
+                                    return Err(MilestoneError::invalid(format!(
+                                        "{mctx}.{label}: rate value {v} must be in [0.0, 1.0]"
+                                    )));
+                                }
+                            }
+                            if let Some(ws) = worst_seed_floor
+                                && !(0.0..=1.0).contains(&ws)
+                            {
+                                return Err(MilestoneError::invalid(format!(
+                                    "{mctx}.worst_seed_floor: rate value {ws} must be in [0.0, 1.0]"
+                                )));
+                            }
+                        }
 
                         m_map.insert(
                             m_name.clone(),

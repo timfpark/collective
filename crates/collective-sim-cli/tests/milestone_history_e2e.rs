@@ -427,6 +427,48 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
         ttfp.insert("worst".to_owned(), JsonValue::float(sorted[4] as f64 / 1e6));
     }
 
+    // Add amendment metadata directly to the shared thresholds file BEFORE
+    // running `record` so `compare`, `record`, and `history` all consume the
+    // exact same validated threshold schema.
+    if let JsonValue::Object(troot) = &mut m2_thresholds_json {
+        for prof in ["direct", "tor"] {
+            let prof_t = troot
+                .get_mut("scenarios")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut("stage2-edits-and-departures")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut(prof)
+                .unwrap()
+                .as_object_mut_unchecked();
+
+            let dlf_t = prof_t
+                .get_mut("durability")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut("data_loss_fraction")
+                .unwrap()
+                .as_object_mut_unchecked();
+            dlf_t.insert(
+                "definition_id".to_owned(),
+                JsonValue::string("durability.data_loss_fraction.erasure_coded.v2"),
+            );
+            dlf_t.insert("amendment".to_owned(), JsonValue::string("ADR 0008#78"));
+
+            for metric in ["shards_changed_per_edit_p50", "shards_changed_per_edit_p95"] {
+                let sh_t = prof_t
+                    .get_mut("edit_cost")
+                    .unwrap()
+                    .as_object_mut_unchecked()
+                    .get_mut(metric)
+                    .unwrap()
+                    .as_object_mut_unchecked();
+                sh_t.insert("amendment".to_owned(), JsonValue::string("ADR 0014"));
+            }
+        }
+    }
+
     let m2_baseline_path = tmp.write_file(
         "m2-baseline.json",
         &m2_baseline_json.to_canonical_pretty().unwrap(),
@@ -436,6 +478,25 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
         &m2_thresholds_json.to_canonical_pretty().unwrap(),
     );
     let m2_path = records_dir.join("0002-sharding-and-ec.json");
+
+    // Verify `compare` accepts the exact same amended thresholds file and
+    // emits a canonical comparison report into `records_dir` that `history`
+    // later skips cleanly.
+    let m2_compare_out = records_dir.join("adr-0014-sharding-comparison.json");
+    assert_ok(
+        "compare with amended thresholds",
+        &run_cli(&[
+            "compare",
+            "--baseline",
+            m2_baseline_path.to_str().unwrap(),
+            "--candidate",
+            m2_baseline_path.to_str().unwrap(),
+            "--thresholds",
+            m2_thresholds_path.to_str().unwrap(),
+            "--json-out",
+            m2_compare_out.to_str().unwrap(),
+        ]),
+    );
 
     assert_ok(
         "record m2 with unit switch and formula amendment",
@@ -453,14 +514,6 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
             m1_path.to_str().unwrap(),
             "--thresholds",
             m2_thresholds_path.to_str().unwrap(),
-            "--definition-override",
-            "durability.data_loss_fraction=durability.data_loss_fraction.erasure_coded.v2",
-            "--amendment",
-            "durability.data_loss_fraction=ADR 0008#78",
-            "--amendment",
-            "edit_cost.shards_changed_per_edit_p50=ADR 0014",
-            "--amendment",
-            "edit_cost.shards_changed_per_edit_p95=ADR 0014",
             "--adr",
             "ADR 0014",
             "--out",
@@ -565,6 +618,59 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
             "previous_milestone_id".to_owned(),
             JsonValue::string("0002-sharding-and-ec"),
         );
+
+        // Reset every cloned metric's `delta_vs_previous` to an accurate zero
+        // `median_diff` against Milestone 2 before applying Milestone 3's
+        // specific metric updates so no stale M1 -> M2 delta (such as `-50 ms`)
+        // leaks into Milestone 3.
+        for sc_val in root
+            .get_mut("scenarios")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .values_mut()
+        {
+            for prof_val in sc_val.as_object_mut_unchecked().values_mut() {
+                for dim_val in prof_val
+                    .as_object_mut_unchecked()
+                    .get_mut("dimensions")
+                    .unwrap()
+                    .as_object_mut_unchecked()
+                    .values_mut()
+                {
+                    let dim_obj = dim_val.as_object_mut_unchecked();
+                    if dim_obj.get("status").and_then(JsonValue::as_str) != Some("active") {
+                        continue;
+                    }
+                    for m_val in dim_obj
+                        .get_mut("metrics")
+                        .unwrap()
+                        .as_object_mut_unchecked()
+                        .values_mut()
+                    {
+                        let m_obj = m_val.as_object_mut_unchecked();
+                        let unit_str = m_obj
+                            .get("unit")
+                            .and_then(JsonValue::as_str)
+                            .unwrap()
+                            .to_owned();
+                        let delta_unit = if unit_str == "rate" {
+                            "pp".to_owned()
+                        } else {
+                            unit_str
+                        };
+                        let mut d = BTreeMap::new();
+                        d.insert("ci95_high".to_owned(), JsonValue::Null);
+                        d.insert("ci95_low".to_owned(), JsonValue::Null);
+                        d.insert("comparable".to_owned(), JsonValue::Bool(true));
+                        d.insert("delta_unit".to_owned(), JsonValue::string(delta_unit));
+                        d.insert("kind".to_owned(), JsonValue::string("median_diff"));
+                        d.insert("median_delta".to_owned(), JsonValue::float(0.0));
+                        d.insert("reason".to_owned(), JsonValue::Null);
+                        m_obj.insert("delta_vs_previous".to_owned(), JsonValue::Object(d));
+                    }
+                }
+            }
+        }
 
         let make_head_metric = |rb: &str| {
             let mut m = BTreeMap::new();
@@ -700,8 +806,9 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
     let m3_path = records_dir.join("0003-head-discovery-and-shards.json");
     fs::write(&m3_path, m3_doc.to_canonical_pretty().unwrap().as_bytes()).unwrap();
 
-    // Update fixture thresholds to reflect the amended durability formula,
-    // `shards` unit with `ADR 0014`, and newly active `head_discovery_time_s`.
+    // Add newly active `head_discovery_time_s` to the thresholds fixture for
+    // Milestone 3 (`definition_id` and `amendment` on `data_loss_fraction` and
+    // `shards_changed_per_edit_*` are already present from Milestone 2).
     if let JsonValue::Object(troot) = &mut m2_thresholds_json {
         for prof in ["direct", "tor"] {
             let prof_t = troot
@@ -714,30 +821,6 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
                 .get_mut(prof)
                 .unwrap()
                 .as_object_mut_unchecked();
-
-            let dlf_t = prof_t
-                .get_mut("durability")
-                .unwrap()
-                .as_object_mut_unchecked()
-                .get_mut("data_loss_fraction")
-                .unwrap()
-                .as_object_mut_unchecked();
-            dlf_t.insert(
-                "definition_id".to_owned(),
-                JsonValue::string("durability.data_loss_fraction.erasure_coded.v2"),
-            );
-            dlf_t.insert("amendment".to_owned(), JsonValue::string("ADR 0008#78"));
-
-            for metric in ["shards_changed_per_edit_p50", "shards_changed_per_edit_p95"] {
-                let sh_t = prof_t
-                    .get_mut("edit_cost")
-                    .unwrap()
-                    .as_object_mut_unchecked()
-                    .get_mut(metric)
-                    .unwrap()
-                    .as_object_mut_unchecked();
-                sh_t.insert("amendment".to_owned(), JsonValue::string("ADR 0014"));
-            }
 
             let mut head_t = BTreeMap::new();
             head_t.insert("amendment".to_owned(), JsonValue::string("ADR 0013"));
@@ -832,15 +915,28 @@ fn acceptance_fixtures_mark_unit_amendment_and_new_metric_boundaries_and_pass_li
     assert_eq!(head_rows.len(), 2);
     assert!(head_rows[0].contains("| `not yet active` | `not yet active` | `1.50 s` (worst `1.90 s`) | `<= 5.00 s` | `<= 1.00 s` | `PASS` |"));
 
-    // Verify compatible M1 -> M2 delta (-50.00 ms) on stage1-opening-speed direct ttfp_p50_ms!
-    let s1_ttfp_direct = profile_section.lines().find(|l| {
-        l.contains("| `stage1-opening-speed` | **Opening:** `ttfp_p50_ms` |")
-            && l.contains("`-50.00 ms`")
-    });
-    assert!(
-        s1_ttfp_direct.is_some(),
-        "expected compatible -50.00 ms delta on stage1-opening-speed direct ttfp_p50_ms"
+    // Verify compatible M1 -> M2 delta (-50.00 ms) AND M2 -> M3 zero change
+    // (+0.00 ms, never a duplicate -50.00 ms) on stage1-opening-speed direct ttfp_p50_ms!
+    let s1_ttfp_direct = profile_section
+        .lines()
+        .find(|l| {
+            l.contains("| `stage1-opening-speed` | **Opening:** `ttfp_p50_ms` |")
+                && l.contains("`-50.00 ms`")
+        })
+        .expect("expected compatible -50.00 ms delta on stage1-opening-speed direct ttfp_p50_ms");
+    assert_eq!(
+        s1_ttfp_direct.matches("`-50.00 ms`").count(),
+        1,
+        "M3 must not repeat M2's -50.00 ms delta: {s1_ttfp_direct}"
     );
+    assert!(
+        s1_ttfp_direct.contains("`+0.00 ms`"),
+        "expected M3 unchanged median to render +0.00 ms delta: {s1_ttfp_direct}"
+    );
+
+    // Verify the canonical compare --json-out artifact was skipped cleanly and
+    // did not appear in the Milestones table.
+    assert!(!md.contains("adr-0014-sharding-comparison.json"));
 
     // Verify active UNMEASURABLE on stage1-opening-speed tor ttfp_p95_ms renders distinctly as FLOOR_FAIL.
     let s1_tor_p95 = profile_section.lines().find(|l| {
@@ -972,6 +1068,656 @@ fn committed_history_is_bit_identical_lint_clean_and_check_detects_drift() {
     ]);
     assert!(!missing_out.status.success());
     assert!(!missing.exists());
+}
+
+#[test]
+fn shared_amended_thresholds_work_across_compare_record_and_history() {
+    let tmp = TempTestDir::new("shared-amended-thresholds");
+    let records_dir = tmp.path("records");
+    fs::create_dir_all(&records_dir).unwrap();
+
+    // M1: baseline Stage 2 PR smoke record under unamended thresholds.
+    let m1_path = records_dir.join("0001-stage2-baseline.json");
+    assert_ok(
+        "record m1",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0001-stage2-baseline",
+            "--title",
+            "Stage 2 baseline",
+            "--suite",
+            "smoke",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            m1_path.to_str().unwrap(),
+        ]),
+    );
+
+    // Amend one metric (`durability.data_loss_fraction`) directly in a single
+    // shared thresholds file with `definition_id`, `amendment`, and `rebaseline_id`.
+    let mut amended_th = JsonValue::parse(
+        &fs::read_to_string(repo_root().join("scorecard/thresholds.json")).unwrap(),
+    )
+    .unwrap();
+    if let JsonValue::Object(troot) = &mut amended_th {
+        for prof in ["direct", "tor"] {
+            let dlf = troot
+                .get_mut("scenarios")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut("stage2-edits-and-departures")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut(prof)
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut("durability")
+                .unwrap()
+                .as_object_mut_unchecked()
+                .get_mut("data_loss_fraction")
+                .unwrap()
+                .as_object_mut_unchecked();
+            dlf.insert(
+                "definition_id".to_owned(),
+                JsonValue::string("durability.data_loss_fraction.erasure_coded.v2"),
+            );
+            dlf.insert("amendment".to_owned(), JsonValue::string("ADR 0008#78"));
+            dlf.insert("rebaseline_id".to_owned(), JsonValue::string("rb-ec-v2"));
+        }
+    }
+    let amended_th_path = tmp.write_file(
+        "amended-thresholds.json",
+        &amended_th.to_canonical_pretty().unwrap(),
+    );
+
+    // 1. `compare` accepts the exact same amended thresholds file.
+    let cmp_json = records_dir.join("adr-0008-78-comparison.json");
+    assert_ok(
+        "compare with shared amended thresholds",
+        &run_cli(&[
+            "compare",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--candidate",
+            "scorecard/baselines/smoke.json",
+            "--thresholds",
+            amended_th_path.to_str().unwrap(),
+            "--json-out",
+            cmp_json.to_str().unwrap(),
+        ]),
+    );
+
+    // 2. `record` accepts the exact same amended thresholds file and resolves
+    //    `definition_id`, `amendment`, and `rebaseline_id` directly from it.
+    let m2_path = records_dir.join("0002-ec-amendment.json");
+    assert_ok(
+        "record m2 with shared amended thresholds",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0002-ec-amendment",
+            "--title",
+            "ADR 0008#78 durability amendment",
+            "--suite",
+            "smoke",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--previous",
+            m1_path.to_str().unwrap(),
+            "--thresholds",
+            amended_th_path.to_str().unwrap(),
+            "--out",
+            m2_path.to_str().unwrap(),
+        ]),
+    );
+
+    let m2_doc = JsonValue::parse(&fs::read_to_string(&m2_path).unwrap()).unwrap();
+    let dlf_m2 = m2_doc.at(&[
+        "scenarios",
+        "stage2-edits-and-departures",
+        "direct",
+        "dimensions",
+        "durability",
+        "metrics",
+        "data_loss_fraction",
+    ]);
+    assert_eq!(
+        dlf_m2.at(&["definition_id"]).as_str(),
+        Some("durability.data_loss_fraction.erasure_coded.v2")
+    );
+    assert_eq!(dlf_m2.at(&["amendment"]).as_str(), Some("ADR 0008#78"));
+    assert_eq!(dlf_m2.at(&["rebaseline_id"]).as_str(), Some("rb-ec-v2"));
+    assert_eq!(
+        dlf_m2.at(&["delta_vs_previous", "comparable"]).as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        dlf_m2.at(&["delta_vs_previous", "reason"]).as_str(),
+        Some("formula_amended")
+    );
+
+    // 3. `history` and `--check` accept the exact same amended thresholds file
+    //    and render Floor, Target, and TARGET_MET (never INCOMPATIBLE_THRESHOLD).
+    let history_path = tmp.path("HISTORY.md");
+    assert_ok(
+        "history with shared amended thresholds",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            amended_th_path.to_str().unwrap(),
+            "--out",
+            history_path.to_str().unwrap(),
+        ]),
+    );
+    assert_ok(
+        "history --check with shared amended thresholds",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            amended_th_path.to_str().unwrap(),
+            "--out",
+            history_path.to_str().unwrap(),
+            "--check",
+        ]),
+    );
+
+    let md = fs::read_to_string(&history_path).unwrap();
+    assert!(
+        !md.contains("INCOMPATIBLE_THRESHOLD"),
+        "shared thresholds file must not yield INCOMPATIBLE_THRESHOLD:\n{md}"
+    );
+    assert!(md.contains("| `FORMULA_AMENDED` |"));
+    assert!(md.contains(
+        "| — (prior series) | `0.00%` (worst `0.00%`) | `<= 0.00% (worst <= 0.00%)` | `<= 0.00%` | `TARGET_MET` |"
+    ));
+}
+
+#[test]
+fn milestone_wide_amendment_applies_to_measurements_and_marks_boundary() {
+    let tmp = TempTestDir::new("milestone-wide-amendment");
+    let records_dir = tmp.path("records");
+    fs::create_dir_all(&records_dir).unwrap();
+
+    let m1_path = records_dir.join("0001-stage2-baseline.json");
+    assert_ok(
+        "record m1",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0001-stage2-baseline",
+            "--title",
+            "Stage 2 baseline",
+            "--suite",
+            "smoke",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            m1_path.to_str().unwrap(),
+        ]),
+    );
+
+    // Record an otherwise identical baseline with an unscoped milestone-wide
+    // `--amendment 'ADR 0008#78'` plus one narrower scoped override to verify
+    // precedence (scoped override wins, milestone-wide fallback hits all others).
+    let m2_path = records_dir.join("0002-global-amendment.json");
+    assert_ok(
+        "record m2 with unscoped --amendment",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0002-global-amendment",
+            "--title",
+            "Milestone-wide amendment",
+            "--suite",
+            "smoke",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--previous",
+            m1_path.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--amendment",
+            "ADR 0008#78",
+            "--amendment",
+            "edit_cost.shards_changed_per_edit_p50=ADR 0014",
+            "--out",
+            m2_path.to_str().unwrap(),
+        ]),
+    );
+
+    let m2_doc = JsonValue::parse(&fs::read_to_string(&m2_path).unwrap()).unwrap();
+    assert_eq!(
+        m2_doc.at(&["references", "amendment"]).as_str(),
+        Some("ADR 0008#78")
+    );
+
+    let s1_ttfp = m2_doc.at(&[
+        "scenarios",
+        "stage1-opening-speed",
+        "direct",
+        "dimensions",
+        "opening_speed",
+        "metrics",
+        "ttfp_p50_ms",
+    ]);
+    assert_eq!(s1_ttfp.at(&["amendment"]).as_str(), Some("ADR 0008#78"));
+    assert_eq!(
+        s1_ttfp.at(&["delta_vs_previous", "comparable"]).as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        s1_ttfp.at(&["delta_vs_previous", "reason"]).as_str(),
+        Some("formula_amended")
+    );
+
+    let scoped_shards = m2_doc.at(&[
+        "scenarios",
+        "stage2-edits-and-departures",
+        "direct",
+        "dimensions",
+        "edit_cost",
+        "metrics",
+        "shards_changed_per_edit_p50",
+    ]);
+    assert_eq!(scoped_shards.at(&["amendment"]).as_str(), Some("ADR 0014"));
+
+    let history_path = tmp.path("HISTORY.md");
+    assert_ok(
+        "history with milestone-wide amendment",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            history_path.to_str().unwrap(),
+        ]),
+    );
+
+    let md = fs::read_to_string(&history_path).unwrap();
+    assert!(md.contains("| `FORMULA_AMENDED` |"));
+    let profile_section = md
+        .split("### Profile: ")
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join("### Profile: ");
+    let s1_rows: Vec<&str> = profile_section
+        .lines()
+        .filter(|l| l.contains("| `stage1-opening-speed` | **Opening:** `ttfp_p50_ms` |"))
+        .collect();
+    assert_eq!(
+        s1_rows.len(),
+        4,
+        "expected superseded + new series rows for both direct and tor"
+    );
+    // Neither the superseded row nor the newly amended row may contain a
+    // cross-amendment `+0.00 ms` delta.
+    for row in &s1_rows {
+        assert!(
+            !row.contains("`+0.00 ms`"),
+            "cross-amendment delta must not be rendered: {row}"
+        );
+    }
+    assert!(s1_rows[1].contains("`ADR 0008#78`"));
+    assert!(s1_rows[1].contains("NEW SERIES: FORMULA_AMENDED"));
+}
+
+#[test]
+fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() {
+    let tmp = TempTestDir::new("nonconstant-paired-delta");
+    let records_dir = tmp.path("records");
+    fs::create_dir_all(&records_dir).unwrap();
+
+    // Helper to patch `stage1-opening-speed` direct `ttfp_p50_ms` per-seed ns
+    // and exact recomputed summaries.
+    let make_baseline_with_ttfp = |per_seed_ms: [u64; 5]| -> JsonValue {
+        let mut doc = JsonValue::parse(
+            &fs::read_to_string(repo_root().join("scorecard/baselines/smoke.json")).unwrap(),
+        )
+        .unwrap();
+        let ns: Vec<u64> = per_seed_ms.iter().map(|&ms| ms * 1_000_000).collect();
+        let mut sorted = ns.clone();
+        sorted.sort_unstable();
+        let ttfp = doc
+            .as_object_mut_unchecked()
+            .get_mut("scenarios")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("stage1-opening-speed")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("direct")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("dimensions")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("opening_speed")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("metrics")
+            .unwrap()
+            .as_object_mut_unchecked()
+            .get_mut("ttfp_p50_ms")
+            .unwrap()
+            .as_object_mut_unchecked();
+        ttfp.insert(
+            "per_seed_ns".to_owned(),
+            JsonValue::Array(ns.iter().copied().map(JsonValue::uint).collect()),
+        );
+        ttfp.insert("p25_ns".to_owned(), JsonValue::uint(sorted[1]));
+        ttfp.insert("median_ns".to_owned(), JsonValue::uint(sorted[2]));
+        ttfp.insert("p75_ns".to_owned(), JsonValue::uint(sorted[3]));
+        ttfp.insert("worst_ns".to_owned(), JsonValue::uint(sorted[4]));
+        ttfp.insert("p25".to_owned(), JsonValue::float(sorted[1] as f64 / 1e6));
+        ttfp.insert(
+            "median".to_owned(),
+            JsonValue::float(sorted[2] as f64 / 1e6),
+        );
+        ttfp.insert("p75".to_owned(), JsonValue::float(sorted[3] as f64 / 1e6));
+        ttfp.insert("worst".to_owned(), JsonValue::float(sorted[4] as f64 / 1e6));
+        doc
+    };
+
+    // B1: [100, 200, 300, 400, 500] ms -> median = 300 ms
+    // B2: [200, 300, 400, 100, 500] ms -> median = 300 ms,
+    //     paired diffs = [+100, +100, +100, -300, 0] -> median paired diff = +100 ms,
+    //     while difference of medians = 0 ms!
+    // B3: [175, 275, 375,  75, 475] ms -> median = 275 ms (-25 ms vs M2).
+    let b1_path = tmp.write_file(
+        "b1.json",
+        &make_baseline_with_ttfp([100, 200, 300, 400, 500])
+            .to_canonical_pretty()
+            .unwrap(),
+    );
+    let b2_path = tmp.write_file(
+        "b2.json",
+        &make_baseline_with_ttfp([200, 300, 400, 100, 500])
+            .to_canonical_pretty()
+            .unwrap(),
+    );
+    let b3_path = tmp.write_file(
+        "b3.json",
+        &make_baseline_with_ttfp([175, 275, 375, 75, 475])
+            .to_canonical_pretty()
+            .unwrap(),
+    );
+
+    let m1_path = records_dir.join("0001-b1.json");
+    let m2_path = records_dir.join("0002-b2-paired.json");
+    let m3_path = records_dir.join("0003-b3-mediandiff.json");
+
+    assert_ok(
+        "record m1 from b1",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0001-b1",
+            "--title",
+            "Baseline B1",
+            "--suite",
+            "smoke",
+            "--baseline",
+            b1_path.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            m1_path.to_str().unwrap(),
+        ]),
+    );
+    // Record M2 with raw baseline B1 as `--previous` to produce `paired_median`.
+    assert_ok(
+        "record m2 from b2 with raw previous b1",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0002-b2-paired",
+            "--title",
+            "Baseline B2 (paired vs B1)",
+            "--suite",
+            "smoke",
+            "--baseline",
+            b2_path.to_str().unwrap(),
+            "--previous",
+            b1_path.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            m2_path.to_str().unwrap(),
+        ]),
+    );
+    // Record M3 with milestone M2 as `--previous` to produce `median_diff`.
+    assert_ok(
+        "record m3 from b3 with milestone previous m2",
+        &run_cli(&[
+            "record",
+            "--id",
+            "0003-b3-mediandiff",
+            "--title",
+            "Baseline B3 (median diff vs M2)",
+            "--suite",
+            "smoke",
+            "--baseline",
+            b3_path.to_str().unwrap(),
+            "--previous",
+            m2_path.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            m3_path.to_str().unwrap(),
+        ]),
+    );
+
+    let m1_doc = JsonValue::parse(&fs::read_to_string(&m1_path).unwrap()).unwrap();
+    let m2_doc = JsonValue::parse(&fs::read_to_string(&m2_path).unwrap()).unwrap();
+    let b1_sha = m1_doc
+        .at(&["provenance", "baseline_sha256"])
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        m2_doc.at(&["previous_milestone_id"]).as_str(),
+        Some(format!("baseline:{b1_sha}").as_str())
+    );
+    let m2_delta = m2_doc.at(&[
+        "scenarios",
+        "stage1-opening-speed",
+        "direct",
+        "dimensions",
+        "opening_speed",
+        "metrics",
+        "ttfp_p50_ms",
+        "delta_vs_previous",
+    ]);
+    assert_eq!(m2_delta.at(&["kind"]).as_str(), Some("paired_median"));
+    assert_eq!(m2_delta.at(&["median_delta"]).as_f64(), Some(100.0));
+
+    let history_path = tmp.path("HISTORY.md");
+    assert_ok(
+        "history with paired and median-diff milestones",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            history_path.to_str().unwrap(),
+        ]),
+    );
+    assert_markdownlint_clean(&history_path);
+
+    let md = fs::read_to_string(&history_path).unwrap();
+    let direct_section = md
+        .split("### Profile: `direct` (`pr_smoke`)")
+        .nth(1)
+        .expect("direct profile section")
+        .split("### Profile: ")
+        .next()
+        .unwrap();
+    let ttfp_row = direct_section
+        .lines()
+        .find(|l| l.contains("| `stage1-opening-speed` | **Opening:** `ttfp_p50_ms` |"))
+        .expect("direct stage1 ttfp_p50_ms row");
+
+    assert!(
+        ttfp_row.contains("| `300.00 ms` (worst `500.00 ms`) | `300.00 ms` (`paired +100.00 ms`, worst `500.00 ms`) | `275.00 ms` (`-25.00 ms`, worst `475.00 ms`) |"),
+        "expected paired +100.00 ms preserved distinctly from plain -25.00 ms difference of medians:\n{ttfp_row}"
+    );
+}
+
+#[test]
+fn history_rejects_inconsistent_median_diff_and_skips_compare_reports_safely() {
+    let tmp = TempTestDir::new("compare-skip-and-delta-check");
+    let records_dir = tmp.path("records");
+    fs::create_dir_all(&records_dir).unwrap();
+
+    // Copy committed Stage 1 & Stage 2 PR smoke milestones.
+    for file in ["0001-stage1-baseline.json", "0002-stage2-baseline.json"] {
+        fs::copy(
+            repo_root().join("scorecard/records").join(file),
+            records_dir.join(file),
+        )
+        .unwrap();
+    }
+
+    // 1. Place a real `compare --json-out` ADR comparison report AND a
+    //    `non_simulated_report` in `records_dir`: `history` must skip both.
+    let cmp_path = records_dir.join("adr-0014-comparison.json");
+    assert_ok(
+        "generate real compare --json-out artifact",
+        &run_cli(&[
+            "compare",
+            "--baseline",
+            "scorecard/baselines/smoke.json",
+            "--candidate",
+            "scorecard/baselines/smoke.json",
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--json-out",
+            cmp_path.to_str().unwrap(),
+        ]),
+    );
+    fs::write(
+        records_dir.join("9999-real-machine-bench.json"),
+        "{\n  \"record_kind\": \"non_simulated_report\",\n  \"schema_version\": 1\n}\n",
+    )
+    .unwrap();
+
+    let history_path = tmp.path("HISTORY.md");
+    assert_ok(
+        "history skips canonical comparison report and non_simulated_report",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            history_path.to_str().unwrap(),
+        ]),
+    );
+    assert_ok(
+        "history --check passes with comparison report present",
+        &run_cli(&[
+            "history",
+            "--records-dir",
+            records_dir.to_str().unwrap(),
+            "--thresholds",
+            "scorecard/thresholds.json",
+            "--out",
+            history_path.to_str().unwrap(),
+            "--check",
+        ]),
+    );
+    let md = fs::read_to_string(&history_path).unwrap();
+    assert!(!md.contains("adr-0014-comparison.json"));
+    assert!(!md.contains("9999-real-machine-bench.json"));
+
+    // 2. Malformed comparison-like JSON (missing required keys) MUST be rejected.
+    let broken_cmp = records_dir.join("adr-9999-broken.json");
+    fs::write(
+        &broken_cmp,
+        "{\n  \"metric_rows\": [],\n  \"invariant_checks\": []\n}\n",
+    )
+    .unwrap();
+    let broken_cmp_out = run_cli(&[
+        "history",
+        "--records-dir",
+        records_dir.to_str().unwrap(),
+        "--thresholds",
+        "scorecard/thresholds.json",
+        "--out",
+        history_path.to_str().unwrap(),
+        "--check",
+    ]);
+    assert!(
+        !broken_cmp_out.status.success(),
+        "malformed comparison-like JSON must be rejected"
+    );
+    fs::remove_file(&broken_cmp).unwrap();
+
+    // 3. Tampered/inconsistent cached `median_diff` on M2 MUST be rejected.
+    let m2_path = records_dir.join("0002-stage2-baseline.json");
+    let mut m2_doc = JsonValue::parse(&fs::read_to_string(&m2_path).unwrap()).unwrap();
+    m2_doc
+        .as_object_mut_unchecked()
+        .get_mut("scenarios")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("stage1-opening-speed")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("direct")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("dimensions")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("opening_speed")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("metrics")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("ttfp_p50_ms")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .get_mut("delta_vs_previous")
+        .unwrap()
+        .as_object_mut_unchecked()
+        .insert("median_delta".to_owned(), JsonValue::float(-50.0));
+    fs::write(&m2_path, m2_doc.to_canonical_pretty().unwrap().as_bytes()).unwrap();
+
+    let tampered_out = run_cli(&[
+        "history",
+        "--records-dir",
+        records_dir.to_str().unwrap(),
+        "--thresholds",
+        "scorecard/thresholds.json",
+        "--out",
+        history_path.to_str().unwrap(),
+        "--check",
+    ]);
+    assert!(
+        !tampered_out.status.success(),
+        "history --check must reject inconsistent stored median_diff"
+    );
+    let stderr = String::from_utf8_lossy(&tampered_out.stderr);
+    assert!(
+        stderr.contains("disagrees with recorded medians"),
+        "expected inconsistent median_diff error, got: {stderr}"
+    );
 }
 
 trait JsonObjectMutExt {

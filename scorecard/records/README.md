@@ -49,26 +49,37 @@ verified in [`./tools/check`](../../tools/check):
    ```
 
 3. **Mark unit, formula, or re-baseline boundaries explicitly:**
+   - **Shared threshold identity metadata:** `compare`, `record`, and
+     `history` share one validated `scorecard/thresholds.json` schema that
+     accepts optional per-metric `definition_id`, `amendment`, and
+     `rebaseline_id` fields. Declaring them on amended metrics in
+     `scorecard/thresholds.json` lets `record` persist those identities
+     automatically while keeping `compare` and `history` in sync on the exact
+     same thresholds file. CLI `--definition-override`, `--amendment`, and
+     `--rebaseline-id` flags remain available to override threshold defaults
+     (with unscoped `--amendment <ref>` acting as a milestone-wide fallback
+     after narrower `dimension.metric` and `dimension` overrides).
    - **Unit switches (for example `objects_pre_sharding` -> `shards`):**
      `record` persists each metric's explicit `unit` and unit-scoped
-     `definition_id`; pass `--amendment "edit_cost=ADR 0014"` (or per-metric
-     `edit_cost.shards_changed_per_edit_p50=...`) so `HISTORY.md` marks a
-     `UNIT_CHANGED` boundary with no cross-unit delta or retrospective
-     Floor/Target comparison.
+     `definition_id`; set `"amendment": "ADR 0014"` on the metric in
+     `thresholds.json` (or pass `--amendment "edit_cost=ADR 0014"`) so
+     `HISTORY.md` marks a `UNIT_CHANGED` boundary with no cross-unit delta or
+     retrospective Floor/Target comparison.
    - **Same-unit formula amendments (for example `#78` archival erasure-coding
-     durability):** Pass `--definition-override` and `--amendment` scoped to
-     the amended dimension or metric (such as
+     durability):** Set `"definition_id"` and `"amendment"` on the amended
+     metric in `thresholds.json` (or pass `--definition-override` and
+     `--amendment`, such as
      `--definition-override durability.data_loss_fraction=durability.data_loss_fraction.erasure_coded.v2`
      and `--amendment "durability=ADR 0008#78"`) so `HISTORY.md` marks a
      `FORMULA_AMENDED` boundary even when the unit and numeric value stay
      identical.
    - **Standalone re-baselines or newly active metrics (for example Stage 3
      dimensions or `head_discovery_time_s`):** Provenance SHA-256 or seed
-     changes automatically start a new series (`PROVENANCE_CHANGED`); pass
-     `--rebaseline-id <tag>` when an explicit re-baseline occurs without a
-     manifest hash change. Newly active metrics automatically start a new
-     series (`ACTIVATED`) with prior milestones shown as `not yet active`
-     rather than invented zeros.
+     changes automatically start a new series (`PROVENANCE_CHANGED`); set
+     `"rebaseline_id"` in `thresholds.json` or pass `--rebaseline-id <tag>`
+     when an explicit re-baseline occurs without a manifest hash change. Newly
+     active metrics automatically start a new series (`ACTIVATED`) with prior
+     milestones shown as `not yet active` rather than invented zeros.
 4. **Regenerate and verify `scorecard/HISTORY.md`:**
 
    ```sh
@@ -87,10 +98,12 @@ verified in [`./tools/check`](../../tools/check):
    `markdownlint-cli2` cleanliness, Markdown links, tests, PR smoke parity,
    and `scorecard/HISTORY.md` sync.
 
-## Non-simulated companion reports
+## Companion reports and ADR comparison snapshots
 
-Non-simulated JSON companion reports stored in this directory (real-machine
-CPU/disk benchmarks, live Tor calibration runs, human usability trial summaries,
-or security review records) must declare
-`"record_kind": "non_simulated_report"` so `collective-sim-cli history` skips
-them cleanly when rendering simulated milestone trajectories.
+Canonical before/after ADR comparison reports emitted by
+`collective-sim-cli compare --json-out` (`adr-NNNN-*.json`) and non-simulated
+JSON companion reports (real-machine CPU/disk benchmarks, live Tor calibration
+runs, human usability trial summaries, or security review records declaring
+`"record_kind": "non_simulated_report"`) may live alongside milestone records
+in this directory; `collective-sim-cli history` recognizes and skips both
+cleanly while rejecting malformed milestone records.
