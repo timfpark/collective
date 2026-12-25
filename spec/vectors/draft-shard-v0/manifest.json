@@ -1,0 +1,2469 @@
+{
+  "format": "draft-shard-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-shard-v0.md",
+  "valid": [
+    {
+      "id": "shard-s1-single-leaf-single-root",
+      "kind": "shard",
+      "descriptor_file": "valid/shard-s1-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "descriptor_version": 129,
+      "manifest_root": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+      "entry_roots": [
+        "81812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0"
+      ],
+      "stop_boundaries": [
+        "818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37"
+      ],
+      "total_objects": 5,
+      "total_bytes": 5900,
+      "depth": 0,
+      "manifest_metadata_bytes": 197,
+      "entries": [
+        {
+          "object_cid": "81812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584",
+          "raw_byte_length": 400
+        },
+        {
+          "object_cid": "81812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0",
+          "raw_byte_length": 500
+        },
+        {
+          "object_cid": "818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42d",
+          "raw_byte_length": 2000
+        },
+        {
+          "object_cid": "818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170",
+          "raw_byte_length": 1000
+        },
+        {
+          "object_cid": "818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bca",
+          "raw_byte_length": 2000
+        }
+      ],
+      "pages": [
+        {
+          "file": "valid/shard-s1-root.bin",
+          "cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "description": "ADR 0014 walkthrough shard S1 (5 objects, 5900 B, single entry_root [R1], stop_boundary [N2], single-leaf fast path)."
+    },
+    {
+      "id": "shard-s2-single-leaf-no-boundaries",
+      "kind": "shard",
+      "descriptor_file": "valid/shard-s2-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c5348415244818181812013d74f101552b44e3653468a5550c68c3611187b6a2004e9afb80d94c844827401818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f370003b022",
+      "shard_id": "818120f05fcffab5aeb5d2e7499bad6b8d0de51cb9067199fe5a537f92728d6d2340f4",
+      "descriptor_version": 129,
+      "manifest_root": "81812013d74f101552b44e3653468a5550c68c3611187b6a2004e9afb80d94c8448274",
+      "entry_roots": [
+        "818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37"
+      ],
+      "stop_boundaries": [],
+      "total_objects": 3,
+      "total_bytes": 4400,
+      "depth": 0,
+      "manifest_metadata_bytes": 123,
+      "entries": [
+        {
+          "object_cid": "8181208705e2bdb3194d32c5e524f5687fbc2928093c62cfe6f7d763e69af5cc88bdd3",
+          "raw_byte_length": 3000
+        },
+        {
+          "object_cid": "818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170",
+          "raw_byte_length": 1000
+        },
+        {
+          "object_cid": "818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37",
+          "raw_byte_length": 400
+        }
+      ],
+      "pages": [
+        {
+          "file": "valid/shard-s2-root.bin",
+          "cid": "81812013d74f101552b44e3653468a5550c68c3611187b6a2004e9afb80d94c8448274",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c53484152448182038181208705e2bdb3194d32c5e524f5687fbc2928093c62cfe6f7d763e69af5cc88bdd3b817818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f379003"
+        }
+      ],
+      "description": "ADR 0014 walkthrough shard S2 (3 objects, 4400 B, single entry_root [N2], empty stop_boundaries, shares DAG diamond D)."
+    },
+    {
+      "id": "shard-multi-root-single-leaf",
+      "kind": "shard",
+      "descriptor_file": "valid/shard-multi-root-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c534841524481818181209b27182c0fa77e495dee6803ecd8f3ae876a40a2178e012deef3ab1d5d9e76b60381812018cec0b6782524fd87777591bbb04bff3d491e0a86c956137014f52f74e79a978181209f71e5ad1ccbc263c09283f838236aa3cf958e5dc14f4c6b7c54132bf6a969c4818120f03d8154ac413ce3c034ccd879c733083e8df627e1e0bf1438d6d5d62a2d375d02818120dfd1ca64773f268a8785bc665f0eb4bf03dda1ab216faf8c1aab022b61eae893818120e784254ee44abc44639a4ecf8ab3f05f5ecd6703ab165ba984410e1a872d8fde06f30a",
+      "shard_id": "818120ac35da0944dfeb5a3d33132e7ed0b172742f3aff47ce40eaf7580b1486d95b13",
+      "descriptor_version": 129,
+      "manifest_root": "8181209b27182c0fa77e495dee6803ecd8f3ae876a40a2178e012deef3ab1d5d9e76b6",
+      "entry_roots": [
+        "81812018cec0b6782524fd87777591bbb04bff3d491e0a86c956137014f52f74e79a97",
+        "8181209f71e5ad1ccbc263c09283f838236aa3cf958e5dc14f4c6b7c54132bf6a969c4",
+        "818120f03d8154ac413ce3c034ccd879c733083e8df627e1e0bf1438d6d5d62a2d375d"
+      ],
+      "stop_boundaries": [
+        "818120dfd1ca64773f268a8785bc665f0eb4bf03dda1ab216faf8c1aab022b61eae893",
+        "818120e784254ee44abc44639a4ecf8ab3f05f5ecd6703ab165ba984410e1a872d8fde"
+      ],
+      "total_objects": 6,
+      "total_bytes": 1395,
+      "depth": 0,
+      "manifest_metadata_bytes": 233,
+      "entries": [
+        {
+          "object_cid": "8181200980883c067e1e37ccc5b9f973388a30546b9ad4370f942b0e8d5323b1c8d053",
+          "raw_byte_length": 259
+        },
+        {
+          "object_cid": "81812018cec0b6782524fd87777591bbb04bff3d491e0a86c956137014f52f74e79a97",
+          "raw_byte_length": 365
+        },
+        {
+          "object_cid": "8181209f71e5ad1ccbc263c09283f838236aa3cf958e5dc14f4c6b7c54132bf6a969c4",
+          "raw_byte_length": 206
+        },
+        {
+          "object_cid": "818120a464b7cfa3e1def27907f4ae53c3a340c1bb858e373e4bf03ca9572ae2829733",
+          "raw_byte_length": 153
+        },
+        {
+          "object_cid": "818120ac5b2b7b0a7f2fe0aac825855d3ee3d9df1e933746936719abd5889979a2cab2",
+          "raw_byte_length": 312
+        },
+        {
+          "object_cid": "818120f03d8154ac413ce3c034ccd879c733083e8df627e1e0bf1438d6d5d62a2d375d",
+          "raw_byte_length": 100
+        }
+      ],
+      "pages": [
+        {
+          "file": "valid/shard-multi-root-root.bin",
+          "cid": "8181209b27182c0fa77e495dee6803ecd8f3ae876a40a2178e012deef3ab1d5d9e76b6",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c53484152448182068181200980883c067e1e37ccc5b9f973388a30546b9ad4370f942b0e8d5323b1c8d053830281812018cec0b6782524fd87777591bbb04bff3d491e0a86c956137014f52f74e79a97ed028181209f71e5ad1ccbc263c09283f838236aa3cf958e5dc14f4c6b7c54132bf6a969c4ce01818120a464b7cfa3e1def27907f4ae53c3a340c1bb858e373e4bf03ca9572ae28297339901818120ac5b2b7b0a7f2fe0aac825855d3ee3d9df1e933746936719abd5889979a2cab2b802818120f03d8154ac413ce3c034ccd879c733083e8df627e1e0bf1438d6d5d62a2d375d64"
+        }
+      ],
+      "description": "Valid multi-root single-leaf shard (6 objects, 3 entry_roots, 2 stop_boundaries)."
+    },
+    {
+      "id": "shard-multi-page-depth1",
+      "kind": "shard",
+      "descriptor_file": "valid/shard-depth1-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "descriptor_version": 129,
+      "manifest_root": "818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4",
+      "entry_roots": [
+        "8181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d",
+        "818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6"
+      ],
+      "stop_boundaries": [
+        "8181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc"
+      ],
+      "total_objects": 33,
+      "total_bytes": 31284,
+      "depth": 1,
+      "manifest_metadata_bytes": 1473,
+      "entries": [
+        {
+          "object_cid": "818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c76",
+          "raw_byte_length": 1690
+        },
+        {
+          "object_cid": "8181201415c9f8156669ecc26e3116e75fe4054a45d18677b36062f202a0311a6b12fd",
+          "raw_byte_length": 312
+        },
+        {
+          "object_cid": "81812018eefe19c1f4b120c8d9e30d66cbf528141894d9b7c4da360241953a7dc7f30a",
+          "raw_byte_length": 1054
+        },
+        {
+          "object_cid": "81812020260e011fc6f50d4e0fb0f4e7e1621b35f7ecd8fe65f2d73e2258b8ae54238f",
+          "raw_byte_length": 1213
+        },
+        {
+          "object_cid": "8181202085432b7520f34698148410f3561cc986560c8b3ea00d5655d69f83f04e9b7f",
+          "raw_byte_length": 1584
+        },
+        {
+          "object_cid": "81812021345bbf4f287cbc7604f605f0fc2f57d09021ce4bcf3dab94a93dee95e3041c",
+          "raw_byte_length": 736
+        },
+        {
+          "object_cid": "818120287fe1139ca6ef984c390638f672739618eaceeaf850d6cf245591430e5bc6a3",
+          "raw_byte_length": 895
+        },
+        {
+          "object_cid": "81812038989d4ee054e7d601bf651a4274882ea2b7c40569acccf14cd6b8d31b71d8be",
+          "raw_byte_length": 948
+        },
+        {
+          "object_cid": "81812045dff9371b93cf2ec6726875cc485a48f91dbf0ab40b3dbce25841d2297fa482",
+          "raw_byte_length": 1531
+        },
+        {
+          "object_cid": "81812051446907f3c9f4266d910cf012eb11a422e438b94ca80d5c5559d1c538dbf548",
+          "raw_byte_length": 259
+        },
+        {
+          "object_cid": "818120519d5be39b7077358dcc50d30d5b50a3ccb6d0ed980262248035a4040c1a24ff",
+          "raw_byte_length": 471
+        },
+        {
+          "object_cid": "8181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d",
+          "raw_byte_length": 1001
+        },
+        {
+          "object_cid": "8181206325e02bd305a71f9ebac71b2f9744e8974524277eefadd88e827a3dcb7edbfc",
+          "raw_byte_length": 1160
+        },
+        {
+          "object_cid": "8181206f201a9cff047d8b58d45626cecc5c50ab32f091dc675074ec601034bf812115",
+          "raw_byte_length": 418
+        },
+        {
+          "object_cid": "81812073c6b839227f7a8c24326e3fd6ee16e9cc291510b175c1c8dda7533423a15dfc",
+          "raw_byte_length": 1796
+        },
+        {
+          "object_cid": "818120743ba412bac164ad78b66efa717a634e7dad6fce5351b25bc675f2250e6b9c5b",
+          "raw_byte_length": 524
+        },
+        {
+          "object_cid": "8181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c",
+          "raw_byte_length": 153
+        },
+        {
+          "object_cid": "8181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2",
+          "raw_byte_length": 683
+        },
+        {
+          "object_cid": "8181208499d2a625f07b7ba91d2854414dc5c97b66d0edbaa49fec97f17de987636149",
+          "raw_byte_length": 1266
+        },
+        {
+          "object_cid": "818120982d600e582f77b8bfc397efa3e03e8b0dc675d7e3be12f991fa393af2e23f76",
+          "raw_byte_length": 842
+        },
+        {
+          "object_cid": "8181209f05955cb2e0ed452f91df7ae50abbf5c617c067028b737302e6439aeb4b8b81",
+          "raw_byte_length": 1743
+        },
+        {
+          "object_cid": "818120a0a04bac956373d6d8cac06f34d622e19394caa35b39ff2aecbee8368a770334",
+          "raw_byte_length": 1425
+        },
+        {
+          "object_cid": "818120a1b15bf4bf8c92dff3756e59d8c9982db0fd7f921cc21a4a1f6e67fcfa210791",
+          "raw_byte_length": 365
+        },
+        {
+          "object_cid": "818120b2c323238d2947e4c1b09e5931cb0cbafef5bf9a7a35ec6a94c138f6be79e189",
+          "raw_byte_length": 577
+        },
+        {
+          "object_cid": "818120bc556501e387608d31bfb1140112def5e981a2179cb7664b68c7b42120c24764",
+          "raw_byte_length": 1319
+        },
+        {
+          "object_cid": "818120bd8613577e1361cf0116253fa737a485a12a97f812044967b3aeeff6e42c236c",
+          "raw_byte_length": 1107
+        },
+        {
+          "object_cid": "818120c2efcd9c492425f9d97bc0adefdcf0c1c93936b5dcebebc008c09b99a5fef290",
+          "raw_byte_length": 789
+        },
+        {
+          "object_cid": "818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6",
+          "raw_byte_length": 100
+        },
+        {
+          "object_cid": "818120db53f4fd25b2045e18c7066f1e04fd195489e84962c5412557b1c569288bf735",
+          "raw_byte_length": 630
+        },
+        {
+          "object_cid": "818120e2eb60b85c224b61f9163a7b4645b08234e4016e0df97f9a96a86687733a35b2",
+          "raw_byte_length": 206
+        },
+        {
+          "object_cid": "818120e8b41c955c1363749b1c8eb774b76d672ba202d268bd24c6f3c54462a34d6d48",
+          "raw_byte_length": 1478
+        },
+        {
+          "object_cid": "818120f505191d602d7a981a66064b5ee5db772192d93a38d70167e79a88ade63a7422",
+          "raw_byte_length": 1372
+        },
+        {
+          "object_cid": "818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d39342",
+          "raw_byte_length": 1637
+        }
+      ],
+      "pages": [
+        {
+          "file": "valid/shard-depth1-leaf-0.bin",
+          "cid": "81812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c5348415244818211818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c769a0d8181201415c9f8156669ecc26e3116e75fe4054a45d18677b36062f202a0311a6b12fdb80281812018eefe19c1f4b120c8d9e30d66cbf528141894d9b7c4da360241953a7dc7f30a9e0881812020260e011fc6f50d4e0fb0f4e7e1621b35f7ecd8fe65f2d73e2258b8ae54238fbd098181202085432b7520f34698148410f3561cc986560c8b3ea00d5655d69f83f04e9b7fb00c81812021345bbf4f287cbc7604f605f0fc2f57d09021ce4bcf3dab94a93dee95e3041ce005818120287fe1139ca6ef984c390638f672739618eaceeaf850d6cf245591430e5bc6a3ff0681812038989d4ee054e7d601bf651a4274882ea2b7c40569acccf14cd6b8d31b71d8beb40781812045dff9371b93cf2ec6726875cc485a48f91dbf0ab40b3dbce25841d2297fa482fb0b81812051446907f3c9f4266d910cf012eb11a422e438b94ca80d5c5559d1c538dbf5488302818120519d5be39b7077358dcc50d30d5b50a3ccb6d0ed980262248035a4040c1a24ffd7038181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2de9078181206325e02bd305a71f9ebac71b2f9744e8974524277eefadd88e827a3dcb7edbfc88098181206f201a9cff047d8b58d45626cecc5c50ab32f091dc675074ec601034bf812115a20381812073c6b839227f7a8c24326e3fd6ee16e9cc291510b175c1c8dda7533423a15dfc840e818120743ba412bac164ad78b66efa717a634e7dad6fce5351b25bc675f2250e6b9c5b8c048181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c9901"
+        },
+        {
+          "file": "valid/shard-depth1-leaf-1.bin",
+          "cid": "8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f295",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c53484152448182108181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2ab058181208499d2a625f07b7ba91d2854414dc5c97b66d0edbaa49fec97f17de987636149f209818120982d600e582f77b8bfc397efa3e03e8b0dc675d7e3be12f991fa393af2e23f76ca068181209f05955cb2e0ed452f91df7ae50abbf5c617c067028b737302e6439aeb4b8b81cf0d818120a0a04bac956373d6d8cac06f34d622e19394caa35b39ff2aecbee8368a770334910b818120a1b15bf4bf8c92dff3756e59d8c9982db0fd7f921cc21a4a1f6e67fcfa210791ed02818120b2c323238d2947e4c1b09e5931cb0cbafef5bf9a7a35ec6a94c138f6be79e189c104818120bc556501e387608d31bfb1140112def5e981a2179cb7664b68c7b42120c24764a70a818120bd8613577e1361cf0116253fa737a485a12a97f812044967b3aeeff6e42c236cd308818120c2efcd9c492425f9d97bc0adefdcf0c1c93936b5dcebebc008c09b99a5fef2909506818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd664818120db53f4fd25b2045e18c7066f1e04fd195489e84962c5412557b1c569288bf735f604818120e2eb60b85c224b61f9163a7b4645b08234e4016e0df97f9a96a86687733a35b2ce01818120e8b41c955c1363749b1c8eb774b76d672ba202d268bd24c6f3c54462a34d6d48c60b818120f505191d602d7a981a66064b5ee5db772192d93a38d70167e79a88ade63a7422dc0a818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d39342e50c"
+        },
+        {
+          "file": "valid/shard-depth1-root.bin",
+          "cid": "818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4",
+          "record_kind": "internal",
+          "tree_level": 1,
+          "raw_hex": "00434f4c53484152448183010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        }
+      ],
+      "description": "Smallest canonical depth-1 multi-page multi-root shard (33 objects = leaf_capacity + 1; balanced leaves [17, 16] + 1 internal root)."
+    },
+    {
+      "id": "shard-foreign-boundary-and-non-entry",
+      "kind": "shard",
+      "descriptor_file": "valid/shard-foreign-cids-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120bc0907701af2b720b64a8871205e64de085e72eaccb8a4aa7b09d4b15e858e7e018181205128b91dad857e0619e835102bc0154e10afc1bf644625cb4b692dbec34351e201818230abababababababababababababababababababababababababababababababababababababababababababababababab028006",
+      "shard_id": "81812091c092f93f5fe09ff3fb6c2715432af1761ff024e190abad18b87ddb97df980b",
+      "descriptor_version": 129,
+      "manifest_root": "818120bc0907701af2b720b64a8871205e64de085e72eaccb8a4aa7b09d4b15e858e7e",
+      "entry_roots": [
+        "8181205128b91dad857e0619e835102bc0154e10afc1bf644625cb4b692dbec34351e2"
+      ],
+      "stop_boundaries": [
+        "818230abababababababababababababababababababababababababababababababababababababababababababababababab"
+      ],
+      "total_objects": 2,
+      "total_bytes": 768,
+      "depth": 0,
+      "manifest_metadata_bytes": 102,
+      "entries": [
+        {
+          "object_cid": "8181205128b91dad857e0619e835102bc0154e10afc1bf644625cb4b692dbec34351e2",
+          "raw_byte_length": 256
+        },
+        {
+          "object_cid": "818230cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "raw_byte_length": 512
+        }
+      ],
+      "pages": [
+        {
+          "file": "valid/shard-foreign-cids-root.bin",
+          "cid": "818120bc0907701af2b720b64a8871205e64de085e72eaccb8a4aa7b09d4b15e858e7e",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c53484152448182028181205128b91dad857e0619e835102bc0154e10afc1bf644625cb4b692dbec34351e28002818230cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd8004"
+        }
+      ],
+      "description": "Valid shard with self-delimiting foreign-hash (0x82, 48B) stop_boundary and non-entry object_cid (manifest verifies; entry raw-byte verification yields PolicyGap).",
+      "foreign_non_entry_cid": "818230cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    }
+  ],
+  "boundary": [
+    {
+      "id": "shard-min-1-object",
+      "kind": "shard",
+      "descriptor_file": "boundary/shard-min-1-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c5348415244818181812013ea506b698e756558de5d8bf71662602121fa959042aa8763ff28e7b6ed11c401818120f4936aa046632903f252c8defd4c8bd264d4c6aad0da9e046ca68190c55f0431000101",
+      "shard_id": "8181209349ea6bdb9546716c347d6652a7b6346e57e5a99c81c62dd4d0a0c13fa7cc37",
+      "descriptor_version": 129,
+      "manifest_root": "81812013ea506b698e756558de5d8bf71662602121fa959042aa8763ff28e7b6ed11c4",
+      "entry_roots": [
+        "818120f4936aa046632903f252c8defd4c8bd264d4c6aad0da9e046ca68190c55f0431"
+      ],
+      "stop_boundaries": [],
+      "total_objects": 1,
+      "total_bytes": 1,
+      "depth": 0,
+      "manifest_metadata_bytes": 48,
+      "entries": [
+        {
+          "object_cid": "818120f4936aa046632903f252c8defd4c8bd264d4c6aad0da9e046ca68190c55f0431",
+          "raw_byte_length": 1
+        }
+      ],
+      "pages": [
+        {
+          "file": "boundary/shard-min-1-root.bin",
+          "cid": "81812013ea506b698e756558de5d8bf71662602121fa959042aa8763ff28e7b6ed11c4",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c5348415244818201818120f4936aa046632903f252c8defd4c8bd264d4c6aad0da9e046ca68190c55f043101"
+        }
+      ],
+      "description": "Minimum valid shard: 1 object with raw_byte_length = 1, 1 entry_root, 0 stop_boundaries, depth 0."
+    },
+    {
+      "id": "shard-exact-leaf-capacity-32",
+      "kind": "shard",
+      "descriptor_file": "boundary/shard-32-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120b195bf47a78dcbf76e41508747307b8e72890a149844ccd71f187dc36f7c58b70181812090d447cc6b5515b7e92765930604c6b59c8f7a8a96b8c1e1114ba21ca87073f4018181208ddc4143da9e3215d486a2dddb43a4cebed568cf9089db356c9c1b27eeaad3c320cce58102",
+      "shard_id": "818120ab565611f03b90b6c219954e06763696ad15d952659f01938e8e57a0cac22c49",
+      "descriptor_version": 129,
+      "manifest_root": "818120b195bf47a78dcbf76e41508747307b8e72890a149844ccd71f187dc36f7c58b7",
+      "entry_roots": [
+        "81812090d447cc6b5515b7e92765930604c6b59c8f7a8a96b8c1e1114ba21ca87073f4"
+      ],
+      "stop_boundaries": [
+        "8181208ddc4143da9e3215d486a2dddb43a4cebed568cf9089db356c9c1b27eeaad3c3"
+      ],
+      "total_objects": 32,
+      "total_bytes": 4223692,
+      "depth": 0,
+      "manifest_metadata_bytes": 1198,
+      "entries": [
+        {
+          "object_cid": "818120032531cbde6153c6f14ef9d2b91eae7f79d782adca7765c0a75fcbcf103570ad",
+          "raw_byte_length": 1319
+        },
+        {
+          "object_cid": "81812004548d7021198696e2b23f91faa25d33379a662e0a3482fb74a0941a818d7f66",
+          "raw_byte_length": 365
+        },
+        {
+          "object_cid": "8181201fc63823503ecf2c117c44140edf933c7690425cb8fded1d5eeb42dcd8c6a1b4",
+          "raw_byte_length": 948
+        },
+        {
+          "object_cid": "81812025920c9d36d9d7616d6dfc4d488f2c86bcef10221d5e3d0bcecc39f3a6dda3c3",
+          "raw_byte_length": 1001
+        },
+        {
+          "object_cid": "818120327d71a44c8f55af8fbbc0bacb40de2453d60af808267a11faed332f199ef379",
+          "raw_byte_length": 1160
+        },
+        {
+          "object_cid": "818120387f987c8763f4d38e8dc617dcba26edc42e77c8efc8d6bbb42afba412a6b8cc",
+          "raw_byte_length": 1584
+        },
+        {
+          "object_cid": "8181203d2262dd79c3a6817412096ef395a077ccf396eebe01901f24702119afa381ae",
+          "raw_byte_length": 1372
+        },
+        {
+          "object_cid": "8181204982bc1b0b8c72d82871f543717fd47c725a8d93df5f75bf48641e08fcc24252",
+          "raw_byte_length": 1213
+        },
+        {
+          "object_cid": "81812076fe881c4e136b53a6dc8f70d36b57966e51aeb3b3a2d3ba1eef92ff0da7e3bb",
+          "raw_byte_length": 1637
+        },
+        {
+          "object_cid": "8181207dfa0cc18d9b36799bf2131a3bf391f93896ddde782bd7025d43ac7f841df2fd",
+          "raw_byte_length": 1054
+        },
+        {
+          "object_cid": "81812082da80a100ae6f8044278222bb93458a2a05a3a38a89446e923ffd4e2b8987bf",
+          "raw_byte_length": 418
+        },
+        {
+          "object_cid": "818120853f047503b1344d3aaf3e3214090a18ba3b2ec15eac363bf5ded6b5214cbe80",
+          "raw_byte_length": 577
+        },
+        {
+          "object_cid": "81812090d447cc6b5515b7e92765930604c6b59c8f7a8a96b8c1e1114ba21ca87073f4",
+          "raw_byte_length": 4194304
+        },
+        {
+          "object_cid": "818120914394f71e18441663ee992571b92b06e1e564e0e21385ad647320f21e94a2ba",
+          "raw_byte_length": 736
+        },
+        {
+          "object_cid": "8181209a8e9b82e9a06d823e4e59db195a798dfba619e690fc043db69552ad489f863e",
+          "raw_byte_length": 1531
+        },
+        {
+          "object_cid": "818120a504911d39ac80970e0c959dd0b7a28bc940cce947d72ea8a3788bd3653d8e83",
+          "raw_byte_length": 153
+        },
+        {
+          "object_cid": "818120a9f01426b9cd6aa257bee89baa13be52e450fff5d99197d8d76054e395c5e6d0",
+          "raw_byte_length": 1266
+        },
+        {
+          "object_cid": "818120ba3cf42cb1487fe63a148d265cbe3b6cde1ab3186526abc1a495d5d30103d1a9",
+          "raw_byte_length": 683
+        },
+        {
+          "object_cid": "818120c57553a2dc21b20cbc0a04317ab9908098118717e9f453bde1fa8d61383d441d",
+          "raw_byte_length": 630
+        },
+        {
+          "object_cid": "818120cbeaed192bbebc8cb39f242706e877b9668deb5872d5d3c0852b697986f82c9d",
+          "raw_byte_length": 471
+        },
+        {
+          "object_cid": "818120d229d41ba2379e9be047db3496cb406efbb93a156d24647583c13ef4c00d359a",
+          "raw_byte_length": 1425
+        },
+        {
+          "object_cid": "818120d551ad24cf1312c92d16e3b3217a2fc9ecd017eaa464de1b2ebd42cd3e93ff92",
+          "raw_byte_length": 1743
+        },
+        {
+          "object_cid": "818120d6e2cb436782678d6b6174fcb8ba20651e1b53d6195f0338c8f7509eb309f6e5",
+          "raw_byte_length": 259
+        },
+        {
+          "object_cid": "818120d7c07afc2f8b135202d162cb8cc752e7cbde2f3bf7a3e779cd9b0348161d2103",
+          "raw_byte_length": 524
+        },
+        {
+          "object_cid": "818120db7f7ddb29bc1649cbab50dde48d6d82682e6bbb02cd7393f394513f33ba2252",
+          "raw_byte_length": 206
+        },
+        {
+          "object_cid": "818120e8f24fe9daa68a089d31340a50c33f5a415cf77bbdff9ded6ce6469e45a21930",
+          "raw_byte_length": 895
+        },
+        {
+          "object_cid": "818120f04b97fc1ee1abad132c82bceb96e2ce8886aa7f4f931019b6d7370049b904fd",
+          "raw_byte_length": 1478
+        },
+        {
+          "object_cid": "818120f2791b19600abccbe1166cdaafc31bad45bd0e739ab64435f7b8441d95930b00",
+          "raw_byte_length": 789
+        },
+        {
+          "object_cid": "818120f35daceb4557f10d275d438ec4c93f50427dcd3322fdb3fa7414a228df233c34",
+          "raw_byte_length": 312
+        },
+        {
+          "object_cid": "818120fae6b69a657e05e0d449aa011f04fec39bcdebff048616e05655b8f33c7a49a1",
+          "raw_byte_length": 1107
+        },
+        {
+          "object_cid": "818120fd9c7c4f23d77f94391ba29d3562048ccd6ae23f4770aabe376d23314aee2417",
+          "raw_byte_length": 842
+        },
+        {
+          "object_cid": "818120ff85c95f966d5e0b46b3293ddaa954673781714b0764c562c78128c7740958e4",
+          "raw_byte_length": 1690
+        }
+      ],
+      "pages": [
+        {
+          "file": "boundary/shard-32-root.bin",
+          "cid": "818120b195bf47a78dcbf76e41508747307b8e72890a149844ccd71f187dc36f7c58b7",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c5348415244818220818120032531cbde6153c6f14ef9d2b91eae7f79d782adca7765c0a75fcbcf103570ada70a81812004548d7021198696e2b23f91faa25d33379a662e0a3482fb74a0941a818d7f66ed028181201fc63823503ecf2c117c44140edf933c7690425cb8fded1d5eeb42dcd8c6a1b4b40781812025920c9d36d9d7616d6dfc4d488f2c86bcef10221d5e3d0bcecc39f3a6dda3c3e907818120327d71a44c8f55af8fbbc0bacb40de2453d60af808267a11faed332f199ef3798809818120387f987c8763f4d38e8dc617dcba26edc42e77c8efc8d6bbb42afba412a6b8ccb00c8181203d2262dd79c3a6817412096ef395a077ccf396eebe01901f24702119afa381aedc0a8181204982bc1b0b8c72d82871f543717fd47c725a8d93df5f75bf48641e08fcc24252bd0981812076fe881c4e136b53a6dc8f70d36b57966e51aeb3b3a2d3ba1eef92ff0da7e3bbe50c8181207dfa0cc18d9b36799bf2131a3bf391f93896ddde782bd7025d43ac7f841df2fd9e0881812082da80a100ae6f8044278222bb93458a2a05a3a38a89446e923ffd4e2b8987bfa203818120853f047503b1344d3aaf3e3214090a18ba3b2ec15eac363bf5ded6b5214cbe80c10481812090d447cc6b5515b7e92765930604c6b59c8f7a8a96b8c1e1114ba21ca87073f480808002818120914394f71e18441663ee992571b92b06e1e564e0e21385ad647320f21e94a2bae0058181209a8e9b82e9a06d823e4e59db195a798dfba619e690fc043db69552ad489f863efb0b818120a504911d39ac80970e0c959dd0b7a28bc940cce947d72ea8a3788bd3653d8e839901818120a9f01426b9cd6aa257bee89baa13be52e450fff5d99197d8d76054e395c5e6d0f209818120ba3cf42cb1487fe63a148d265cbe3b6cde1ab3186526abc1a495d5d30103d1a9ab05818120c57553a2dc21b20cbc0a04317ab9908098118717e9f453bde1fa8d61383d441df604818120cbeaed192bbebc8cb39f242706e877b9668deb5872d5d3c0852b697986f82c9dd703818120d229d41ba2379e9be047db3496cb406efbb93a156d24647583c13ef4c00d359a910b818120d551ad24cf1312c92d16e3b3217a2fc9ecd017eaa464de1b2ebd42cd3e93ff92cf0d818120d6e2cb436782678d6b6174fcb8ba20651e1b53d6195f0338c8f7509eb309f6e58302818120d7c07afc2f8b135202d162cb8cc752e7cbde2f3bf7a3e779cd9b0348161d21038c04818120db7f7ddb29bc1649cbab50dde48d6d82682e6bbb02cd7393f394513f33ba2252ce01818120e8f24fe9daa68a089d31340a50c33f5a415cf77bbdff9ded6ce6469e45a21930ff06818120f04b97fc1ee1abad132c82bceb96e2ce8886aa7f4f931019b6d7370049b904fdc60b818120f2791b19600abccbe1166cdaafc31bad45bd0e739ab64435f7b8441d95930b009506818120f35daceb4557f10d275d438ec4c93f50427dcd3322fdb3fa7414a228df233c34b802818120fae6b69a657e05e0d449aa011f04fec39bcdebff048616e05655b8f33c7a49a1d308818120fd9c7c4f23d77f94391ba29d3562048ccd6ae23f4770aabe376d23314aee2417ca06818120ff85c95f966d5e0b46b3293ddaa954673781714b0764c562c78128c7740958e49a0d"
+        }
+      ],
+      "description": "Exact single-leaf fast-path upper boundary: 32 entries (leaf_capacity) with one entry at exact max_raw_object_bytes (4 MiB), depth 0."
+    },
+    {
+      "id": "shard-multi-page-depth2",
+      "kind": "shard",
+      "descriptor_file": "boundary/shard-depth2-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c5348415244818181812011d841ab1b81fdddb11d785af182f7d01780c3591d83f2845445339ef24963a1028181205ef9868002d67977d364a3b45b40df02bb78fc0743922985de634ffed0511a338181209e29d15373f7f16c067ea558e2b61884c8512ce057570717811efed0dfd4e1400281812004880691f94b037af7d96cd0e94967909fd9da0819962f13a7214edf0386b2ce8181202976294a17ce0d1ae5f134e093580762786c441ef99f37425f1d8d13aac312cc8102e4fd10",
+      "shard_id": "8181206899eb31ec057fca47b921a3af0a914e1d2e0a0bb78bb2877d9e560778d064d7",
+      "descriptor_version": 129,
+      "manifest_root": "81812011d841ab1b81fdddb11d785af182f7d01780c3591d83f2845445339ef24963a1",
+      "entry_roots": [
+        "8181205ef9868002d67977d364a3b45b40df02bb78fc0743922985de634ffed0511a33",
+        "8181209e29d15373f7f16c067ea558e2b61884c8512ce057570717811efed0dfd4e140"
+      ],
+      "stop_boundaries": [
+        "81812004880691f94b037af7d96cd0e94967909fd9da0819962f13a7214edf0386b2ce",
+        "8181202976294a17ce0d1ae5f134e093580762786c441ef99f37425f1d8d13aac312cc"
+      ],
+      "total_objects": 257,
+      "total_bytes": 278244,
+      "depth": 2,
+      "manifest_metadata_bytes": 10851,
+      "entries": [
+        {
+          "object_cid": "8181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b877",
+          "raw_byte_length": 1872
+        },
+        {
+          "object_cid": "81812000dc2e04d89f9a8fa9f4fbf9171db00ecab1007ab7cd73e25bb10ae164f099da",
+          "raw_byte_length": 1115
+        },
+        {
+          "object_cid": "81812001e0d818c8b3125927cc5048a9fbb74cf134426c4be7b6c868c341ff6b007e04",
+          "raw_byte_length": 1766
+        },
+        {
+          "object_cid": "81812001fe59ef8aaa2a1205c98272ed9f37dbfd21c4d211a8e84eb4d25197432990f6",
+          "raw_byte_length": 1747
+        },
+        {
+          "object_cid": "818120025773cfae2894f94dcae6861653f2f66bf742f26bfd3940eef19596ce720e06",
+          "raw_byte_length": 1675
+        },
+        {
+          "object_cid": "81812004923440d2a8521a23dbbba5ecbced6bce221f45b50a328c976511a89c9a9237",
+          "raw_byte_length": 1728
+        },
+        {
+          "object_cid": "818120051ea5d8379b104dc72c3eb9419bce49af19b37d9e078e50b52e254569349c58",
+          "raw_byte_length": 1054
+        },
+        {
+          "object_cid": "81812005c8beb0c16ef31ff2f191ba84f10cfa11f2492e8406f97d2d911c4b4525c40a",
+          "raw_byte_length": 668
+        },
+        {
+          "object_cid": "818120063b7ae93fe9d353746f6c48e8db601555421950910e8b8f69051b6d976d407d",
+          "raw_byte_length": 600
+        },
+        {
+          "object_cid": "818120072b050cee7ab14c6e436e288468d0e8557b46718f8173aa5d29224328dd28e4",
+          "raw_byte_length": 630
+        },
+        {
+          "object_cid": "8181200acc4815379b1856ee8410883936946c1985008543e9b8cebac1659dbf50d0cd",
+          "raw_byte_length": 282
+        },
+        {
+          "object_cid": "8181200b45835dd84787637dbe6b01a89394817907fadf80cbcd9a4a4dc319705ca19f",
+          "raw_byte_length": 1603
+        },
+        {
+          "object_cid": "8181200b85e4d6f203dcd212b2f70a6bc513229e557010cce32847a8565fdb8fc49463",
+          "raw_byte_length": 1796
+        },
+        {
+          "object_cid": "8181200be9792f375c6852d252e39c8485469dcace32ac9931850c968a7f33f905e72e",
+          "raw_byte_length": 1974
+        },
+        {
+          "object_cid": "8181200c55c025ab892e984d19a2391c5c3e3aee0ffbbd1eaf333b9ed01888ed081df5",
+          "raw_byte_length": 755
+        },
+        {
+          "object_cid": "8181200ccda4ac3990e0265cb5ed878e29dcee501f4ba680386c5a4f396d4465dfb5f7",
+          "raw_byte_length": 1342
+        },
+        {
+          "object_cid": "8181200e92fadbd40435477aa9bdb2edbc76960bdbc9ba93ea66dc86db417d2375fa96",
+          "raw_byte_length": 426
+        },
+        {
+          "object_cid": "8181200eb882f0dd317ac24bde1877a16bc09c1c0c873371aa0b74d3e784669f17fae3",
+          "raw_byte_length": 1637
+        },
+        {
+          "object_cid": "8181200f3700cec1929bd6e4fafff2d31fe8956d74cf289e8f6cf009e3ca38fd3f6c75",
+          "raw_byte_length": 687
+        },
+        {
+          "object_cid": "8181200f3b7a7c0cce3f71b88633b5cfd0c4338144d0adbdac2f40028bb8bfc3afaca8",
+          "raw_byte_length": 736
+        },
+        {
+          "object_cid": "818120103a4cbeeb6f1eb72bc09e8a5904eed54ab4ea8018db15c82c41d96536c72a03",
+          "raw_byte_length": 1690
+        },
+        {
+          "object_cid": "8181201089e035229b50b29d48a9f6854af0170c2af8815650dfb974db0baece2a86a8",
+          "raw_byte_length": 1531
+        },
+        {
+          "object_cid": "81812012d94b60f308b5572f640fee7f8c829408399a0469bd3c3b91d6e0448873a990",
+          "raw_byte_length": 161
+        },
+        {
+          "object_cid": "81812012da5c58da68ff13e053b7b7a82faa45ed971cd9306f37176cda3dd36acf3669",
+          "raw_byte_length": 403
+        },
+        {
+          "object_cid": "81812013235a385c9627af65c41b4d182472ea9b9a38576b91289e09d15c5316157fd9",
+          "raw_byte_length": 1164
+        },
+        {
+          "object_cid": "8181201544c577d9dda1584cf2117514bedadd76fcc9ed66aa9ffeb92f017f2e9f1ff4",
+          "raw_byte_length": 1743
+        },
+        {
+          "object_cid": "818120156d3f86a163d5bc4d4cb6df637692ff069ce14a6cb2c8448bbe06a6bd1e42d9",
+          "raw_byte_length": 1039
+        },
+        {
+          "object_cid": "818120159c675fc3a94efc25cf38565871b49799775218c106e454022340f28f8ec291",
+          "raw_byte_length": 1554
+        },
+        {
+          "object_cid": "81812017341189942e0103c300685e781ac0ca3a1ba2288b83b410c1ef01f2493e58bd",
+          "raw_byte_length": 1232
+        },
+        {
+          "object_cid": "8181201828bd5238edef9b11a2c69cb563eebc3cc1437c0d15e9b382650acbae87ee45",
+          "raw_byte_length": 1058
+        },
+        {
+          "object_cid": "818120186d23a1f0ae929314be30310baf2ae81eb5972d310186fa2e4b5e0f4bd13432",
+          "raw_byte_length": 577
+        },
+        {
+          "object_cid": "81812018b0f86b00cff3ef4fb0a8c3409de2d6cfc2a0f6b1f9c664f32b4cc2ba0ee09a",
+          "raw_byte_length": 373
+        },
+        {
+          "object_cid": "8181201a8d11ffdf295cb2cab462914bfffc544270790476c1c035de59c26778a1eaae",
+          "raw_byte_length": 267
+        },
+        {
+          "object_cid": "8181201b0fc2c512da81bfb12d6618138082b7cf58fb21970958df766c4abd7d628e86",
+          "raw_byte_length": 2133
+        },
+        {
+          "object_cid": "8181201cb3fbaa1e0aa4e670b40824609eb2b380f720fbbaa5485c1c64347cfd1ec9be",
+          "raw_byte_length": 214
+        },
+        {
+          "object_cid": "8181201cde702acf2e977556e4717c82327c51fb0576d4831edac7a51da47b34b2de5c",
+          "raw_byte_length": 634
+        },
+        {
+          "object_cid": "8181201d2bd14c858e52a83a2282db579cd4cc4b62cd25762fe817957a5c212770f33d",
+          "raw_byte_length": 244
+        },
+        {
+          "object_cid": "8181201dd389e61a04cd8caa7b4da8edfa3b19ce7fddae6c16868319c8b87075bd7f46",
+          "raw_byte_length": 1887
+        },
+        {
+          "object_cid": "8181201e70a70a6937df26258721f5eb1c74eaa81848163e438e837c05db726c7eaa21",
+          "raw_byte_length": 1535
+        },
+        {
+          "object_cid": "8181201f9ab0be1ec8f9cfebb24bd4feb02cee915270e758ceea2f459c680e2c361887",
+          "raw_byte_length": 880
+        },
+        {
+          "object_cid": "8181201ffc435393bd350bf5dddf1a7dde4739642260fafd5bb11fa28dca5530e404b9",
+          "raw_byte_length": 1092
+        },
+        {
+          "object_cid": "818120206368e7ba1d022a8c5564ee70c65d36930d9e1b6ff4ff17c889f9f34836bbc2",
+          "raw_byte_length": 1395
+        },
+        {
+          "object_cid": "8181202228147ca854f36fccc69e479b31a87d9fe36b0b4d9992aeb1953ac0b99a3cf2",
+          "raw_byte_length": 1834
+        },
+        {
+          "object_cid": "818120229cfd7e6d0adffa4c89d99531c88e42018674b83eeb740fc2d4f54a1de5d709",
+          "raw_byte_length": 956
+        },
+        {
+          "object_cid": "81812024cc93a4dd1d23c8dc53c951c2e6068c994987960ef21c9f2e5d8fbc6554020e",
+          "raw_byte_length": 1425
+        },
+        {
+          "object_cid": "81812027393ef98a1ed4b0dcb39d20d78fe6efa04ea46564f4e4099f82b682ced75cfe",
+          "raw_byte_length": 808
+        },
+        {
+          "object_cid": "818120278f70e223cec03e7b63fba8e4159dd494eaf049e73975472f6eacb02ea3ca7a",
+          "raw_byte_length": 1024
+        },
+        {
+          "object_cid": "81812029dbe1b9125e776641fb09c779da84975121512a14f004bc8181322118d5733d",
+          "raw_byte_length": 653
+        },
+        {
+          "object_cid": "8181202a03a7d8151210da9c7ef9f2e6099cf79d0579d64c7a9be3f36b957c7c224f6e",
+          "raw_byte_length": 441
+        },
+        {
+          "object_cid": "8181202a85fa5953d52cd9a730e225f1b7d16cc99056878ec73d52db2d0172e623c170",
+          "raw_byte_length": 369
+        },
+        {
+          "object_cid": "8181202bda5125f32b0ce970ccec9b1584cface1afae855849ebf9a21e53a6ff7ecd21",
+          "raw_byte_length": 1073
+        },
+        {
+          "object_cid": "8181202beaae625559d57130d4b06b37f598fad0070f53f6c341fdb69b809a189b0aba",
+          "raw_byte_length": 331
+        },
+        {
+          "object_cid": "8181202d747d4cab6e50db1853d3cc85980c40edc2a7271a2d902e95341b894ed9e01b",
+          "raw_byte_length": 1520
+        },
+        {
+          "object_cid": "8181202fd5e8bdc8144d65469c76b1594bb5bc1be81426ffc31976372c9c4ddb5028d9",
+          "raw_byte_length": 422
+        },
+        {
+          "object_cid": "818120307729c7697accdfe34f1cab984a47c85dfdb8a8b664e867adf9bdb6cd0ed54a",
+          "raw_byte_length": 1376
+        },
+        {
+          "object_cid": "81812031b83e89f1483aea7f1453c8307c17442fa4f3344ca15cfbcec9d0847a6b7bbb",
+          "raw_byte_length": 2050
+        },
+        {
+          "object_cid": "81812031bd024218373c9f331c7ed7d0138c0d39bc9b3e81627af1a9e8431908956c15",
+          "raw_byte_length": 225
+        },
+        {
+          "object_cid": "81812034396fd0ee649207cb1ab985fbce8805718d5f85b12013d4e995a28464a126c5",
+          "raw_byte_length": 774
+        },
+        {
+          "object_cid": "818120371b8d251077703230ec65e8e544312763a4931211f056b6b8c512e858d82b8d",
+          "raw_byte_length": 1168
+        },
+        {
+          "object_cid": "8181203a41502f8285d962d37c6765f20d709d455b9242e9aa39556cc0ff5fa686fbf7",
+          "raw_byte_length": 744
+        },
+        {
+          "object_cid": "8181203b83dc6979e75181ba1e86eac98cd18babb2a2aef658bdc8f6140d5003ec4976",
+          "raw_byte_length": 108
+        },
+        {
+          "object_cid": "8181203cfb42f972e523849608cb38c3a46bd15b49a18a854ff75cd22ca611ba89911d",
+          "raw_byte_length": 596
+        },
+        {
+          "object_cid": "8181203d248d344e883ce852b9d29e28841131f27070f0efd73651524004475034f7a4",
+          "raw_byte_length": 842
+        },
+        {
+          "object_cid": "8181203de2377702d5aa3cdb912aec8e13aadb151a93e67a7e0036dac7d7336a21f976",
+          "raw_byte_length": 532
+        },
+        {
+          "object_cid": "818120411633aa57ca0284d3f40565cbc0f1f6b7a411eb0ec9cdfbfe5370ba51a94f4e",
+          "raw_byte_length": 1372
+        },
+        {
+          "object_cid": "818120415e4c37941ca55c3d82fc180945a7e935a5ed6b34fb7b5120dac96355539961",
+          "raw_byte_length": 176
+        },
+        {
+          "object_cid": "81812041d411a0f114458e43044a5b44c8df02ab1bfeea91109a4a9cadb1782a34fcad",
+          "raw_byte_length": 1126
+        },
+        {
+          "object_cid": "81812041f7799338f81d0dc1021012e3fdd3165409c3d778af52513c7ad3fbcd99f52e",
+          "raw_byte_length": 1217
+        },
+        {
+          "object_cid": "8181204445bf6651a714b8b81e3de52c4b7e081a8fae6ce869231c9406db8e8da90efb",
+          "raw_byte_length": 581
+        },
+        {
+          "object_cid": "818120444761f455148cfeae748f1470fb21478cc9bc67554a748c4c42ea58b803392f",
+          "raw_byte_length": 725
+        },
+        {
+          "object_cid": "81812044cca1c114a18d3304a1e6d6c239965071c6e578a7b39b22a946a0e7591f604b",
+          "raw_byte_length": 320
+        },
+        {
+          "object_cid": "8181204522f18300d797c04a33bd938dd155d47b9bbd61e88b211c9839c4caefd84a9e",
+          "raw_byte_length": 846
+        },
+        {
+          "object_cid": "818120468ed0bf1296a24a3f4c58328b4dcd82cfa479befe3cc02aa3438b10d779e4f4",
+          "raw_byte_length": 2065
+        },
+        {
+          "object_cid": "818120479f25e3e72fc12cc2a6d84f5f32a4fe368ecd01169592f3fdae63997283818f",
+          "raw_byte_length": 1944
+        },
+        {
+          "object_cid": "81812049e3727c1a0117e4b9967de988190a9659b2d71a5cfca5e2ca02064a4765d594",
+          "raw_byte_length": 1001
+        },
+        {
+          "object_cid": "8181204a5f31581da8413e0c4cfe08e43d6f66a858a325a083e6460b9323f53c202157",
+          "raw_byte_length": 1868
+        },
+        {
+          "object_cid": "8181204b1a59edeef853081b2674a241035e73a5f86d91128dd55ad5b9bd74dc888116",
+          "raw_byte_length": 1111
+        },
+        {
+          "object_cid": "8181204c24bbd0023d568c01860ebebaff5c3c4c4d78450f28424f4f26eac8a660c979",
+          "raw_byte_length": 1380
+        },
+        {
+          "object_cid": "8181204d3d955e309d3f13fd101dff4d5c92736dea1c3f5aae41ad09a4767b384cc6c7",
+          "raw_byte_length": 721
+        },
+        {
+          "object_cid": "8181204e4e863c9dd23511da2e436af51074996b6e5cacb8d0ff6e97b0c8cb6a2449e7",
+          "raw_byte_length": 524
+        },
+        {
+          "object_cid": "8181204f2be47fa45d5cda5ff85a087eaed051ec626d40a36d9204d7867d50eb5ddb3e",
+          "raw_byte_length": 1005
+        },
+        {
+          "object_cid": "818120500094ba603cebb005561ff83ef89894e59cd037e7ba4ec0f65e2eedfe256ee7",
+          "raw_byte_length": 672
+        },
+        {
+          "object_cid": "81812050533c03dd988b8531e70d22b6aee9532ce24fdefd5621e57348681769a8a445",
+          "raw_byte_length": 1361
+        },
+        {
+          "object_cid": "81812051b41d0fb866fa95475313aa26cdefcccc4543669e600fbe9af0b381dcf7745b",
+          "raw_byte_length": 948
+        },
+        {
+          "object_cid": "81812053ce8405748a5736f705f2377a1b4321b57657f7dee34c39a0d47a46a1a9c310",
+          "raw_byte_length": 895
+        },
+        {
+          "object_cid": "81812054152fa5b3f51a2200545be425a14fccd25733e78096897695d6af339321f78b",
+          "raw_byte_length": 1251
+        },
+        {
+          "object_cid": "8181205573b9ef4f8c5b213cd4033d6997b2380631e46afc6b25f320176294987b5fd8",
+          "raw_byte_length": 865
+        },
+        {
+          "object_cid": "81812057616384d1220ae561fbb3d823377252b52b81ee806e0c4f47d832fa14e4a85b",
+          "raw_byte_length": 1694
+        },
+        {
+          "object_cid": "81812057d99036f95748f44d0ae191c7ed74c4cb411301ec96da92e8d805844a5116f2",
+          "raw_byte_length": 861
+        },
+        {
+          "object_cid": "81812057e43746e7a294b44e8ff4082f314b4109b66dc837a1d1eb1a4f71fa2c7c2d29",
+          "raw_byte_length": 2103
+        },
+        {
+          "object_cid": "8181205831849493643f86aa832ef71637d86dd7df925ce26736704ae6f1c6fdd2c5d4",
+          "raw_byte_length": 1327
+        },
+        {
+          "object_cid": "81812058d3455beb98c4d8f38b9c1b58092dbcd24db0e03857aff8d8bd567a44261b1b",
+          "raw_byte_length": 263
+        },
+        {
+          "object_cid": "81812058ea41a728cfbc360c356f474f949c1cc0ff1b41cf50ace2f2799bbaa338a1d0",
+          "raw_byte_length": 1993
+        },
+        {
+          "object_cid": "81812059123dcb35762de38c376be8d7b5f9fb6d3d75dd61cb2cbeb4b7505ce41289e1",
+          "raw_byte_length": 683
+        },
+        {
+          "object_cid": "8181205a7ab998e204758870b560b5579aa86d375782b0806db73e9f3b4c657fead74b",
+          "raw_byte_length": 1815
+        },
+        {
+          "object_cid": "8181205b2df80e0a2d0440eba26b1f007b39297da3c1a6cd4e4a49f072479bdbaaaedb",
+          "raw_byte_length": 1607
+        },
+        {
+          "object_cid": "8181205b3b5dd359378f991a8cec79f9735d001e63a4a595d88575ff01b9322b7af3c0",
+          "raw_byte_length": 1781
+        },
+        {
+          "object_cid": "8181205c52379aa881dc25c08862af73322fcbb9057bd454099784b38ab15ad87414e0",
+          "raw_byte_length": 509
+        },
+        {
+          "object_cid": "8181205c9bcbdfc97b1fb8db387e74d6da1f90b9cf1c605967201e13fe97cf5169934a",
+          "raw_byte_length": 1785
+        },
+        {
+          "object_cid": "8181205ca1a3be0c36e3561859c6e1db6a5ba54061ed79c29a7fc3657295f6dfc5c73d",
+          "raw_byte_length": 1569
+        },
+        {
+          "object_cid": "8181205d28cc4db243a6578bacb0ab9367d9c799487c54d731852648d51bd7e9cd97ac",
+          "raw_byte_length": 1107
+        },
+        {
+          "object_cid": "8181205ef9868002d67977d364a3b45b40df02bb78fc0743922985de634ffed0511a33",
+          "raw_byte_length": 740
+        },
+        {
+          "object_cid": "818120602c1446f0922d1d3f3c9523b404293867aa667954a28c9e250e3e629e91e6f0",
+          "raw_byte_length": 1478
+        },
+        {
+          "object_cid": "8181206249baacc1bc4eeeee1afe191f658b7d9a539cec0c503e2ba253e7afbe7d8a30",
+          "raw_byte_length": 2046
+        },
+        {
+          "object_cid": "81812063f1d2112915c58dada548b55c8c129c51796b0e6af43b4a32240a4d0bb3edfb",
+          "raw_byte_length": 1997
+        },
+        {
+          "object_cid": "8181206441918faa42ca5318247bb957df038cebf355ea952e17c574ea858cd9e90615",
+          "raw_byte_length": 933
+        },
+        {
+          "object_cid": "818120644612fb6c06cfbd2c999cbba876f5889fe17540988aa595e6b895452ec6cc44",
+          "raw_byte_length": 384
+        },
+        {
+          "object_cid": "81812064a44c4c9f0a33f38ae37b063a3cf8490139e7a46fa479c1a7e6d50b2f6053ba",
+          "raw_byte_length": 1308
+        },
+        {
+          "object_cid": "81812065843fe2c7477455c7b69068d69623da72c32d60c1a0081bdfe0b66af9e07243",
+          "raw_byte_length": 1709
+        },
+        {
+          "object_cid": "81812065fb3d66a316d768987da9a0bdd3049660b4453ac6129890f96df9bcc96131fd",
+          "raw_byte_length": 566
+        },
+        {
+          "object_cid": "818120678d39ccc73272fec1d8e077d181c1d46cd340f3193e41fe1d19afdd5f0cfb2a",
+          "raw_byte_length": 1732
+        },
+        {
+          "object_cid": "8181206818b138bdc16813e6617654de4993b133a896d7bf0eea8c80caf4c98044bee2",
+          "raw_byte_length": 123
+        },
+        {
+          "object_cid": "818120693fbfab7e43140d287fd4e87b93f02b5320368e99a7275c6e9ee69d03ea7075",
+          "raw_byte_length": 903
+        },
+        {
+          "object_cid": "8181206aec22254f51bd47c7c96a7c95a5b295470314004663be326e630d33d8059120",
+          "raw_byte_length": 990
+        },
+        {
+          "object_cid": "8181206b78d1d1e8ed19f549b97a8a9f24a6fb20e4f52ebb1af91d1f9cf2101bba8d85",
+          "raw_byte_length": 1891
+        },
+        {
+          "object_cid": "8181206c7a34da4e625dc94f752ec062fead5e6f0b0cca1ac4aefb78db7ac3b5c46283",
+          "raw_byte_length": 365
+        },
+        {
+          "object_cid": "8181206e0fcafbf869df8f01c89783cb06a9e85e954ee0a126efc3c0a3288456c59e3c",
+          "raw_byte_length": 475
+        },
+        {
+          "object_cid": "8181206fc7f9fb0ed2712d97207895a0829fb14c83553c8546663fb8c764b608b1f2b0",
+          "raw_byte_length": 789
+        },
+        {
+          "object_cid": "818120704e9f343d9b633539296230aef20d25e051032a18d6329f871ca18f1e423258",
+          "raw_byte_length": 2080
+        },
+        {
+          "object_cid": "81812072165ebddea2e81bf2f0a0a62117cda8b5cf37dc922c438f8007d339eae31d70",
+          "raw_byte_length": 528
+        },
+        {
+          "object_cid": "818120729013ad53f81e4e41f1fd781ff41825377ef83fc9a7397427d6e546965421d3",
+          "raw_byte_length": 1323
+        },
+        {
+          "object_cid": "8181207309bdf3315382d20a80da6da2453921a17ede130f71a7a059b736dd29092fb7",
+          "raw_byte_length": 1410
+        },
+        {
+          "object_cid": "818120737754dbfd2c9eced775675dec4888e92f1201c0fe0c8e76fc77b559f7ccea58",
+          "raw_byte_length": 354
+        },
+        {
+          "object_cid": "8181207434d5e33d358c87cfb222085bcf56dc146b77a88d7e2ccc201799fbb53bb8ed",
+          "raw_byte_length": 1357
+        },
+        {
+          "object_cid": "818120752c7605e56da5afc227875722ec432742aca324c9c799bbcbe84f9efd58ef4a",
+          "raw_byte_length": 1096
+        },
+        {
+          "object_cid": "818120770b3c3c3f20c4f867487fa75a6cefeed9b57e8abd547fc3593715b54589daf7",
+          "raw_byte_length": 2008
+        },
+        {
+          "object_cid": "818120774bb1742cb83ba8c5ba364fa0c198c290f7e913e1ff3aba920ed80bfd0933a9",
+          "raw_byte_length": 1959
+        },
+        {
+          "object_cid": "81812077a63d2a9c3f5d5030e7d9d8581cb95425d67dc12a30ae4a137d32822b2670ad",
+          "raw_byte_length": 1289
+        },
+        {
+          "object_cid": "818120782af86d1a7da6f1069c761508df2940f3a55eb5601dee86ee9f71d15b3c44ac",
+          "raw_byte_length": 827
+        },
+        {
+          "object_cid": "8181207924c336367acbb452907470595692d7e4cf440edd32557adf48946f25f88311",
+          "raw_byte_length": 619
+        },
+        {
+          "object_cid": "8181207a1344eb09cd9d17c9265691a7cac42cc5ab8a7ac0797b3e5c22ec8c3e0985a2",
+          "raw_byte_length": 1149
+        },
+        {
+          "object_cid": "8181207abbbb7d8bcdb0e93290b92916bb1bac8544b0c1cce95cc857dcd983d6c6de63",
+          "raw_byte_length": 1391
+        },
+        {
+          "object_cid": "8181207b268bdee06d637ffbf37264b518f88fbb08d225469a03cb214cf8ae906371fb",
+          "raw_byte_length": 543
+        },
+        {
+          "object_cid": "8181207d21018ab0fe3e897c187776a9c7fbfaaae88e3cafdbf2a16c150b5a3aab2623",
+          "raw_byte_length": 153
+        },
+        {
+          "object_cid": "8181207d244f3992acbee25c1e5f884fd646c54d27dc3c907878989ae48fb2fe8dde49",
+          "raw_byte_length": 884
+        },
+        {
+          "object_cid": "8181207deed5a06f8a6696f1d4a42f5fb4cd62ceccbf704c74a210e489ee9d1643b18c",
+          "raw_byte_length": 1319
+        },
+        {
+          "object_cid": "81812080e1ca510b013b7493e8f5964184037a6cff958a6eeb5ffb9854d20f32900590",
+          "raw_byte_length": 1713
+        },
+        {
+          "object_cid": "81812081af559b0c842a0be473095f9d6be19b05fa608cd14ae15bb135e53f013dd3fb",
+          "raw_byte_length": 2114
+        },
+        {
+          "object_cid": "81812081bd8d1df7b29b0e5e97d1fcf8590fa1388897a7cecdb9cc0e584165aa082dc5",
+          "raw_byte_length": 1429
+        },
+        {
+          "object_cid": "81812082796939ef1dbcdc0309182bd322d36dcf6a349716b7ec58bd6fafda35241194",
+          "raw_byte_length": 259
+        },
+        {
+          "object_cid": "818120830f0939084273370a697eb842917aaf7d0f8e3d5128a4b00ddadd6da2f3e3ff",
+          "raw_byte_length": 2137
+        },
+        {
+          "object_cid": "81812087d4b561b0386798e8eec9ed58751435677ff79f1960806fac71bec8f5462ea5",
+          "raw_byte_length": 1043
+        },
+        {
+          "object_cid": "81812088e7f327e3e784bece49627e86f0c45e74e2343a4ae8e6e67ec085ba82204cf8",
+          "raw_byte_length": 157
+        },
+        {
+          "object_cid": "8181208b2a4358aadd08b2032f1650f8b5611121e8b7ad60ae1932ad972387260b164b",
+          "raw_byte_length": 301
+        },
+        {
+          "object_cid": "8181208bef81437924ae80a224a24ab2898c687b276702716d42785a49ccc45d29a5bf",
+          "raw_byte_length": 1849
+        },
+        {
+          "object_cid": "8181208bff8a8c74497459dd97c18acb3e397ec41d3fcf1934d293ba58c4e61f90cafe",
+          "raw_byte_length": 1588
+        },
+        {
+          "object_cid": "8181208cffc4a031516e75324accfcc3368fc45aea4819f569b47c0398f5a81b3427da",
+          "raw_byte_length": 547
+        },
+        {
+          "object_cid": "8181208d1c9cc8f31f2992b1fd1b47afd891e898ba2cb4c3043aac6969eeff297ecb96",
+          "raw_byte_length": 1221
+        },
+        {
+          "object_cid": "8181208d5e315d6ed092100ea5c6a7a3910b21d0512e0690ecb61955a786e72cd2c8c0",
+          "raw_byte_length": 759
+        },
+        {
+          "object_cid": "8181208d78da1557608a8b57b2a03cf7183f003b718f445c2e5d41cbddd47e5ecb7eab",
+          "raw_byte_length": 937
+        },
+        {
+          "object_cid": "8181208daf602299dd3c30906042dde6d6e95df84c0f60f187c49ef84b6d757ff38ded",
+          "raw_byte_length": 1482
+        },
+        {
+          "object_cid": "8181208e57d3d15579cc482182dc601dffbbaa114387e30aa764d0d7f026a9426763ae",
+          "raw_byte_length": 1622
+        },
+        {
+          "object_cid": "8181208e8a08ba94e40c07b9df79baa42d2bf18e08b14e0ec3ae06373c2e6f8f9527d3",
+          "raw_byte_length": 456
+        },
+        {
+          "object_cid": "818120911d3a3b56074303ba7a88bcbee282c0cc87837012d6df1b1f7c72964c344f7e",
+          "raw_byte_length": 952
+        },
+        {
+          "object_cid": "81812091272d2fb37564fc7075e9c93015ad95b4dde086bfde77816109db288766c455",
+          "raw_byte_length": 812
+        },
+        {
+          "object_cid": "81812092d4568db049b0499c4aa089c7c78a31bcc55e0b4e7a14e2c2db5c90e5f9fc99",
+          "raw_byte_length": 1573
+        },
+        {
+          "object_cid": "81812093bcb70724d1e6d496cd787bf1b0eaf5a1483d7887d5ac870176620553b70bad",
+          "raw_byte_length": 1444
+        },
+        {
+          "object_cid": "818120956e69936b8e9f969276cb7679be72a63c997c71f3777e1861c6be38a3422798",
+          "raw_byte_length": 312
+        },
+        {
+          "object_cid": "818120963ad09e9f1299b7745365c66d06f6864270d3aaec860ba64437c6e230215640",
+          "raw_byte_length": 2012
+        },
+        {
+          "object_cid": "818120967bdcdb484b93a4649c9e694c5b87b586e6a2af325274ffec16bc0fc9ef16e3",
+          "raw_byte_length": 494
+        },
+        {
+          "object_cid": "81812096cfe195e66c6548e32080d658fce7661263d55a54af40619465b86993d85448",
+          "raw_byte_length": 691
+        },
+        {
+          "object_cid": "818120974fe0b711b3bd1aa820b3823ae94fbd3c65bda14145e97eb2c5a335975928ef",
+          "raw_byte_length": 585
+        },
+        {
+          "object_cid": "81812099f84062326bd434054e0b7b8f34cba1f017027f3d45f2a00ef504c38d7867ad",
+          "raw_byte_length": 899
+        },
+        {
+          "object_cid": "8181209a5a30540455c85f1e5c53be5224b95aa3629525db2a9fd7515c6e8170253180",
+          "raw_byte_length": 1853
+        },
+        {
+          "object_cid": "8181209a6155db6ee449306f2ea6c63d2cbd2e524b6b19aa5024fbacd827075b67a47b",
+          "raw_byte_length": 1285
+        },
+        {
+          "object_cid": "8181209c3736d08ddc85dc878635dcb6b7855a69e53fb43118a391e23ca83862389835",
+          "raw_byte_length": 1077
+        },
+        {
+          "object_cid": "8181209d8aa5bbecebbf62b3db24765e67d36dce1e574ff0688adf02e521988b75eff0",
+          "raw_byte_length": 1062
+        },
+        {
+          "object_cid": "8181209dd084a1e295f64c958aa6323dac5c2b442a0ccee45458334ad095eb9ec9b5df",
+          "raw_byte_length": 1130
+        },
+        {
+          "object_cid": "8181209e29d15373f7f16c067ea558e2b61884c8512ce057570717811efed0dfd4e140",
+          "raw_byte_length": 100
+        },
+        {
+          "object_cid": "8181209f73e062782edc12ac4b1924f29e88e5e4acf81a72643ad265af2802629dbee2",
+          "raw_byte_length": 104
+        },
+        {
+          "object_cid": "818120a05aaf5a5dd2308bf6a87e246f986b51ab0f89e413c19b3200fcb902ee672ba8",
+          "raw_byte_length": 986
+        },
+        {
+          "object_cid": "818120a26ca4b65a433000ee3750b709c8f7a6e816ea8760fbd4e2bc97e37b3dcaab98",
+          "raw_byte_length": 191
+        },
+        {
+          "object_cid": "818120a2df744602da2e630b3eda80e9a829cef5dc94d103b0b6073dd78c7df064e866",
+          "raw_byte_length": 1463
+        },
+        {
+          "object_cid": "818120a5f1d964068461423edcef85da9dde1e3b8a4a32256709009c614d851d8f9508",
+          "raw_byte_length": 1145
+        },
+        {
+          "object_cid": "818120a619d717d227fbe69acbcdf1df914f59b246bd878c49b423790db6629b2a7ff0",
+          "raw_byte_length": 1516
+        },
+        {
+          "object_cid": "818120a64a1e7eb0b41cd60040bf7c881073edf395d78404b444ee7ec91ac44583a753",
+          "raw_byte_length": 1255
+        },
+        {
+          "object_cid": "818120a717ac0de5ed69ff7097017cb02808f4fa01b5cb89a3e1b7b203590460274800",
+          "raw_byte_length": 2061
+        },
+        {
+          "object_cid": "818120a78e8016b7aa8d59c0adec2aa4992274afe10998333fa5365ea82e02a769b1d8",
+          "raw_byte_length": 1338
+        },
+        {
+          "object_cid": "818120a9c91cd146fafa422b0d184a9ea8f6d2d4dcffc47acf1e5c305631a65e58dd43",
+          "raw_byte_length": 2099
+        },
+        {
+          "object_cid": "818120ac4f169eee8306284eb5e656b5fb965bad9b5f1e2be740f6179e31e8ed9be028",
+          "raw_byte_length": 967
+        },
+        {
+          "object_cid": "818120ac70979b1744359576b9f83d26cb24d00b3dd88781d2d4fb0cf47a76280c4d2d",
+          "raw_byte_length": 1550
+        },
+        {
+          "object_cid": "818120afa28ac357675278f394a922bee6dd5b81401a87d12f0f9def676a51b85143fa",
+          "raw_byte_length": 210
+        },
+        {
+          "object_cid": "818120afe500c2e279b001971d63479a1e6a18dc7e793c6da98d553e09a0f706263855",
+          "raw_byte_length": 119
+        },
+        {
+          "object_cid": "818120b0fb56936d8bc323879f6c5a147801d6b0e9d268a2c0eb47131d1d2bff498bcd",
+          "raw_byte_length": 1679
+        },
+        {
+          "object_cid": "818120b185fec40d381ace6af269a87c7a53384e3f61fa4e87da69dfee7dc22908e47b",
+          "raw_byte_length": 490
+        },
+        {
+          "object_cid": "818120b23bca5a1dbf666cc8d0225230149396278c483d876f11602b29bc45cef474c4",
+          "raw_byte_length": 1800
+        },
+        {
+          "object_cid": "818120b27118ff1a5f7d02fa6b3ad2746341bcf92b2f1c03918fe4640bfe835e9d712e",
+          "raw_byte_length": 1160
+        },
+        {
+          "object_cid": "818120b2817392774ab37a34eec66f635c8f580b660d1cc24ef06b170fef014d68b6db",
+          "raw_byte_length": 1955
+        },
+        {
+          "object_cid": "818120b2ba79881b084e0771be1965c3061e2b6581f613c7949d6a25aa98094736b3d2",
+          "raw_byte_length": 1978
+        },
+        {
+          "object_cid": "818120b3a1c61298049f3d8a4bc6d643b0405aa57eea70eb6002c1261be2cb6c0fcc5d",
+          "raw_byte_length": 1202
+        },
+        {
+          "object_cid": "818120b3a407f1966fd6377c79aeb809ce59996c7166bb31e18588ef73d17e130c7c70",
+          "raw_byte_length": 335
+        },
+        {
+          "object_cid": "818120b3eb2267910dbc03bcf1bda7b9ef7274fa01eb29e85cfabe896db011271acbf9",
+          "raw_byte_length": 638
+        },
+        {
+          "object_cid": "818120b457d0ee37301f3f58f372cc9c616a6d11713ee206d1e8275c9f92afb0cbc67c",
+          "raw_byte_length": 437
+        },
+        {
+          "object_cid": "818120b499763641994660e5afdf4a9f06c99043f48b25e7cf2fc9da9ea6f82d1540e6",
+          "raw_byte_length": 229
+        },
+        {
+          "object_cid": "818120b4b4df8f68d5511bb6267e1f8c95113e67cd0d7c68dd89a27ed1916f360b5c1f",
+          "raw_byte_length": 206
+        },
+        {
+          "object_cid": "818120b5c51db61232e5d3d4290b997977a9f089504d5ae741354ed64f99cc40302151",
+          "raw_byte_length": 1448
+        },
+        {
+          "object_cid": "818120ba584e9f797a0d5e07fe88e6efe6b6414bc616520c4aeee55fcfa5d6df343375",
+          "raw_byte_length": 2027
+        },
+        {
+          "object_cid": "818120bae6a3d1c9df96e4521b001d6cd7839fba9ffe0e490e5148e26d84679e86c975",
+          "raw_byte_length": 1838
+        },
+        {
+          "object_cid": "818120bb95c5c99f2189be75cc3183ebde84417959990f88f00798eb973ac4b082ebb1",
+          "raw_byte_length": 562
+        },
+        {
+          "object_cid": "818120bbb99b3b9a2807d2bad19966e350b927abd00979379d04547cddde4b2864c3aa",
+          "raw_byte_length": 479
+        },
+        {
+          "object_cid": "818120bd0e636eec473bbee83368d87587cc957c6d7d352268a56b80e3b67229bbcb8d",
+          "raw_byte_length": 1009
+        },
+        {
+          "object_cid": "818120bd111b9755927836b12617e027afefc15e9e0e6eeb7c8ca794d8f01f93333696",
+          "raw_byte_length": 407
+        },
+        {
+          "object_cid": "818120bd68a37fb668ef35b07964b87cc620b9d0320e35dfa546a56449b048786e95ed",
+          "raw_byte_length": 914
+        },
+        {
+          "object_cid": "818120be169e01dd981ff981a811ebde565242bb703db42919090ed583f3d9ac192665",
+          "raw_byte_length": 2084
+        },
+        {
+          "object_cid": "818120c027ff144808415867326dcc893395db4877a94d818691754a3b274327f9caec",
+          "raw_byte_length": 138
+        },
+        {
+          "object_cid": "818120c2cee8bb9b84e8738851d54758a01f6c7d1b719d57f75f2f25ed0de9847b5bf8",
+          "raw_byte_length": 1270
+        },
+        {
+          "object_cid": "818120c5db2cd1d43dbdedb6ac603469ea138712eacfc4d8a63c32b3bb934e3268e036",
+          "raw_byte_length": 971
+        },
+        {
+          "object_cid": "818120c6796988929130f6c0712b493aeb0b8d7fcf852c7b1b4a1e46a742826caa6ddd",
+          "raw_byte_length": 418
+        },
+        {
+          "object_cid": "818120c8b80ea6490a2ba8488510c235d0afc3ca806e32c968b8f476a98961eb98a907",
+          "raw_byte_length": 1414
+        },
+        {
+          "object_cid": "818120cb40e66328238869693a297f0dbd69881a6bc6d7901beb3add59ac6ecee1a431",
+          "raw_byte_length": 1925
+        },
+        {
+          "object_cid": "818120cbc176c4ac77d0c0488a2e17aecec37a46ebb8edfeff8b4b13cc955e4eadb8cd",
+          "raw_byte_length": 471
+        },
+        {
+          "object_cid": "818120cc0bbe6a5225361c865895b8d4abe557ab21891b88195104fa2817395a95b153",
+          "raw_byte_length": 1902
+        },
+        {
+          "object_cid": "818120cd8f3993b9e2095fce9741c0d4ecf25e43260b03ad4499c8ecf79fd71c186d63",
+          "raw_byte_length": 778
+        },
+        {
+          "object_cid": "818120cdcd2abaf1c1b0cb967956f986a684be45e7bc92dc6a651388b2a0edacf82b5e",
+          "raw_byte_length": 1819
+        },
+        {
+          "object_cid": "818120cde13c0b4d1d1179769f4e49a47116b301a965ba19f2a0d4682a1ff2f5e16d4f",
+          "raw_byte_length": 1467
+        },
+        {
+          "object_cid": "818120cde1a4ecdd96db6b93159c8ce3a09ebda52cbb7c15cd2a5ed618ccf0b1aa3851",
+          "raw_byte_length": 1660
+        },
+        {
+          "object_cid": "818120ce6641748df8c2ce263ffe258124adb026b192d74103dccc74aebbd745a2f258",
+          "raw_byte_length": 1274
+        },
+        {
+          "object_cid": "818120d0c394e4bfe960ac473c64de00e5d94799ea296e5e7f3f4f65bac32843442aca",
+          "raw_byte_length": 513
+        },
+        {
+          "object_cid": "818120d0fba23321f42f2476759b2ceb4d6ca572c44d610955899e41d1714a9a7779d1",
+          "raw_byte_length": 649
+        },
+        {
+          "object_cid": "818120d1802a05077581aceb4fd14b1fe0ed66af4216cf2d5366bd5fbb40e367795955",
+          "raw_byte_length": 615
+        },
+        {
+          "object_cid": "818120d1e0eb0ce2ffe365f2e6d833eeb06a66db4106c4731bbe1d0947559f8173e2f6",
+          "raw_byte_length": 388
+        },
+        {
+          "object_cid": "818120d42165738d202edb6294fb0162364a20ccb01d8df29f82f2eaa28a68ab1cc309",
+          "raw_byte_length": 1501
+        },
+        {
+          "object_cid": "818120d494655f22d60e7d9dd58e72adddc87b63452f19818d3caf16b2176be0bf36f4",
+          "raw_byte_length": 1183
+        },
+        {
+          "object_cid": "818120d750bebd05b9f9b4f2ec54120a76846c164117fdfcae9a17680eeff9593643cb",
+          "raw_byte_length": 1179
+        },
+        {
+          "object_cid": "818120d7d344f9c2e4bf6c981a529425ed43d750dacdb11aad10d121dc0c7e5da9e87e",
+          "raw_byte_length": 797
+        },
+        {
+          "object_cid": "818120d7dae2e440eb4b10f549f5f17a818f86b7c7610ed67429297f08c7d152f7b14a",
+          "raw_byte_length": 195
+        },
+        {
+          "object_cid": "818120da6eff8de3bc23a24e943ff0285dd6385a4414df9adaafa5a8ca0179cfa0e8cb",
+          "raw_byte_length": 702
+        },
+        {
+          "object_cid": "818120db9fb90fcd8bb4541d338024c8290140221aefb3bd52ce000aa782b97b261774",
+          "raw_byte_length": 2031
+        },
+        {
+          "object_cid": "818120e045c9e36ccaf8f98593b17c8991d0ad0722ba90764a0dcb502e8a764e760282",
+          "raw_byte_length": 918
+        },
+        {
+          "object_cid": "818120e13ab498459cea4b06a5b3bd561eff673652c3dd40becc74e23243499480bc95",
+          "raw_byte_length": 850
+        },
+        {
+          "object_cid": "818120e17df0a6428402e74627545b0db05e3440db0bd27f9833c44e596e51fbc8da6e",
+          "raw_byte_length": 248
+        },
+        {
+          "object_cid": "818120e2df49354852063564f53e93ee6c2cf4b959ef1b327a5a7cc56e38bc20da503c",
+          "raw_byte_length": 1198
+        },
+        {
+          "object_cid": "818120e2f4328c9d6c3d5f2b3b0f99ac9851fbbae797df24fd0431c089ff931890ae96",
+          "raw_byte_length": 1266
+        },
+        {
+          "object_cid": "818120e31f961adef6479d810a95e3dc888eae25810d4d71292ada118edd0df996e54f",
+          "raw_byte_length": 1762
+        },
+        {
+          "object_cid": "818120e329556fdc22dfbe4d6363e988d07046959ea1024add6a119a93508b7ddf8cbb",
+          "raw_byte_length": 1213
+        },
+        {
+          "object_cid": "818120e3890e162434916d7a373172cb68eeb09631e7ec596a3535a79b02d611172c43",
+          "raw_byte_length": 793
+        },
+        {
+          "object_cid": "818120e3d3d17f93eb3a41fdbc40d4c293d5e0b0d58db170abb02df038bc512c1c7ffc",
+          "raw_byte_length": 1497
+        },
+        {
+          "object_cid": "818120e417f6644c8a42c6480cf63222d1e87ad39f7aa5f1e1cd1be72c1410b57d8b3d",
+          "raw_byte_length": 1641
+        },
+        {
+          "object_cid": "818120e60601821b2ce5a0479fc954bc17d9ac3fe2e4366b24c002f718274766869b4d",
+          "raw_byte_length": 1584
+        },
+        {
+          "object_cid": "818120e6881baac8e51727c6c38091963fe732f66b3077e571a2f34ff5d42be80788bf",
+          "raw_byte_length": 1906
+        },
+        {
+          "object_cid": "818120e7f0ec678fb205de88807bd554e3b1fb673aa36227fbe6cfb2c7053de0965b8a",
+          "raw_byte_length": 1626
+        },
+        {
+          "object_cid": "818120e86a0653e848330c8d66e79c856003ed87f82a448d093efb986c4e35f85a6e2d",
+          "raw_byte_length": 1940
+        },
+        {
+          "object_cid": "818120efb6e521670beaa4699d23281cb9c6c925632c39cc8119599885c0f295812231",
+          "raw_byte_length": 350
+        },
+        {
+          "object_cid": "818120f24602ce3d88e01edc81ce058a37646acce11af2cc88163dafd49a08d99e2464",
+          "raw_byte_length": 1304
+        },
+        {
+          "object_cid": "818120f3442abcf46914a9a41e641df7c647de50c1987f527a2ea57ca4a34da73682a9",
+          "raw_byte_length": 142
+        },
+        {
+          "object_cid": "818120f6ab68b825f7e749eb94b8b1e6e4886bb62f72727018f0af32458cf54530ca8e",
+          "raw_byte_length": 1236
+        },
+        {
+          "object_cid": "818120f6bc7e54de1660a6893c1d90efb3acb160a2fd4182178bc127097fb15c1d2a6e",
+          "raw_byte_length": 706
+        },
+        {
+          "object_cid": "818120f894776017ef9a8160c79d0064bdbbe4ef6127e2ba00b8349e7c166424826ad9",
+          "raw_byte_length": 1020
+        },
+        {
+          "object_cid": "818120f8cb9a2288d5fda00a7be2dcc948e0c7a06dcb067db091790d2798ff9a944242",
+          "raw_byte_length": 1656
+        },
+        {
+          "object_cid": "818120fa81f1ddf346bbf752381d16cd3dbb1fe34395838bd98fc7d25f6ef4ba6730d3",
+          "raw_byte_length": 1921
+        },
+        {
+          "object_cid": "818120fb5601ac9f9e8ff66c1fb1c48d4bf8bffada56b89a3154a0fa3f3a702f133740",
+          "raw_byte_length": 831
+        },
+        {
+          "object_cid": "818120fb6fbb430504efa34439fc5371cb60aeb9ac6197cdc39d444af1d0a513535576",
+          "raw_byte_length": 278
+        },
+        {
+          "object_cid": "818120fb9dd71f94de29ae5bcf9b5de3bee004099856dbc13407140249efae60dad3cb",
+          "raw_byte_length": 316
+        },
+        {
+          "object_cid": "818120fcc5f0d4b778c901b090dc9908e53c95c0f8f79287194bf7d4b7f5ce484d8e6e",
+          "raw_byte_length": 297
+        },
+        {
+          "object_cid": "818120fd2c9ab6c0c5d4ee8c96e59835bc2c8fe28243253d5a24f8a6a1b1d55c0cc73e",
+          "raw_byte_length": 2118
+        },
+        {
+          "object_cid": "818120fe704411e3251f79b3409af0cde722615f3be1899cbf037c92a4681f892def98",
+          "raw_byte_length": 460
+        },
+        {
+          "object_cid": "818120ff3f015f1c0ce34802c4686154430287ced20b1b68d0c294cbd2e2e462a5ec27",
+          "raw_byte_length": 172
+        }
+      ],
+      "pages": [
+        {
+          "file": "boundary/shard-depth2-leaf-0.bin",
+          "cid": "8181206c742586d4e69fce4362f835f9a62db13d2b396b16336a522371677c694c4800",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821d8181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b877d00e81812000dc2e04d89f9a8fa9f4fbf9171db00ecab1007ab7cd73e25bb10ae164f099dadb0881812001e0d818c8b3125927cc5048a9fbb74cf134426c4be7b6c868c341ff6b007e04e60d81812001fe59ef8aaa2a1205c98272ed9f37dbfd21c4d211a8e84eb4d25197432990f6d30d818120025773cfae2894f94dcae6861653f2f66bf742f26bfd3940eef19596ce720e068b0d81812004923440d2a8521a23dbbba5ecbced6bce221f45b50a328c976511a89c9a9237c00d818120051ea5d8379b104dc72c3eb9419bce49af19b37d9e078e50b52e254569349c589e0881812005c8beb0c16ef31ff2f191ba84f10cfa11f2492e8406f97d2d911c4b4525c40a9c05818120063b7ae93fe9d353746f6c48e8db601555421950910e8b8f69051b6d976d407dd804818120072b050cee7ab14c6e436e288468d0e8557b46718f8173aa5d29224328dd28e4f6048181200acc4815379b1856ee8410883936946c1985008543e9b8cebac1659dbf50d0cd9a028181200b45835dd84787637dbe6b01a89394817907fadf80cbcd9a4a4dc319705ca19fc30c8181200b85e4d6f203dcd212b2f70a6bc513229e557010cce32847a8565fdb8fc49463840e8181200be9792f375c6852d252e39c8485469dcace32ac9931850c968a7f33f905e72eb60f8181200c55c025ab892e984d19a2391c5c3e3aee0ffbbd1eaf333b9ed01888ed081df5f3058181200ccda4ac3990e0265cb5ed878e29dcee501f4ba680386c5a4f396d4465dfb5f7be0a8181200e92fadbd40435477aa9bdb2edbc76960bdbc9ba93ea66dc86db417d2375fa96aa038181200eb882f0dd317ac24bde1877a16bc09c1c0c873371aa0b74d3e784669f17fae3e50c8181200f3700cec1929bd6e4fafff2d31fe8956d74cf289e8f6cf009e3ca38fd3f6c75af058181200f3b7a7c0cce3f71b88633b5cfd0c4338144d0adbdac2f40028bb8bfc3afaca8e005818120103a4cbeeb6f1eb72bc09e8a5904eed54ab4ea8018db15c82c41d96536c72a039a0d8181201089e035229b50b29d48a9f6854af0170c2af8815650dfb974db0baece2a86a8fb0b81812012d94b60f308b5572f640fee7f8c829408399a0469bd3c3b91d6e0448873a990a10181812012da5c58da68ff13e053b7b7a82faa45ed971cd9306f37176cda3dd36acf3669930381812013235a385c9627af65c41b4d182472ea9b9a38576b91289e09d15c5316157fd98c098181201544c577d9dda1584cf2117514bedadd76fcc9ed66aa9ffeb92f017f2e9f1ff4cf0d818120156d3f86a163d5bc4d4cb6df637692ff069ce14a6cb2c8448bbe06a6bd1e42d98f08818120159c675fc3a94efc25cf38565871b49799775218c106e454022340f28f8ec291920c81812017341189942e0103c300685e781ac0ca3a1ba2288b83b410c1ef01f2493e58bdd009"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-1.bin",
+          "cid": "8181200ddf8e7ac39066ebcc9304200c333159a21e211c1d7dc2c68890e86fc8072b07",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821d8181201828bd5238edef9b11a2c69cb563eebc3cc1437c0d15e9b382650acbae87ee45a208818120186d23a1f0ae929314be30310baf2ae81eb5972d310186fa2e4b5e0f4bd13432c10481812018b0f86b00cff3ef4fb0a8c3409de2d6cfc2a0f6b1f9c664f32b4cc2ba0ee09af5028181201a8d11ffdf295cb2cab462914bfffc544270790476c1c035de59c26778a1eaae8b028181201b0fc2c512da81bfb12d6618138082b7cf58fb21970958df766c4abd7d628e86d5108181201cb3fbaa1e0aa4e670b40824609eb2b380f720fbbaa5485c1c64347cfd1ec9bed6018181201cde702acf2e977556e4717c82327c51fb0576d4831edac7a51da47b34b2de5cfa048181201d2bd14c858e52a83a2282db579cd4cc4b62cd25762fe817957a5c212770f33df4018181201dd389e61a04cd8caa7b4da8edfa3b19ce7fddae6c16868319c8b87075bd7f46df0e8181201e70a70a6937df26258721f5eb1c74eaa81848163e438e837c05db726c7eaa21ff0b8181201f9ab0be1ec8f9cfebb24bd4feb02cee915270e758ceea2f459c680e2c361887f0068181201ffc435393bd350bf5dddf1a7dde4739642260fafd5bb11fa28dca5530e404b9c408818120206368e7ba1d022a8c5564ee70c65d36930d9e1b6ff4ff17c889f9f34836bbc2f30a8181202228147ca854f36fccc69e479b31a87d9fe36b0b4d9992aeb1953ac0b99a3cf2aa0e818120229cfd7e6d0adffa4c89d99531c88e42018674b83eeb740fc2d4f54a1de5d709bc0781812024cc93a4dd1d23c8dc53c951c2e6068c994987960ef21c9f2e5d8fbc6554020e910b81812027393ef98a1ed4b0dcb39d20d78fe6efa04ea46564f4e4099f82b682ced75cfea806818120278f70e223cec03e7b63fba8e4159dd494eaf049e73975472f6eacb02ea3ca7a800881812029dbe1b9125e776641fb09c779da84975121512a14f004bc8181322118d5733d8d058181202a03a7d8151210da9c7ef9f2e6099cf79d0579d64c7a9be3f36b957c7c224f6eb9038181202a85fa5953d52cd9a730e225f1b7d16cc99056878ec73d52db2d0172e623c170f1028181202bda5125f32b0ce970ccec9b1584cface1afae855849ebf9a21e53a6ff7ecd21b1088181202beaae625559d57130d4b06b37f598fad0070f53f6c341fdb69b809a189b0abacb028181202d747d4cab6e50db1853d3cc85980c40edc2a7271a2d902e95341b894ed9e01bf00b8181202fd5e8bdc8144d65469c76b1594bb5bc1be81426ffc31976372c9c4ddb5028d9a603818120307729c7697accdfe34f1cab984a47c85dfdb8a8b664e867adf9bdb6cd0ed54ae00a81812031b83e89f1483aea7f1453c8307c17442fa4f3344ca15cfbcec9d0847a6b7bbb821081812031bd024218373c9f331c7ed7d0138c0d39bc9b3e81627af1a9e8431908956c15e10181812034396fd0ee649207cb1ab985fbce8805718d5f85b12013d4e995a28464a126c58606"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-2.bin",
+          "cid": "8181202333a86f887e984047c4bed11bbd579a594950eb0e5e53674bba32ccde9def86",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821d818120371b8d251077703230ec65e8e544312763a4931211f056b6b8c512e858d82b8d90098181203a41502f8285d962d37c6765f20d709d455b9242e9aa39556cc0ff5fa686fbf7e8058181203b83dc6979e75181ba1e86eac98cd18babb2a2aef658bdc8f6140d5003ec49766c8181203cfb42f972e523849608cb38c3a46bd15b49a18a854ff75cd22ca611ba89911dd4048181203d248d344e883ce852b9d29e28841131f27070f0efd73651524004475034f7a4ca068181203de2377702d5aa3cdb912aec8e13aadb151a93e67a7e0036dac7d7336a21f9769404818120411633aa57ca0284d3f40565cbc0f1f6b7a411eb0ec9cdfbfe5370ba51a94f4edc0a818120415e4c37941ca55c3d82fc180945a7e935a5ed6b34fb7b5120dac96355539961b00181812041d411a0f114458e43044a5b44c8df02ab1bfeea91109a4a9cadb1782a34fcade60881812041f7799338f81d0dc1021012e3fdd3165409c3d778af52513c7ad3fbcd99f52ec1098181204445bf6651a714b8b81e3de52c4b7e081a8fae6ce869231c9406db8e8da90efbc504818120444761f455148cfeae748f1470fb21478cc9bc67554a748c4c42ea58b803392fd50581812044cca1c114a18d3304a1e6d6c239965071c6e578a7b39b22a946a0e7591f604bc0028181204522f18300d797c04a33bd938dd155d47b9bbd61e88b211c9839c4caefd84a9ece06818120468ed0bf1296a24a3f4c58328b4dcd82cfa479befe3cc02aa3438b10d779e4f49110818120479f25e3e72fc12cc2a6d84f5f32a4fe368ecd01169592f3fdae63997283818f980f81812049e3727c1a0117e4b9967de988190a9659b2d71a5cfca5e2ca02064a4765d594e9078181204a5f31581da8413e0c4cfe08e43d6f66a858a325a083e6460b9323f53c202157cc0e8181204b1a59edeef853081b2674a241035e73a5f86d91128dd55ad5b9bd74dc888116d7088181204c24bbd0023d568c01860ebebaff5c3c4c4d78450f28424f4f26eac8a660c979e40a8181204d3d955e309d3f13fd101dff4d5c92736dea1c3f5aae41ad09a4767b384cc6c7d1058181204e4e863c9dd23511da2e436af51074996b6e5cacb8d0ff6e97b0c8cb6a2449e78c048181204f2be47fa45d5cda5ff85a087eaed051ec626d40a36d9204d7867d50eb5ddb3eed07818120500094ba603cebb005561ff83ef89894e59cd037e7ba4ec0f65e2eedfe256ee7a00581812050533c03dd988b8531e70d22b6aee9532ce24fdefd5621e57348681769a8a445d10a81812051b41d0fb866fa95475313aa26cdefcccc4543669e600fbe9af0b381dcf7745bb40781812053ce8405748a5736f705f2377a1b4321b57657f7dee34c39a0d47a46a1a9c310ff0681812054152fa5b3f51a2200545be425a14fccd25733e78096897695d6af339321f78be3098181205573b9ef4f8c5b213cd4033d6997b2380631e46afc6b25f320176294987b5fd8e106"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-3.bin",
+          "cid": "8181204e7b16e2d1fb4ba0a1794151d9390f8da1e1539dde0a919bd0fec1492ea37ec0",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821d81812057616384d1220ae561fbb3d823377252b52b81ee806e0c4f47d832fa14e4a85b9e0d81812057d99036f95748f44d0ae191c7ed74c4cb411301ec96da92e8d805844a5116f2dd0681812057e43746e7a294b44e8ff4082f314b4109b66dc837a1d1eb1a4f71fa2c7c2d29b7108181205831849493643f86aa832ef71637d86dd7df925ce26736704ae6f1c6fdd2c5d4af0a81812058d3455beb98c4d8f38b9c1b58092dbcd24db0e03857aff8d8bd567a44261b1b870281812058ea41a728cfbc360c356f474f949c1cc0ff1b41cf50ace2f2799bbaa338a1d0c90f81812059123dcb35762de38c376be8d7b5f9fb6d3d75dd61cb2cbeb4b7505ce41289e1ab058181205a7ab998e204758870b560b5579aa86d375782b0806db73e9f3b4c657fead74b970e8181205b2df80e0a2d0440eba26b1f007b39297da3c1a6cd4e4a49f072479bdbaaaedbc70c8181205b3b5dd359378f991a8cec79f9735d001e63a4a595d88575ff01b9322b7af3c0f50d8181205c52379aa881dc25c08862af73322fcbb9057bd454099784b38ab15ad87414e0fd038181205c9bcbdfc97b1fb8db387e74d6da1f90b9cf1c605967201e13fe97cf5169934af90d8181205ca1a3be0c36e3561859c6e1db6a5ba54061ed79c29a7fc3657295f6dfc5c73da10c8181205d28cc4db243a6578bacb0ab9367d9c799487c54d731852648d51bd7e9cd97acd3088181205ef9868002d67977d364a3b45b40df02bb78fc0743922985de634ffed0511a33e405818120602c1446f0922d1d3f3c9523b404293867aa667954a28c9e250e3e629e91e6f0c60b8181206249baacc1bc4eeeee1afe191f658b7d9a539cec0c503e2ba253e7afbe7d8a30fe0f81812063f1d2112915c58dada548b55c8c129c51796b0e6af43b4a32240a4d0bb3edfbcd0f8181206441918faa42ca5318247bb957df038cebf355ea952e17c574ea858cd9e90615a507818120644612fb6c06cfbd2c999cbba876f5889fe17540988aa595e6b895452ec6cc44800381812064a44c4c9f0a33f38ae37b063a3cf8490139e7a46fa479c1a7e6d50b2f6053ba9c0a81812065843fe2c7477455c7b69068d69623da72c32d60c1a0081bdfe0b66af9e07243ad0d81812065fb3d66a316d768987da9a0bdd3049660b4453ac6129890f96df9bcc96131fdb604818120678d39ccc73272fec1d8e077d181c1d46cd340f3193e41fe1d19afdd5f0cfb2ac40d8181206818b138bdc16813e6617654de4993b133a896d7bf0eea8c80caf4c98044bee27b818120693fbfab7e43140d287fd4e87b93f02b5320368e99a7275c6e9ee69d03ea707587078181206aec22254f51bd47c7c96a7c95a5b295470314004663be326e630d33d8059120de078181206b78d1d1e8ed19f549b97a8a9f24a6fb20e4f52ebb1af91d1f9cf2101bba8d85e30e8181206c7a34da4e625dc94f752ec062fead5e6f0b0cca1ac4aefb78db7ac3b5c46283ed02"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-4.bin",
+          "cid": "8181207b69ac83fbd032bbfd9f38a97d0d75390eb92f9647d09d7752af7dac5d8eecba",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821d8181206e0fcafbf869df8f01c89783cb06a9e85e954ee0a126efc3c0a3288456c59e3cdb038181206fc7f9fb0ed2712d97207895a0829fb14c83553c8546663fb8c764b608b1f2b09506818120704e9f343d9b633539296230aef20d25e051032a18d6329f871ca18f1e423258a01081812072165ebddea2e81bf2f0a0a62117cda8b5cf37dc922c438f8007d339eae31d709004818120729013ad53f81e4e41f1fd781ff41825377ef83fc9a7397427d6e546965421d3ab0a8181207309bdf3315382d20a80da6da2453921a17ede130f71a7a059b736dd29092fb7820b818120737754dbfd2c9eced775675dec4888e92f1201c0fe0c8e76fc77b559f7ccea58e2028181207434d5e33d358c87cfb222085bcf56dc146b77a88d7e2ccc201799fbb53bb8edcd0a818120752c7605e56da5afc227875722ec432742aca324c9c799bbcbe84f9efd58ef4ac808818120770b3c3c3f20c4f867487fa75a6cefeed9b57e8abd547fc3593715b54589daf7d80f818120774bb1742cb83ba8c5ba364fa0c198c290f7e913e1ff3aba920ed80bfd0933a9a70f81812077a63d2a9c3f5d5030e7d9d8581cb95425d67dc12a30ae4a137d32822b2670ad890a818120782af86d1a7da6f1069c761508df2940f3a55eb5601dee86ee9f71d15b3c44acbb068181207924c336367acbb452907470595692d7e4cf440edd32557adf48946f25f88311eb048181207a1344eb09cd9d17c9265691a7cac42cc5ab8a7ac0797b3e5c22ec8c3e0985a2fd088181207abbbb7d8bcdb0e93290b92916bb1bac8544b0c1cce95cc857dcd983d6c6de63ef0a8181207b268bdee06d637ffbf37264b518f88fbb08d225469a03cb214cf8ae906371fb9f048181207d21018ab0fe3e897c187776a9c7fbfaaae88e3cafdbf2a16c150b5a3aab262399018181207d244f3992acbee25c1e5f884fd646c54d27dc3c907878989ae48fb2fe8dde49f4068181207deed5a06f8a6696f1d4a42f5fb4cd62ceccbf704c74a210e489ee9d1643b18ca70a81812080e1ca510b013b7493e8f5964184037a6cff958a6eeb5ffb9854d20f32900590b10d81812081af559b0c842a0be473095f9d6be19b05fa608cd14ae15bb135e53f013dd3fbc21081812081bd8d1df7b29b0e5e97d1fcf8590fa1388897a7cecdb9cc0e584165aa082dc5950b81812082796939ef1dbcdc0309182bd322d36dcf6a349716b7ec58bd6fafda352411948302818120830f0939084273370a697eb842917aaf7d0f8e3d5128a4b00ddadd6da2f3e3ffd91081812087d4b561b0386798e8eec9ed58751435677ff79f1960806fac71bec8f5462ea5930881812088e7f327e3e784bece49627e86f0c45e74e2343a4ae8e6e67ec085ba82204cf89d018181208b2a4358aadd08b2032f1650f8b5611121e8b7ad60ae1932ad972387260b164bad028181208bef81437924ae80a224a24ab2898c687b276702716d42785a49ccc45d29a5bfb90e"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-5.bin",
+          "cid": "818120826cee718cc96b69ea413f6bb63bd6d4bc6c7441526a665e76f1bb17236f2f41",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821c8181208bff8a8c74497459dd97c18acb3e397ec41d3fcf1934d293ba58c4e61f90cafeb40c8181208cffc4a031516e75324accfcc3368fc45aea4819f569b47c0398f5a81b3427daa3048181208d1c9cc8f31f2992b1fd1b47afd891e898ba2cb4c3043aac6969eeff297ecb96c5098181208d5e315d6ed092100ea5c6a7a3910b21d0512e0690ecb61955a786e72cd2c8c0f7058181208d78da1557608a8b57b2a03cf7183f003b718f445c2e5d41cbddd47e5ecb7eaba9078181208daf602299dd3c30906042dde6d6e95df84c0f60f187c49ef84b6d757ff38dedca0b8181208e57d3d15579cc482182dc601dffbbaa114387e30aa764d0d7f026a9426763aed60c8181208e8a08ba94e40c07b9df79baa42d2bf18e08b14e0ec3ae06373c2e6f8f9527d3c803818120911d3a3b56074303ba7a88bcbee282c0cc87837012d6df1b1f7c72964c344f7eb80781812091272d2fb37564fc7075e9c93015ad95b4dde086bfde77816109db288766c455ac0681812092d4568db049b0499c4aa089c7c78a31bcc55e0b4e7a14e2c2db5c90e5f9fc99a50c81812093bcb70724d1e6d496cd787bf1b0eaf5a1483d7887d5ac870176620553b70bada40b818120956e69936b8e9f969276cb7679be72a63c997c71f3777e1861c6be38a3422798b802818120963ad09e9f1299b7745365c66d06f6864270d3aaec860ba64437c6e230215640dc0f818120967bdcdb484b93a4649c9e694c5b87b586e6a2af325274ffec16bc0fc9ef16e3ee0381812096cfe195e66c6548e32080d658fce7661263d55a54af40619465b86993d85448b305818120974fe0b711b3bd1aa820b3823ae94fbd3c65bda14145e97eb2c5a335975928efc90481812099f84062326bd434054e0b7b8f34cba1f017027f3d45f2a00ef504c38d7867ad83078181209a5a30540455c85f1e5c53be5224b95aa3629525db2a9fd7515c6e8170253180bd0e8181209a6155db6ee449306f2ea6c63d2cbd2e524b6b19aa5024fbacd827075b67a47b850a8181209c3736d08ddc85dc878635dcb6b7855a69e53fb43118a391e23ca83862389835b5088181209d8aa5bbecebbf62b3db24765e67d36dce1e574ff0688adf02e521988b75eff0a6088181209dd084a1e295f64c958aa6323dac5c2b442a0ccee45458334ad095eb9ec9b5dfea088181209e29d15373f7f16c067ea558e2b61884c8512ce057570717811efed0dfd4e140648181209f73e062782edc12ac4b1924f29e88e5e4acf81a72643ad265af2802629dbee268818120a05aaf5a5dd2308bf6a87e246f986b51ab0f89e413c19b3200fcb902ee672ba8da07818120a26ca4b65a433000ee3750b709c8f7a6e816ea8760fbd4e2bc97e37b3dcaab98bf01818120a2df744602da2e630b3eda80e9a829cef5dc94d103b0b6073dd78c7df064e866b70b"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-6.bin",
+          "cid": "81812045cdecdff404c7de391e7c4e1fbb0f29bfbdee98181ef93bb9ead39ab538eed8",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821c818120a5f1d964068461423edcef85da9dde1e3b8a4a32256709009c614d851d8f9508f908818120a619d717d227fbe69acbcdf1df914f59b246bd878c49b423790db6629b2a7ff0ec0b818120a64a1e7eb0b41cd60040bf7c881073edf395d78404b444ee7ec91ac44583a753e709818120a717ac0de5ed69ff7097017cb02808f4fa01b5cb89a3e1b7b2035904602748008d10818120a78e8016b7aa8d59c0adec2aa4992274afe10998333fa5365ea82e02a769b1d8ba0a818120a9c91cd146fafa422b0d184a9ea8f6d2d4dcffc47acf1e5c305631a65e58dd43b310818120ac4f169eee8306284eb5e656b5fb965bad9b5f1e2be740f6179e31e8ed9be028c707818120ac70979b1744359576b9f83d26cb24d00b3dd88781d2d4fb0cf47a76280c4d2d8e0c818120afa28ac357675278f394a922bee6dd5b81401a87d12f0f9def676a51b85143fad201818120afe500c2e279b001971d63479a1e6a18dc7e793c6da98d553e09a0f70626385577818120b0fb56936d8bc323879f6c5a147801d6b0e9d268a2c0eb47131d1d2bff498bcd8f0d818120b185fec40d381ace6af269a87c7a53384e3f61fa4e87da69dfee7dc22908e47bea03818120b23bca5a1dbf666cc8d0225230149396278c483d876f11602b29bc45cef474c4880e818120b27118ff1a5f7d02fa6b3ad2746341bcf92b2f1c03918fe4640bfe835e9d712e8809818120b2817392774ab37a34eec66f635c8f580b660d1cc24ef06b170fef014d68b6dba30f818120b2ba79881b084e0771be1965c3061e2b6581f613c7949d6a25aa98094736b3d2ba0f818120b3a1c61298049f3d8a4bc6d643b0405aa57eea70eb6002c1261be2cb6c0fcc5db209818120b3a407f1966fd6377c79aeb809ce59996c7166bb31e18588ef73d17e130c7c70cf02818120b3eb2267910dbc03bcf1bda7b9ef7274fa01eb29e85cfabe896db011271acbf9fe04818120b457d0ee37301f3f58f372cc9c616a6d11713ee206d1e8275c9f92afb0cbc67cb503818120b499763641994660e5afdf4a9f06c99043f48b25e7cf2fc9da9ea6f82d1540e6e501818120b4b4df8f68d5511bb6267e1f8c95113e67cd0d7c68dd89a27ed1916f360b5c1fce01818120b5c51db61232e5d3d4290b997977a9f089504d5ae741354ed64f99cc40302151a80b818120ba584e9f797a0d5e07fe88e6efe6b6414bc616520c4aeee55fcfa5d6df343375eb0f818120bae6a3d1c9df96e4521b001d6cd7839fba9ffe0e490e5148e26d84679e86c975ae0e818120bb95c5c99f2189be75cc3183ebde84417959990f88f00798eb973ac4b082ebb1b204818120bbb99b3b9a2807d2bad19966e350b927abd00979379d04547cddde4b2864c3aadf03818120bd0e636eec473bbee83368d87587cc957c6d7d352268a56b80e3b67229bbcb8df107"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-7.bin",
+          "cid": "818120eef10245a0ebb1709589755b82ab1721a7c211e11edb738e091eaaa15cf58bb1",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821c818120bd111b9755927836b12617e027afefc15e9e0e6eeb7c8ca794d8f01f933336969703818120bd68a37fb668ef35b07964b87cc620b9d0320e35dfa546a56449b048786e95ed9207818120be169e01dd981ff981a811ebde565242bb703db42919090ed583f3d9ac192665a410818120c027ff144808415867326dcc893395db4877a94d818691754a3b274327f9caec8a01818120c2cee8bb9b84e8738851d54758a01f6c7d1b719d57f75f2f25ed0de9847b5bf8f609818120c5db2cd1d43dbdedb6ac603469ea138712eacfc4d8a63c32b3bb934e3268e036cb07818120c6796988929130f6c0712b493aeb0b8d7fcf852c7b1b4a1e46a742826caa6ddda203818120c8b80ea6490a2ba8488510c235d0afc3ca806e32c968b8f476a98961eb98a907860b818120cb40e66328238869693a297f0dbd69881a6bc6d7901beb3add59ac6ecee1a431850f818120cbc176c4ac77d0c0488a2e17aecec37a46ebb8edfeff8b4b13cc955e4eadb8cdd703818120cc0bbe6a5225361c865895b8d4abe557ab21891b88195104fa2817395a95b153ee0e818120cd8f3993b9e2095fce9741c0d4ecf25e43260b03ad4499c8ecf79fd71c186d638a06818120cdcd2abaf1c1b0cb967956f986a684be45e7bc92dc6a651388b2a0edacf82b5e9b0e818120cde13c0b4d1d1179769f4e49a47116b301a965ba19f2a0d4682a1ff2f5e16d4fbb0b818120cde1a4ecdd96db6b93159c8ce3a09ebda52cbb7c15cd2a5ed618ccf0b1aa3851fc0c818120ce6641748df8c2ce263ffe258124adb026b192d74103dccc74aebbd745a2f258fa09818120d0c394e4bfe960ac473c64de00e5d94799ea296e5e7f3f4f65bac32843442aca8104818120d0fba23321f42f2476759b2ceb4d6ca572c44d610955899e41d1714a9a7779d18905818120d1802a05077581aceb4fd14b1fe0ed66af4216cf2d5366bd5fbb40e367795955e704818120d1e0eb0ce2ffe365f2e6d833eeb06a66db4106c4731bbe1d0947559f8173e2f68403818120d42165738d202edb6294fb0162364a20ccb01d8df29f82f2eaa28a68ab1cc309dd0b818120d494655f22d60e7d9dd58e72adddc87b63452f19818d3caf16b2176be0bf36f49f09818120d750bebd05b9f9b4f2ec54120a76846c164117fdfcae9a17680eeff9593643cb9b09818120d7d344f9c2e4bf6c981a529425ed43d750dacdb11aad10d121dc0c7e5da9e87e9d06818120d7dae2e440eb4b10f549f5f17a818f86b7c7610ed67429297f08c7d152f7b14ac301818120da6eff8de3bc23a24e943ff0285dd6385a4414df9adaafa5a8ca0179cfa0e8cbbe05818120db9fb90fcd8bb4541d338024c8290140221aefb3bd52ce000aa782b97b261774ef0f818120e045c9e36ccaf8f98593b17c8991d0ad0722ba90764a0dcb502e8a764e7602829607"
+        },
+        {
+          "file": "boundary/shard-depth2-leaf-8.bin",
+          "cid": "818120ab35df2f0ef1c8ab6a0670ba141273e5dc7b66ad5f3d6816717cbfdbee9f8409",
+          "record_kind": "leaf",
+          "raw_hex": "00434f4c534841524481821c818120e13ab498459cea4b06a5b3bd561eff673652c3dd40becc74e23243499480bc95d206818120e17df0a6428402e74627545b0db05e3440db0bd27f9833c44e596e51fbc8da6ef801818120e2df49354852063564f53e93ee6c2cf4b959ef1b327a5a7cc56e38bc20da503cae09818120e2f4328c9d6c3d5f2b3b0f99ac9851fbbae797df24fd0431c089ff931890ae96f209818120e31f961adef6479d810a95e3dc888eae25810d4d71292ada118edd0df996e54fe20d818120e329556fdc22dfbe4d6363e988d07046959ea1024add6a119a93508b7ddf8cbbbd09818120e3890e162434916d7a373172cb68eeb09631e7ec596a3535a79b02d611172c439906818120e3d3d17f93eb3a41fdbc40d4c293d5e0b0d58db170abb02df038bc512c1c7ffcd90b818120e417f6644c8a42c6480cf63222d1e87ad39f7aa5f1e1cd1be72c1410b57d8b3de90c818120e60601821b2ce5a0479fc954bc17d9ac3fe2e4366b24c002f718274766869b4db00c818120e6881baac8e51727c6c38091963fe732f66b3077e571a2f34ff5d42be80788bff20e818120e7f0ec678fb205de88807bd554e3b1fb673aa36227fbe6cfb2c7053de0965b8ada0c818120e86a0653e848330c8d66e79c856003ed87f82a448d093efb986c4e35f85a6e2d940f818120efb6e521670beaa4699d23281cb9c6c925632c39cc8119599885c0f295812231de02818120f24602ce3d88e01edc81ce058a37646acce11af2cc88163dafd49a08d99e2464980a818120f3442abcf46914a9a41e641df7c647de50c1987f527a2ea57ca4a34da73682a98e01818120f6ab68b825f7e749eb94b8b1e6e4886bb62f72727018f0af32458cf54530ca8ed409818120f6bc7e54de1660a6893c1d90efb3acb160a2fd4182178bc127097fb15c1d2a6ec205818120f894776017ef9a8160c79d0064bdbbe4ef6127e2ba00b8349e7c166424826ad9fc07818120f8cb9a2288d5fda00a7be2dcc948e0c7a06dcb067db091790d2798ff9a944242f80c818120fa81f1ddf346bbf752381d16cd3dbb1fe34395838bd98fc7d25f6ef4ba6730d3810f818120fb5601ac9f9e8ff66c1fb1c48d4bf8bffada56b89a3154a0fa3f3a702f133740bf06818120fb6fbb430504efa34439fc5371cb60aeb9ac6197cdc39d444af1d0a5135355769602818120fb9dd71f94de29ae5bcf9b5de3bee004099856dbc13407140249efae60dad3cbbc02818120fcc5f0d4b778c901b090dc9908e53c95c0f8f79287194bf7d4b7f5ce484d8e6ea902818120fd2c9ab6c0c5d4ee8c96e59835bc2c8fe28243253d5a24f8a6a1b1d55c0cc73ec610818120fe704411e3251f79b3409af0cde722615f3be1899cbf037c92a4681f892def98cc03818120ff3f015f1c0ce34802c4686154430287ced20b1b68d0c294cbd2e2e462a5ec27ac01"
+        },
+        {
+          "file": "boundary/shard-depth2-l1-0.bin",
+          "cid": "818120d9c541221903e684e7987d9ba9296bd611bfa6346c39d03c908501332e937ed6",
+          "record_kind": "internal",
+          "tree_level": 1,
+          "raw_hex": "00434f4c5348415244818301058181206c742586d4e69fce4362f835f9a62db13d2b396b16336a522371677c694c48008181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b87781812017341189942e0103c300685e781ac0ca3a1ba2288b83b410c1ef01f2493e58bd1db28e028181200ddf8e7ac39066ebcc9304200c333159a21e211c1d7dc2c68890e86fc8072b078181201828bd5238edef9b11a2c69cb563eebc3cc1437c0d15e9b382650acbae87ee4581812034396fd0ee649207cb1ab985fbce8805718d5f85b12013d4e995a28464a126c51db2d7018181202333a86f887e984047c4bed11bbd579a594950eb0e5e53674bba32ccde9def86818120371b8d251077703230ec65e8e544312763a4931211f056b6b8c512e858d82b8d8181205573b9ef4f8c5b213cd4033d6997b2380631e46afc6b25f320176294987b5fd81dbcda018181204e7b16e2d1fb4ba0a1794151d9390f8da1e1539dde0a919bd0fec1492ea37ec081812057616384d1220ae561fbb3d823377252b52b81ee806e0c4f47d832fa14e4a85b8181206c7a34da4e625dc94f752ec062fead5e6f0b0cca1ac4aefb78db7ac3b5c462831da69b028181207b69ac83fbd032bbfd9f38a97d0d75390eb92f9647d09d7752af7dac5d8eecba8181206e0fcafbf869df8f01c89783cb06a9e85e954ee0a126efc3c0a3288456c59e3c8181208bef81437924ae80a224a24ab2898c687b276702716d42785a49ccc45d29a5bf1dabfe01"
+        },
+        {
+          "file": "boundary/shard-depth2-l1-1.bin",
+          "cid": "8181200c1c7c9d70e453a465b3eb49b3cf9ec2e4036900b87be0758e8bb672d68be839",
+          "record_kind": "internal",
+          "tree_level": 1,
+          "raw_hex": "00434f4c534841524481830104818120826cee718cc96b69ea413f6bb63bd6d4bc6c7441526a665e76f1bb17236f2f418181208bff8a8c74497459dd97c18acb3e397ec41d3fcf1934d293ba58c4e61f90cafe818120a2df744602da2e630b3eda80e9a829cef5dc94d103b0b6073dd78c7df064e8661cf5d70181812045cdecdff404c7de391e7c4e1fbb0f29bfbdee98181ef93bb9ead39ab538eed8818120a5f1d964068461423edcef85da9dde1e3b8a4a32256709009c614d851d8f9508818120bd0e636eec473bbee83368d87587cc957c6d7d352268a56b80e3b67229bbcb8d1cf4f701818120eef10245a0ebb1709589755b82ab1721a7c211e11edb738e091eaaa15cf58bb1818120bd111b9755927836b12617e027afefc15e9e0e6eeb7c8ca794d8f01f93333696818120e045c9e36ccaf8f98593b17c8991d0ad0722ba90764a0dcb502e8a764e7602821c8fe701818120ab35df2f0ef1c8ab6a0670ba141273e5dc7b66ad5f3d6816717cbfdbee9f8409818120e13ab498459cea4b06a5b3bd561eff673652c3dd40becc74e23243499480bc95818120ff3f015f1c0ce34802c4686154430287ced20b1b68d0c294cbd2e2e462a5ec271cfbec01"
+        },
+        {
+          "file": "boundary/shard-depth2-root.bin",
+          "cid": "81812011d841ab1b81fdddb11d785af182f7d01780c3591d83f2845445339ef24963a1",
+          "record_kind": "internal",
+          "tree_level": 2,
+          "raw_hex": "00434f4c534841524481830202818120d9c541221903e684e7987d9ba9296bd611bfa6346c39d03c908501332e937ed68181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b8778181208bef81437924ae80a224a24ab2898c687b276702716d42785a49ccc45d29a5bf9101f1d9098181200c1c7c9d70e453a465b3eb49b3cf9ec2e4036900b87be0758e8bb672d68be8398181208bff8a8c74497459dd97c18acb3e397ec41d3fcf1934d293ba58c4e61f90cafe818120ff3f015f1c0ce34802c4686154430287ced20b1b68d0c294cbd2e2e462a5ec2770f3a307"
+        }
+      ],
+      "description": "Exact depth-2 threshold: 257 objects (= 32 * 8 + 1) across 12 canonical pages (9 leaves [29x5, 28x4], 2 level-1 internals [5, 4], 1 level-2 root [2])."
+    }
+  ],
+  "malformed": [
+    {
+      "id": "descriptor-cid-bitflip",
+      "kind": "descriptor_verify",
+      "file": "malformed/descriptor-cid-bitflip.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2f",
+      "expected_shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "expected_error": {
+        "variant": "IntegrityMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+        "actual_cid": "81812077e65ad64d3478810067527860fdd9f8afa2d3ba884cfb4336df63335403f61b"
+      },
+      "description": "Single-bit flip in ShardDescriptor raw bytes fails ShardId verification (Peer fault)."
+    },
+    {
+      "id": "descriptor-raw-over-bound",
+      "kind": "descriptor_verify",
+      "file": "malformed/descriptor-raw-over-bound.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "expected_shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "bounds": {
+        "max_descriptor_bytes": 120
+      },
+      "expected_error": {
+        "variant": "RawRecordTooLarge",
+        "fault_attribution": "Peer",
+        "bound_kind": "DescriptorBytes",
+        "actual": 121,
+        "limit": 120
+      },
+      "description": "Unverified ShardDescriptor exceeds max_descriptor_bytes before hashing (Peer fault)."
+    },
+    {
+      "id": "manifest-page-cid-bitflip",
+      "kind": "manifest_page_verify",
+      "file": "malformed/manifest-page-cid-bitflip.bin",
+      "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00e",
+      "expected_page_cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+      "expected_error": {
+        "variant": "IntegrityMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+        "actual_cid": "818120503a8a65f3f424637826d6795b67767aefe5b9f331c27c51a58b940ac83f310a"
+      },
+      "description": "Single-bit flip in manifest leaf page fails raw-byte CID check before parsing (Peer fault)."
+    },
+    {
+      "id": "manifest-page-raw-over-bound",
+      "kind": "manifest_page_verify",
+      "file": "malformed/manifest-page-raw-over-bound.bin",
+      "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f",
+      "expected_page_cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+      "bounds": {
+        "max_manifest_page_bytes": 196
+      },
+      "expected_error": {
+        "variant": "RawRecordTooLarge",
+        "fault_attribution": "Peer",
+        "bound_kind": "ManifestPageBytes",
+        "actual": 197,
+        "limit": 196
+      },
+      "description": "Unverified manifest page exceeds max_manifest_page_bytes before hashing (Peer fault)."
+    },
+    {
+      "id": "entry-object-cid-bitflip",
+      "kind": "entry_bytes",
+      "file": "malformed/entry-object-cid-bitflip.bin",
+      "raw_hex": "636f727275707465642d65646974696f6e2d6f626a6563742d6279746573",
+      "object_cid": "818120feb2492fb9cd5a69b4049e9d434e9c97ca49476fc06b99c59d81ffd958a4e42c",
+      "raw_byte_length": 30,
+      "expected_error": {
+        "variant": "IntegrityMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "818120feb2492fb9cd5a69b4049e9d434e9c97ca49476fc06b99c59d81ffd958a4e42c",
+        "actual_cid": "818120e345715927524b064f0467f9dff93a5828d8f51616e79cb9d362a552e1553603"
+      },
+      "description": "Corrupt raw object bytes fail ManifestEntry CID hash check (Peer fault)."
+    },
+    {
+      "id": "descriptor-durable-policy-rejects-draft-verify",
+      "kind": "descriptor_verify",
+      "file": "malformed/descriptor-durable-policy-verify.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "expected_shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedCidVersion",
+        "fault_attribution": "PolicyGap",
+        "version": 129
+      },
+      "description": "FormatPolicy::DurableOnly rejects draft ShardId during raw-byte verification (PolicyGap)."
+    },
+    {
+      "id": "descriptor-durable-policy-rejects-draft-decode",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-durable-policy-decode.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedDescriptorVersion",
+        "fault_attribution": "PolicyGap",
+        "version": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "description": "FormatPolicy::DurableOnly rejects draft descriptor_version 0x81 on decode (PolicyGap)."
+    },
+    {
+      "id": "manifest-page-durable-policy-rejects-draft-decode",
+      "kind": "manifest_page_decode",
+      "file": "malformed/manifest-page-durable-policy-decode.bin",
+      "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedDescriptorVersion",
+        "fault_attribution": "PolicyGap",
+        "version": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "description": "FormatPolicy::DurableOnly rejects draft manifest page descriptor_version 0x81 (PolicyGap)."
+    },
+    {
+      "id": "descriptor-unknown-version",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-unknown-version.bin",
+      "raw_hex": "00434f4c53484152448281818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "expected_error": {
+        "variant": "UnsupportedDescriptorVersion",
+        "fault_attribution": "PolicyGap",
+        "version": 130,
+        "reason": "Unknown"
+      },
+      "description": "Unfamiliar descriptor_version 0x82 yields PolicyGap without blaming publisher or peer."
+    },
+    {
+      "id": "descriptor-unsupported-manifest-root-hash",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-unsupported-manifest-root-hash.bin",
+      "raw_hex": "00434f4c534841524481818182301111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111110181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0000164",
+      "expected_error": {
+        "variant": "UnsupportedHashAlgorithm",
+        "fault_attribution": "PolicyGap",
+        "algorithm": 130
+      },
+      "description": "Descriptor with unsupported manifest_root hash algorithm 0x82 fails immediately with PolicyGap."
+    },
+    {
+      "id": "descriptor-unsupported-entry-root-hash",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-unsupported-entry-root-hash.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e76601818230222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222000164",
+      "expected_error": {
+        "variant": "UnsupportedHashAlgorithm",
+        "fault_attribution": "PolicyGap",
+        "algorithm": 130
+      },
+      "description": "Descriptor with unsupported entry_root hash algorithm 0x82 fails immediately with PolicyGap."
+    },
+    {
+      "id": "internal-page-unsupported-child-hash",
+      "kind": "manifest_page_decode",
+      "file": "malformed/internal-page-unsupported-child-hash.bin",
+      "raw_hex": "00434f4c5348415244818301028182303333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333338181209b7ea52491be52757f4d8a63edee7a99e3fafca75b15edd57d753745d37b3db5818120d13b4c1d38ec1159041850ec156921d2dcb47758baebce28b8ca118cc588dfc502c801818120d79d6cd3316d8dfd6db7c8f5bd7c4193ad032b727cdcdba6d714dcd763d04946818120e020ea474eadb81232f488287ff3257a3441cd739611a71dcb9bab22dc225f6d818120f935cf3fc976baab743a901f559456fe8dfe64af574b120fe55edd2f3ba47a1802c801",
+      "expected_error": {
+        "variant": "UnsupportedHashAlgorithm",
+        "fault_attribution": "PolicyGap",
+        "algorithm": 130
+      },
+      "description": "Internal manifest page referencing child_page_cid with unsupported hash 0x82 yields PolicyGap."
+    },
+    {
+      "id": "descriptor-is-object-envelope",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-is-object-envelope.bin",
+      "raw_hex": "81008181000031383930",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "Publisher"
+      },
+      "description": "Domain separation: valid edition ObjectEnvelope bytes rejected as ShardDescriptor (Publisher fault)."
+    },
+    {
+      "id": "descriptor-wrong-record-kind",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-wrong-record-kind.bin",
+      "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f",
+      "expected_error": {
+        "variant": "UnexpectedRecordKind",
+        "fault_attribution": "Publisher",
+        "actual": "ManifestLeafPage"
+      },
+      "description": "Domain separation: valid ManifestLeafPage rejected where ShardDescriptor expected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-noncanonical-uvarint",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-noncanonical-uvarint.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766810081812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0000164",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "Publisher"
+      },
+      "description": "Overlong uvarint (81 00) in entry_root_count rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-trailing-bytes",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-trailing-bytes.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e00",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "Publisher"
+      },
+      "description": "Trailing byte after ShardDescriptor rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-empty-entry-roots",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-empty-entry-roots.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e76600000164",
+      "expected_error": {
+        "variant": "EmptyEntryRoots",
+        "fault_attribution": "Publisher"
+      },
+      "description": "ShardDescriptor with 0 entry_roots rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-unsorted-entry-roots",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-unsorted-entry-roots.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e76602818120cc879262de8a278bc17b6fb54d335d542be9d8a80466a9a3ed702d292d2cf9f78181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d0002c801",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateCids",
+        "fault_attribution": "Publisher",
+        "field": "EntryRoots",
+        "index": 1,
+        "violation": "Unsorted"
+      },
+      "description": "Unsorted entry_roots in ShardDescriptor rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-duplicate-stop-boundaries",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-duplicate-stop-boundaries.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766018181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d02818120cc879262de8a278bc17b6fb54d335d542be9d8a80466a9a3ed702d292d2cf9f7818120cc879262de8a278bc17b6fb54d335d542be9d8a80466a9a3ed702d292d2cf9f70164",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateCids",
+        "fault_attribution": "Publisher",
+        "field": "StopBoundaries",
+        "index": 1,
+        "violation": "Duplicate"
+      },
+      "description": "Duplicate CID in stop_boundaries rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-entry-boundary-overlap",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-entry-boundary-overlap.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766018181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d018181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d0164",
+      "expected_error": {
+        "variant": "BoundaryOverlap",
+        "fault_attribution": "Publisher",
+        "cid": "8181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d"
+      },
+      "description": "CID appearing in both entry_roots and stop_boundaries rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-total-objects-lt-entry-roots",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-total-objects-lt-entry-roots.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766028181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d818120cc879262de8a278bc17b6fb54d335d542be9d8a80466a9a3ed702d292d2cf9f7000164",
+      "expected_error": {
+        "variant": "InvalidTotals",
+        "fault_attribution": "Publisher"
+      },
+      "description": "ShardDescriptor with total_objects < entry_roots.len() rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-zero-total-bytes",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-zero-total-bytes.bin",
+      "raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766018181206ffc6c14bb916c526d439831fe2be7e23bc6bb9ca41ad40f7f9cf390b43f231d000100",
+      "expected_error": {
+        "variant": "InvalidTotals",
+        "fault_attribution": "Publisher"
+      },
+      "description": "ShardDescriptor with total_bytes == 0 rejected (Publisher fault)."
+    },
+    {
+      "id": "descriptor-entry-roots-over-bound",
+      "kind": "descriptor_decode",
+      "file": "malformed/descriptor-entry-roots-over-bound.bin",
+      "raw_hex": "00434f4c534841524481818181209b27182c0fa77e495dee6803ecd8f3ae876a40a2178e012deef3ab1d5d9e76b60381812018cec0b6782524fd87777591bbb04bff3d491e0a86c956137014f52f74e79a978181209f71e5ad1ccbc263c09283f838236aa3cf958e5dc14f4c6b7c54132bf6a969c4818120f03d8154ac413ce3c034ccd879c733083e8df627e1e0bf1438d6d5d62a2d375d02818120dfd1ca64773f268a8785bc665f0eb4bf03dda1ab216faf8c1aab022b61eae893818120e784254ee44abc44639a4ecf8ab3f05f5ecd6703ab165ba984410e1a872d8fde06f30a",
+      "bounds": {
+        "max_entry_roots": 2
+      },
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "EntryRootCount",
+        "actual": 3,
+        "limit": 2
+      },
+      "description": "ShardDescriptor exceeding tightened max_entry_roots bound rejected (Publisher fault)."
+    },
+    {
+      "id": "leaf-unsorted-entries",
+      "kind": "manifest_page_decode",
+      "file": "malformed/leaf-unsorted-entries.bin",
+      "raw_hex": "00434f4c5348415244818202818120e9845d1809b292abbfa6e93b1fd1e7be6da0065d23af392017eecc0ab4d0ad0f32818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae1932",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateCids",
+        "fault_attribution": "Publisher",
+        "field": "ManifestEntries",
+        "index": 1,
+        "violation": "Unsorted"
+      },
+      "description": "ManifestLeafPage with unsorted object_cid entries rejected (Publisher fault)."
+    },
+    {
+      "id": "leaf-duplicate-entries",
+      "kind": "manifest_page_decode",
+      "file": "malformed/leaf-duplicate-entries.bin",
+      "raw_hex": "00434f4c5348415244818202818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae1932818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae1932",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateCids",
+        "fault_attribution": "Publisher",
+        "field": "ManifestEntries",
+        "index": 1,
+        "violation": "Duplicate"
+      },
+      "description": "ManifestLeafPage with duplicate object_cid rejected (Publisher fault)."
+    },
+    {
+      "id": "leaf-zero-byte-length",
+      "kind": "manifest_page_decode",
+      "file": "malformed/leaf-zero-byte-length.bin",
+      "raw_hex": "00434f4c5348415244818201818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae1900",
+      "expected_error": {
+        "variant": "ZeroEntryByteLength",
+        "fault_attribution": "Publisher",
+        "object_cid": "818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae19"
+      },
+      "description": "ManifestLeafPage entry with raw_byte_length == 0 rejected (Publisher fault)."
+    },
+    {
+      "id": "leaf-entry-over-max-object-bytes",
+      "kind": "manifest_page_decode",
+      "file": "malformed/leaf-entry-over-max-object-bytes.bin",
+      "raw_hex": "00434f4c5348415244818201818120b2ff96642b087187598e416db9912019fb27ef02be1d0436fdc1ad7a3b28ae1981808002",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "RawObjectBytes",
+        "actual": 4194305,
+        "limit": 4194304
+      },
+      "description": "ManifestLeafPage entry with raw_byte_length > max_raw_object_bytes rejected (Publisher fault)."
+    },
+    {
+      "id": "entry-byte-length-mismatch",
+      "kind": "entry_bytes",
+      "file": "malformed/entry-byte-length-mismatch.bin",
+      "raw_hex": "61757468656e7469632d6f626a6563742d6f662d32392d627974657321",
+      "object_cid": "818120675f66dde3a652a85bba53e5ffe96d9edc914ddf55ea2542bd875646c3a2a012",
+      "raw_byte_length": 10,
+      "expected_error": {
+        "variant": "EntryByteLengthMismatch",
+        "fault_attribution": "Publisher",
+        "object_cid": "818120675f66dde3a652a85bba53e5ffe96d9edc914ddf55ea2542bd875646c3a2a012",
+        "expected": 10,
+        "actual": 29
+      },
+      "description": "CID-verified raw object bytes whose length disagrees with manifest raw_byte_length blame Publisher (not Peer)."
+    },
+    {
+      "id": "internal-overlapping-child-ranges",
+      "kind": "manifest_page_decode",
+      "file": "malformed/internal-overlapping-child-ranges.bin",
+      "raw_hex": "00434f4c53484152448183010281812079451961e0a88cc39147ca9c3b0299e94a07021b2059eec60435da09e7e08ae981812019644e288ea0f97de557a227aa30da7cb6614bee467e06fbae3cf92a8e704761818120cef246647c37ccc7b02f5279e22c9120f8180f2f5323a1bdfa5b9db8e6ca129f02c801818120ab72cde07ee969a9e387a19ef176793547658e78ca5e66ed240b5fbfaf930a34818120cef246647c37ccc7b02f5279e22c9120f8180f2f5323a1bdfa5b9db8e6ca129f818120e534303d2734641613760b5d425d686a58d5726ab88464e78800bd53d451178702c801",
+      "expected_error": {
+        "variant": "OverlappingOrUnsortedChildRanges",
+        "fault_attribution": "Publisher",
+        "child_index": 1
+      },
+      "description": "Internal page with overlapping sibling key ranges (child[0].max == child[1].min) rejected (Publisher fault)."
+    },
+    {
+      "id": "internal-arithmetic-overflow-objects",
+      "kind": "manifest_page_decode",
+      "file": "malformed/internal-arithmetic-overflow-objects.bin",
+      "raw_hex": "00434f4c53484152448183010281812079451961e0a88cc39147ca9c3b0299e94a07021b2059eec60435da09e7e08ae981812019644e288ea0f97de557a227aa30da7cb6614bee467e06fbae3cf92a8e7047618181201b8b2cc84df0174c25eda82f8250a6bad19df218614ae5a49b2e025524b1eb1cfaffffffffffffffff01faffffffffffffffff01818120ab72cde07ee969a9e387a19ef176793547658e78ca5e66ed240b5fbfaf930a34818120cef246647c37ccc7b02f5279e22c9120f8180f2f5323a1bdfa5b9db8e6ca129f818120e534303d2734641613760b5d425d686a58d5726ab88464e78800bd53d45117870a0a",
+      "expected_error": {
+        "variant": "ArithmeticOverflow",
+        "fault_attribution": "Publisher",
+        "field": "SubtreeObjectCount"
+      },
+      "description": "Internal page whose subtree_object_count sum overflows u64 rejected via checked arithmetic (Publisher fault)."
+    },
+    {
+      "id": "internal-arithmetic-overflow-bytes",
+      "kind": "manifest_page_decode",
+      "file": "malformed/internal-arithmetic-overflow-bytes.bin",
+      "raw_hex": "00434f4c53484152448183010281812079451961e0a88cc39147ca9c3b0299e94a07021b2059eec60435da09e7e08ae981812019644e288ea0f97de557a227aa30da7cb6614bee467e06fbae3cf92a8e7047618181201b8b2cc84df0174c25eda82f8250a6bad19df218614ae5a49b2e025524b1eb1c80a0e5b9c291018080a0cfc8e0c8e38a01818120ab72cde07ee969a9e387a19ef176793547658e78ca5e66ed240b5fbfaf930a34818120cef246647c37ccc7b02f5279e22c9120f8180f2f5323a1bdfa5b9db8e6ca129f818120e534303d2734641613760b5d425d686a58d5726ab88464e78800bd53d451178780a0e5b9c291018080a0cfc8e0c8e38a01",
+      "expected_error": {
+        "variant": "ArithmeticOverflow",
+        "fault_attribution": "Publisher",
+        "field": "SubtreeTotalBytes"
+      },
+      "description": "Internal page whose subtree_total_bytes sum overflows u64 while subtree_object_count fits rejected (Publisher fault)."
+    },
+    {
+      "id": "tree-wrapped-single-leaf-unary",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-wrapped-unary-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120a046565b8a71de074a6b7170f0e74cc07d1c7c7cc9099d4b283642b5a63f007001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f370003b022",
+      "shard_id": "818120185088b1f34ac670f7cc0f9d822e584b0322b7f79197f47ee1ccae26535b06f9",
+      "pages": [
+        {
+          "file": "malformed/tree-wrapped-unary-root.bin",
+          "cid": "818120a046565b8a71de074a6b7170f0e74cc07d1c7c7cc9099d4b283642b5a63f0070",
+          "raw_hex": "00434f4c53484152448183010181812013d74f101552b44e3653468a5550c68c3611187b6a2004e9afb80d94c84482748181208705e2bdb3194d32c5e524f5687fbc2928093c62cfe6f7d763e69af5cc88bdd3818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f3703b022"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "WrappedSingleLeaf"
+      },
+      "description": "Wrapped single-leaf tree (1-child internal root over 3 <= 32 entries) rejected before child traversal.",
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-wrapped-single-leaf-split",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-wrapped-split-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120bd5406355a7d34cd0279934e95fb184aa0b9ca8eb876fb0d0ecebc2f76e7469b0181812008d2b64aac7a1bbc8b566a09ac6fe976d98a36e9618aa5765d2533c9774d81520004ce05",
+      "shard_id": "81812035628d07ff94c14ef4275910b3033867604d0815159ddff7879f5922b42f29dc",
+      "pages": [
+        {
+          "file": "malformed/tree-wrapped-split-root.bin",
+          "cid": "818120bd5406355a7d34cd0279934e95fb184aa0b9ca8eb876fb0d0ecebc2f76e7469b",
+          "raw_hex": "00434f4c534841524481830102818120dcdff714b5875273832db1d65e16756af05123ccc2ac72e4d03191a3f5669d9481812008d2b64aac7a1bbc8b566a09ac6fe976d98a36e9618aa5765d2533c9774d815281812017e062a090620d1b5d79b8623f867cc771ab3594e5ba0aee6ae4aa10693b3bfe02d103818120c81908cb5bad4ea9bd7edf99a3513957ad62900d86dddd2ae0192ebbeddbda5a818120a2a91d88588508e73043916f8bdce4891c3759df335bb21f6952cc445b6b2d7d818120c4d7181e8734a78261374ca688b19a6f34ecd8cbe96ecab827f89dbfd541e2f302fd01"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "WrappedSingleLeaf"
+      },
+      "description": "Wrapped single-leaf tree (2-child internal root splitting 4 <= 32 entries) rejected before child traversal.",
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-noncanonical-fanout",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-noncanonical-fanout-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120047dab02b999002fe68349e41a6d7f7ce03b66993b64c19dbbb75578af4d9ce0028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "8181201c8842dc67fac6e2addbf2cc3138f57f9865091e8d9e541a3abc2773ba68d9a5",
+      "pages": [
+        {
+          "file": "malformed/tree-noncanonical-fanout-root.bin",
+          "cid": "818120047dab02b999002fe68349e41a6d7f7ce03b66993b64c19dbbb75578af4d9ce0",
+          "raw_hex": "00434f4c534841524481830103818120957b88face499e786c629396709fb256fc0d6c375a995333f6fbee95ff65d9cf818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c76818120519d5be39b7077358dcc50d30d5b50a3ccb6d0ed980262248035a4040c1a24ff0bc55381812070fcedb5f06c27e7cfc6d3736f474e7ea08e28ee8c533b424b6188814f5f84de8181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120a0a04bac956373d6d8cac06f34d622e19394caa35b39ff2aecbee8368a7703340b8356818120c404bdd3da18df6fdbbf64362b30818cfd63c7fb71a2951c2138d72e4eac7273818120a1b15bf4bf8c92dff3756e59d8c9982db0fd7f921cc21a4a1f6e67fcfa210791818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d393420bec4a"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "NonCanonicalFanout",
+        "level": 1,
+        "expected": 2,
+        "actual": 3
+      },
+      "description": "Noncanonical fanout: 33-object root declares 3 children [11,11,11] instead of canonical 2; rejected before child traversal.",
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-noncanonical-split",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-noncanonical-split-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120f3cd41e9cd539a9671ef8ef3daa1ba9f941a988ed87d42c121b93a98f701d1cb028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120e631671425a994be4ab4732571a4f5cdf35a318b663cbe61c21e3c05373456dc",
+      "pages": [
+        {
+          "file": "malformed/tree-noncanonical-split-root.bin",
+          "cid": "818120f3cd41e9cd539a9671ef8ef3daa1ba9f941a988ed87d42c121b93a98f701d1cb",
+          "raw_hex": "00434f4c5348415244818301028181200da603e3d6772db8cd60f7b79b424668bfbbcd70b99c906a6babef8cc30c1ad8818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c76818120982d600e582f77b8bfc397efa3e03e8b0dc675d7e3be12f991fa393af2e23f7614e890018181207acf3c16967d16fc96ccb73a1c76db3e4bd6ba3f24546aa78d5782405defb62b8181209f05955cb2e0ed452f91df7ae50abbf5c617c067028b737302e6439aeb4b8b81818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d393420dcc63"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "NonCanonicalChildSubtreeCount",
+        "level": 1,
+        "child_index": 0,
+        "expected": 17,
+        "actual": 20
+      },
+      "description": "Noncanonical split: 33-object root declares [20, 13] instead of canonical balanced [17, 16]; rejected before child traversal.",
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-noncanonical-shape",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-noncanonical-shape-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120aa13c65551ddfa558f71c6cbd2856f2a9d4da891a4a8d0decd58caec5a8ed1c5028181205ef9868002d67977d364a3b45b40df02bb78fc0743922985de634ffed0511a338181209e29d15373f7f16c067ea558e2b61884c8512ce057570717811efed0dfd4e1400281812004880691f94b037af7d96cd0e94967909fd9da0819962f13a7214edf0386b2ce8181202976294a17ce0d1ae5f134e093580762786c441ef99f37425f1d8d13aac312cc8102e4fd10",
+      "shard_id": "81812099cf9cfd720e6f5936df900d2971a76a9a7568e8c6e363f165f25c3222781436",
+      "pages": [
+        {
+          "file": "malformed/tree-noncanonical-shape-root.bin",
+          "cid": "818120aa13c65551ddfa558f71c6cbd2856f2a9d4da891a4a8d0decd58caec5a8ed1c5",
+          "raw_hex": "00434f4c5348415244818302028181203a1383a767833b354679cdd6861e0bf2f57fcae4ba0ab42d0ce54d880c77cc5e8181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b8778181208bef81437924ae80a224a24ab2898c687b276702716d42785a49ccc45d29a5bf9101f1d9098181200c1c7c9d70e453a465b3eb49b3cf9ec2e4036900b87be0758e8bb672d68be8398181208bff8a8c74497459dd97c18acb3e397ec41d3fcf1934d293ba58c4e61f90cafe818120ff3f015f1c0ce34802c4686154430287ced20b1b68d0c294cbd2e2e462a5ec2770f3a307"
+        },
+        {
+          "file": "malformed/tree-noncanonical-shape-child0-leaf.bin",
+          "cid": "8181203a1383a767833b354679cdd6861e0bf2f57fcae4ba0ab42d0ce54d880c77cc5e",
+          "raw_hex": "00434f4c53484152448182018181200040c2ba75bc98f589b8e86fc6fa4852e835138642d731c76502dcd5a111b877d00e"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "UnexpectedPageKind",
+        "expected_level": 1,
+        "actual_kind": "ManifestLeafPage"
+      },
+      "description": "Non-uniform tree shape: depth-2 manifest places a Leaf page at internal level 1 (Publisher fault)."
+    },
+    {
+      "id": "tree-wrong-internal-level",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-wrong-level-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120d408839d02e49357ac3c8a832f58a52528972165cb052084d0b4913ee7a6d300028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120b57e8970ffa49d033d4d5356741ee2f4297420ac349aae86098cf19e52f11221",
+      "pages": [
+        {
+          "file": "malformed/tree-wrong-level-root.bin",
+          "cid": "818120d408839d02e49357ac3c8a832f58a52528972165cb052084d0b4913ee7a6d300",
+          "raw_hex": "00434f4c53484152448183020281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "UnexpectedTreeLevel",
+        "expected": 1,
+        "actual": 2
+      },
+      "description": "Internal root declares tree_level = 2 for canonical depth-1 shard; rejected before child traversal.",
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-subtotal-mismatch",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-subtotal-mismatch-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058d2e",
+      "shard_id": "81812092918cf3acc56ad83c99e1a6eb05fcfdb46f47c6b126cd32c349fd62dc0ecbd8",
+      "pages": [
+        {
+          "file": "malformed/tree-subtotal-mismatch-root.bin",
+          "cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+          "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "expected_error": {
+        "variant": "SubtotalMismatch",
+        "fault_attribution": "Publisher",
+        "expected_objects": 5,
+        "actual_objects": 5,
+        "expected_bytes": 5901,
+        "actual_bytes": 5900
+      },
+      "description": "Descriptor total_bytes disagrees with verified manifest byte sum (Publisher fault)."
+    },
+    {
+      "id": "tree-missing-entry-root",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-missing-entry-root-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e76601818120aadb5e0f407f255a300e0e6959e21efb6a003de1cdc3d6e1ae6e9f5744d00c2301818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "shard_id": "818120c022fc86ddceda2b3ac20d9ac7333d3c5a995a75beb2d7026f8397f82f11917f",
+      "pages": [
+        {
+          "file": "malformed/tree-missing-entry-root-root.bin",
+          "cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+          "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "expected_error": {
+        "variant": "MissingEntryRoot",
+        "fault_attribution": "Publisher",
+        "cid": "818120aadb5e0f407f255a300e0e6959e21efb6a003de1cdc3d6e1ae6e9f5744d00c23"
+      },
+      "description": "ShardDescriptor declares an entry_root absent from verified manifest M(S) (Publisher fault)."
+    },
+    {
+      "id": "tree-stop-boundary-in-manifest",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-boundary-in-manifest-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e7660181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bca058c2e",
+      "shard_id": "818120dfa82ed1c1182301a2879ba654b7ce553ecb2d36de9f51183eec43b86964b165",
+      "pages": [
+        {
+          "file": "malformed/tree-boundary-in-manifest-root.bin",
+          "cid": "818120f5d99db2f49cb145125acf8711f8a2f12f7b5b2a2ce7da40a8fd1ad47690e766",
+          "raw_hex": "00434f4c534841524481820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "expected_error": {
+        "variant": "BoundaryOverlap",
+        "fault_attribution": "Publisher",
+        "cid": "818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bca"
+      },
+      "description": "stop_boundary disjoint from entry_roots yet present as a non-entry member of M(S) rejected (Publisher fault)."
+    },
+    {
+      "id": "bounds-excessive-depth-before-traversal",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/bounds-depth-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "pages": [],
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "ManifestDepth",
+        "actual": 1,
+        "limit": 0
+      },
+      "description": "Excessive manifest depth (1 > 0) rejected at descriptor admission with 0 page lookups.",
+      "bounds": {
+        "max_manifest_depth": 0
+      },
+      "max_child_lookups": 0,
+      "max_total_lookups": 0
+    },
+    {
+      "id": "bounds-excessive-pages-before-traversal",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/bounds-pages-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "pages": [],
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "ManifestPageCount",
+        "actual": 3,
+        "limit": 2
+      },
+      "description": "Excessive manifest page count (3 > 2) rejected at descriptor admission with 0 page lookups.",
+      "bounds": {
+        "max_manifest_pages": 2
+      },
+      "max_child_lookups": 0,
+      "max_total_lookups": 0
+    },
+    {
+      "id": "bounds-excessive-metadata-before-child-traversal",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/bounds-metadata-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "pages": [
+        {
+          "file": "malformed/bounds-metadata-root.bin",
+          "cid": "818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4",
+          "raw_hex": "00434f4c53484152448183010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        }
+      ],
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "ManifestMetadataBytes",
+        "actual": 418,
+        "limit": 300
+      },
+      "description": "Excessive manifest metadata bytes rejected via pre-descent lower bound after root check with 0 child lookups.",
+      "bounds": {
+        "max_manifest_metadata_bytes": 300
+      },
+      "max_child_lookups": 0
+    },
+    {
+      "id": "bounds-metadata-exhausted-after-first-leaf",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/bounds-metadata-sibling-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "pages": [
+        {
+          "file": "malformed/bounds-metadata-sibling-root.bin",
+          "cid": "818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4",
+          "raw_hex": "00434f4c53484152448183010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        },
+        {
+          "file": "malformed/bounds-metadata-sibling-leaf-0.bin",
+          "cid": "81812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6",
+          "raw_hex": "00434f4c5348415244818211818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c769a0d8181201415c9f8156669ecc26e3116e75fe4054a45d18677b36062f202a0311a6b12fdb80281812018eefe19c1f4b120c8d9e30d66cbf528141894d9b7c4da360241953a7dc7f30a9e0881812020260e011fc6f50d4e0fb0f4e7e1621b35f7ecd8fe65f2d73e2258b8ae54238fbd098181202085432b7520f34698148410f3561cc986560c8b3ea00d5655d69f83f04e9b7fb00c81812021345bbf4f287cbc7604f605f0fc2f57d09021ce4bcf3dab94a93dee95e3041ce005818120287fe1139ca6ef984c390638f672739618eaceeaf850d6cf245591430e5bc6a3ff0681812038989d4ee054e7d601bf651a4274882ea2b7c40569acccf14cd6b8d31b71d8beb40781812045dff9371b93cf2ec6726875cc485a48f91dbf0ab40b3dbce25841d2297fa482fb0b81812051446907f3c9f4266d910cf012eb11a422e438b94ca80d5c5559d1c538dbf5488302818120519d5be39b7077358dcc50d30d5b50a3ccb6d0ed980262248035a4040c1a24ffd7038181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2de9078181206325e02bd305a71f9ebac71b2f9744e8974524277eefadd88e827a3dcb7edbfc88098181206f201a9cff047d8b58d45626cecc5c50ab32f091dc675074ec601034bf812115a20381812073c6b839227f7a8c24326e3fd6ee16e9cc291510b175c1c8dda7533423a15dfc840e818120743ba412bac164ad78b66efa717a634e7dad6fce5351b25bc675f2250e6b9c5b8c048181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c9901"
+        }
+      ],
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "ManifestMetadataBytes",
+        "actual": 962,
+        "limit": 870
+      },
+      "description": "Depth-1 manifest whose metadata budget (870 B) is exhausted after root (229 B) + first leaf (641 B) is rejected via remaining lower bound (962 > 870) without requesting the absent second leaf.",
+      "bounds": {
+        "max_manifest_metadata_bytes": 870
+      },
+      "max_total_lookups": 2,
+      "max_child_lookups": 1
+    },
+    {
+      "id": "tree-leaf-version-mismatch",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-leaf-version-mismatch-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c534841524481818181204df5dd0f98069e4192059c41c443c189b641847594a6670d14881c820928ea150181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "shard_id": "81812050c3a9522069514050d0d5ffcede1a5a3500907d6d778bea768f921913734d3f",
+      "pages": [
+        {
+          "file": "malformed/tree-leaf-version-mismatch-root.bin",
+          "cid": "8181204df5dd0f98069e4192059c41c443c189b641847594a6670d14881c820928ea15",
+          "raw_hex": "00434f4c534841524482820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "DescriptorVersionMismatch",
+        "expected": 129,
+        "actual": 130
+      },
+      "description": "CID-valid leaf page declaring descriptor_version 0x82 beneath a supported 0x81 ShardDescriptor is rejected as DescriptorVersionMismatch (Publisher fault, not PolicyGap).",
+      "max_total_lookups": 1,
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-internal-version-mismatch",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-internal-version-mismatch-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c534841524481818181205d0cc8422fcb08132071849f317e38bbafba3e591e6995cfd8b4bd1591147573028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120cb69239e17d6920c5e5a32e902c0df4841210720af1702818ab5629fdc8b8c50",
+      "pages": [
+        {
+          "file": "malformed/tree-internal-version-mismatch-root.bin",
+          "cid": "8181205d0cc8422fcb08132071849f317e38bbafba3e591e6995cfd8b4bd1591147573",
+          "raw_hex": "00434f4c53484152448283010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "DescriptorVersionMismatch",
+        "expected": 129,
+        "actual": 130
+      },
+      "description": "CID-valid internal page declaring descriptor_version 0x82 beneath a supported 0x81 ShardDescriptor is rejected as DescriptorVersionMismatch (Publisher fault) with 0 child lookups.",
+      "max_total_lookups": 1,
+      "max_child_lookups": 0
+    },
+    {
+      "id": "descriptor-malformed-and-cid-mismatch",
+      "kind": "descriptor_verify",
+      "file": "malformed/descriptor-malformed-and-cid-mismatch.bin",
+      "raw_hex": "814e4f54534841524482ff00",
+      "expected_shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "expected_error": {
+        "variant": "IntegrityMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+        "actual_cid": "818120b2b4f056ba5a2bf894400d453c3592469c7ec23c03b6bc8dd14ad7b7905374ea"
+      },
+      "description": "Descriptor bytes that are both syntactically malformed and CID-mismatched fail Step 1c IntegrityMismatch (Peer fault) before any descriptor parsing or semantic validation."
+    }
+  ]
+}

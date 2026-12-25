@@ -32,6 +32,7 @@ pub mod envelope;
 pub mod error;
 pub mod id;
 pub mod pipeline;
+pub mod shard;
 pub mod wire;
 
 pub use access::{AccessEnvelope, AccessSlot, ObjectKey, ObjectRef, validate_canonical_slots};
@@ -75,6 +76,23 @@ pub use pipeline::{
     decode_access_envelope_object, decode_object, decode_object_for_ref, decompress_draft_v1,
     decrypt_draft_aead_v1, encode_access_envelope_object, encode_object, encrypt_draft_aead_v1,
     verify_and_decode_envelope,
+};
+pub use shard::{
+    BuiltManifest, BuiltShard, CanonicalTreePlan, DRAFT_MANIFEST_INTERNAL_PAGE_KIND,
+    DRAFT_MANIFEST_LEAF_PAGE_KIND, DRAFT_SHARD_DESCRIPTOR_KIND, DRAFT_V1_INTERNAL_FANOUT,
+    DRAFT_V1_LEAF_CAPACITY, DRAFT_V1_MAX_DESCRIPTOR_BYTES, DRAFT_V1_MAX_ENTRY_ROOTS,
+    DRAFT_V1_MAX_MANIFEST_DEPTH, DRAFT_V1_MAX_MANIFEST_METADATA_BYTES,
+    DRAFT_V1_MAX_MANIFEST_PAGE_BYTES, DRAFT_V1_MAX_MANIFEST_PAGES, DRAFT_V1_MAX_STOP_BOUNDARIES,
+    EncodedManifestPage, FnManifestPageLookup, ManifestChildRef, ManifestEntry,
+    ManifestInternalPage, ManifestLeafPage, ManifestPage, ManifestPageLookup, ManifestVerification,
+    SHARD_DOMAIN_MAGIC, SHARD_RECORD_HEADER_LEN, ShardBoundKind, ShardBounds, ShardCidListField,
+    ShardDescriptor, ShardDescriptorVersion, ShardError, ShardFaultAttribution, ShardFormat,
+    ShardId, ShardLayout, ShardLayoutViolation, ShardOverflowField, ShardRecordKind, ShardTotals,
+    UnsupportedVersionReason, VerifiedManifest, build_manifest, build_shard, canonical_tree_plan,
+    canonicalize_manifest_entries, decode_manifest_page, decode_shard_descriptor,
+    descriptor_encoded_len, encode_manifest_page, encode_shard_descriptor,
+    manifest_page_encoded_len, split_bound, split_range, verify_and_decode_manifest_page,
+    verify_and_decode_shard_descriptor, verify_manifest, verify_manifest_entry_bytes,
 };
 pub use wire::{
     DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION, MAX_UVARINT_LEN,
