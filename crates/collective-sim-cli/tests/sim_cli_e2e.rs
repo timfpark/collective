@@ -69,6 +69,23 @@ fn run_cli(args: &[&str]) -> Output {
         .expect("spawn collective-sim-cli binary")
 }
 
+fn format_compare_failure(context: &str, output: &Output) -> String {
+    format!(
+        "{context} (status: {}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn assert_compare_succeeded(context: &str, output: &Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        format_compare_failure(context, output)
+    );
+}
+
 fn sha256_hex_file(path: &Path) -> String {
     let bytes = fs::read(path).expect("read file for sha256");
     let digest = Sha256::digest(&bytes);
@@ -1449,10 +1466,9 @@ fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
             "--json-out",
             self_cmp_json_path.to_str().unwrap(),
         ]);
-        assert!(
-            self_cmp.status.success(),
-            "self-compare for {suite_name} baseline failed:\nstderr={}",
-            String::from_utf8_lossy(&self_cmp.stderr)
+        assert_compare_succeeded(
+            &format!("self-compare for {suite_name} baseline failed"),
+            &self_cmp,
         );
         let self_cmp_json = TestJson::parse_and_assert_canonical_key_order(
             &fs::read_to_string(&self_cmp_json_path).expect("read self-compare json"),
@@ -1561,10 +1577,9 @@ fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
         "--json-out",
         json_cmp_path.to_str().unwrap(),
     ]);
-    assert!(
-        cmp_out.status.success(),
-        "compare against matching Stage 2 smoke baseline failed:\nstderr={}",
-        String::from_utf8_lossy(&cmp_out.stderr)
+    assert_compare_succeeded(
+        "compare against matching Stage 2 smoke baseline failed",
+        &cmp_out,
     );
 
     let md = fs::read_to_string(&markdown_path).expect("read markdown out");
@@ -1584,6 +1599,96 @@ fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
     assert_eq!(cmp_json.obj()["active_stage"].as_u64(), 2);
     assert_eq!(cmp_json.obj()["metric_rows"].arr().len(), 38);
     assert_eq!(cmp_json.obj()["inactive_dimensions"].arr().len(), 4);
+}
+
+#[test]
+fn committed_stage2_compare_failure_diagnostics_preserve_markdown_table() {
+    let root = repo_root();
+    let smoke_baseline_path = root.join("scorecard/baselines/smoke.json");
+    let thresholds_path = root.join("scorecard/thresholds.json");
+    let dir = TempTestDir::new("stage2-compare-failure-diagnostics");
+
+    let mut thresholds = json::JsonValue::parse(
+        &fs::read_to_string(&thresholds_path).expect("read committed thresholds.json"),
+    )
+    .expect("parse committed thresholds.json");
+
+    // Tighten a Stage 2 Opening Speed floor (and target to keep target <= floor)
+    // below the committed baseline median to force a deterministic floor failure
+    // against the committed smoke baseline.
+    let metric_obj = match &mut thresholds {
+        json::JsonValue::Object(root_obj) => root_obj
+            .get_mut("scenarios")
+            .and_then(|v| match v {
+                json::JsonValue::Object(m) => m.get_mut("stage1-opening-speed"),
+                _ => None,
+            })
+            .and_then(|v| match v {
+                json::JsonValue::Object(m) => m.get_mut("direct"),
+                _ => None,
+            })
+            .and_then(|v| match v {
+                json::JsonValue::Object(m) => m.get_mut("opening_speed"),
+                _ => None,
+            })
+            .and_then(|v| match v {
+                json::JsonValue::Object(m) => m.get_mut("ttfp_p50_ms"),
+                _ => None,
+            })
+            .and_then(|v| match v {
+                json::JsonValue::Object(m) => Some(m),
+                _ => None,
+            })
+            .expect("stage1-opening-speed direct opening_speed.ttfp_p50_ms"),
+        _ => panic!("expected top-level thresholds JSON object"),
+    };
+    metric_obj.insert("floor".to_string(), json::JsonValue::uint(10));
+    metric_obj.insert("target".to_string(), json::JsonValue::uint(1));
+
+    let tight_thresholds_path = dir.write_file(
+        "thresholds-tight.json",
+        &thresholds
+            .to_canonical_pretty()
+            .expect("serialize tightened thresholds"),
+    );
+
+    let cmp_fail = run_cli(&[
+        "compare",
+        "--baseline",
+        smoke_baseline_path.to_str().unwrap(),
+        "--candidate",
+        smoke_baseline_path.to_str().unwrap(),
+        "--thresholds",
+        tight_thresholds_path.to_str().unwrap(),
+    ]);
+    assert!(
+        !cmp_fail.status.success(),
+        "tightened Stage 2 floor must exit non-zero"
+    );
+
+    let panic_payload = std::panic::catch_unwind(|| {
+        assert_compare_succeeded(
+            "compare against matching Stage 2 smoke baseline failed",
+            &cmp_fail,
+        );
+    })
+    .expect_err("assert_compare_succeeded must panic on failing comparison");
+    let diagnostic = panic_payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic_payload.downcast_ref::<&str>().copied())
+        .expect("panic payload should be a string");
+
+    assert!(diagnostic.contains("## Collective Scorecard Comparison (Stage 2)"));
+    assert!(diagnostic.contains("### Scenario: `stage1-opening-speed`"));
+    assert!(diagnostic.contains("### Scenario: `stage2-edits-and-departures`"));
+    assert!(diagnostic.contains("**Opening:**"));
+    assert!(diagnostic.contains("**Durability:**"));
+    assert!(diagnostic.contains("**Hosting:**"));
+    assert!(diagnostic.contains("**Edit:**"));
+    assert!(diagnostic.contains("FLOOR_FAIL"));
+    assert!(diagnostic.contains("Overall Verdict:** `FAIL`"));
+    assert!(diagnostic.contains("ttfp_p50_ms"));
 }
 
 #[test]
@@ -1725,11 +1830,7 @@ fn compare_enforces_provenance_floors_worst_seed_and_corrupt_accepted_invariant(
         "--thresholds",
         thresholds_path.to_str().unwrap(),
     ]);
-    assert!(
-        pass.status.success(),
-        "matching baseline must pass:\nstderr={}",
-        String::from_utf8_lossy(&pass.stderr)
-    );
+    assert_compare_succeeded("matching baseline must pass", &pass);
 
     // 2. Provenance mismatch (drifted scenario_manifest_sha256) fails clearly.
     let orig_sha = baseline_parsed.obj()["provenance"].obj()["scenario_manifest_sha256"].as_str();
@@ -1915,11 +2016,7 @@ fn compare_enforces_provenance_floors_worst_seed_and_corrupt_accepted_invariant(
         "--json-out",
         changed_json_out.to_str().unwrap(),
     ]);
-    assert!(
-        changed_res.status.success(),
-        "changed candidate within floors must pass:\nstderr={}",
-        String::from_utf8_lossy(&changed_res.stderr)
-    );
+    assert_compare_succeeded("changed candidate within floors must pass", &changed_res);
     let changed_cmp = TestJson::parse_and_assert_canonical_key_order(
         &fs::read_to_string(&changed_json_out).unwrap(),
     );
@@ -2724,11 +2821,7 @@ fn stage2_edit_cost_and_dimensions_1_to_4_compare_cli_e2e() {
         "--json-out",
         json_cmp_path.to_str().unwrap(),
     ]);
-    assert!(
-        cmp_ok.status.success(),
-        "Stage 2 compare failed:\nstderr={}",
-        String::from_utf8_lossy(&cmp_ok.stderr)
-    );
+    assert_compare_succeeded("Stage 2 compare failed", &cmp_ok);
     let md = fs::read_to_string(&md_path).unwrap();
     assert!(md.contains("## Collective Scorecard Comparison (Stage 2)"));
     assert!(md.contains("**Opening:**"));

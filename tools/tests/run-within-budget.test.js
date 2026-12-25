@@ -88,6 +88,7 @@ function withTempCheckRepo(fn) {
       '  fs.appendFileSync(logPath, JSON.stringify(args) + "\\n", "utf8");',
       '}',
       'const isSmoke = args.includes("smoke");',
+      'const isCompare = args.includes("compare");',
       'const isFiltered = args.includes("--scenario");',
       'if (isSmoke && !isFiltered) {',
       '  const mode = process.env.FAKE_SMOKE_MODE || "pass";',
@@ -95,11 +96,31 @@ function withTempCheckRepo(fn) {
       '    process.stderr.write("error: simulated smoke invariant failure\\n");',
       '    process.exit(42);',
       '  }',
+      '  process.stdout.write("smoke-summary-should-be-hidden\\n");',
       '  if (mode === "slow") {',
       '    const delayMs = Number(process.env.FAKE_SMOKE_DELAY_MS || "120");',
       '    setTimeout(() => process.exit(0), delayMs);',
       '    return;',
       '  }',
+      '}',
+      'if (isCompare) {',
+      '  const mode = process.env.FAKE_COMPARE_MODE || "pass";',
+      '  const finishCompare = () => {',
+      '    if (mode === "fail") {',
+      '      process.stdout.write("## Collective Scorecard Comparison (Stage 2)\\n| ttfp_p50_ms | `FLOOR_FAIL` |\\n");',
+      '      process.stderr.write("error: simulated Stage 2 floor failure\\n");',
+      '      process.exit(7);',
+      '    }',
+      '    process.stdout.write("## Collective Scorecard Comparison (Stage 2)\\nOverall Verdict: `PASS`\\n");',
+      '    process.exit(0);',
+      '  };',
+      '  if (mode === "slow") {',
+      '    const delayMs = Number(process.env.FAKE_COMPARE_DELAY_MS || "120");',
+      '    setTimeout(finishCompare, delayMs);',
+      '    return;',
+      '  }',
+      '  finishCompare();',
+      '  return;',
       '}',
       'process.exit(0);',
       "",
@@ -308,7 +329,34 @@ describe("tools/run-within-budget CLI", () => {
 });
 
 describe("tools/check PR smoke runtime budget integration", () => {
-  it("runs unfiltered smoke within budget and proceeds to Stage 2 compare on success", () => {
+  function installShortBudgetWrapper(repoDir, invokedBudgetLog, shortBudgetSeconds) {
+    // Wrap the real run-within-budget inside the temp repo to assert tools/check
+    // requests the exact 120s budget once, then exercise the real overrun path
+    // with a short sub-second budget so the test completes in milliseconds.
+    writeExecutable(
+      path.join(repoDir, "tools", "run-within-budget"),
+      [
+        `#!${process.execPath}`,
+        '"use strict";',
+        'const { spawnSync } = require("node:child_process");',
+        'const fs = require("node:fs");',
+        'const argv = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(invokedBudgetLog)}, JSON.stringify(argv) + "\\n", "utf8");`,
+        'const idx = argv.indexOf("--max-seconds");',
+        'if (idx === -1 || argv[idx + 1] !== "120") {',
+        '  process.stderr.write("test assertion failed: expected --max-seconds 120\\n");',
+        '  process.exit(99);',
+        '}',
+        'const forwarded = [...argv];',
+        `forwarded[idx + 1] = ${JSON.stringify(String(shortBudgetSeconds))};`,
+        `const res = spawnSync(${JSON.stringify(RUNNER_BIN)}, forwarded, { stdio: "inherit" });`,
+        'process.exit(res.status ?? 1);',
+        "",
+      ].join("\n")
+    );
+  }
+
+  it("runs unfiltered smoke and Stage 2 compare within one shared budget and emits Markdown stdout", () => {
     withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
       const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
         cwd: repoDir,
@@ -318,9 +366,12 @@ describe("tools/check PR smoke runtime budget integration", () => {
           PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
           FAKE_CARGO_LOG: logFile,
           FAKE_SMOKE_MODE: "pass",
+          FAKE_COMPARE_MODE: "pass",
         },
       });
       assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+      assert.match(res.stdout, /## Collective Scorecard Comparison \(Stage 2\)/);
+      assert.doesNotMatch(res.stdout, /smoke-summary-should-be-hidden/);
 
       const calls = fs
         .readFileSync(logFile, "utf8")
@@ -371,33 +422,79 @@ describe("tools/check PR smoke runtime budget integration", () => {
     });
   });
 
-  it("passes --max-seconds 120 from tools/check and aborts before compare on budget overrun", () => {
+  it("preserves Markdown stdout and non-zero exit when Stage 2 compare fails", () => {
     withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
-      const invokedBudgetLog = path.join(path.dirname(logFile), "budget-args.json");
-      // Wrap the real run-within-budget inside the temp repo to assert tools/check
-      // requests the exact 120s budget, then exercise the real overrun path with a
-      // 0.04s budget so the test completes in milliseconds.
-      writeExecutable(
-        path.join(repoDir, "tools", "run-within-budget"),
-        [
-          `#!${process.execPath}`,
-          '"use strict";',
-          'const { spawnSync } = require("node:child_process");',
-          'const fs = require("node:fs");',
-          'const argv = process.argv.slice(2);',
-          `fs.writeFileSync(${JSON.stringify(invokedBudgetLog)}, JSON.stringify(argv), "utf8");`,
-          'const idx = argv.indexOf("--max-seconds");',
-          'if (idx === -1 || argv[idx + 1] !== "120") {',
-          '  process.stderr.write("test assertion failed: expected --max-seconds 120\\n");',
-          '  process.exit(99);',
-          '}',
-          'const forwarded = [...argv];',
-          'forwarded[idx + 1] = "0.04";',
-          `const res = spawnSync(${JSON.stringify(RUNNER_BIN)}, forwarded, { stdio: "inherit" });`,
-          'process.exit(res.status ?? 1);',
-          "",
-        ].join("\n")
+      const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
+          FAKE_CARGO_LOG: logFile,
+          FAKE_SMOKE_MODE: "pass",
+          FAKE_COMPARE_MODE: "fail",
+        },
+      });
+      assert.equal(res.status, 7);
+      assert.match(res.stdout, /## Collective Scorecard Comparison \(Stage 2\)/);
+      assert.match(res.stdout, /FLOOR_FAIL/);
+      assert.match(res.stderr, /error: simulated Stage 2 floor failure/);
+      assert.doesNotMatch(res.stderr, /exceeded runtime budget/);
+    });
+  });
+
+  it("passes --max-seconds 120 and fails when combined smoke and delayed compare exceed budget", () => {
+    withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
+      const invokedBudgetLog = path.join(path.dirname(logFile), "budget-args.jsonl");
+      installShortBudgetWrapper(repoDir, invokedBudgetLog, "0.12");
+
+      const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
+        cwd: repoDir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ""}`,
+          FAKE_CARGO_LOG: logFile,
+          FAKE_SMOKE_MODE: "slow",
+          FAKE_SMOKE_DELAY_MS: "70",
+          FAKE_COMPARE_MODE: "slow",
+          FAKE_COMPARE_DELAY_MS: "80",
+        },
+      });
+      assert.equal(res.status, 1);
+      assert.match(res.stdout, /## Collective Scorecard Comparison \(Stage 2\)/);
+      assert.match(
+        res.stderr,
+        /error: PR smoke suite exceeded runtime budget: 0\.\d+s > 0\.120s/
       );
+
+      const budgetInvocations = fs
+        .readFileSync(invokedBudgetLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.equal(
+        budgetInvocations.length,
+        1,
+        "smoke and compare must share a single run-within-budget invocation"
+      );
+      assert.equal(budgetInvocations[0][0], "--max-seconds");
+      assert.equal(budgetInvocations[0][1], "120");
+
+      const calls = fs
+        .readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.ok(calls.some((args) => args.includes("smoke")), "smoke should have run");
+      assert.ok(calls.some((args) => args.includes("compare")), "compare should have run inside shared budget");
+    });
+  });
+
+  it("fails the shared 120s budget when smoke alone exceeds the budget", () => {
+    withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
+      const invokedBudgetLog = path.join(path.dirname(logFile), "budget-args-smoke.jsonl");
+      installShortBudgetWrapper(repoDir, invokedBudgetLog, "0.04");
 
       const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
         cwd: repoDir,
@@ -408,26 +505,13 @@ describe("tools/check PR smoke runtime budget integration", () => {
           FAKE_CARGO_LOG: logFile,
           FAKE_SMOKE_MODE: "slow",
           FAKE_SMOKE_DELAY_MS: "120",
+          FAKE_COMPARE_MODE: "pass",
         },
       });
       assert.equal(res.status, 1);
       assert.match(
         res.stderr,
         /error: PR smoke suite exceeded runtime budget: 0\.\d+s > 0\.040s/
-      );
-
-      const recordedArgs = JSON.parse(fs.readFileSync(invokedBudgetLog, "utf8"));
-      assert.equal(recordedArgs[0], "--max-seconds");
-      assert.equal(recordedArgs[1], "120");
-
-      const calls = fs
-        .readFileSync(logFile, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      assert.ok(
-        !calls.some((args) => args.includes("compare")),
-        "compare must not run after budget overrun"
       );
     });
   });
