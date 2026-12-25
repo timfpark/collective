@@ -2982,3 +2982,523 @@ fn pending_local_commit_reads_serialize_with_in_flight_flush_and_rollback() {
         })))
     );
 }
+
+#[test]
+fn grant_all_enrollment_fails_closed_on_budget_exhaustion_for_direct_and_transitive_downgrades() {
+    let net = TestNet::new();
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    let counting_store = Arc::new(CountingGetStore::new(Arc::clone(&raw_store)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("grant-all-budget")),
+        96,
+        Arc::clone(&counting_store),
+    );
+
+    let pub_tree = write_sample_tree(&host, ObjectEncryption::Public, b"pub-budget");
+    let key_tree = write_sample_tree(&host, ObjectEncryption::Keyed, b"key-budget");
+    let plain_c1 = block_on_ready(host.commit_edition(
+        Vec::new(),
+        pub_tree.root_ref,
+        "plaintext parent",
+        &CommitOptions::new().with_record_local_tip(false),
+    ))
+    .unwrap();
+
+    // Direct downgrade: encrypted commit referencing plaintext plain_c1 as Keyed.
+    let direct_downgrade_commit = Commit::new(
+        key_tree.root_ref.clone(),
+        vec![CommitParentRef::keyed(
+            plain_c1.commit_ref.cid().clone(),
+            key_from_byte(0x44),
+        )],
+        None,
+        "direct downgrade",
+        None,
+        &CommitBounds::DRAFT_DEFAULT,
+    )
+    .unwrap();
+    let (direct_obj, direct_ref) = host
+        .encode_commit(
+            &direct_downgrade_commit,
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects([direct_obj], &[])).unwrap();
+
+    // Transitive downgrade: valid encrypted outer commit -> Keyed(direct_ref) -> Keyed(plain_c1).
+    let transitive_commit = Commit::new(
+        key_tree.root_ref.clone(),
+        vec![CommitParentRef::keyed(
+            direct_ref.cid().clone(),
+            direct_ref.key().unwrap().clone(),
+        )],
+        None,
+        "transitive downgrade",
+        None,
+        &CommitBounds::DRAFT_DEFAULT,
+    )
+    .unwrap();
+    let (transitive_obj, transitive_ref) = host
+        .encode_commit(
+            &transitive_commit,
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects([transitive_obj], &[])).unwrap();
+
+    let ancestor_reads = |reads: &[Cid], tip: &Cid| -> Vec<Cid> {
+        reads
+            .iter()
+            .filter(|cid| *cid != tip && *cid != key_tree.root_ref.cid())
+            .cloned()
+            .collect()
+    };
+
+    let usage_before = raw_store.usage_snapshot();
+    let tips_before = block_on_ready(host.pending_local_commits()).unwrap();
+
+    // Direct downgrade with max_ancestors_checked = 0: must fail closed with
+    // zero ancestor lookups and write no envelope or pending tip.
+    counting_store.clear_reads();
+    let direct_zero_err = block_on_ready(
+        host.enroll_commit_readers(
+            &direct_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(0)
+                .with_local_tip_key(b"grant-all-direct-zero"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        direct_zero_err,
+        EnrollmentError::InspectionLimitExceeded {
+            commit_cid: direct_ref.cid().clone(),
+            max_ancestors_checked: 0,
+            unchecked_keyed_ancestors: vec![plain_c1.commit_ref.cid().clone()],
+        }
+    );
+    assert!(ancestor_reads(&counting_store.reads(), direct_ref.cid()).is_empty());
+    assert_eq!(raw_store.usage_snapshot(), usage_before);
+    assert_eq!(
+        block_on_ready(host.pending_local_commit(b"grant-all-direct-zero")).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on_ready(host.pending_local_commits()).unwrap(),
+        tips_before
+    );
+
+    // Transitive downgrade with max_ancestors_checked = 0: zero ancestor reads,
+    // fails closed before rewrapping.
+    counting_store.clear_reads();
+    let trans_zero_err = block_on_ready(
+        host.enroll_commit_readers(
+            &transitive_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(0)
+                .with_local_tip_key(b"grant-all-trans-zero"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        trans_zero_err,
+        EnrollmentError::InspectionLimitExceeded {
+            commit_cid: transitive_ref.cid().clone(),
+            max_ancestors_checked: 0,
+            unchecked_keyed_ancestors: vec![direct_ref.cid().clone()],
+        }
+    );
+    assert!(ancestor_reads(&counting_store.reads(), transitive_ref.cid()).is_empty());
+    assert_eq!(raw_store.usage_snapshot(), usage_before);
+    assert_eq!(
+        block_on_ready(host.pending_local_commit(b"grant-all-trans-zero")).unwrap(),
+        None
+    );
+
+    // Transitive downgrade with insufficient budget max_ancestors_checked = 1:
+    // reads strictly direct_ref (1 lookup), skips plain_c1, and fails closed.
+    counting_store.clear_reads();
+    let trans_one_err = block_on_ready(
+        host.enroll_commit_readers(
+            &transitive_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(1)
+                .with_local_tip_key(b"grant-all-trans-one"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        trans_one_err,
+        EnrollmentError::InspectionLimitExceeded {
+            commit_cid: transitive_ref.cid().clone(),
+            max_ancestors_checked: 1,
+            unchecked_keyed_ancestors: vec![plain_c1.commit_ref.cid().clone()],
+        }
+    );
+    assert_eq!(
+        ancestor_reads(&counting_store.reads(), transitive_ref.cid()),
+        vec![direct_ref.cid().clone()]
+    );
+    assert_eq!(raw_store.usage_snapshot(), usage_before);
+    assert_eq!(
+        block_on_ready(host.pending_local_commit(b"grant-all-trans-one")).unwrap(),
+        None
+    );
+
+    // Sufficient budget (2): inspects both ancestors and catches the downgrade.
+    counting_store.clear_reads();
+    let trans_two_err = block_on_ready(
+        host.enroll_commit_readers(
+            &transitive_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(2)
+                .with_local_tip_key(b"grant-all-trans-two"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        trans_two_err,
+        EnrollmentError::Object {
+            cid: plain_c1.commit_ref.cid().clone(),
+            source: ObjectError::ReferenceCodecMismatch,
+        }
+    );
+    assert_eq!(
+        ancestor_reads(&counting_store.reads(), transitive_ref.cid()),
+        vec![direct_ref.cid().clone(), plain_c1.commit_ref.cid().clone()]
+    );
+    assert_eq!(raw_store.usage_snapshot(), usage_before);
+    assert_eq!(
+        block_on_ready(host.pending_local_commits()).unwrap(),
+        tips_before
+    );
+
+    // Distinguish genuinely unavailable retired history from budget exhaustion:
+    // grant-all still allows rewrap once the retired parent is confirmed
+    // UnavailableLocally, but fails closed if budget prevents checking it or a
+    // sibling parent.
+    let retired_parent = block_on_ready(host.commit_edition(
+        Vec::new(),
+        key_tree.root_ref.clone(),
+        "retired parent",
+        &CommitOptions::new().with_record_local_tip(false),
+    ))
+    .unwrap();
+    let valid_parent = block_on_ready(host.commit_edition(
+        Vec::new(),
+        key_tree.root_ref.clone(),
+        "valid parent",
+        &CommitOptions::new().with_record_local_tip(false),
+    ))
+    .unwrap();
+    let tip_retired_only = block_on_ready(host.commit_edition(
+        vec![CommitParentRef::keyed(
+            retired_parent.commit_ref.cid().clone(),
+            retired_parent.commit_ref.key().unwrap().clone(),
+        )],
+        key_tree.root_ref.clone(),
+        "tip with retired parent",
+        &CommitOptions::new().with_record_local_tip(false),
+    ))
+    .unwrap();
+    let tip_retired_and_valid = block_on_ready(host.commit_edition(
+        vec![
+            CommitParentRef::keyed(
+                retired_parent.commit_ref.cid().clone(),
+                retired_parent.commit_ref.key().unwrap().clone(),
+            ),
+            CommitParentRef::keyed(
+                valid_parent.commit_ref.cid().clone(),
+                valid_parent.commit_ref.key().unwrap().clone(),
+            ),
+        ],
+        key_tree.root_ref.clone(),
+        "tip with retired + valid parent",
+        &CommitOptions::new().with_record_local_tip(false),
+    ))
+    .unwrap();
+    block_on_ready(host.retire_roots(
+        &[retired_parent.commit_ref.cid().clone()],
+        &RetireOptions::collect_unreferenced(),
+    ))
+    .unwrap();
+
+    let usage_after_retire = raw_store.usage_snapshot();
+    counting_store.clear_reads();
+    let mixed_budget_err = block_on_ready(
+        host.enroll_commit_readers(
+            &tip_retired_and_valid.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x56)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(1)
+                .with_local_tip_key(b"grant-all-mixed-budget"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_budget_err,
+        EnrollmentError::InspectionLimitExceeded {
+            commit_cid: tip_retired_and_valid.commit_ref.cid().clone(),
+            max_ancestors_checked: 1,
+            unchecked_keyed_ancestors: vec![valid_parent.commit_ref.cid().clone()],
+        }
+    );
+    assert_eq!(
+        ancestor_reads(
+            &counting_store.reads(),
+            tip_retired_and_valid.commit_ref.cid()
+        ),
+        vec![retired_parent.commit_ref.cid().clone()]
+    );
+    assert_eq!(raw_store.usage_snapshot(), usage_after_retire);
+    assert_eq!(
+        block_on_ready(host.pending_local_commit(b"grant-all-mixed-budget")).unwrap(),
+        None
+    );
+
+    // Budget = 1 on tip_retired_only confirms retired_parent is UnavailableLocally
+    // and permits membership-only rewrap!
+    counting_store.clear_reads();
+    let rewrapped = block_on_ready(
+        host.enroll_commit_readers(
+            &tip_retired_only.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x56)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_max_ancestors_checked(1)
+                .with_record_local_tip(false),
+        ),
+    )
+    .unwrap();
+    assert!(rewrapped.is_rewrapped());
+    assert_eq!(
+        ancestor_reads(&counting_store.reads(), tip_retired_only.commit_ref.cid()),
+        vec![retired_parent.commit_ref.cid().clone()]
+    );
+}
+
+#[test]
+fn walk_commit_history_propagates_delayed_key_minimum_depth_through_verified_ancestors() {
+    let net = TestNet::new();
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    let counting_store = Arc::new(CountingGetStore::new(Arc::clone(&raw_store)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("delayed-key-prop")),
+        97,
+        Arc::clone(&counting_store),
+    );
+    let r_priv = write_sample_tree(&host, ObjectEncryption::Keyed, b"delayed-prop").root_ref;
+    let commit_opts = CommitOptions::new().with_record_local_tip(false);
+
+    let keyed_parent = |published: &collective_host::PublishedCommit| {
+        CommitParentRef::keyed(
+            published.commit_ref.cid().clone(),
+            published.commit_ref.key().unwrap().clone(),
+        )
+    };
+
+    // Build both variants of the delayed-key graph:
+    //   T -> [Bare(A), Keyed(B)], B -> C, C -> [X, Y] or [Y, X],
+    //   Y -> A, A -> X, X -> Z (and optionally Z -> W for depth-4 truncation).
+    for with_depth_four_parent in [false, true] {
+        let w = if with_depth_four_parent {
+            Some(
+                block_on_ready(host.commit_edition(
+                    Vec::new(),
+                    r_priv.clone(),
+                    "W genesis",
+                    &commit_opts,
+                ))
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        let z_parents = w.iter().map(keyed_parent).collect::<Vec<_>>();
+        let z = block_on_ready(host.commit_edition(
+            z_parents,
+            r_priv.clone(),
+            if with_depth_four_parent {
+                "Z with parent W"
+            } else {
+                "Z genesis"
+            },
+            &commit_opts,
+        ))
+        .unwrap();
+        let x = block_on_ready(host.commit_edition(
+            vec![keyed_parent(&z)],
+            r_priv.clone(),
+            "X -> Z",
+            &commit_opts,
+        ))
+        .unwrap();
+        let a = block_on_ready(host.commit_edition(
+            vec![keyed_parent(&x)],
+            r_priv.clone(),
+            "A -> X",
+            &commit_opts,
+        ))
+        .unwrap();
+        let y = block_on_ready(host.commit_edition(
+            vec![keyed_parent(&a)],
+            r_priv.clone(),
+            "Y -> A",
+            &commit_opts,
+        ))
+        .unwrap();
+        let c_xy = block_on_ready(host.commit_edition(
+            vec![keyed_parent(&x), keyed_parent(&y)],
+            r_priv.clone(),
+            "C -> [X, Y]",
+            &commit_opts,
+        ))
+        .unwrap();
+        let c_yx = block_on_ready(host.commit_edition(
+            vec![keyed_parent(&y), keyed_parent(&x)],
+            r_priv.clone(),
+            "C -> [Y, X]",
+            &commit_opts,
+        ))
+        .unwrap();
+
+        for c in [&c_xy, &c_yx] {
+            let b = block_on_ready(host.commit_edition(
+                vec![keyed_parent(c)],
+                r_priv.clone(),
+                "B -> C",
+                &commit_opts,
+            ))
+            .unwrap();
+            let t = block_on_ready(host.commit_edition(
+                vec![
+                    CommitParentRef::bare(a.commit_ref.cid().clone()),
+                    keyed_parent(&b),
+                ],
+                r_priv.clone(),
+                "T -> [Bare(A), Keyed(B)]",
+                &commit_opts,
+            ))
+            .unwrap();
+
+            let expected_depths = BTreeMap::from([
+                (t.commit_ref.cid().clone(), 0),
+                (a.commit_ref.cid().clone(), 1),
+                (b.commit_ref.cid().clone(), 1),
+                (c.commit_ref.cid().clone(), 2),
+                (x.commit_ref.cid().clone(), 2),
+                (y.commit_ref.cid().clone(), 3),
+                (z.commit_ref.cid().clone(), 3),
+            ]);
+
+            // max_depth = 3: X MUST be lowered to depth 2 and Z MUST be visited
+            // at depth 3 in both parent orders, without loading X twice!
+            counting_store.clear_reads();
+            let walk_d3 =
+                block_on_ready(host.walk_commit_history(
+                    &t.commit_ref,
+                    &HistoryWalkOptions::new().with_max_depth(3),
+                ))
+                .unwrap();
+            let actual_depths: BTreeMap<Cid, usize> = walk_d3
+                .entries
+                .iter()
+                .map(|e| (e.cid.clone(), e.depth))
+                .collect();
+            assert_eq!(walk_d3.entries.len(), 7);
+            assert_eq!(actual_depths, expected_depths);
+            assert!(walk_d3.stopped_parents.is_empty());
+            assert_eq!(walk_d3.truncated, with_depth_four_parent);
+
+            let x_loads = counting_store
+                .reads()
+                .into_iter()
+                .filter(|cid| cid == x.commit_ref.cid())
+                .count();
+            assert_eq!(x_loads, 1, "verified commit X must never be loaded twice");
+
+            // max_commits = 7 with max_depth = 3: X is not counted twice
+            // against max_commits, so all 7 commits including Z are visited.
+            let walk_cap7 = block_on_ready(
+                host.walk_commit_history(
+                    &t.commit_ref,
+                    &HistoryWalkOptions::new()
+                        .with_max_depth(3)
+                        .with_max_commits(7),
+                ),
+            )
+            .unwrap();
+            let cap7_depths: BTreeMap<Cid, usize> = walk_cap7
+                .entries
+                .iter()
+                .map(|e| (e.cid.clone(), e.depth))
+                .collect();
+            assert_eq!(cap7_depths, expected_depths);
+            assert_eq!(walk_cap7.truncated, with_depth_four_parent);
+
+            // When Z -> W exists, max_depth = 4 reaches W at depth 4 cleanly.
+            if let Some(w_commit) = &w {
+                let walk_d4 = block_on_ready(host.walk_commit_history(
+                    &t.commit_ref,
+                    &HistoryWalkOptions::new().with_max_depth(4),
+                ))
+                .unwrap();
+                let mut expected_d4 = expected_depths.clone();
+                expected_d4.insert(w_commit.commit_ref.cid().clone(), 4);
+                let actual_d4: BTreeMap<Cid, usize> = walk_d4
+                    .entries
+                    .iter()
+                    .map(|e| (e.cid.clone(), e.depth))
+                    .collect();
+                assert_eq!(actual_d4, expected_d4);
+                assert!(walk_d4.stopped_parents.is_empty());
+                assert!(!walk_d4.truncated);
+            }
+        }
+
+        // With max_commits = 6 on C -> [X, Y], X is still corrected to depth 2
+        // while Z stays unvisited and truncated = true.
+        if !with_depth_four_parent {
+            let b = block_on_ready(host.commit_edition(
+                vec![keyed_parent(&c_xy)],
+                r_priv.clone(),
+                "B -> C_xy cap6",
+                &commit_opts,
+            ))
+            .unwrap();
+            let t = block_on_ready(host.commit_edition(
+                vec![
+                    CommitParentRef::bare(a.commit_ref.cid().clone()),
+                    keyed_parent(&b),
+                ],
+                r_priv.clone(),
+                "T cap6",
+                &commit_opts,
+            ))
+            .unwrap();
+            let walk_cap6 = block_on_ready(
+                host.walk_commit_history(
+                    &t.commit_ref,
+                    &HistoryWalkOptions::new()
+                        .with_max_depth(3)
+                        .with_max_commits(6),
+                ),
+            )
+            .unwrap();
+            assert_eq!(walk_cap6.entries.len(), 6);
+            assert!(
+                walk_cap6
+                    .entries
+                    .iter()
+                    .any(|e| e.cid == *x.commit_ref.cid() && e.depth == 2)
+            );
+            assert!(!walk_cap6.contains_commit(z.commit_ref.cid()));
+            assert!(walk_cap6.truncated);
+        }
+    }
+}

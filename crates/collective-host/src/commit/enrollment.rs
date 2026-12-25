@@ -74,9 +74,11 @@ pub enum EnrollmentHistoryPolicy {
     ///
     /// Permits direct membership-only rewrapping (`E_k -> E_k'`) without
     /// altering `C_k` or `R_k` even when historical ancestors are locally
-    /// unretained, while still validating locally retained keyed ancestors (up
-    /// to `max_ancestors_checked`) against confidentiality downgrades and
-    /// codec/integrity faults.
+    /// unretained, while still validating locally retained keyed ancestors
+    /// against confidentiality downgrades and codec/integrity faults and
+    /// failing closed with [`EnrollmentError::InspectionLimitExceeded`] if
+    /// `max_ancestors_checked` is exhausted before all reachable keyed
+    /// ancestors are validated or confirmed unavailable locally.
     GrantAllReachableKeyedHistory,
     /// Newly enrolled readers are authorized to read **only** keyed historical
     /// commits listed in `authorized_ancestors` (an empty set withholds all
@@ -361,6 +363,21 @@ pub enum EnrollmentError {
         /// exceeded `max_ancestors_checked`, failing closed).
         unverified_keyed_ancestors: Vec<Cid>,
     },
+    /// Ancestor validation stopped before completing because
+    /// [`EnrollmentOptions::max_ancestors_checked`] was exhausted under
+    /// [`EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory`], leaving
+    /// unchecked `Keyed` ancestors that could not be verified against
+    /// confidentiality downgrades or codec faults (`LocalStore` was left
+    /// untouched).
+    InspectionLimitExceeded {
+        /// Bare [`Cid`] of `C_k` whose rewrap was blocked.
+        commit_cid: Cid,
+        /// Hard ancestor inspection bound that was reached.
+        max_ancestors_checked: usize,
+        /// Canonically sorted bare [`Cid`]s of queued `Keyed` ancestors skipped
+        /// without lookup after exhausting `max_ancestors_checked`.
+        unchecked_keyed_ancestors: Vec<Cid>,
+    },
     /// Validation, decoding, permission, key-in-plaintext, confidentiality
     /// downgrade, or encoding failed on object `cid`.
     Object {
@@ -396,6 +413,15 @@ impl fmt::Display for EnrollmentError {
                 unauthorized_keyed_ancestors.len(),
                 unverified_keyed_ancestors.len()
             ),
+            Self::InspectionLimitExceeded {
+                commit_cid,
+                max_ancestors_checked,
+                unchecked_keyed_ancestors,
+            } => write!(
+                f,
+                "cannot validate keyed ancestors of commit {commit_cid}: inspection budget {max_ancestors_checked} exhausted with {} unchecked keyed ancestor(s)",
+                unchecked_keyed_ancestors.len()
+            ),
             Self::Object { cid, source } => {
                 write!(
                     f,
@@ -418,11 +444,19 @@ impl fmt::Display for EnrollmentError {
 impl std::error::Error for EnrollmentError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ShutDown | Self::HistoryWithholdingRequired { .. } => None,
+            Self::ShutDown
+            | Self::HistoryWithholdingRequired { .. }
+            | Self::InspectionLimitExceeded { .. } => None,
             Self::Object { source, .. } => Some(source),
             Self::LocalStore(err) | Self::IncompleteRollback { source: err, .. } => Some(err),
         }
     }
+}
+
+struct AncestorInspection {
+    unauthorized: Vec<Cid>,
+    unavailable: Vec<Cid>,
+    budget_exhausted: Vec<Cid>,
 }
 
 fn map_local_enrollment_decode(cid: &Cid, source: ObjectError) -> EnrollmentError {
@@ -668,7 +702,7 @@ impl Host {
                 ..
             } => Some(authorized_ancestors),
         };
-        let (unauthorized, unverified) = self
+        let inspection = self
             .inspect_transitive_keyed_ancestors(
                 commit_ref,
                 &commit,
@@ -678,18 +712,34 @@ impl Host {
             .await?;
 
         let need_fresh_commit: Option<&UnauthorizedHistoryAction> = match &options.history_policy {
-            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => None,
+            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => {
+                if !inspection.budget_exhausted.is_empty() {
+                    return Err(EnrollmentError::InspectionLimitExceeded {
+                        commit_cid: commit_ref.cid().clone(),
+                        max_ancestors_checked: options.max_ancestors_checked,
+                        unchecked_keyed_ancestors: inspection.budget_exhausted,
+                    });
+                }
+                None
+            }
             EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
                 on_unauthorized, ..
             } => {
-                if unauthorized.is_empty() && unverified.is_empty() {
+                let unverified: Vec<Cid> = inspection
+                    .unavailable
+                    .into_iter()
+                    .chain(inspection.budget_exhausted)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if inspection.unauthorized.is_empty() && unverified.is_empty() {
                     None
                 } else {
                     match on_unauthorized {
                         UnauthorizedHistoryAction::Reject => {
                             return Err(EnrollmentError::HistoryWithholdingRequired {
                                 commit_cid: commit_ref.cid().clone(),
-                                unauthorized_keyed_ancestors: unauthorized,
+                                unauthorized_keyed_ancestors: inspection.unauthorized,
                                 unverified_keyed_ancestors: unverified,
                             });
                         }
@@ -791,7 +841,7 @@ impl Host {
         start_commit: &Commit,
         authorized_ancestors: Option<&BTreeSet<Cid>>,
         max_ancestors_checked: usize,
-    ) -> Result<(Vec<Cid>, Vec<Cid>), EnrollmentError> {
+    ) -> Result<AncestorInspection, EnrollmentError> {
         let mut seen_keys: BTreeMap<Cid, ObjectKey> = BTreeMap::new();
         if let Some(start_key) = start_ref.key() {
             seen_keys.insert(start_ref.cid().clone(), start_key.clone());
@@ -803,7 +853,8 @@ impl Host {
             .cloned()
             .collect();
         let mut unauthorized: BTreeSet<Cid> = BTreeSet::new();
-        let mut unverified: BTreeSet<Cid> = BTreeSet::new();
+        let mut unavailable: BTreeSet<Cid> = BTreeSet::new();
+        let mut budget_exhausted: BTreeSet<Cid> = BTreeSet::new();
         let mut inspected: usize = 0;
 
         let is_authorized = |cid: &Cid| -> bool {
@@ -839,7 +890,7 @@ impl Host {
             // decode, including unauthorized ancestors.
             if inspected >= max_ancestors_checked {
                 if is_authorized(&parent_cid) {
-                    unverified.insert(parent_cid);
+                    budget_exhausted.insert(parent_cid);
                 } else {
                     unauthorized.insert(parent_cid);
                 }
@@ -865,7 +916,7 @@ impl Host {
                         }
                     })?;
                     if is_authorized(&rem_cid) {
-                        unverified.insert(rem_cid);
+                        budget_exhausted.insert(rem_cid);
                     } else {
                         unauthorized.insert(rem_cid);
                     }
@@ -906,10 +957,10 @@ impl Host {
                 }
                 Err(LocalStoreError::UnavailableLocally) => {
                     if is_authorized(&parent_cid) {
-                        // Fail closed under WithholdUnauthorizedHistory: cannot
-                        // prove this authorized keyed ancestor carries no
-                        // unauthorized transitive keyed ancestors.
-                        unverified.insert(parent_cid);
+                        // Confirmed absent from LocalStore: permitted under
+                        // GrantAllReachableKeyedHistory, fail-closed under
+                        // WithholdUnauthorizedHistory.
+                        unavailable.insert(parent_cid);
                     } else {
                         unauthorized.insert(parent_cid);
                     }
@@ -918,9 +969,10 @@ impl Host {
             }
         }
 
-        Ok((
-            unauthorized.into_iter().collect(),
-            unverified.into_iter().collect(),
-        ))
+        Ok(AncestorInspection {
+            unauthorized: unauthorized.into_iter().collect(),
+            unavailable: unavailable.into_iter().collect(),
+            budget_exhausted: budget_exhausted.into_iter().collect(),
+        })
     }
 }

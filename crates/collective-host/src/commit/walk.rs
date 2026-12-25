@@ -222,6 +222,7 @@ impl CommitHistoryWalk {
 }
 
 struct VerifiedCommitMeta {
+    entry_idx: usize,
     encrypted: bool,
     key: Option<ObjectKey>,
 }
@@ -258,6 +259,214 @@ fn check_verified_parent_consistency(
         return Err(ObjectError::DecryptionFailed);
     }
     Ok(())
+}
+
+struct CommitWalkState<'a> {
+    options: &'a HistoryWalkOptions,
+    visited_cids: BTreeSet<Cid>,
+    verified_meta: BTreeMap<Cid, VerifiedCommitMeta>,
+    discovered_keys: BTreeMap<Cid, ObjectKey>,
+    queued_refs: BTreeMap<Cid, ObjectRef>,
+    queue: VecDeque<QueuedCommitItem>,
+    stopped_map: BTreeMap<Cid, (usize, StoppedParentCommit)>,
+    next_stop_order: usize,
+    entries: Vec<CommitHistoryEntry>,
+}
+
+impl<'a> CommitWalkState<'a> {
+    fn new(start: &ObjectRef, options: &'a HistoryWalkOptions) -> Self {
+        let start_cid = start.cid().clone();
+        let mut discovered_keys = BTreeMap::new();
+        if let Some(key) = start.key() {
+            discovered_keys.insert(start_cid.clone(), key.clone());
+        }
+        let mut queued_refs = BTreeMap::new();
+        queued_refs.insert(start_cid.clone(), start.clone());
+        let mut queue = VecDeque::new();
+        queue.push_back(QueuedCommitItem {
+            cid: start_cid,
+            depth: 0,
+            referenced_by: None,
+        });
+        Self {
+            options,
+            visited_cids: BTreeSet::new(),
+            verified_meta: BTreeMap::new(),
+            discovered_keys,
+            queued_refs,
+            queue,
+            stopped_map: BTreeMap::new(),
+            next_stop_order: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    fn expand_and_propagate_parents(&mut self, initial_entry_idx: usize) -> Result<(), ReadError> {
+        let mut prop_queue: VecDeque<usize> = VecDeque::new();
+        prop_queue.push_back(initial_entry_idx);
+
+        while let Some(entry_idx) = prop_queue.pop_front() {
+            let child_cid = self.entries[entry_idx].cid.clone();
+            let next_depth = self.entries[entry_idx].depth.saturating_add(1);
+            let parent_count = self.entries[entry_idx].commit.parents().len();
+
+            // Preserve exact writer parent order (first-parent mainline semantics).
+            for parent_idx in 0..parent_count {
+                let parent = self.entries[entry_idx].commit.parents()[parent_idx].clone();
+                let parent_cid = parent.cid();
+                let effective_ref = match &parent {
+                    CommitParentRef::Keyed { cid, key } => {
+                        if let Some(prev_key) = self.discovered_keys.get(cid) {
+                            if prev_key != key {
+                                return Err(ReadError::Object {
+                                    cid: cid.clone(),
+                                    source: ObjectError::DecryptionFailed,
+                                    telemetry: ReadTelemetry::default(),
+                                });
+                            }
+                        } else {
+                            self.discovered_keys.insert(cid.clone(), key.clone());
+                        }
+                        ObjectRef::keyed(cid.clone(), key.clone())
+                    }
+                    CommitParentRef::Bare { cid } => match self
+                        .options
+                        .extra_commit_keys
+                        .get(cid)
+                        .or_else(|| self.discovered_keys.get(cid))
+                    {
+                        Some(key) => ObjectRef::keyed(cid.clone(), key.clone()),
+                        None => ObjectRef::public(cid.clone()),
+                    },
+                };
+
+                // 1. Already visited & verified (diamond or synthetic cycle):
+                //    verify consistency and propagate strictly shorter paths
+                //    through already-decoded parent lists without reloading or
+                //    recounting the verified commit.
+                if self.visited_cids.contains(parent_cid) {
+                    if let Some(meta) = self.verified_meta.get(parent_cid) {
+                        check_verified_parent_consistency(&effective_ref, meta).map_err(
+                            |source| ReadError::Object {
+                                cid: parent_cid.clone(),
+                                source,
+                                telemetry: ReadTelemetry::default(),
+                            },
+                        )?;
+                        let parent_entry_idx = meta.entry_idx;
+                        if next_depth < self.entries[parent_entry_idx].depth {
+                            self.entries[parent_entry_idx].depth = next_depth;
+                            prop_queue.push_back(parent_entry_idx);
+                        }
+                    }
+                    continue;
+                }
+
+                // 2. Already queued: check key consistency, upgrade Bare -> Keyed,
+                //    and preserve minimum discovered depth if a shorter path arrived.
+                if let Some(existing_ref) = self.queued_refs.get_mut(parent_cid) {
+                    match (&*existing_ref, &effective_ref) {
+                        (ObjectRef::Keyed { key: k1, .. }, ObjectRef::Keyed { key: k2, .. })
+                            if k1 != k2 =>
+                        {
+                            return Err(ReadError::Object {
+                                cid: parent_cid.clone(),
+                                source: ObjectError::DecryptionFailed,
+                                telemetry: ReadTelemetry::default(),
+                            });
+                        }
+                        (ObjectRef::Public { .. }, ObjectRef::Keyed { .. }) => {
+                            *existing_ref = effective_ref;
+                        }
+                        _ => {}
+                    }
+                    if let Some(pos) = self
+                        .queue
+                        .iter()
+                        .position(|queued| &queued.cid == parent_cid)
+                        && self.queue[pos].depth > next_depth
+                    {
+                        let mut existing_item = self
+                            .queue
+                            .remove(pos)
+                            .expect("queued index came from position search");
+                        existing_item.depth = next_depth;
+                        existing_item.referenced_by = Some(child_cid.clone());
+                        enqueue_by_depth(&mut self.queue, existing_item);
+                    }
+                    continue;
+                }
+
+                // 3. Previously stopped: if a later branch delivers a Keyed ref
+                //    for a parent that stopped with MissingPermission, upgrade it
+                //    while preserving its minimum discovered depth.
+                if let Some((_, stopped)) = self.stopped_map.get_mut(parent_cid) {
+                    if matches!(stopped.reason, HistoryParentStopReason::MissingPermission)
+                        && effective_ref.is_keyed()
+                    {
+                        let upgraded_depth = stopped.depth.min(next_depth);
+                        let referenced_by = if stopped.depth <= next_depth {
+                            stopped.referenced_by.clone()
+                        } else {
+                            child_cid.clone()
+                        };
+                        self.stopped_map.remove(parent_cid);
+                        if self
+                            .options
+                            .max_depth
+                            .is_some_and(|limit| upgraded_depth > limit)
+                            || self.entries.len() >= self.options.max_commits
+                        {
+                            continue;
+                        }
+                        self.queued_refs.insert(parent_cid.clone(), effective_ref);
+                        enqueue_by_depth(
+                            &mut self.queue,
+                            QueuedCommitItem {
+                                cid: parent_cid.clone(),
+                                depth: upgraded_depth,
+                                referenced_by: Some(referenced_by),
+                            },
+                        );
+                    } else if next_depth < stopped.depth {
+                        stopped.depth = next_depth;
+                        stopped.referenced_by = child_cid.clone();
+                    }
+                    continue;
+                }
+
+                // 4. Brand-new parent: enforce max_depth and max_commits bounds.
+                if self
+                    .options
+                    .max_depth
+                    .is_some_and(|limit| next_depth > limit)
+                    || self.entries.len() >= self.options.max_commits
+                {
+                    continue;
+                }
+
+                self.queued_refs.insert(parent_cid.clone(), effective_ref);
+                enqueue_by_depth(
+                    &mut self.queue,
+                    QueuedCommitItem {
+                        cid: parent_cid.clone(),
+                        depth: next_depth,
+                        referenced_by: Some(child_cid.clone()),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn has_unexplored_history(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.commit.parents().iter().any(|parent| {
+                let cid = parent.cid();
+                !self.visited_cids.contains(cid) && !self.stopped_map.contains_key(cid)
+            })
+        })
+    }
 }
 
 /// Async commit-loading seam consumed by [`walk_commit_history_with_loader`]
@@ -335,31 +544,15 @@ pub async fn walk_commit_history_with_loader<L: CommitLoader + ?Sized>(
         });
     }
 
-    let mut visited_cids: BTreeSet<Cid> = BTreeSet::new();
-    let mut verified_meta: BTreeMap<Cid, VerifiedCommitMeta> = BTreeMap::new();
-    let mut queued_refs: BTreeMap<Cid, ObjectRef> = BTreeMap::new();
-    let mut queue: VecDeque<QueuedCommitItem> = VecDeque::new();
-    let mut stopped_map: BTreeMap<Cid, (usize, StoppedParentCommit)> = BTreeMap::new();
-    let mut next_stop_order: usize = 0;
+    let mut state = CommitWalkState::new(start, options);
 
-    let mut entries: Vec<CommitHistoryEntry> = Vec::new();
-    let mut truncated = false;
-
-    let start_cid = start.cid().clone();
-    queued_refs.insert(start_cid.clone(), start.clone());
-    queue.push_back(QueuedCommitItem {
-        cid: start_cid,
-        depth: 0,
-        referenced_by: None,
-    });
-
-    while let Some(item) = queue.pop_front() {
-        let current_ref = queued_refs
+    while let Some(item) = state.queue.pop_front() {
+        let current_ref = state
+            .queued_refs
             .remove(&item.cid)
             .expect("queued CID must have an active ObjectRef");
 
-        if entries.len() >= options.max_commits {
-            truncated = true;
+        if state.entries.len() >= options.max_commits {
             break;
         }
 
@@ -385,165 +578,55 @@ pub async fn walk_commit_history_with_loader<L: CommitLoader + ?Sized>(
                     other => return Err(other),
                 };
                 if let Some(reason) = stop_reason {
-                    stopped_map.entry(item.cid.clone()).or_insert_with(|| {
-                        let order = next_stop_order;
-                        next_stop_order = next_stop_order.saturating_add(1);
-                        (
-                            order,
-                            StoppedParentCommit {
-                                cid: item.cid.clone(),
-                                depth: item.depth,
-                                referenced_by,
-                                reason,
-                            },
-                        )
-                    });
+                    state
+                        .stopped_map
+                        .entry(item.cid.clone())
+                        .or_insert_with(|| {
+                            let order = state.next_stop_order;
+                            state.next_stop_order = state.next_stop_order.saturating_add(1);
+                            (
+                                order,
+                                StoppedParentCommit {
+                                    cid: item.cid.clone(),
+                                    depth: item.depth,
+                                    referenced_by,
+                                    reason,
+                                },
+                            )
+                        });
                     continue;
                 }
                 unreachable!("non-stopped errors return early");
             }
         };
 
-        visited_cids.insert(item.cid.clone());
-        verified_meta.insert(
+        let entry_idx = state.entries.len();
+        state.visited_cids.insert(item.cid.clone());
+        state.verified_meta.insert(
             item.cid.clone(),
             VerifiedCommitMeta {
+                entry_idx,
                 encrypted: loaded.encrypted,
                 key: current_ref.key().cloned(),
             },
         );
-        let commit = loaded.commit;
-        let next_depth = item.depth.saturating_add(1);
-
-        // Preserve exact writer parent order (first-parent mainline semantics).
-        for parent in commit.parents() {
-            let parent_cid = parent.cid();
-            let effective_ref = match parent {
-                CommitParentRef::Keyed { cid, key } => ObjectRef::keyed(cid.clone(), key.clone()),
-                CommitParentRef::Bare { cid } => match options.extra_commit_keys.get(cid) {
-                    Some(key) => ObjectRef::keyed(cid.clone(), key.clone()),
-                    None => ObjectRef::public(cid.clone()),
-                },
-            };
-
-            // 1. Already visited & verified (diamond or synthetic cycle).
-            if visited_cids.contains(parent_cid) {
-                if let Some(meta) = verified_meta.get(parent_cid) {
-                    check_verified_parent_consistency(&effective_ref, meta).map_err(|source| {
-                        ReadError::Object {
-                            cid: parent_cid.clone(),
-                            source,
-                            telemetry: ReadTelemetry::default(),
-                        }
-                    })?;
-                }
-                continue;
-            }
-
-            // 2. Already queued: check key consistency, upgrade Bare -> Keyed,
-            //    and preserve minimum discovered depth if a shorter path arrived.
-            if let Some(existing_ref) = queued_refs.get_mut(parent_cid) {
-                match (&*existing_ref, &effective_ref) {
-                    (ObjectRef::Keyed { key: k1, .. }, ObjectRef::Keyed { key: k2, .. })
-                        if k1 != k2 =>
-                    {
-                        return Err(ReadError::Object {
-                            cid: parent_cid.clone(),
-                            source: ObjectError::DecryptionFailed,
-                            telemetry: ReadTelemetry::default(),
-                        });
-                    }
-                    (ObjectRef::Public { .. }, ObjectRef::Keyed { .. }) => {
-                        *existing_ref = effective_ref;
-                    }
-                    _ => {}
-                }
-                if let Some(pos) = queue.iter().position(|queued| &queued.cid == parent_cid)
-                    && queue[pos].depth > next_depth
-                {
-                    let mut existing_item = queue
-                        .remove(pos)
-                        .expect("queued index came from position search");
-                    existing_item.depth = next_depth;
-                    existing_item.referenced_by = Some(item.cid.clone());
-                    enqueue_by_depth(&mut queue, existing_item);
-                }
-                continue;
-            }
-
-            // 3. Previously stopped: if a later branch delivers a Keyed ref
-            //    for a parent that stopped with MissingPermission, upgrade it
-            //    while preserving its minimum discovered depth.
-            if let Some((_, stopped)) = stopped_map.get_mut(parent_cid) {
-                if matches!(stopped.reason, HistoryParentStopReason::MissingPermission)
-                    && effective_ref.is_keyed()
-                {
-                    let upgraded_depth = stopped.depth.min(next_depth);
-                    let referenced_by = if stopped.depth <= next_depth {
-                        stopped.referenced_by.clone()
-                    } else {
-                        item.cid.clone()
-                    };
-                    stopped_map.remove(parent_cid);
-                    if options
-                        .max_depth
-                        .is_some_and(|limit| upgraded_depth > limit)
-                        || entries.len().saturating_add(1) >= options.max_commits
-                    {
-                        truncated = true;
-                        continue;
-                    }
-                    queued_refs.insert(parent_cid.clone(), effective_ref);
-                    enqueue_by_depth(
-                        &mut queue,
-                        QueuedCommitItem {
-                            cid: parent_cid.clone(),
-                            depth: upgraded_depth,
-                            referenced_by: Some(referenced_by),
-                        },
-                    );
-                } else if next_depth < stopped.depth {
-                    stopped.depth = next_depth;
-                    stopped.referenced_by = item.cid.clone();
-                }
-                continue;
-            }
-
-            // 4. Brand-new parent: enforce max_depth and max_commits bounds.
-            if options.max_depth.is_some_and(|limit| next_depth > limit) {
-                truncated = true;
-                continue;
-            }
-            if entries.len().saturating_add(1) >= options.max_commits {
-                truncated = true;
-                continue;
-            }
-
-            queued_refs.insert(parent_cid.clone(), effective_ref);
-            enqueue_by_depth(
-                &mut queue,
-                QueuedCommitItem {
-                    cid: parent_cid.clone(),
-                    depth: next_depth,
-                    referenced_by: Some(item.cid.clone()),
-                },
-            );
-        }
-
-        entries.push(CommitHistoryEntry {
+        state.entries.push(CommitHistoryEntry {
             cid: item.cid,
             depth: item.depth,
             encrypted: loaded.encrypted,
-            commit,
+            commit: loaded.commit,
         });
+        state.expand_and_propagate_parents(entry_idx)?;
     }
 
-    let mut ordered_stops: Vec<(usize, StoppedParentCommit)> = stopped_map.into_values().collect();
+    let truncated = state.has_unexplored_history();
+    let mut ordered_stops: Vec<(usize, StoppedParentCommit)> =
+        state.stopped_map.into_values().collect();
     ordered_stops.sort_by_key(|(order, _)| *order);
     let stopped_parents = ordered_stops.into_iter().map(|(_, stop)| stop).collect();
 
     Ok(CommitHistoryWalk {
-        entries,
+        entries: state.entries,
         stopped_parents,
         truncated,
         envelope_cid: None,
