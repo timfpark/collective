@@ -1,0 +1,201 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "leaf_compression": "none",
+    "leaf_count": 32,
+    "max_leaf_bytes": 3072,
+    "min_leaf_bytes": 2048,
+    "pin_published_roots": true,
+    "publish_mode": "keyed_envelope",
+    "publisher_hosts": [0],
+    "sharing": {
+      "max_fan_in": 4,
+      "shared_leaves": [
+        {
+          "source": 8,
+          "targets": [24]
+        }
+      ],
+      "shared_subtrees": [
+        {
+          "source": [0, 0],
+          "targets": [
+            [1, 0]
+          ]
+        }
+      ]
+    }
+  },
+  "description": "ADR 0008 Stage 2 Holdout matched retirement scenario (collect_unreferenced GC) paired identically with holdout-retirement-unpin-only to verify blind mark-and-sweep physical reclamation across staggered two-edition retirements while preserving shared unchanged subtrees/leaves and Edition 2 readability under tight storage budgets and harsher mobile link overrides.",
+  "edition_retirements": [
+    {
+      "at_ms": 520000,
+      "edition": 0,
+      "grace_period_ms": 20000,
+      "mode": "collect_unreferenced",
+      "remove_from_u_corpus": true,
+      "untrack_root": true
+    },
+    {
+      "at_ms": 570000,
+      "edition": 1,
+      "grace_period_ms": 20000,
+      "mode": "collect_unreferenced",
+      "remove_from_u_corpus": true,
+      "untrack_root": true
+    }
+  ],
+  "edits": [
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 130000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "insert_bytes": 96,
+      "mutation": "prepend_insert",
+      "pin_new_root": true,
+      "subtree_prefix": [0, 1]
+    },
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 320000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "mutation": "in_place",
+      "pin_new_root": true,
+      "subtree_prefix": [1, 3]
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 3,
+        "names": ["retire-anchor-0", "retire-anchor-1", "retire-anchor-2"],
+        "storage_budget_bytes": 524288
+      },
+      {
+        "cohort": "broadband",
+        "count": 5,
+        "storage_budget_bytes": 393216
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 4,
+        "storage_budget_bytes": 393216
+      },
+      {
+        "cohort": "mobile",
+        "count": 4,
+        "drop_rate_bps": 300,
+        "max_jitter_ms": 90,
+        "mid_stream_drop_rate_bps": 200,
+        "storage_budget_bytes": 393216
+      }
+    ],
+    "count": 16,
+    "max_retries_per_peer": 2,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "empty",
+    "request_timeout_ms": 6000,
+    "storage_budget_bytes": 393216
+  },
+  "name": "holdout-retirement-collect-unreferenced",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": false,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "enabled": true,
+    "initial_jitter_max_ms": 60000,
+    "k_target": 4,
+    "reconcile_interval_ms": 60000,
+    "volunteer_all_tracked_roots": false,
+    "wake_jitter_max_ms": 6000,
+    "warmup_convergence_ms": 120000
+  },
+  "schema_version": 1,
+  "seed_set_id": "holdout-v1",
+  "seeds": [
+    90000,
+    90001,
+    90002,
+    90003,
+    90004,
+    90005,
+    90006,
+    90007,
+    90008,
+    90009,
+    90010,
+    90011,
+    90012,
+    90013,
+    90014,
+    90015,
+    90016,
+    90017,
+    90018,
+    90019
+  ],
+  "sources": [
+    "Collective ADR 0008 Dimension 3 & Holdout specification: matched collect_unreferenced vs. unpin_only edition retirement measuring blind mark-and-sweep physical reclamation on disjoint seeds 90000..=90019 (n = 20)",
+    "Collective ADR 0010 & ADR 0013 staggered edition retirement over a keyed_envelope shared Merkle DAG with tight per-host storage budgets (384-512 KiB) and post-retirement read verification of both shared and edited leaves",
+    "Harsher cellular link overrides (90 ms jitter, 3.0% per-leg drop, 2.0% mid-stream collapse) applied via hosts.cohorts[] without mutating scenarios/profiles/*.json"
+  ],
+  "suite": "holdout",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 630000,
+    "read_timeout_ms": 30000,
+    "warmup_ms": 120000
+  },
+  "workload": {
+    "periodic": {
+      "end_ms": 710000,
+      "interval_ms": 10000,
+      "reader_hosts": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      "start_ms": 615000,
+      "target_selection": "seeded_random"
+    },
+    "requests": [
+      {
+        "at_ms": 600000,
+        "leaf_index": 0,
+        "reader_host": 3
+      },
+      {
+        "at_ms": 602000,
+        "leaf_index": 8,
+        "reader_host": 8
+      },
+      {
+        "at_ms": 604000,
+        "leaf_index": 16,
+        "reader_host": 12
+      },
+      {
+        "at_ms": 606000,
+        "leaf_index": 24,
+        "reader_host": 4
+      },
+      {
+        "at_ms": 608000,
+        "leaf_index": 4,
+        "reader_host": 9
+      },
+      {
+        "at_ms": 610000,
+        "leaf_index": 28,
+        "reader_host": 13
+      }
+    ]
+  }
+}

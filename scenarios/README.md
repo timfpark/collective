@@ -13,12 +13,20 @@ same order
 - [`profiles/`](./profiles/README.md) — calibrated link, latency, bandwidth,
   NAT, Tor, and host-churn profiles.
 - [`smoke/`](./smoke/README.md) — fast pull-request smoke scenarios.
+- [`holdout/`](./holdout/README.md) — protected Stage 2 Holdout acceptance-gate
+  scenarios (disjoint seeds `90000..=90019`, never run during routine
+  development, `collective-sim-cli smoke`, or default `cargo test`).
 
 ## Status
 
-Stage 1 calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json)
-and [`profiles/tor.json`](./profiles/tor.json)) and the initial pull-request
+Calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json),
+[`profiles/tor.json`](./profiles/tor.json), and
+[`profiles/dual.json`](./profiles/dual.json)) and the Stage 1 pull-request
 smoke scenario ([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json))
-are active and run automatically via [`./tools/check`](../tools/check).
-`full/` and protected `holdout/` scenario tiers will be added in later
-scorecard rollout stages.
+are active, with PR smoke running automatically via
+[`./tools/check`](../tools/check). The separated Stage 2 Holdout suite lives
+under [`holdout/`](./holdout/README.md) for dedicated acceptance/milestone
+gates and Stage 2 baseline locking (`#64`), governed by
+[ADR 0008](../docs/adrs/0008-scorecard-for-evaluating-changes.md)'s holdout
+isolation rules. `full/` scenarios will join as Stage 2 scenario suites
+complete.

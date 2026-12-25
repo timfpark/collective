@@ -1,0 +1,148 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "leaf_compression": "none",
+    "leaf_count": 48,
+    "max_leaf_bytes": 8192,
+    "min_leaf_bytes": 2048,
+    "pin_published_roots": true,
+    "publish_mode": "public",
+    "publisher_hosts": [0],
+    "sharing": {
+      "leaf_share_bps": 2000,
+      "max_fan_in": 6,
+      "shared_leaves": [
+        {
+          "source": 0,
+          "targets": [16, 44]
+        }
+      ],
+      "shared_subtrees": [
+        {
+          "source": [0, 1],
+          "targets": [
+            [1, 2],
+            [2, 0]
+          ]
+        }
+      ],
+      "subtree_depth": 2,
+      "subtree_share_bps": 2500
+    }
+  },
+  "departures": [
+    {
+      "at_ms": 5400000,
+      "hosts": [0, 1, 6, 7],
+      "repair_horizon_ms": 5400000
+    },
+    {
+      "at_ms": 12600000,
+      "fraction_bps": 1500,
+      "repair_horizon_ms": 5400000
+    },
+    {
+      "at_ms": 16200000,
+      "fraction_bps": 1500,
+      "repair_horizon_ms": 7200000
+    }
+  ],
+  "description": "ADR 0008 Stage 2 Holdout scenario exercising Durability and steady-state Hosting Cost (8 virtual hours, daily traffic rate enabled) on an unseen 24-host institutional-anchor and asymmetric-budget cluster with harsher mobile overrides, repeating sleeping-laptop temporary outages, and three staggered departure waves starting with a 4-host correlated regional/publisher loss group over a public shared Merkle DAG.",
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 6,
+        "names": ["region-east-pub", "region-east-mirror"],
+        "storage_budget_bytes": 20971520
+      },
+      {
+        "cohort": "broadband",
+        "count": 7,
+        "storage_budget_bytes": 8388608
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 5,
+        "storage_budget_bytes": 4194304
+      },
+      {
+        "cohort": "mobile",
+        "count": 6,
+        "drop_rate_bps": 350,
+        "max_jitter_ms": 85,
+        "mid_stream_drop_rate_bps": 250,
+        "storage_budget_bytes": 4194304
+      }
+    ],
+    "count": 24,
+    "max_retries_per_peer": 2,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "empty",
+    "request_timeout_ms": 6000,
+    "storage_budget_bytes": 8388608
+  },
+  "name": "holdout-staggered-correlated-departures",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": false,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "enabled": true,
+    "initial_jitter_max_ms": 900000,
+    "k_target": 5,
+    "reconcile_interval_ms": 1800000,
+    "volunteer_all_tracked_roots": false,
+    "wake_jitter_max_ms": 30000,
+    "warmup_convergence_ms": 1800000
+  },
+  "schema_version": 1,
+  "seed_set_id": "holdout-v1",
+  "seeds": [
+    90000,
+    90001,
+    90002,
+    90003,
+    90004,
+    90005,
+    90006,
+    90007,
+    90008,
+    90009,
+    90010,
+    90011,
+    90012,
+    90013,
+    90014,
+    90015,
+    90016,
+    90017,
+    90018,
+    90019
+  ],
+  "sleep_outages": [
+    {
+      "duration_ms": 1800000,
+      "hosts": [13, 14, 15, 18, 19, 20],
+      "repeat_interval_ms": 7200000,
+      "sleep_at_ms": 2400000,
+      "stagger_max_ms": 600000,
+      "until_ms": 28800000
+    }
+  ],
+  "sources": [
+    "Collective ADR 0008 Holdout & Dimension 2/3 specification: disjoint seeds 90000..=90019 (n = 20), staggered multi-wave permanent departures paired with sleeping-laptop temporary outages, and 8-hour (>= 0.25 day) steady-state daily traffic window",
+    "Correlated regional outage model: Wave 0 simultaneously departs original publisher host-0, co-located fiber host-1, and regional broadband hosts 6-7 (4 hosts < k_target = 5), followed by overlapping staggered churn waves 1 and 2",
+    "Collective ADR 0005 & ADR 0014 path-specific Merkle survival over a public shared Merkle DAG with explicit and seeded cross-branch diamonds plus harsher cellular link overrides (85 ms jitter, 3.5% drop, 2.5% mid-stream drop)"
+  ],
+  "suite": "holdout",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 28800000,
+    "read_timeout_ms": 30000,
+    "warmup_ms": 1800000
+  }
+}
