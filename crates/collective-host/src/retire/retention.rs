@@ -24,7 +24,82 @@ use crate::retire::RetireError;
 /// [`Cid`] values with zero `ObjectKey` bytes).
 pub const HISTORY_PINS_NAMESPACE: MetadataNamespace = MetadataNamespace::COLLECTION_HISTORY_PINS;
 
+/// Internal [`MetadataNamespace`] storing verified detached partial-replica
+/// holdings per tracked replication root (`replication.partial_holdings`,
+/// strictly bare [`Cid`] values with zero `ObjectKey` bytes) so durable
+/// descendants stored behind an absent ancestor (`InspectLinksOnly` or
+/// tight-budget volunteered replication) survive host reconstruction and
+/// offline garbage collection until the owning root is explicitly released.
+pub(crate) const PARTIAL_HOLDINGS_NAMESPACE: MetadataNamespace =
+    MetadataNamespace::from_static("replication.partial_holdings");
+
 const HISTORY_PIN_WIRE_VERSION_V1: u8 = 0x01;
+const PARTIAL_HOLDINGS_WIRE_VERSION_V1: u8 = 0x01;
+
+pub(crate) fn encode_partial_holdings(cids: &BTreeSet<Cid>) -> Vec<u8> {
+    let count = u32::try_from(cids.len()).expect("partial holdings count fits in u32");
+    let body_bytes: usize = cids.iter().map(|cid| cid.as_canonical_bytes().len()).sum();
+    let mut out = Vec::with_capacity(1 + 4 + body_bytes);
+    out.push(PARTIAL_HOLDINGS_WIRE_VERSION_V1);
+    out.extend_from_slice(&count.to_be_bytes());
+    for cid in cids {
+        out.extend_from_slice(cid.as_canonical_bytes());
+    }
+    out
+}
+
+pub(crate) fn decode_partial_holdings(bytes: &[u8]) -> Result<BTreeSet<Cid>, LocalStoreError> {
+    let (&version, rest) = bytes.split_first().ok_or_else(|| {
+        LocalStoreError::CorruptLocalData("empty partial holdings metadata entry".into())
+    })?;
+    if version != PARTIAL_HOLDINGS_WIRE_VERSION_V1 {
+        return Err(LocalStoreError::CorruptLocalData(format!(
+            "unsupported partial holdings metadata version 0x{version:02x}"
+        )));
+    }
+    if rest.len() < 4 {
+        return Err(LocalStoreError::CorruptLocalData(
+            "truncated partial holdings metadata count".into(),
+        ));
+    }
+    let (count_bytes, mut cursor) = rest.split_at(4);
+    let count = u32::from_be_bytes([
+        count_bytes[0],
+        count_bytes[1],
+        count_bytes[2],
+        count_bytes[3],
+    ]) as usize;
+    if count == 0 {
+        return Err(LocalStoreError::CorruptLocalData(
+            "empty CID list in partial holdings metadata".into(),
+        ));
+    }
+    let mut cids = BTreeSet::new();
+    let mut prev: Option<Cid> = None;
+    for _ in 0..count {
+        let (cid, remaining) = Cid::decode_prefix(cursor).map_err(|err| {
+            LocalStoreError::CorruptLocalData(format!(
+                "invalid bare CID in partial holdings metadata: {err}"
+            ))
+        })?;
+        if let Some(ref prev_cid) = prev
+            && cid <= *prev_cid
+        {
+            return Err(LocalStoreError::CorruptLocalData(
+                "non-canonical CID ordering in partial holdings metadata".into(),
+            ));
+        }
+        prev = Some(cid.clone());
+        cids.insert(cid);
+        cursor = remaining;
+    }
+    if !cursor.is_empty() {
+        return Err(LocalStoreError::CorruptLocalData(
+            "trailing bytes in partial holdings metadata".into(),
+        ));
+    }
+    Ok(cids)
+}
 
 fn encode_history_pin(cid: &Cid) -> Vec<u8> {
     let cid_bytes = cid.as_canonical_bytes();
@@ -138,16 +213,79 @@ impl Drop for CacheReservation {
     }
 }
 
+pub(crate) struct PartialHoldingEntry {
+    pub(crate) root_cid: Cid,
+    pub(crate) key: Vec<u8>,
+    pub(crate) raw_value: Arc<[u8]>,
+}
+
 impl Host {
-    /// Hold an active in-memory read-cache reservation protecting the exact
-    /// bare `cids` from garbage collection until the returned
-    /// [`CacheReservation`] guard is dropped (ADR 0013).
+    /// Acquire an active in-memory read-cache reservation protecting the
+    /// locally present subset of bare `cids` from garbage collection until the
+    /// returned [`CacheReservation`] guard is dropped (ADR 0013).
+    ///
+    /// Serializes with [`Self::retire_roots`] and [`Self::collect_garbage`]
+    /// through the host's storage write gate so reservation acquisition is
+    /// atomically ordered with respect to GC sweep deletion and
+    /// `LocalStore::flush`:
+    /// - Reservations acquired before a sweep starts protect their CIDs across
+    ///   the entire sweep and durability commit.
+    /// - Reservations attempted while a sweep is in flight (including during a
+    ///   suspended `LocalStore::flush`) wait for the sweep to commit or roll
+    ///   back, then inspect `LocalStore` and reserve only CIDs that are still
+    ///   present locally so the returned guard and durable object state always
+    ///   agree.
     ///
     /// Reservations protect only the exact listed CIDs (without traversing
     /// their outgoing links) and are reference-counted across overlapping
     /// guards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on host shutdown or storage lookup failure.
+    pub async fn reserve_cache_cids(
+        &self,
+        cids: impl IntoIterator<Item = Cid>,
+    ) -> Result<CacheReservation, LocalStoreError> {
+        let unique: BTreeSet<Cid> = cids.into_iter().collect();
+        if self.is_shut_down() {
+            return Err(LocalStoreError::Io("host is shut down".to_owned()));
+        }
+        let _write_permit = self
+            .acquire_storage_write_permit()
+            .await
+            .map_err(|_| LocalStoreError::Io("host is shut down".to_owned()))?;
+        let host_cancel = self.tasks.cancellation_token();
+        let mut present = Vec::with_capacity(unique.len());
+        for cid in unique {
+            let exists = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.contains_object(&cid)),
+            )
+            .await
+            {
+                Either::First(()) => {
+                    return Err(LocalStoreError::Io("host is shut down".to_owned()));
+                }
+                Either::Second(Ok(exists)) => exists,
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => false,
+                Either::Second(Err(err)) => return Err(err),
+            };
+            if exists {
+                present.push(cid);
+            }
+        }
+        Ok(self.reserve_cache_cids_locked(present))
+    }
+
+    /// Internal helper for callers that already hold `self.storage_write_gate`
+    /// (such as opportunistic read caching), avoiding recursive gate
+    /// acquisition.
     #[must_use]
-    pub fn reserve_cache_cids(&self, cids: impl IntoIterator<Item = Cid>) -> CacheReservation {
+    pub(crate) fn reserve_cache_cids_locked(
+        &self,
+        cids: impl IntoIterator<Item = Cid>,
+    ) -> CacheReservation {
         CacheReservation::new(Arc::clone(&self.cache_reservations), cids)
     }
 
@@ -351,5 +489,50 @@ impl Host {
             }
         }
         Ok(pins)
+    }
+
+    pub(crate) async fn load_partial_holdings_locked(
+        &self,
+        host_cancel: &CancellationToken,
+    ) -> Result<Vec<PartialHoldingEntry>, RetireError> {
+        let keys = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(self.store.list_metadata_keys(&PARTIAL_HOLDINGS_NAMESPACE)),
+        )
+        .await
+        {
+            Either::First(()) => return Err(RetireError::ShutDown),
+            Either::Second(res) => res?,
+        };
+        let mut entries = Vec::with_capacity(keys.len());
+        for key in keys {
+            let (root_cid, remaining) = Cid::decode_prefix(&key).map_err(|err| {
+                LocalStoreError::CorruptLocalData(format!(
+                    "invalid bare root CID key in partial holdings metadata: {err}"
+                ))
+            })?;
+            if !remaining.is_empty() {
+                return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                    "trailing bytes in partial holdings metadata key".into(),
+                )));
+            }
+            let raw = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, &key)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(RetireError::ShutDown),
+                Either::Second(res) => res?,
+            };
+            if let Some(bytes) = raw {
+                entries.push(PartialHoldingEntry {
+                    root_cid,
+                    key: key.to_vec(),
+                    raw_value: bytes,
+                });
+            }
+        }
+        Ok(entries)
     }
 }

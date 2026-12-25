@@ -529,7 +529,8 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
         )
         .unwrap();
     block_on_ready(host.write_objects([reserved_branch], &[])).unwrap();
-    let cache_guard = host.reserve_cache_cids([reserved_branch_ref.cid().clone()]);
+    let cache_guard =
+        block_on_ready(host.reserve_cache_cids([reserved_branch_ref.cid().clone()])).unwrap();
     assert!(
         host.reserved_cache_cids()
             .contains(reserved_branch_ref.cid())
@@ -1488,7 +1489,7 @@ fn in_flight_read_cache_reservation_protects_cached_hops_from_concurrent_gc() {
 }
 
 #[test]
-fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_released() {
+fn cache_reservation_is_atomically_ordered_with_gc_flush_and_rollback() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct WaitFlag(Arc<AtomicBool>);
@@ -1507,6 +1508,10 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
         inner: Arc<MemoryLocalStore>,
         list_gate: Mutex<Option<Arc<AtomicBool>>>,
         delete_gate: Mutex<Option<(Cid, Arc<AtomicBool>)>>,
+        flush_gate: Mutex<Option<Arc<AtomicBool>>>,
+        fail_next_flush: AtomicBool,
+        fail_next_delete: Mutex<Option<Cid>>,
+        fail_next_put: Mutex<Option<Cid>>,
     }
 
     impl SuspendGcStore {
@@ -1515,6 +1520,10 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
                 inner,
                 list_gate: Mutex::new(None),
                 delete_gate: Mutex::new(None),
+                flush_gate: Mutex::new(None),
+                fail_next_flush: AtomicBool::new(false),
+                fail_next_delete: Mutex::new(None),
+                fail_next_put: Mutex::new(None),
             }
         }
 
@@ -1528,6 +1537,24 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
             let gate = Arc::new(AtomicBool::new(false));
             *self.delete_gate.lock().unwrap() = Some((target, Arc::clone(&gate)));
             gate
+        }
+
+        fn suspend_next_flush(&self) -> Arc<AtomicBool> {
+            let gate = Arc::new(AtomicBool::new(false));
+            *self.flush_gate.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        fn arm_flush_failure(&self) {
+            self.fail_next_flush.store(true, Ordering::SeqCst);
+        }
+
+        fn arm_delete_failure(&self, target: Cid) {
+            *self.fail_next_delete.lock().unwrap() = Some(target);
+        }
+
+        fn arm_put_failure(&self, target: Cid) {
+            *self.fail_next_put.lock().unwrap() = Some(target);
         }
     }
 
@@ -1555,6 +1582,20 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
             cid: &'a Cid,
             bytes: Arc<[u8]>,
         ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            let fail = {
+                let mut guard = self.fail_next_put.lock().unwrap();
+                if guard.as_ref() == Some(cid) {
+                    guard.take();
+                    true
+                } else {
+                    false
+                }
+            };
+            if fail {
+                return Box::pin(async {
+                    Err(LocalStoreError::Io("injected one-shot put failure".into()))
+                });
+            }
             self.inner.put_object(cid, bytes)
         }
         fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
@@ -1566,11 +1607,25 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
                     None
                 }
             };
+            let fail = {
+                let mut guard = self.fail_next_delete.lock().unwrap();
+                if guard.as_ref() == Some(cid) {
+                    guard.take();
+                    true
+                } else {
+                    false
+                }
+            };
             let inner = Arc::clone(&self.inner);
             let cid = cid.clone();
             Box::pin(async move {
                 if let Some(gate) = gate {
                     WaitFlag(gate).await;
+                }
+                if fail {
+                    return Err(LocalStoreError::Io(
+                        "injected one-shot delete failure".into(),
+                    ));
                 }
                 inner.delete_object(&cid).await
             })
@@ -1632,7 +1687,20 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
             self.inner.storage_usage()
         }
         fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
-            self.inner.flush()
+            let gate = self.flush_gate.lock().unwrap().take();
+            let fail = self.fail_next_flush.swap(false, Ordering::SeqCst);
+            let inner = Arc::clone(&self.inner);
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    WaitFlag(gate).await;
+                }
+                if fail {
+                    return Err(LocalStoreError::Io(
+                        "injected one-shot flush failure".into(),
+                    ));
+                }
+                inner.flush().await
+            })
         }
     }
 
@@ -1649,7 +1717,7 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
     let (target_a_enc, target_a_ref) = host
         .encode_object(
             &[],
-            b"late-reserved-during-enum",
+            b"reserved-before-sweep-object",
             CompressionCodec::NONE,
             ObjectEncryption::Public,
         )
@@ -1657,76 +1725,227 @@ fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_rele
     let (target_b_enc, target_b_ref) = host
         .encode_object(
             &[],
-            b"late-reserved-during-delete",
+            b"contested-during-suspended-flush",
             CompressionCodec::NONE,
             ObjectEncryption::Public,
         )
         .unwrap();
-    let (orphan_enc, orphan_ref) = host
+    let (target_c_enc, target_c_ref) = host
         .encode_object(
             &[],
-            b"unreserved-stray-orphan",
+            b"contested-during-failed-flush-rollback",
             CompressionCodec::NONE,
             ObjectEncryption::Public,
         )
         .unwrap();
-    block_on_ready(host.write_objects([target_a_enc, target_b_enc, orphan_enc], &[])).unwrap();
+    let (retire_pinned_enc, retire_pinned_ref) = host
+        .encode_object(
+            &[],
+            b"pinned-root-for-rollback-check",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects(
+        [target_a_enc, target_b_enc, target_c_enc, retire_pinned_enc],
+        std::slice::from_ref(retire_pinned_ref.cid()),
+    ))
+    .unwrap();
 
-    // 1. Suspend GC after marking begins (at list_object_cids), acquire CacheReservation for
-    //    target_a while GC is suspended, then resume GC -> target_a survives while orphan is swept!
-    let list_gate = suspend_store.suspend_next_list_object_cids();
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-
     let gc_opts = RetireOptions::collect_unreferenced();
-    let mut gc_fut_1 = pin!(host.collect_garbage(&gc_opts));
-    assert!(gc_fut_1.as_mut().poll(&mut cx).is_pending());
 
-    let guard_a = host.reserve_cache_cids([target_a_ref.cid().clone()]);
-    let guard_b_hold = host.reserve_cache_cids([target_b_ref.cid().clone()]);
+    // 1. Acquire reservations for target_a and target_c before GC starts:
+    //    both remain protected across a sweep suspended at list_object_cids and
+    //    then inside flush! Attempting to reserve target_b while GC is suspended
+    //    inside flush MUST stay Pending until flush commits, after which the
+    //    returned guard is empty — agreeing with durable deletion of target_b.
+    let guard_a = block_on_ready(host.reserve_cache_cids([target_a_ref.cid().clone()])).unwrap();
+    let guard_c = block_on_ready(host.reserve_cache_cids([target_c_ref.cid().clone()])).unwrap();
+    assert_eq!(guard_a.cids(), std::slice::from_ref(target_a_ref.cid()));
+    assert_eq!(guard_c.cids(), std::slice::from_ref(target_c_ref.cid()));
+
+    let list_gate = suspend_store.suspend_next_list_object_cids();
+    let flush_gate_commit = suspend_store.suspend_next_flush();
+    let mut gc_fut_commit = pin!(host.collect_garbage(&gc_opts));
+    assert!(gc_fut_commit.as_mut().poll(&mut cx).is_pending());
+
+    // Reservation attempt during suspended enumeration is serialized behind GC.
+    let mut reserve_b_fut = pin!(host.reserve_cache_cids([target_b_ref.cid().clone()]));
+    assert!(reserve_b_fut.as_mut().poll(&mut cx).is_pending());
+
+    // Advance GC past enumeration + delete_object(target_b) into suspended flush!
     list_gate.store(true, Ordering::SeqCst);
+    assert!(gc_fut_commit.as_mut().poll(&mut cx).is_pending());
+    // While flush is suspended, target_b is pending deletion and reservation
+    // acquisition MUST NOT return an active guard for it!
+    assert!(reserve_b_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(!host.reserved_cache_cids().contains(target_b_ref.cid()));
 
-    let out_1 = match gc_fut_1.as_mut().poll(&mut cx) {
+    // Resume flush -> GC commits durable deletion of target_b, then reserve_b_fut
+    // completes with an empty guard agreeing with durable absence!
+    flush_gate_commit.store(true, Ordering::SeqCst);
+    let out_commit = match gc_fut_commit.as_mut().poll(&mut cx) {
         Poll::Ready(res) => res.unwrap(),
-        Poll::Pending => panic!("first GC sweep should complete once list_object_cids resumes"),
+        Poll::Pending => panic!("commit GC sweep should complete once flush resumes"),
     };
-    assert_eq!(out_1.deleted_cids, vec![orphan_ref.cid().clone()]);
-    assert!(block_on_ready(mem.is_object_durable(target_a_ref.cid())).unwrap());
-    assert!(block_on_ready(mem.is_object_durable(target_b_ref.cid())).unwrap());
+    assert_eq!(out_commit.deleted_cids, vec![target_b_ref.cid().clone()]);
 
-    // 2. Release guard_b_hold, start GC again suspending right inside delete_object(target_b),
-    //    acquire a fresh reservation for target_b mid-delete -> target_b is restored before flush
-    //    and survives crash recovery until guard_b_2 is released!
-    drop(guard_b_hold);
-    let del_gate = suspend_store.suspend_next_delete_of(target_b_ref.cid().clone());
-    let mut gc_fut_2 = pin!(host.collect_garbage(&gc_opts));
-    assert!(gc_fut_2.as_mut().poll(&mut cx).is_pending());
-
-    let guard_b_2 = host.reserve_cache_cids([target_b_ref.cid().clone()]);
-    del_gate.store(true, Ordering::SeqCst);
-
-    let out_2 = match gc_fut_2.as_mut().poll(&mut cx) {
+    let guard_b = match reserve_b_fut.as_mut().poll(&mut cx) {
         Poll::Ready(res) => res.unwrap(),
-        Poll::Pending => panic!("second GC sweep should complete once delete_object resumes"),
+        Poll::Pending => panic!("reservation future should complete after GC releases write gate"),
     };
-    assert!(out_2.deleted_cids.is_empty());
-    assert_eq!(out_2.reclaimed_bytes, 0);
-    assert!(block_on_ready(mem.is_object_durable(target_a_ref.cid())).unwrap());
-    assert!(block_on_ready(mem.is_object_durable(target_b_ref.cid())).unwrap());
-    mem.simulate_crash();
-    assert!(block_on_ready(mem.contains_object(target_a_ref.cid())).unwrap());
-    assert!(block_on_ready(mem.contains_object(target_b_ref.cid())).unwrap());
-
-    // 3. Releasing both guards allows the next full sweep to reclaim target_a and target_b cleanly!
-    drop(guard_a);
-    drop(guard_b_2);
-    let out_3 =
-        block_on_ready(host.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
-    let mut expected = vec![target_a_ref.cid().clone(), target_b_ref.cid().clone()];
-    expected.sort();
-    assert_eq!(out_3.deleted_cids, expected);
-    assert!(!block_on_ready(mem.contains_object(target_a_ref.cid())).unwrap());
+    assert!(guard_b.is_empty());
+    assert!(!host.reserved_cache_cids().contains(target_b_ref.cid()));
     assert!(!block_on_ready(mem.contains_object(target_b_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.is_object_durable(target_a_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.is_object_durable(target_c_ref.cid())).unwrap());
+    mem.simulate_crash();
+    assert!(!block_on_ready(mem.contains_object(target_b_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.contains_object(target_a_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.contains_object(target_c_ref.cid())).unwrap());
+    drop(guard_b);
+
+    // 2. Suspended flush WITH one-shot flush failure while retiring retire_pinned
+    //    and sweeping unreserved target_c: reserve_cache_cids([target_c]) waits
+    //    through flush failure + atomic rollback, then returns an active guard
+    //    for target_c agreeing with restored durable state! Verify live objects,
+    //    pins, usage, unrelated flush, and crash recovery.
+    drop(guard_c);
+    let usage_before_rollback = mem.usage_snapshot();
+    let pins_before_rollback = block_on_ready(mem.pinned_cids()).unwrap();
+    let cids_before_rollback = block_on_ready(mem.list_object_cids()).unwrap();
+
+    let flush_gate_fail = suspend_store.suspend_next_flush();
+    suspend_store.arm_flush_failure();
+    let mut gc_fut_fail = pin!(host.retire_root(retire_pinned_ref.cid(), &gc_opts));
+    assert!(gc_fut_fail.as_mut().poll(&mut cx).is_pending());
+
+    let mut reserve_c_fut = pin!(host.reserve_cache_cids([target_c_ref.cid().clone()]));
+    assert!(reserve_c_fut.as_mut().poll(&mut cx).is_pending());
+
+    flush_gate_fail.store(true, Ordering::SeqCst);
+    let err_flush = match gc_fut_fail.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(err)) => err,
+        other => panic!("expected clean LocalStore rollback error, got {other:?}"),
+    };
+    assert!(
+        matches!(err_flush, RetireError::LocalStore(LocalStoreError::Io(_))),
+        "single flush failure must roll back cleanly, not report IncompleteRollback: {err_flush:?}"
+    );
+
+    let guard_c_restored = match reserve_c_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("reservation future should complete after rollback releases gate"),
+    };
+    assert_eq!(
+        guard_c_restored.cids(),
+        std::slice::from_ref(target_c_ref.cid())
+    );
+    assert!(host.reserved_cache_cids().contains(target_c_ref.cid()));
+    assert_eq!(
+        block_on_ready(mem.list_object_cids()).unwrap(),
+        cids_before_rollback
+    );
+    assert_eq!(
+        block_on_ready(mem.pinned_cids()).unwrap(),
+        pins_before_rollback
+    );
+    assert_eq!(
+        mem.usage_snapshot().live_bytes(),
+        usage_before_rollback.live_bytes()
+    );
+
+    // Subsequent unrelated flush + crash recovery confirms rollback is permanent
+    // and target_c + retire_pinned survived completely intact!
+    block_on_ready(mem.flush()).unwrap();
+    assert_eq!(mem.usage_snapshot(), usage_before_rollback);
+    mem.simulate_crash();
+    assert_eq!(
+        block_on_ready(mem.list_object_cids()).unwrap(),
+        cids_before_rollback
+    );
+    assert_eq!(
+        block_on_ready(mem.pinned_cids()).unwrap(),
+        pins_before_rollback
+    );
+
+    // Next sweep while guard_c_restored is held STILL protects target_c!
+    let protected_sweep =
+        block_on_ready(host.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert!(protected_sweep.deleted_cids.is_empty());
+    assert!(block_on_ready(mem.is_object_durable(target_c_ref.cid())).unwrap());
+
+    // 3. Suspended mid-delete failure after deleting first object: every
+    //    deleted object remains in deleted_backups and rolls back cleanly;
+    //    a subsequent rollback restore failure reports IncompleteRollback.
+    drop(guard_c_restored);
+    let mut two_cids = [retire_pinned_ref.cid().clone(), target_c_ref.cid().clone()];
+    two_cids.sort();
+    let first_del = two_cids[0].clone();
+    let second_del = two_cids[1].clone();
+
+    let del_gate = suspend_store.suspend_next_delete_of(second_del.clone());
+    suspend_store.arm_delete_failure(second_del.clone());
+    let mut gc_fut_mid_del = pin!(host.retire_root(retire_pinned_ref.cid(), &gc_opts));
+    assert!(gc_fut_mid_del.as_mut().poll(&mut cx).is_pending());
+    // Reservation attempted during suspended delete waits for rollback!
+    let mut reserve_mid_fut = pin!(host.reserve_cache_cids([first_del.clone()]));
+    assert!(reserve_mid_fut.as_mut().poll(&mut cx).is_pending());
+
+    del_gate.store(true, Ordering::SeqCst);
+    let err_mid = match gc_fut_mid_del.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(err)) => err,
+        other => panic!("expected clean mid-delete rollback error, got {other:?}"),
+    };
+    assert!(matches!(
+        err_mid,
+        RetireError::LocalStore(LocalStoreError::Io(_))
+    ));
+    let guard_mid = match reserve_mid_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("mid-delete reservation should resolve after rollback"),
+    };
+    assert_eq!(guard_mid.cids(), std::slice::from_ref(&first_del));
+    drop(guard_mid);
+    block_on_ready(mem.flush()).unwrap();
+    assert_eq!(mem.usage_snapshot(), usage_before_rollback);
+    mem.simulate_crash();
+    assert_eq!(
+        block_on_ready(mem.list_object_cids()).unwrap(),
+        cids_before_rollback
+    );
+    assert_eq!(
+        block_on_ready(mem.pinned_cids()).unwrap(),
+        pins_before_rollback
+    );
+
+    // When rollback's own put_object fails, IncompleteRollback is reported explicitly.
+    suspend_store.arm_delete_failure(second_del.clone());
+    suspend_store.arm_put_failure(first_del.clone());
+    let err_incomplete =
+        block_on_ready(host.retire_root(retire_pinned_ref.cid(), &gc_opts)).unwrap_err();
+    match err_incomplete {
+        RetireError::IncompleteRollback { cleanup_errors, .. } => {
+            assert!(cleanup_errors.iter().any(|e| {
+                e.cid == first_del && e.operation == RetireRollbackOperation::RestoreObject
+            }));
+        }
+        other => panic!("expected IncompleteRollback when restore put fails, got {other:?}"),
+    }
+    // Restore via crash simulation (unflushed partial rollback never became durable),
+    // then release guard_a and confirm clean full-store reclamation.
+    mem.simulate_crash();
+    drop(guard_a);
+    let out_final = block_on_ready(host.retire_root(retire_pinned_ref.cid(), &gc_opts)).unwrap();
+    let mut expected_final = vec![
+        target_a_ref.cid().clone(),
+        target_c_ref.cid().clone(),
+        retire_pinned_ref.cid().clone(),
+    ];
+    expected_final.sort();
+    assert_eq!(out_final.deleted_cids, expected_final);
     assert_eq!(
         check_completeness(&mem, pinned_tree.root_ref.cid()),
         CompletenessStatus::CompleteCopy
@@ -1819,7 +2038,7 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
     let replica_id = PeerId::new("partial-replica-host");
     let replica = net.host(
         HostConfig::new(replica_id)
-            .with_known_peers([peer1_id, peer2_id])
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
             .with_peer_order(PeerOrder::Configured)
             .with_replication(
                 ReplicationConfig::new()
@@ -1859,9 +2078,12 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
     let pre_usage = replica_store.usage_snapshot().durable_bytes();
     let leaf_d_len = block_on_ready(peer1_store.object_size(leaf_d_ref.cid())).unwrap();
     let small_leaf_len = block_on_ready(peer1_store.object_size(small_leaf_ref.cid())).unwrap();
-    replica_store
-        .set_budget(pre_usage + leaf_d_len + small_leaf_len + 64)
-        .unwrap();
+    let big_root_len = block_on_ready(peer1_store.object_size(big_root_ref.cid())).unwrap();
+    // Budget fits leaf_d + small_leaf + durable partial-holdings metadata (~210 B) while
+    // remaining far below big_root (~4.1 KiB) so big_root stays absent locally.
+    let tight_budget = pre_usage + leaf_d_len + small_leaf_len + 512;
+    assert!(tight_budget < pre_usage + big_root_len);
+    replica_store.set_budget(tight_budget).unwrap();
 
     // Complete reconciliation: both ancestors R and R_big stay ABSENT locally while durable
     // descendants leaf_d and small_leaf are stored and flushed (clearing in_flight_pass_writes)!
@@ -1895,10 +2117,108 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
     assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
     assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
 
-    // Release R via untrack_root -> full-store GC now reclaims leaf_d while keeping small_leaf!
-    assert!(replica.untrack_root(root_r_ref.cid()));
+    // Plant a post-restart stray orphan, simulate a host crash, and reconstruct a brand-new Host
+    // over the same crash-recovered store with the SAME ReplicationConfig — WITHOUT running
+    // reconcile_once()!
+    let (post_restart_stray_enc, post_restart_stray_ref) = replica
+        .encode_object(
+            &[],
+            b"post-restart-stray-orphan",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(replica.write_objects([post_restart_stray_enc], &[])).unwrap();
+    drop(replica);
+    replica_store.simulate_crash();
+
+    let fault_rebuilt_store = Arc::new(GcFaultStore::new(Arc::clone(&replica_store)));
+    let rebuilt_replica = net.host(
+        HostConfig::new(PeerId::new("partial-replica-host-rebuilt"))
+            .with_known_peers([peer1_id, peer2_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()])
+                    .with_volunteered_roots([big_root_ref.cid().clone()]),
+            ),
+        8513,
+        Arc::clone(&fault_rebuilt_store),
+    );
+
+    // Offline full-store sweep on the reconstructed host BEFORE reconciliation:
+    // zero peer I/O, post_restart_stray is reclaimed, and BOTH durable partial-replica
+    // descendants survive intact (and survive another crash)!
+    let gc_rebuilt =
+        block_on_ready(rebuilt_replica.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(
+        gc_rebuilt.deleted_cids,
+        vec![post_restart_stray_ref.cid().clone()]
+    );
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+    replica_store.simulate_crash();
+    assert!(block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.contains_object(small_leaf_ref.cid())).unwrap());
+
+    // Corrupt partial-holdings metadata for a surviving tracked root fails closed before
+    // deleting anything!
+    let ph_ns = MetadataNamespace::from_static("replication.partial_holdings");
+    let orig_meta_r =
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .expect("partial holdings metadata for R must be persisted");
+    replica_store.corrupt_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes());
+    let corrupt_err =
+        block_on_ready(rebuilt_replica.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap_err();
+    assert!(matches!(
+        corrupt_err,
+        RetireError::LocalStore(LocalStoreError::CorruptLocalData(_))
+    ));
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+    // Restore valid metadata before testing explicit release and rollback.
+    block_on_ready(replica_store.put_metadata(
+        &ph_ns,
+        root_r_ref.cid().as_canonical_bytes(),
+        orig_meta_r,
+    ))
+    .unwrap();
+    block_on_ready(replica_store.flush()).unwrap();
+
+    // Release R via untrack_root -> if flush fails during offline GC, both leaf_d AND its
+    // partial-holdings metadata are rolled back cleanly!
+    assert!(rebuilt_replica.untrack_root(root_r_ref.cid()));
+    let usage_before_meta_rollback = replica_store.usage_snapshot();
+    fault_rebuilt_store.fail_next_flush(LocalStoreError::Io(
+        "injected flush failure for partial-holdings rollback".into(),
+    ));
+    let meta_rollback_err =
+        block_on_ready(rebuilt_replica.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap_err();
+    assert!(matches!(
+        meta_rollback_err,
+        RetireError::LocalStore(LocalStoreError::Io(_))
+    ));
+    block_on_ready(replica_store.flush()).unwrap();
+    assert_eq!(replica_store.usage_snapshot(), usage_before_meta_rollback);
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+
+    // Retry offline full-store GC -> reclaims leaf_d (and its persisted partial-holdings
+    // metadata) while keeping small_leaf!
     let gc_after_untrack =
-        block_on_ready(replica.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+        block_on_ready(rebuilt_replica.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap();
     assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
     assert_eq!(
         gc_after_untrack.deleted_cids,
@@ -1907,9 +2227,10 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
     assert!(!block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
     assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
 
-    // Release R_big via deliberate retire_root -> reclaims small_leaf directly with zero peer I/O!
+    // Release R_big via deliberate retire_root -> reclaims small_leaf and its metadata
+    // directly with zero peer I/O, leaving an empty store and zero durable metadata bytes!
     let retire_big = block_on_ready(
-        replica.retire_root(big_root_ref.cid(), &RetireOptions::collect_unreferenced()),
+        rebuilt_replica.retire_root(big_root_ref.cid(), &RetireOptions::collect_unreferenced()),
     )
     .unwrap();
     assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
@@ -1920,4 +2241,5 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
             .unwrap()
             .is_empty()
     );
+    assert_eq!(replica_store.usage_snapshot().durable_metadata_bytes, 0);
 }

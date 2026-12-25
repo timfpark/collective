@@ -3458,7 +3458,7 @@ impl Host {
                 state.cached_any = true;
                 state
                     .cache_reservations
-                    .push(self.reserve_cache_cids([cid.clone()]));
+                    .push(self.reserve_cache_cids_locked([cid.clone()]));
                 Ok(())
             }
             Err(LocalStoreError::CapacityExceeded { .. }) => {

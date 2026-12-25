@@ -177,14 +177,17 @@ identically inside the deterministic simulator and production binaries.
   - `Host::unpin_root`, `Host::retire_root`, `Host::retire_roots`,
     `Host::collect_garbage`, `Host::pin_history_root`,
     `Host::unpin_history_root`, `Host::history_pin`, `Host::history_pins`,
-    `Host::reserve_cache_cids`, `Host::reserved_cache_cids`,
+    `Host::reserve_cache_cids` (async, serialized through `storage_write_gate`
+    against GC deletion and `LocalStore::flush` so returned guards and durable
+    object state always agree), `Host::reserved_cache_cids`,
     `HISTORY_PINS_NAMESPACE` (`collection.history_pins`), `CacheReservation`,
     `SweepScope` (`FullStore`, `RetiredSubgraph`), `GcRetention`,
     `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`
     (including `retentions`, `sweep_scope`, and `untrack_roots`, default `true`
     for deliberate retirement and `false` for mere unpinning via
     `Host::unpin_root` or explicit keep-tracking requests), `RetiredEdition`
-    (including `untracked_roots`), `RetireError`, `RetireRollbackOperation`,
+    (including `untracked_roots`), `RetireError`, `RetireRollbackOperation`
+    (`Pin`, `RestoreObject`, `RestoreMetadata`),
     `RetireRollbackFailure`: unpins obsolete root(s) and runs the unified
     `collective-storage` `GcSweepPlanner` strictly over bare `Cid` visible
     links (zero decryption keys, zero payload-only commit parent walks, zero
@@ -195,8 +198,9 @@ identically inside the deterministic simulator and production binaries.
     commit tip (`collection.local_commits`), opt-in history pin
     (`collection.history_pins`), active `CacheReservation` (including in-flight
     read caches), surviving in-flight replication write, surviving tracked
-    root, policy chain, retained subtree, per-retention bounded partial
-    replica, and exact verified retained CID set. Fails closed under
+    root (including durably persisted partial-replica ownership across host
+    reconstruction), policy chain, retained subtree, per-retention bounded
+    partial replica, and exact verified retained CID set. Fails closed under
     `CollectUnreferenced` whenever retained reachability is incomplete
     (unavailable object, unverifiable CID, or unfamiliar envelope version per
     ADR 0003/0009), reports uncertain objects separately from definitive
