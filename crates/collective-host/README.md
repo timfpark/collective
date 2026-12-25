@@ -119,6 +119,21 @@ identically inside the deterministic simulator and production binaries.
     `Host::resolve_dag_node_path`, `Host::edit_dag_node`,
     `Host::edit_dag_nodes`, `DagNodeCodec`, `DagNodeEdit`, `DagNodeEditOp`,
     `DagNodeNavError`, `DagNodeReadOutcome`).
+  - Internal module layout (`src/edit/`):
+    - `mod.rs`: module root, `Host::edit_dag` / `Host::edit_dag_with_cancel`
+      entry points, and public re-exports.
+    - `types.rs`: generic edit specifications (`EncodedNodeSpec`,
+      `DagEditCodec`, `DagTransformFn`, `DagMutation`, `DagPathEdit`),
+      `EditOptions`, `EditDiff`, `DagEditOutcome`, and `EditError`.
+    - `dag_node.rs`: built-in canonical draft `DagNode` codec (`DagNodeCodec`),
+      edit/read types (`DagNodeEdit`, `DagNodeEditOp`, `DagNodeNavError`,
+      `DagNodeReadOutcome`, `LeafTransformFn`), and `Host` `DagNode` encode,
+      read, path-resolution, and edit helpers.
+    - `engine.rs`: bottom-up merged path-rewrite trie, ancestor decode/re-encode
+      loop, target mutation application, and transaction-scoped remote-fetch
+      staging.
+    - `diff.rs`: exact and uncertain `Objects(R2) \ Objects(R1)` reachability
+      diff accounting and newly-introduced subtree verification.
 - **ADR 0013 immutable commit history, history walking, `HistoryIndex`, and
   enrollment guard (`commit`):**
   - Offline commit write/read orchestration (`Host::encode_commit`,
