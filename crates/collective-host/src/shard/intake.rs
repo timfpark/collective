@@ -11,7 +11,7 @@ use collective_object::{
     ShardDescriptor, ShardError, ShardId, ShardOverflowField, VerifiedManifest,
     verify_and_decode_shard_descriptor, verify_manifest,
 };
-use collective_runtime::{CancellationToken, Either, select_biased};
+use collective_runtime::{CancellationToken, Either, select_biased, select_biased_3};
 use collective_storage::{LocalStoreError, ShardVerificationError};
 use collective_transport::{PeerId, TransportError};
 
@@ -25,15 +25,34 @@ use crate::shard::metadata::{SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_N
 use crate::shard::release::ArcPageLookup;
 use crate::shard::state::ShardRuntime;
 
+/// Per-shard tracking generation and cancellation token propagated from
+/// reconciliation into `admit_shard_inner` so concurrent `release_shard` or
+/// `untrack_shard` aborts stale admissions cleanly before `flush()` or
+/// `record_admitted_shard`.
+#[derive(Clone)]
+pub(crate) struct ShardTrackGuard {
+    pub(crate) track_gen: u64,
+    pub(crate) cancel: CancellationToken,
+}
+
 #[derive(Clone)]
 pub(crate) struct AdmissionCancel {
     host: CancellationToken,
     caller: Option<CancellationToken>,
+    shard: Option<CancellationToken>,
 }
 
 impl AdmissionCancel {
-    pub(crate) const fn new(host: CancellationToken, caller: Option<CancellationToken>) -> Self {
-        Self { host, caller }
+    pub(crate) const fn new(
+        host: CancellationToken,
+        caller: Option<CancellationToken>,
+        shard: Option<CancellationToken>,
+    ) -> Self {
+        Self {
+            host,
+            caller,
+            shard,
+        }
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -42,21 +61,39 @@ impl AdmissionCancel {
                 .caller
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
+            || self
+                .shard
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
     }
 
     pub(crate) fn fetch_token(&self) -> CancellationToken {
-        self.caller
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| self.host.clone())
+        if let Some(shard) = &self.shard {
+            shard.child_token()
+        } else if let Some(caller) = &self.caller {
+            caller.child_token()
+        } else {
+            self.host.child_token()
+        }
     }
 
     pub(crate) async fn cancelled(&self) {
-        match &self.caller {
-            Some(caller) => {
+        match (&self.caller, &self.shard) {
+            (Some(caller), Some(shard)) => {
+                let _ = select_biased_3(
+                    pin!(self.host.cancelled()),
+                    pin!(caller.cancelled()),
+                    pin!(shard.cancelled()),
+                )
+                .await;
+            }
+            (Some(caller), None) => {
                 let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
             }
-            None => {
+            (None, Some(shard)) => {
+                let _ = select_biased(pin!(self.host.cancelled()), pin!(shard.cancelled())).await;
+            }
+            (None, None) => {
                 self.host.cancelled().await;
             }
         }
@@ -369,12 +406,14 @@ impl ShardRuntime {
             }
             let mut excluded = telemetry.penalized_peers.clone();
             excluded.extend(item_excluded.iter().cloned());
+            let fetch_cancel = cancel.fetch_token();
+            let _fetch_guard = fetch_cancel.drop_guard();
             let request = ShardFetchRequest {
                 shard_id: shard_id.clone(),
                 max_item_bytes: shard_bounds.max_descriptor_bytes,
                 attempt: retries,
                 excluded_peers: excluded,
-                cancel: cancel.fetch_token(),
+                cancel: fetch_cancel,
             };
             let fetched = match select_biased(
                 pin!(cancel.cancelled()),
@@ -584,12 +623,14 @@ impl ShardRuntime {
             }
             let mut excluded = telemetry.penalized_peers.clone();
             excluded.extend(item_excluded.iter().cloned());
+            let fetch_cancel = cancel.fetch_token();
+            let _fetch_guard = fetch_cancel.drop_guard();
             let request = ShardFetchRequest {
                 shard_id: shard_id.clone(),
                 max_item_bytes: shard_bounds.max_manifest_page_bytes,
                 attempt: retries,
                 excluded_peers: excluded,
-                cancel: cancel.fetch_token(),
+                cancel: fetch_cancel,
             };
             let fetched = match select_biased(
                 pin!(cancel.cancelled()),

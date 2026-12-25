@@ -21,6 +21,7 @@ use crate::shard::error::{ShardAdmissionError, ShardFetchError};
 use crate::shard::fetch::{
     FetchedShardObjectBatch, FetchedShardRecord, ShardFetchRequest, ShardFetchSource,
 };
+use crate::shard::intake::ShardTrackGuard;
 use crate::shard::state::ShardRuntime;
 use crate::shard_replication::config::{
     AnnounceShardOutcome, ShardProtocolStateDiagnostics, ShardReconciliationAction,
@@ -29,8 +30,8 @@ use crate::shard_replication::config::{
 };
 use crate::shard_replication::state::{ShardControlState, ShardPassWork};
 use crate::shard_wire::{
-    ANNOUNCE_SHARD_RESPONSE_BYTES, HAS_SHARD_RESPONSE_BYTES, MAX_LIST_SHARDS_RESPONSE_BYTES,
-    PeerShardFetchSource,
+    ANNOUNCE_SHARD_RESPONSE_BYTES, HAS_SHARD_RESPONSE_BYTES, MAX_LIST_SHARDS_ENTRIES,
+    MAX_LIST_SHARDS_RESPONSE_BYTES, PeerShardFetchSource,
 };
 
 /// In-memory [`ShardFetchSource`] supplying a locally built [`BuiltShard`]'s
@@ -533,7 +534,15 @@ impl ShardReplicationEngine {
                 {
                     Either::First(()) => return Err(ShardReplicationError::Cancelled),
                     Either::Second(Ok(Ok(shards))) => {
-                        peers_listed_cleanly.insert(peer.clone());
+                        // Only treat OP_LIST_SHARDS as an exhaustive negative
+                        // inventory when strictly below the wire-frame ceiling:
+                        // peers holding >= MAX_LIST_SHARDS_ENTRIES shards
+                        // truncate their response, so explicitly tracked shards
+                        // absent from the list must still be probed via
+                        // OP_HAS_SHARD.
+                        if shards.len() < MAX_LIST_SHARDS_ENTRIES {
+                            peers_listed_cleanly.insert(peer.clone());
+                        }
                         for shard_id in shards {
                             let quarantined = self
                                 .shard_runtime
@@ -586,9 +595,11 @@ impl ShardReplicationEngine {
                 continue;
             }
 
-            let single = self
+            let Some(single) = self
                 .reconcile_single_shard(
                     &shard_id,
+                    track_gen,
+                    &shard_cancel,
                     &ordered_peers,
                     &peers_listed_cleanly,
                     &discovered_holders,
@@ -596,7 +607,10 @@ impl ShardReplicationEngine {
                     work,
                     cancel,
                 )
-                .await?;
+                .await?
+            else {
+                continue;
+            };
 
             match single.action {
                 ShardReconciliationAction::Admitted => {
@@ -645,13 +659,30 @@ impl ShardReplicationEngine {
     async fn reconcile_single_shard(
         &self,
         shard_id: &ShardId,
+        track_gen: u64,
+        shard_cancel: &CancellationToken,
         ordered_peers: &[PeerId],
         peers_listed_cleanly: &BTreeSet<PeerId>,
         discovered_holders: &BTreeMap<ShardId, Vec<PeerId>>,
         tainted_peers: &mut BTreeSet<PeerId>,
         work: &mut ShardPassWork,
         cancel: &ShardReplicationCancel,
-    ) -> Result<SingleShardReconciliationReport, ShardReplicationError> {
+    ) -> Result<Option<SingleShardReconciliationReport>, ShardReplicationError> {
+        let is_stale = || {
+            shard_cancel.is_cancelled()
+                || !self.shard_control.is_tracked_at_gen(shard_id, track_gen)
+        };
+
+        if self.shard_runtime.is_shut_down() {
+            return Err(ShardReplicationError::ShutDown);
+        }
+        if cancel.is_cancelled() {
+            return Err(ShardReplicationError::Cancelled);
+        }
+        if is_stale() {
+            return Ok(None);
+        }
+
         let mut entry = SingleShardReconciliationReport {
             shard_id: shard_id.clone(),
             action: ShardReconciliationAction::NoEligibleHolders,
@@ -666,33 +697,62 @@ impl ShardReplicationEngine {
         };
 
         // 1. Pre-flight permanent quarantine check (0 peer bytes).
-        if self
-            .shard_runtime
-            .is_shard_quarantined(shard_id)
-            .await
-            .map_err(ShardReplicationError::LocalStore)?
+        let quarantined = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(select_biased(
+                pin!(shard_cancel.cancelled()),
+                pin!(self.shard_runtime.is_shard_quarantined(shard_id)),
+            )),
+        )
+        .await
         {
+            Either::First(()) => return Err(ShardReplicationError::Cancelled),
+            Either::Second(Either::First(())) => return Ok(None),
+            Either::Second(Either::Second(res)) => {
+                res.map_err(ShardReplicationError::LocalStore)?
+            }
+        };
+        if quarantined {
             entry.action = ShardReconciliationAction::Quarantined;
-            return Ok(entry);
+            return Ok(Some(entry));
+        }
+
+        if is_stale() {
+            return Ok(None);
         }
 
         // 2. Audit local retention & structural completeness.
         let mut needs_in_place_repair = false;
-        match self
-            .shard_runtime
-            .verify_retained_shard(shard_id, &self.config.admission_options)
-            .await
+        let verify_res = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(select_biased(
+                pin!(shard_cancel.cancelled()),
+                pin!(
+                    self.shard_runtime
+                        .verify_retained_shard(shard_id, &self.config.admission_options)
+                ),
+            )),
+        )
+        .await
         {
+            Either::First(()) => return Err(ShardReplicationError::Cancelled),
+            Either::Second(Either::First(())) => return Ok(None),
+            Either::Second(Either::Second(res)) => res,
+        };
+        if is_stale() {
+            return Ok(None);
+        }
+        match verify_res {
             Ok(ShardRetentionStatus::Quarantined(_)) => {
                 entry.action = ShardReconciliationAction::Quarantined;
-                return Ok(entry);
+                return Ok(Some(entry));
             }
             Ok(status) if status.is_durable_complete_replica() => {
                 let remote_count = discovered_holders.get(shard_id).map_or(0, Vec::len);
                 entry.action = ShardReconciliationAction::AlreadyComplete;
                 entry.observed_replicas = remote_count.saturating_add(1);
                 entry.local_complete_after = true;
-                return Ok(entry);
+                return Ok(Some(entry));
             }
             Ok(ShardRetentionStatus::Retained { .. }) => {
                 // Previously retained shard is locally incomplete or had
@@ -730,7 +790,13 @@ impl ShardReplicationEngine {
             if cancel.is_cancelled() {
                 return Err(ShardReplicationError::Cancelled);
             }
-            if tainted_peers.contains(peer) || peers_listed_cleanly.contains(peer) {
+            if is_stale() {
+                return Ok(None);
+            }
+            if tainted_peers.contains(peer)
+                || peers_listed_cleanly.contains(peer)
+                || confirmed_holder_set.contains(peer)
+            {
                 continue;
             }
             let call_token = cancel.call_token();
@@ -743,22 +809,37 @@ impl ShardReplicationEngine {
                 .has_shard_with_options(peer, shard_id, opts);
             match select_biased(
                 pin!(cancel.cancelled()),
-                pin!(timeout(&*self.clock, self.request_timeout, fut)),
+                pin!(select_biased(
+                    pin!(shard_cancel.cancelled()),
+                    pin!(timeout(&*self.clock, self.request_timeout, fut)),
+                )),
             )
             .await
             {
                 Either::First(()) => return Err(ShardReplicationError::Cancelled),
-                Either::Second(Ok(Ok(resp))) => {
+                Either::Second(Either::First(())) => return Ok(None),
+                Either::Second(Either::Second(Ok(Ok(resp)))) => {
                     if resp.is_durable_complete_replica()
                         && confirmed_holder_set.insert(peer.clone())
                     {
                         confirmed_holders.push(peer.clone());
                     }
                 }
-                Either::Second(Ok(Err(PeerClientError::Transport(TransportError::Cancelled)))) => {
+                Either::Second(Either::Second(Ok(Err(PeerClientError::Transport(
+                    TransportError::Cancelled,
+                ))))) => {
+                    if self.shard_runtime.is_shut_down() {
+                        return Err(ShardReplicationError::ShutDown);
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(ShardReplicationError::Cancelled);
+                    }
+                    if is_stale() {
+                        return Ok(None);
+                    }
                     return Err(ShardReplicationError::Cancelled);
                 }
-                Either::Second(Ok(Err(err))) => {
+                Either::Second(Either::Second(Ok(Err(err)))) => {
                     if err.should_penalize_peer() {
                         tainted_peers.insert(peer.clone());
                         entry.penalized_peers.insert(peer.clone());
@@ -772,10 +853,17 @@ impl ShardReplicationEngine {
                         fallback_peers.push(peer.clone());
                     }
                 }
-                Either::Second(Err(_timeout)) => {
+                Either::Second(Either::Second(Err(_timeout))) => {
                     fallback_peers.push(peer.clone());
                 }
             }
+        }
+
+        if cancel.is_cancelled() {
+            return Err(ShardReplicationError::Cancelled);
+        }
+        if is_stale() {
+            return Ok(None);
         }
 
         let remote_replicas = confirmed_holders.len();
@@ -788,12 +876,12 @@ impl ShardReplicationEngine {
 
         if !should_pull {
             entry.action = ShardReconciliationAction::SufficientReplicas;
-            return Ok(entry);
+            return Ok(Some(entry));
         }
 
         if confirmed_holders.is_empty() && fallback_peers.is_empty() {
             entry.action = ShardReconciliationAction::NoEligibleHolders;
-            return Ok(entry);
+            return Ok(Some(entry));
         }
 
         // 4. Execute #87's five-stage deduplicating admission/repair pipeline
@@ -813,6 +901,10 @@ impl ShardReplicationEngine {
                 &fetch_source,
                 &self.config.admission_options,
                 Some(cancel.call_token()),
+                Some(ShardTrackGuard {
+                    track_gen,
+                    cancel: shard_cancel.clone(),
+                }),
             )
             .await;
 
@@ -855,7 +947,7 @@ impl ShardReplicationEngine {
                 work.peer_faults = work
                     .peer_faults
                     .saturating_add(u64::from(outcome.telemetry.peer_faults));
-                Ok(entry)
+                Ok(Some(entry))
             }
             Err(err) => {
                 if let Some(tel) = err.telemetry() {
@@ -872,14 +964,24 @@ impl ShardReplicationEngine {
 
                 match err {
                     ShardAdmissionError::ShutDown => Err(ShardReplicationError::ShutDown),
-                    ShardAdmissionError::Cancelled { .. } => Err(ShardReplicationError::Cancelled),
+                    ShardAdmissionError::Cancelled { .. } => {
+                        if self.shard_runtime.is_shut_down() {
+                            Err(ShardReplicationError::ShutDown)
+                        } else if cancel.is_cancelled() {
+                            Err(ShardReplicationError::Cancelled)
+                        } else if is_stale() {
+                            Ok(None)
+                        } else {
+                            Err(ShardReplicationError::Cancelled)
+                        }
+                    }
                     ShardAdmissionError::AdmissionInProgress { .. } => {
                         entry.action = ShardReconciliationAction::AdmissionInProgress;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::Quarantined { .. } => {
                         entry.action = ShardReconciliationAction::Quarantined;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::Verification { quarantined, .. } if quarantined => {
                         // Provable post-CID publisher fault: ShardId is now
@@ -887,17 +989,17 @@ impl ShardReplicationEngine {
                         // serving peers.
                         work.shards_quarantined = work.shards_quarantined.saturating_add(1);
                         entry.action = ShardReconciliationAction::Quarantined;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::AcceptanceCapExceeded { .. } => {
                         entry.action = ShardReconciliationAction::AcceptanceCapExceeded;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::UnknownChildren { .. } => {
                         work.unknown_children_encounters =
                             work.unknown_children_encounters.saturating_add(1);
                         entry.action = ShardReconciliationAction::UnknownChildren;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::LocalStore {
                         source: LocalStoreError::CapacityExceeded { .. },
@@ -905,23 +1007,35 @@ impl ShardReplicationEngine {
                     } => {
                         work.budget_exhausted = true;
                         entry.action = ShardReconciliationAction::BudgetExhausted;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                     ShardAdmissionError::LocalStore { source, .. } => {
                         Err(ShardReplicationError::LocalStore(source))
                     }
                     ShardAdmissionError::IncompleteRollback { source, .. } => match *source {
+                        ShardAdmissionError::ShutDown => Err(ShardReplicationError::ShutDown),
+                        ShardAdmissionError::Cancelled { .. } => {
+                            if self.shard_runtime.is_shut_down() {
+                                Err(ShardReplicationError::ShutDown)
+                            } else if cancel.is_cancelled() {
+                                Err(ShardReplicationError::Cancelled)
+                            } else if is_stale() {
+                                Ok(None)
+                            } else {
+                                Err(ShardReplicationError::Cancelled)
+                            }
+                        }
                         ShardAdmissionError::LocalStore { source: local, .. } => {
                             Err(ShardReplicationError::LocalStore(local))
                         }
                         other if other.is_quarantined() => {
                             work.shards_quarantined = work.shards_quarantined.saturating_add(1);
                             entry.action = ShardReconciliationAction::Quarantined;
-                            Ok(entry)
+                            Ok(Some(entry))
                         }
                         _ => {
                             entry.action = ShardReconciliationAction::NoEligibleHolders;
-                            Ok(entry)
+                            Ok(Some(entry))
                         }
                     },
                     ShardAdmissionError::Verification { .. }
@@ -930,7 +1044,7 @@ impl ShardReplicationEngine {
                     | ShardAdmissionError::WireIntakeBudgetExceeded { .. }
                     | ShardAdmissionError::PeerFetchExhausted { .. } => {
                         entry.action = ShardReconciliationAction::NoEligibleHolders;
-                        Ok(entry)
+                        Ok(Some(entry))
                     }
                 }
             }

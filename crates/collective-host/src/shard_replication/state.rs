@@ -286,6 +286,32 @@ impl ShardControlState {
         }
     }
 
+    /// Record a reconciliation-driven shard admission only if `shard_id` is
+    /// still tracked at `expected_gen`. Never resurrects an untracked or
+    /// released shard into `tracked_shards` or clears `released_shards`.
+    pub(crate) fn record_admitted_shard_at_gen(
+        &self,
+        shard_id: &ShardId,
+        expected_gen: u64,
+    ) -> bool {
+        if validate_cid_verifiable(shard_id.as_cid(), self.policy).is_err() {
+            return false;
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("shard control state lock poisoned");
+        if !inner
+            .tracked_shards
+            .get(shard_id)
+            .is_some_and(|entry| entry.track_gen == expected_gen)
+        {
+            return false;
+        }
+        inner.released_shards.remove(shard_id);
+        true
+    }
+
     /// Remove deliberately released shards from `tracked_shards` and
     /// `volunteered_shards`, cancel their tracking tokens, and record them in
     /// the bounded local `released_shards` suppression table (when shard

@@ -40,9 +40,9 @@ use crate::shard::config::{ShardAdmissionOptions, ShardAdmissionOutcome, ShardAd
 use crate::shard::error::{ShardAdmissionError, ShardFetchError};
 use crate::shard::fetch::{PeerObjectShardFetchSource, ShardFetchRequest, ShardFetchSource};
 use crate::shard::intake::{
-    AdmissionCancel, WireStage, account_wire_bytes, check_descriptor_acceptance_caps,
-    check_manifest_acceptance_caps, map_verifiability_to_shard_error, overflow_admission_err,
-    record_retry,
+    AdmissionCancel, ShardTrackGuard, WireStage, account_wire_bytes,
+    check_descriptor_acceptance_caps, check_manifest_acceptance_caps,
+    map_verifiability_to_shard_error, overflow_admission_err, record_retry,
 };
 use crate::shard::metadata::{
     RetainedShardKind, RetainedShardRecord, SHARD_DESCRIPTORS_NAMESPACE,
@@ -107,7 +107,7 @@ impl Host {
         options: &ShardAdmissionOptions,
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
         self.shard_runtime()
-            .admit_shard_inner(shard_id, source, options, None)
+            .admit_shard_inner(shard_id, source, options, None, None)
             .await
     }
 
@@ -126,7 +126,7 @@ impl Host {
         cancel: CancellationToken,
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
         self.shard_runtime()
-            .admit_shard_inner(shard_id, source, options, Some(cancel))
+            .admit_shard_inner(shard_id, source, options, Some(cancel), None)
             .await
     }
 
@@ -149,6 +149,19 @@ impl Host {
 }
 
 impl ShardRuntime {
+    fn is_track_guard_current(
+        &self,
+        shard_id: &ShardId,
+        track_guard: Option<&ShardTrackGuard>,
+    ) -> bool {
+        track_guard.is_none_or(|guard| {
+            !guard.cancel.is_cancelled()
+                && self
+                    .shard_control
+                    .is_tracked_at_gen(shard_id, guard.track_gen)
+        })
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn admit_shard_inner(
         &self,
@@ -156,14 +169,19 @@ impl ShardRuntime {
         source: &dyn ShardFetchSource,
         options: &ShardAdmissionOptions,
         caller_cancel: Option<CancellationToken>,
+        track_guard: Option<ShardTrackGuard>,
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
         if self.is_shut_down() {
             return Err(ShardAdmissionError::ShutDown);
         }
 
-        let cancel = AdmissionCancel::new(self.host_cancel(), caller_cancel);
+        let cancel = AdmissionCancel::new(
+            self.host_cancel(),
+            caller_cancel,
+            track_guard.as_ref().map(|guard| guard.cancel.clone()),
+        );
         let mut telemetry = ShardAdmissionTelemetry::default();
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || !self.is_track_guard_current(shard_id, track_guard.as_ref()) {
             return Err(ShardAdmissionError::cancelled(telemetry));
         }
 
@@ -197,6 +215,10 @@ impl ShardRuntime {
                 ShardVerificationError::Shard(err),
                 telemetry,
             ));
+        }
+
+        if cancel.is_cancelled() || !self.is_track_guard_current(shard_id, track_guard.as_ref()) {
+            return Err(ShardAdmissionError::cancelled(telemetry));
         }
 
         let reservation_guard = match self.shard_state.try_begin_admission(shard_id.clone()) {
@@ -366,9 +388,12 @@ impl ShardRuntime {
             .fold(0u64, |acc, e| acc.saturating_add(e.raw_byte_length()));
 
         let batch_cap = intake_caps.effective_batch_items();
+        let stage3_fetch_cancel = cancel.fetch_token();
+        let _stage3_fetch_guard = stage3_fetch_cancel.drop_guard();
 
         while !pending_objects.is_empty() {
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled() || !self.is_track_guard_current(shard_id, track_guard.as_ref())
+            {
                 return Err(self
                     .abort_with_rollback(
                         shard_id,
@@ -395,7 +420,7 @@ impl ShardRuntime {
                 max_item_bytes: shard_bounds.max_raw_object_bytes,
                 attempt: focus_attempt,
                 excluded_peers,
-                cancel: cancel.fetch_token(),
+                cancel: stage3_fetch_cancel.clone(),
             };
 
             let fetch_res = match select_biased(
@@ -703,7 +728,10 @@ impl ShardRuntime {
             }
             Either::Second(Ok(permit)) => permit,
         };
-        if self.is_shut_down() || cancel.is_cancelled() {
+        if self.is_shut_down()
+            || cancel.is_cancelled()
+            || !self.is_track_guard_current(shard_id, track_guard.as_ref())
+        {
             let primary = if self.is_shut_down() {
                 ShardAdmissionError::ShutDown
             } else {
@@ -882,6 +910,26 @@ impl ShardRuntime {
 
         debug_assert!(accepted_storage_delta_bytes <= reserved_delta_bytes);
 
+        if self.is_shut_down()
+            || cancel.is_cancelled()
+            || !self.is_track_guard_current(shard_id, track_guard.as_ref())
+        {
+            let primary = if self.is_shut_down() {
+                ShardAdmissionError::ShutDown
+            } else {
+                ShardAdmissionError::cancelled(telemetry)
+            };
+            return Err(self
+                .abort_with_rollback_locked(
+                    shard_id,
+                    primary,
+                    &mut uncommitted,
+                    &reservation_guard,
+                    write_permit,
+                )
+                .await);
+        }
+
         if let Err(flush_err) = self.store.flush().await {
             return Err(self
                 .abort_with_rollback_locked(
@@ -896,7 +944,16 @@ impl ShardRuntime {
 
         self.control_state.clear_unflushed();
         self.shard_state.clear_unflushed();
-        self.shard_control.record_admitted_shard(shard_id.clone());
+        match track_guard.as_ref() {
+            Some(guard) => {
+                let _ = self
+                    .shard_control
+                    .record_admitted_shard_at_gen(shard_id, guard.track_gen);
+            }
+            None => {
+                self.shard_control.record_admitted_shard(shard_id.clone());
+            }
+        }
         drop(write_permit);
         reservation_guard.release();
 
@@ -945,6 +1002,9 @@ impl ShardRuntime {
         };
         if self.is_shut_down() {
             return Err(ShardAdmissionError::ShutDown);
+        }
+        if cancel.is_cancelled() {
+            return Err(ShardAdmissionError::cancelled(telemetry.clone()));
         }
 
         let mut deduplicated_objects = BTreeSet::new();

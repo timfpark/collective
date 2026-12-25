@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -23,19 +24,19 @@ use collective_host::{
     PeerOrder, PeerWireError, ReplicationConfig, RetainedShardKind, RetainedShardRecord,
     SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_RETENTION_NAMESPACE,
     ShardAdmissionOptions, ShardIntakeCaps, ShardObjectStreamFrame, ShardPeerClientError,
-    ShardQuarantineReason, ShardReconciliationAction, ShardReleaseOptions, ShardReplicationConfig,
-    decode_announce_shard_response_with_policy, decode_get_manifest_page_request_with_policy,
-    decode_get_shard_descriptor_request_with_policy, decode_get_shard_objects_request_with_policy,
-    decode_has_shard_request_with_policy, decode_has_shard_response_with_policy,
-    decode_list_shards_request_with_policy, decode_list_shards_response_with_policy,
-    decode_shard_object_stream_frame_with_policy, encode_announce_shard_request_with_policy,
-    encode_announce_shard_response_with_policy, encode_get_manifest_page_request_with_policy,
-    encode_get_shard_descriptor_request_with_policy, encode_get_shard_objects_request_with_policy,
-    encode_has_shard_request_with_policy, encode_has_shard_response_with_policy,
-    encode_list_shards_request_with_policy, encode_list_shards_response_with_policy,
-    encode_shard_object_stream_frame, encode_shard_object_stream_frame_with_policy,
-    is_control_operation, is_payload_operation, is_shard_control_operation,
-    is_shard_payload_operation, shard_object_stream_frame_max_bytes,
+    ShardQuarantineReason, ShardReconciliationAction, ShardReleaseError, ShardReleaseOptions,
+    ShardReplicationConfig, decode_announce_shard_response_with_policy,
+    decode_get_manifest_page_request_with_policy, decode_get_shard_descriptor_request_with_policy,
+    decode_get_shard_objects_request_with_policy, decode_has_shard_request_with_policy,
+    decode_has_shard_response_with_policy, decode_list_shards_request_with_policy,
+    decode_list_shards_response_with_policy, decode_shard_object_stream_frame_with_policy,
+    encode_announce_shard_request_with_policy, encode_announce_shard_response_with_policy,
+    encode_get_manifest_page_request_with_policy, encode_get_shard_descriptor_request_with_policy,
+    encode_get_shard_objects_request_with_policy, encode_has_shard_request_with_policy,
+    encode_has_shard_response_with_policy, encode_list_shards_request_with_policy,
+    encode_list_shards_response_with_policy, encode_shard_object_stream_frame,
+    encode_shard_object_stream_frame_with_policy, is_control_operation, is_payload_operation,
+    is_shard_control_operation, is_shard_payload_operation, shard_object_stream_frame_max_bytes,
 };
 use collective_object::{
     BuiltShard, Cid, CidVersion, CompressionCodec, EncodedObject, FormatPolicy, HashAlgorithm,
@@ -44,10 +45,12 @@ use collective_object::{
     encode_shard_descriptor, encode_uvarint,
 };
 use collective_runtime::{
-    BoxFuture, ChaCha20RngSource, Clock, DurationNs, ManualClock, RngSource, SpawnError,
+    BoxFuture, ChaCha20RngSource, Clock, DurationNs, ManualClock, RngSource, Semaphore, SpawnError,
     TaskAbortHandle, TaskGroup, TaskSpawner,
 };
-use collective_storage::{LocalStore, MemoryLocalStore};
+use collective_storage::{
+    LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace, StorageUsage,
+};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, FaultAction, LoopbackPeerTransport, OperationId,
     PeerContext, PeerHandler, PeerId, PeerTransport, StreamOptions, TransportError,
@@ -1496,5 +1499,740 @@ fn shard_reconciliation_respects_budget_preserves_pins_and_blocks_deferred_quara
         !block_on_ready(client.list_shards(&peer("receiver")))
             .unwrap()
             .contains(lying_shard.shard_id())
+    );
+}
+
+struct GatedShardPeerHandler {
+    inner: Arc<dyn PeerHandler>,
+    gate_has_shard_for: Option<ShardId>,
+    gate_stream_on_call_index: Option<(ShardId, usize)>,
+    stream_calls_for_target: AtomicUsize,
+    gate_entered: AtomicBool,
+    gate: Semaphore,
+}
+
+impl GatedShardPeerHandler {
+    fn gating_has_shard(inner: Arc<dyn PeerHandler>, target: ShardId) -> Self {
+        Self {
+            inner,
+            gate_has_shard_for: Some(target),
+            gate_stream_on_call_index: None,
+            stream_calls_for_target: AtomicUsize::new(0),
+            gate_entered: AtomicBool::new(false),
+            gate: Semaphore::new(0),
+        }
+    }
+
+    fn gating_stream_call(inner: Arc<dyn PeerHandler>, target: ShardId, call_index: usize) -> Self {
+        Self {
+            inner,
+            gate_has_shard_for: None,
+            gate_stream_on_call_index: Some((target, call_index)),
+            stream_calls_for_target: AtomicUsize::new(0),
+            gate_entered: AtomicBool::new(false),
+            gate: Semaphore::new(0),
+        }
+    }
+
+    fn entered(&self) -> bool {
+        self.gate_entered.load(Ordering::SeqCst)
+    }
+}
+
+impl PeerHandler for GatedShardPeerHandler {
+    fn handle_request<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        Box::pin(async move {
+            if op == OP_HAS_SHARD
+                && let Some(ref target) = self.gate_has_shard_for
+                && let Ok(req) =
+                    decode_has_shard_request_with_policy(&payload, FormatPolicy::AllowDraft)
+                && req.shard_id() == target
+            {
+                self.gate_entered.store(true, Ordering::SeqCst);
+                let _permit = self
+                    .gate
+                    .acquire()
+                    .await
+                    .map_err(|_| TransportError::Cancelled)?;
+            }
+            self.inner.handle_request(ctx, op, payload).await
+        })
+    }
+
+    fn handle_stream<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        Box::pin(async move {
+            if op == OP_GET_SHARD_OBJECTS
+                && let Some((ref target, gate_idx)) = self.gate_stream_on_call_index
+                && let Ok(req) =
+                    decode_get_shard_objects_request_with_policy(&payload, FormatPolicy::AllowDraft)
+                && req.shard_id() == target
+            {
+                let idx = self.stream_calls_for_target.fetch_add(1, Ordering::SeqCst);
+                if idx == gate_idx {
+                    self.gate_entered.store(true, Ordering::SeqCst);
+                    let _permit = self
+                        .gate
+                        .acquire()
+                        .await
+                        .map_err(|_| TransportError::Cancelled)?;
+                }
+            }
+            self.inner.handle_stream(ctx, op, payload).await
+        })
+    }
+}
+
+struct GatedRetentionStore {
+    inner: Arc<MemoryLocalStore>,
+    target_key: Vec<u8>,
+    gate_entered: AtomicBool,
+    gate: Semaphore,
+    flush_calls: AtomicUsize,
+}
+
+impl GatedRetentionStore {
+    fn new(inner: Arc<MemoryLocalStore>, target_shard: &ShardId) -> Self {
+        Self {
+            inner,
+            target_key: target_shard.as_canonical_bytes().to_vec(),
+            gate_entered: AtomicBool::new(false),
+            gate: Semaphore::new(0),
+            flush_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn entered(&self) -> bool {
+        self.gate_entered.load(Ordering::SeqCst)
+    }
+
+    fn release_gate(&self) {
+        self.gate.add_permits(1);
+    }
+
+    fn flush_calls(&self) -> usize {
+        self.flush_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl LocalStore for GatedRetentionStore {
+    fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+        self.inner.get_object(cid)
+    }
+
+    fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.contains_object(cid)
+    }
+
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
+    }
+
+    fn put_object<'a>(
+        &'a self,
+        cid: &'a Cid,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_object(cid, bytes)
+    }
+
+    fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_object(cid)
+    }
+
+    fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+        self.inner.object_size(cid)
+    }
+
+    fn get_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.get_metadata(namespace, key)
+    }
+
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
+    }
+
+    fn put_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+        value: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        Box::pin(async move {
+            self.inner.put_metadata(namespace, key, value).await?;
+            if *namespace == SHARD_RETENTION_NAMESPACE && key == self.target_key.as_slice() {
+                self.gate_entered.store(true, Ordering::SeqCst);
+                let _ = self.gate.acquire().await;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_metadata(namespace, key)
+    }
+
+    fn list_metadata_keys<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+    ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.list_metadata_keys(namespace)
+    }
+
+    fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.pin_object(cid)
+    }
+
+    fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.unpin_object(cid)
+    }
+
+    fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_pinned(cid)
+    }
+
+    fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+        self.inner.pinned_cids()
+    }
+
+    fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
+        self.inner.storage_usage()
+    }
+
+    fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.flush_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.flush()
+    }
+}
+
+struct TruncatedListShardPeer {
+    inner: Arc<dyn PeerHandler>,
+    listed_shards: Vec<ShardId>,
+    probed_has_shards: Mutex<Vec<ShardId>>,
+}
+
+impl TruncatedListShardPeer {
+    fn new(inner: Arc<dyn PeerHandler>, listed_shards: Vec<ShardId>) -> Self {
+        Self {
+            inner,
+            listed_shards,
+            probed_has_shards: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn probed_shards(&self) -> Vec<ShardId> {
+        self.probed_has_shards.lock().unwrap().clone()
+    }
+}
+
+impl PeerHandler for TruncatedListShardPeer {
+    fn handle_request<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        Box::pin(async move {
+            if op == OP_LIST_SHARDS {
+                decode_list_shards_request_with_policy(&payload, FormatPolicy::AllowDraft)
+                    .map_err(|_| TransportError::Rejected)?;
+                let resp = ListShardsResponse::canonicalize(self.listed_shards.clone())
+                    .map_err(|_| TransportError::Rejected)?;
+                return encode_list_shards_response_with_policy(&resp, FormatPolicy::AllowDraft)
+                    .map_err(|_| TransportError::Rejected);
+            }
+            if op == OP_HAS_SHARD
+                && let Ok(req) =
+                    decode_has_shard_request_with_policy(&payload, FormatPolicy::AllowDraft)
+            {
+                self.probed_has_shards
+                    .lock()
+                    .unwrap()
+                    .push(req.shard_id().clone());
+            }
+            self.inner.handle_request(ctx, op, payload).await
+        })
+    }
+
+    fn handle_stream<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.inner.handle_stream(ctx, op, payload)
+    }
+}
+
+#[test]
+fn reconcile_skips_shard_released_during_has_shard_probe_and_continues_pass() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let obj_a = encode_obj(&[], b"release-during-probe-a");
+    let obj_b = encode_obj(&[], b"release-during-probe-b");
+    let shard_a = build_valid_shard(vec![obj_a.cid().clone()], vec![], &[&obj_a]);
+    let shard_b = build_valid_shard(vec![obj_b.cid().clone()], vec![], &[&obj_b]);
+    let (first_shard, first_obj, second_shard) = if shard_a.shard_id() < shard_b.shard_id() {
+        (shard_a, obj_a, shard_b)
+    } else {
+        (shard_b, obj_b, shard_a)
+    };
+
+    let server_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let server = make_host(
+        "server",
+        vec![],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&server_store),
+        None,
+    );
+    seed_objects_and_shard(&server, &[&first_obj], &first_shard);
+    let second_obj = if first_obj.cid() == encode_obj(&[], b"release-during-probe-a").cid() {
+        encode_obj(&[], b"release-during-probe-b")
+    } else {
+        encode_obj(&[], b"release-during-probe-a")
+    };
+    seed_objects_and_shard(&server, &[&second_obj], &second_shard);
+
+    let gated_server = Arc::new(GatedShardPeerHandler::gating_has_shard(
+        server.peer_handler(),
+        first_shard.shard_id().clone(),
+    ));
+    transport.register_peer(
+        peer("server"),
+        Arc::clone(&gated_server) as Arc<dyn PeerHandler>,
+    );
+
+    let receiver_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let receiver = make_host(
+        "receiver",
+        vec![peer("server")],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&receiver_store),
+        Some(
+            ShardReplicationConfig::new()
+                .with_k_target(2)
+                .with_discover_shards_from_peers(false)
+                .with_tracked_shards([
+                    first_shard.shard_id().clone(),
+                    second_shard.shard_id().clone(),
+                ]),
+        ),
+    );
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut reconcile_fut = pin!(receiver.reconcile_shards_once());
+
+    // First poll suspends inside OP_HAS_SHARD probe for first_shard.
+    assert!(matches!(
+        reconcile_fut.as_mut().poll(&mut cx),
+        Poll::Pending
+    ));
+    assert!(gated_server.entered());
+
+    // Concurrent release_shard succeeds before admission_in_progress is set,
+    // cancels first_shard's tracking token, and records release suppression.
+    let release_outcome = block_on_ready(receiver.release_shard(first_shard.shard_id())).unwrap();
+    assert_eq!(
+        release_outcome.untracked_shards,
+        vec![first_shard.shard_id().clone()]
+    );
+    assert!(receiver.released_shards().contains(first_shard.shard_id()));
+
+    // Next poll immediately skips first_shard via shard_cancel and reconciles
+    // second_shard without aborting the pass or undoing release suppression.
+    let report = match reconcile_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(report)) => report,
+        Poll::Ready(Err(err)) => panic!("expected pass to succeed for remaining shards: {err}"),
+        Poll::Pending => panic!("reconcile pass must wake on shard_cancel"),
+    };
+    assert_eq!(report.shards_admitted, 1);
+    assert_eq!(report.shards.len(), 1);
+    assert_eq!(report.shards[0].shard_id, *second_shard.shard_id());
+    assert!(
+        !block_on_ready(receiver.is_shard_durably_retained(first_shard.shard_id())).unwrap(),
+        "released shard must not be admitted"
+    );
+    assert!(
+        !block_on_ready(receiver_store.contains_object(first_obj.cid())).unwrap(),
+        "released shard objects must not be written"
+    );
+    assert!(!receiver.tracked_shards().contains(first_shard.shard_id()));
+    assert!(
+        receiver.released_shards().contains(first_shard.shard_id()),
+        "release suppression must survive reconciliation pass"
+    );
+    assert!(block_on_ready(receiver.is_shard_durably_retained(second_shard.shard_id())).unwrap());
+}
+
+#[test]
+fn reconcile_aborts_and_rolls_back_shard_untracked_mid_admission_and_continues_pass() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let leaf_a = encode_obj(&[], b"mid-admission-leaf-a");
+    let root_a = encode_obj(&[leaf_a.cid().clone()], b"mid-admission-root-a");
+    let shard_a = build_valid_shard(vec![root_a.cid().clone()], vec![], &[&root_a, &leaf_a]);
+
+    let leaf_b = encode_obj(&[], b"mid-admission-leaf-b");
+    let root_b = encode_obj(&[leaf_b.cid().clone()], b"mid-admission-root-b");
+    let shard_b = build_valid_shard(vec![root_b.cid().clone()], vec![], &[&root_b, &leaf_b]);
+
+    let (first_shard, first_objs, second_shard, second_objs) =
+        if shard_a.shard_id() < shard_b.shard_id() {
+            (shard_a, [root_a, leaf_a], shard_b, [root_b, leaf_b])
+        } else {
+            (shard_b, [root_b, leaf_b], shard_a, [root_a, leaf_a])
+        };
+
+    let server_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let server = make_host(
+        "server",
+        vec![],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&server_store),
+        None,
+    );
+    seed_objects_and_shard(&server, &[&first_objs[0], &first_objs[1]], &first_shard);
+    seed_objects_and_shard(&server, &[&second_objs[0], &second_objs[1]], &second_shard);
+
+    // Gate the 2nd OP_GET_SHARD_OBJECTS call for first_shard so Stage 3 has
+    // already fetched, verified, and written object #1 into receiver_store.
+    let gated_server = Arc::new(GatedShardPeerHandler::gating_stream_call(
+        server.peer_handler(),
+        first_shard.shard_id().clone(),
+        1,
+    ));
+    transport.register_peer(
+        peer("server"),
+        Arc::clone(&gated_server) as Arc<dyn PeerHandler>,
+    );
+
+    let intake_caps = ShardIntakeCaps {
+        max_batch_items: 1,
+        ..ShardIntakeCaps::default()
+    };
+    let admission_options = ShardAdmissionOptions::new().with_intake_caps(intake_caps);
+
+    let receiver_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let receiver = make_host(
+        "receiver",
+        vec![peer("server")],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&receiver_store),
+        Some(
+            ShardReplicationConfig::new()
+                .with_k_target(2)
+                .with_discover_shards_from_peers(false)
+                .with_admission_options(admission_options)
+                .with_tracked_shards([
+                    first_shard.shard_id().clone(),
+                    second_shard.shard_id().clone(),
+                ]),
+        ),
+    );
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut reconcile_fut = pin!(receiver.reconcile_shards_once());
+
+    // First poll writes object #1 of first_shard and suspends on object #2.
+    assert!(matches!(
+        reconcile_fut.as_mut().poll(&mut cx),
+        Poll::Pending
+    ));
+    assert!(gated_server.entered());
+    assert!(
+        receiver.active_shard_reserved_bytes() > 0,
+        "admission must hold active reservation mid-Stage 3"
+    );
+    assert!(matches!(
+        block_on_ready(receiver.release_shard(first_shard.shard_id())),
+        Err(ShardReleaseError::AdmissionInProgress { .. })
+    ));
+
+    // Concurrent untrack_shard mid-admission cancels first_shard's token.
+    assert!(receiver.untrack_shard(first_shard.shard_id()));
+
+    // Reconciliation aborts first_shard, rolls back its uncommitted object
+    // write and reservation cleanly, and still admits second_shard.
+    let report = match reconcile_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(report)) => report,
+        Poll::Ready(Err(err)) => panic!("expected pass to continue for remaining shards: {err}"),
+        Poll::Pending => panic!("reconcile pass must abort admission on shard_cancel"),
+    };
+    assert_eq!(report.shards_admitted, 1);
+    assert_eq!(report.shards.len(), 1);
+    assert_eq!(report.shards[0].shard_id, *second_shard.shard_id());
+    assert_eq!(receiver.active_shard_reserved_bytes(), 0);
+    assert!(!receiver.tracked_shards().contains(first_shard.shard_id()));
+    assert!(!block_on_ready(receiver.is_shard_durably_retained(first_shard.shard_id())).unwrap());
+    for obj in &first_objs {
+        assert!(
+            !block_on_ready(receiver_store.contains_object(obj.cid())).unwrap(),
+            "uncommitted Stage 3 object must be rolled back on mid-admission untrack"
+        );
+    }
+    assert!(block_on_ready(receiver.is_shard_durably_retained(second_shard.shard_id())).unwrap());
+}
+
+#[test]
+fn reconcile_rolls_back_stale_shard_untracked_right_before_flush_under_write_gate() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let obj_a = encode_obj(&[], b"pre-flush-untrack-a");
+    let obj_b = encode_obj(&[], b"pre-flush-untrack-b");
+    let shard_a = build_valid_shard(vec![obj_a.cid().clone()], vec![], &[&obj_a]);
+    let shard_b = build_valid_shard(vec![obj_b.cid().clone()], vec![], &[&obj_b]);
+    let (first_shard, first_obj, second_shard, second_obj) =
+        if shard_a.shard_id() < shard_b.shard_id() {
+            (shard_a, obj_a, shard_b, obj_b)
+        } else {
+            (shard_b, obj_b, shard_a, obj_a)
+        };
+
+    let server_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let server = make_host(
+        "server",
+        vec![],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&server_store),
+        None,
+    );
+    seed_objects_and_shard(&server, &[&first_obj], &first_shard);
+    seed_objects_and_shard(&server, &[&second_obj], &second_shard);
+    transport.register_peer(peer("server"), server.peer_handler());
+
+    let raw_receiver_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let gated_store = Arc::new(GatedRetentionStore::new(
+        Arc::clone(&raw_receiver_store),
+        first_shard.shard_id(),
+    ));
+    let config = HostConfig::new(peer("receiver"))
+        .with_known_peers(vec![peer("server")])
+        .with_peer_order(PeerOrder::Configured)
+        .with_shard_replication(
+            ShardReplicationConfig::new()
+                .with_k_target(2)
+                .with_discover_shards_from_peers(false)
+                .with_tracked_shards([
+                    first_shard.shard_id().clone(),
+                    second_shard.shard_id().clone(),
+                ]),
+        );
+    let rng: Arc<dyn RngSource> = Arc::new(ChaCha20RngSource::for_host_bytes(96, b"receiver"));
+    let tasks = TaskGroup::new(Arc::new(TestSpawner) as Arc<dyn TaskSpawner>);
+    let receiver = Host::new(
+        config,
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            rng,
+            tasks,
+            Arc::clone(&transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&gated_store) as Arc<dyn LocalStore>,
+        ),
+    );
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let mut reconcile_fut = pin!(receiver.reconcile_shards_once());
+
+    // First poll writes all objects and metadata for first_shard and suspends
+    // right after writing SHARD_RETENTION_NAMESPACE, just before store.flush().
+    assert!(matches!(
+        reconcile_fut.as_mut().poll(&mut cx),
+        Poll::Pending
+    ));
+    assert!(gated_store.entered());
+    assert_eq!(gated_store.flush_calls(), 0);
+
+    // Untrack first_shard right before flush, then let put_metadata return.
+    assert!(receiver.untrack_shard(first_shard.shard_id()));
+    gated_store.release_gate();
+
+    let report = match reconcile_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(report)) => report,
+        Poll::Ready(Err(err)) => panic!("expected pass to continue for remaining shards: {err}"),
+        Poll::Pending => panic!("reconcile pass should complete after releasing gate"),
+    };
+    assert_eq!(report.shards_admitted, 1);
+    assert_eq!(report.shards.len(), 1);
+    assert_eq!(report.shards[0].shard_id, *second_shard.shard_id());
+    assert_eq!(
+        gated_store.flush_calls(),
+        1,
+        "only second_shard should trigger flush()"
+    );
+    assert!(!receiver.tracked_shards().contains(first_shard.shard_id()));
+    assert!(!block_on_ready(receiver.is_shard_durably_retained(first_shard.shard_id())).unwrap());
+    assert!(!block_on_ready(raw_receiver_store.contains_object(first_obj.cid())).unwrap());
+    assert!(
+        block_on_ready(raw_receiver_store.get_metadata(
+            &SHARD_RETENTION_NAMESPACE,
+            first_shard.shard_id().as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        block_on_ready(raw_receiver_store.get_metadata(
+            &SHARD_DESCRIPTORS_NAMESPACE,
+            first_shard.shard_id().as_canonical_bytes(),
+        ))
+        .unwrap()
+        .is_none()
+    );
+    assert!(block_on_ready(receiver.is_shard_durably_retained(second_shard.shard_id())).unwrap());
+}
+
+#[test]
+fn reconcile_probes_truncated_list_shards_peer_without_redundant_probe_for_listed_shard() {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let listed_obj = encode_obj(&[], b"truncated-list-listed-shard");
+    let extra_obj = encode_obj(&[], b"truncated-list-extra-shard");
+    let listed_shard = build_valid_shard(vec![listed_obj.cid().clone()], vec![], &[&listed_obj]);
+    let extra_shard = build_valid_shard(vec![extra_obj.cid().clone()], vec![], &[&extra_obj]);
+
+    let server_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let server = make_host(
+        "truncated-peer",
+        vec![],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&server_store),
+        None,
+    );
+    seed_objects_and_shard(&server, &[&listed_obj], &listed_shard);
+    seed_objects_and_shard(&server, &[&extra_obj], &extra_shard);
+
+    // Construct an exact MAX_LIST_SHARDS_ENTRIES (256) OP_LIST_SHARDS response
+    // containing listed_shard + 255 distinct filler ShardIds and excluding
+    // extra_shard (simulating a peer retaining > 256 shards).
+    let mut full_list: BTreeSet<ShardId> = BTreeSet::new();
+    full_list.insert(listed_shard.shard_id().clone());
+    let mut filler_idx: u64 = 0;
+    while full_list.len() < MAX_LIST_SHARDS_ENTRIES {
+        let candidate = ShardId::from_cid(Cid::from_draft_sha256(&filler_idx.to_le_bytes()));
+        filler_idx += 1;
+        if &candidate != extra_shard.shard_id() {
+            full_list.insert(candidate);
+        }
+    }
+    assert_eq!(full_list.len(), MAX_LIST_SHARDS_ENTRIES);
+    assert!(full_list.contains(listed_shard.shard_id()));
+    assert!(!full_list.contains(extra_shard.shard_id()));
+
+    let truncated_peer = Arc::new(TruncatedListShardPeer::new(
+        server.peer_handler(),
+        full_list.into_iter().collect(),
+    ));
+    transport.register_peer(
+        peer("truncated-peer"),
+        Arc::clone(&truncated_peer) as Arc<dyn PeerHandler>,
+    );
+
+    // Second peer returns strictly fewer than MAX_LIST_SHARDS_ENTRIES (1
+    // unrelated shard), so its OP_LIST_SHARDS is exhaustive and it must NOT
+    // receive OP_HAS_SHARD probes for unlisted shards.
+    let empty_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let empty_host = make_host(
+        "exhaustive-peer",
+        vec![],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&empty_store),
+        None,
+    );
+    let unrelated_id = ShardId::from_cid(Cid::from_draft_sha256(b"unrelated-exhaustive-shard"));
+    let exhaustive_peer = Arc::new(TruncatedListShardPeer::new(
+        empty_host.peer_handler(),
+        vec![unrelated_id],
+    ));
+    transport.register_peer(
+        peer("exhaustive-peer"),
+        Arc::clone(&exhaustive_peer) as Arc<dyn PeerHandler>,
+    );
+
+    let receiver_store = Arc::new(MemoryLocalStore::new(10 * 1024 * 1024));
+    let receiver = make_host(
+        "receiver",
+        vec![peer("truncated-peer"), peer("exhaustive-peer")],
+        Arc::clone(&transport),
+        Arc::clone(&clock),
+        Arc::clone(&receiver_store),
+        Some(
+            ShardReplicationConfig::new()
+                .with_k_target(2)
+                .with_discover_shards_from_peers(true)
+                .with_max_tracked_shards(2)
+                .with_tracked_shards([
+                    listed_shard.shard_id().clone(),
+                    extra_shard.shard_id().clone(),
+                ]),
+        ),
+    );
+
+    let report = block_on_ready(receiver.reconcile_shards_once()).unwrap();
+    assert_eq!(report.shards_admitted, 2);
+    assert!(block_on_ready(receiver.is_shard_durably_retained(listed_shard.shard_id())).unwrap());
+    assert!(block_on_ready(receiver.is_shard_durably_retained(extra_shard.shard_id())).unwrap());
+    assert_eq!(
+        truncated_peer.probed_shards(),
+        vec![extra_shard.shard_id().clone()],
+        "truncated peer must be probed via OP_HAS_SHARD for unlisted extra_shard and NOT redundantly probed for listed_shard"
+    );
+    assert!(
+        exhaustive_peer.probed_shards().is_empty(),
+        "exhaustive peer (< MAX_LIST_SHARDS_ENTRIES) must not receive OP_HAS_SHARD probes"
     );
 }
