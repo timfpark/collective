@@ -262,3 +262,67 @@ fn durable_storage_timeline_integrate_range_clips_post_grace_subwindows_exactly(
     assert_eq!(tl.integrate_range(5_000, 5_000), (0, 0));
     assert_eq!(tl.integrate_range(6_000, 5_000), (0, 0));
 }
+
+#[test]
+fn wire_byte_split_classifies_shard_control_vs_payload_ops_accurately() {
+    use std::collections::BTreeMap;
+
+    use collective_host::{
+        OP_ANNOUNCE_ROOT, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE, OP_GET_OBJECT,
+        OP_GET_SHARD_DESCRIPTOR, OP_GET_SHARD_OBJECTS, OP_HAS_OBJECT, OP_HAS_SHARD, OP_LIST_ROOTS,
+        OP_LIST_SHARDS,
+    };
+    use collective_sim::OperationWireTelemetry;
+
+    use super::{WireByteSplit, is_control_plane_op};
+
+    assert!(!is_control_plane_op(&OP_GET_OBJECT));
+    assert!(!is_control_plane_op(&OP_GET_SHARD_OBJECTS));
+    for op in [
+        &OP_HAS_OBJECT,
+        &OP_LIST_ROOTS,
+        &OP_ANNOUNCE_ROOT,
+        &OP_HAS_SHARD,
+        &OP_LIST_SHARDS,
+        &OP_ANNOUNCE_SHARD,
+        &OP_GET_SHARD_DESCRIPTOR,
+        &OP_GET_MANIFEST_PAGE,
+    ] {
+        assert!(is_control_plane_op(op), "{op} must be control-plane");
+    }
+
+    let mut per_op = BTreeMap::new();
+    per_op.insert(
+        OP_GET_SHARD_OBJECTS,
+        OperationWireTelemetry {
+            tx_bytes: 120,
+            rx_bytes: 8_000,
+        },
+    );
+    per_op.insert(
+        OP_GET_SHARD_DESCRIPTOR,
+        OperationWireTelemetry {
+            tx_bytes: 36,
+            rx_bytes: 200,
+        },
+    );
+    per_op.insert(
+        OP_GET_MANIFEST_PAGE,
+        OperationWireTelemetry {
+            tx_bytes: 36,
+            rx_bytes: 300,
+        },
+    );
+    per_op.insert(
+        OP_LIST_SHARDS,
+        OperationWireTelemetry {
+            tx_bytes: 1,
+            rx_bytes: 40,
+        },
+    );
+    let split = WireByteSplit::from_per_operation(&per_op);
+    assert_eq!(split.payload_tx_bytes, 120);
+    assert_eq!(split.payload_rx_bytes, 8_000);
+    assert_eq!(split.control_tx_bytes, 73);
+    assert_eq!(split.control_rx_bytes, 540);
+}

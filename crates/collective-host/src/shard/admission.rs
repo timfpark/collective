@@ -50,7 +50,7 @@ use crate::shard::metadata::{
 };
 use crate::shard::quarantine::UncommittedWrites;
 use crate::shard::release::ArcPageLookup;
-use crate::shard::state::ReservationConflict;
+use crate::shard::state::{ReservationConflict, ShardRuntime};
 
 struct PendingObjectPlan {
     entry: ManifestEntry,
@@ -106,7 +106,8 @@ impl Host {
         source: &dyn ShardFetchSource,
         options: &ShardAdmissionOptions,
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
-        self.admit_shard_inner(shard_id, source, options, None)
+        self.shard_runtime()
+            .admit_shard_inner(shard_id, source, options, None)
             .await
     }
 
@@ -124,7 +125,8 @@ impl Host {
         options: &ShardAdmissionOptions,
         cancel: CancellationToken,
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
-        self.admit_shard_inner(shard_id, source, options, Some(cancel))
+        self.shard_runtime()
+            .admit_shard_inner(shard_id, source, options, Some(cancel))
             .await
     }
 
@@ -144,9 +146,11 @@ impl Host {
     ) -> Result<ShardAdmissionOutcome, ShardAdmissionError> {
         self.admit_shard(shard_id, source, options).await
     }
+}
 
+impl ShardRuntime {
     #[allow(clippy::too_many_lines)]
-    async fn admit_shard_inner(
+    pub(crate) async fn admit_shard_inner(
         &self,
         shard_id: &ShardId,
         source: &dyn ShardFetchSource,
@@ -157,7 +161,7 @@ impl Host {
             return Err(ShardAdmissionError::ShutDown);
         }
 
-        let cancel = AdmissionCancel::new(self.tasks.cancellation_token(), caller_cancel);
+        let cancel = AdmissionCancel::new(self.host_cancel(), caller_cancel);
         let mut telemetry = ShardAdmissionTelemetry::default();
         if cancel.is_cancelled() {
             return Err(ShardAdmissionError::cancelled(telemetry));
@@ -187,7 +191,7 @@ impl Host {
 
         // Pre-flight 2: ensure ShardId itself is verifiable under FormatPolicy
         // before dialing any peer (PolicyGap; never quarantines).
-        if let Err(err) = map_verifiability_to_shard_error(shard_id.as_cid(), self.config.policy) {
+        if let Err(err) = map_verifiability_to_shard_error(shard_id.as_cid(), self.policy) {
             return Err(ShardAdmissionError::unquarantined_verification(
                 shard_id,
                 ShardVerificationError::Shard(err),
@@ -215,7 +219,7 @@ impl Host {
             }
         };
 
-        let shard_bounds = options.effective_shard_bounds(self.config.bounds.max_raw_object_bytes);
+        let shard_bounds = options.effective_shard_bounds(self.bounds.max_raw_object_bytes);
         let intake_caps = options.intake_caps;
 
         // ===================================================================
@@ -239,7 +243,7 @@ impl Host {
             }
         };
 
-        let plan = match descriptor.validate_with_policy(&shard_bounds, self.config.policy) {
+        let plan = match descriptor.validate_with_policy(&shard_bounds, self.policy) {
             Ok(plan) => plan,
             Err(err) => {
                 let final_err = self
@@ -575,7 +579,7 @@ impl Host {
                     &plan_entry.entry,
                     &item.raw_bytes,
                     &shard_bounds,
-                    self.config.policy,
+                    self.policy,
                 ) {
                     if shard_err.is_peer_fault() {
                         match shard_err {
@@ -786,8 +790,8 @@ impl Host {
             &ArcPageLookup(&manifest_pages),
             self.store.as_ref(),
             &shard_bounds,
-            &self.config.bounds,
-            self.config.policy,
+            &self.bounds,
+            self.policy,
         )
         .await
         {
@@ -892,6 +896,7 @@ impl Host {
 
         self.control_state.clear_unflushed();
         self.shard_state.clear_unflushed();
+        self.shard_control.record_admitted_shard(shard_id.clone());
         drop(write_permit);
         reservation_guard.release();
 
@@ -950,7 +955,7 @@ impl Host {
 
         for entry in verified_manifest.entries() {
             let cid = entry.object_cid();
-            if let Err(err) = map_verifiability_to_shard_error(cid, self.config.policy) {
+            if let Err(err) = map_verifiability_to_shard_error(cid, self.policy) {
                 if descriptor.entry_roots().binary_search(cid).is_ok() {
                     return Err(ShardAdmissionError::unquarantined_verification(
                         shard_id,

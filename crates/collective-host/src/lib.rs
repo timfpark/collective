@@ -66,6 +66,20 @@
 //!   `HostProtocolStateDiagnostics`, `ReconciliationReport`,
 //!   `ReplicationStats`, `AnnounceRootOutcome`, `ReplicationError`).
 
+//! - [`shard_wire`]: canonical draft (`0x80..=0xFE`) bare-`ShardId` peer wire
+//!   operations (`OP_HAS_SHARD`, `OP_LIST_SHARDS`, `OP_ANNOUNCE_SHARD`,
+//!   `OP_GET_SHARD_DESCRIPTOR`, `OP_GET_MANIFEST_PAGE`, and chunked
+//!   `OP_GET_SHARD_OBJECTS`), typed [`PeerClient`] shard methods,
+//!   [`ShardObjectStream`], pull-based streaming [`PeerShardFetchSource`], and
+//!   read-only [`HostPeerHandler`] shard dispatch enforcing ADR 0014 durable
+//!   complete-replica advertisement and unsolicited/duplicate rejection.
+//! - [`shard_replication`]: opt-in full-copy shard replication, discovery,
+//!   announcement, and post-departure repair reconciliation over explicitly
+//!   supplied bare-`ShardId` cuts ([`ShardReplicationConfig`],
+//!   [`Host::admit_built_shard`], [`Host::pull_shard_from_peers`],
+//!   [`Host::reconcile_shards_once`], [`Host::announce_shard`]) keeping
+//!   whole-DAG Stage 2 replication as the untouched default.
+
 pub mod commit;
 pub mod dag;
 pub mod edit;
@@ -74,6 +88,8 @@ pub mod peer;
 pub mod replication;
 pub mod retire;
 pub mod shard;
+pub mod shard_replication;
+pub mod shard_wire;
 pub mod wire;
 
 pub use commit::{
@@ -131,6 +147,54 @@ pub use shard::{
     ShardQuarantineRecord, ShardReleaseError, ShardReleaseOptions, ShardReleaseOutcome,
     ShardRetentionStatus, ShardRollbackFailure, ShardRollbackOperation,
 };
+pub use shard_replication::{
+    AnnounceShardOutcome, BuiltShardFetchSource, DEFAULT_MAX_RELEASED_SHARDS,
+    DEFAULT_MAX_TRACKED_SHARDS, DEFAULT_SHARD_RECONCILE_INTERVAL,
+    DEFAULT_SHARD_REPLICATION_K_TARGET, DEFAULT_SHARD_WAKE_JITTER_MAX, MAX_TRACKED_SHARDS_LIMIT,
+    ShardProtocolStateDiagnostics, ShardReconciliationAction, ShardReconciliationReport,
+    ShardReplicationConfig, ShardReplicationError, ShardReplicationStats,
+    SingleShardReconciliationReport,
+};
+pub use shard_wire::{
+    ANNOUNCE_SHARD_RESPONSE_BYTES, AnnounceShardRequest, AnnounceShardResponse,
+    GetManifestPageRequest, GetShardDescriptorRequest, GetShardObjectsRequest,
+    HAS_SHARD_RESPONSE_BYTES, HasShardRequest, HasShardResponse, LIST_SHARDS_REQUEST_BYTES,
+    ListShardsRequest, ListShardsResponse, MAX_ANNOUNCE_SHARD_REQUEST_BYTES,
+    MAX_GET_MANIFEST_PAGE_REQUEST_BYTES, MAX_GET_SHARD_DESCRIPTOR_REQUEST_BYTES,
+    MAX_GET_SHARD_OBJECTS_REQUEST_BYTES, MAX_GET_SHARD_OBJECTS_REQUEST_ENTRIES,
+    MAX_HAS_SHARD_REQUEST_BYTES, MAX_LIST_SHARDS_ENTRIES, MAX_LIST_SHARDS_RESPONSE_BYTES,
+    MIN_ANNOUNCE_SHARD_REQUEST_BYTES, MIN_GET_MANIFEST_PAGE_REQUEST_BYTES,
+    MIN_GET_SHARD_DESCRIPTOR_REQUEST_BYTES, MIN_GET_SHARD_OBJECTS_REQUEST_BYTES,
+    MIN_HAS_SHARD_REQUEST_BYTES, MIN_LIST_SHARDS_RESPONSE_BYTES,
+    MIN_SHARD_OBJECT_STREAM_FRAME_BYTES, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE,
+    OP_GET_SHARD_DESCRIPTOR, OP_GET_SHARD_OBJECTS, OP_HAS_SHARD, OP_LIST_SHARDS,
+    PeerShardFetchSource, SHARD_OBJECT_STREAM_FRAME_MAX_OVERHEAD, ShardObjectStream,
+    ShardObjectStreamFrame, ShardPeerClientError, VerifiedShardDescriptor,
+    decode_announce_shard_request, decode_announce_shard_request_with_policy,
+    decode_announce_shard_response, decode_announce_shard_response_with_policy,
+    decode_get_manifest_page_request, decode_get_manifest_page_request_with_policy,
+    decode_get_shard_descriptor_request, decode_get_shard_descriptor_request_with_policy,
+    decode_get_shard_objects_request, decode_get_shard_objects_request_with_policy,
+    decode_has_shard_request, decode_has_shard_request_with_policy, decode_has_shard_response,
+    decode_has_shard_response_with_policy, decode_list_shards_request,
+    decode_list_shards_request_with_policy, decode_list_shards_response,
+    decode_list_shards_response_with_policy, decode_shard_object_stream_frame,
+    decode_shard_object_stream_frame_bytes_with_policy,
+    decode_shard_object_stream_frame_with_policy, encode_announce_shard_request,
+    encode_announce_shard_request_with_policy, encode_announce_shard_response,
+    encode_announce_shard_response_with_policy, encode_get_manifest_page_request,
+    encode_get_manifest_page_request_with_policy, encode_get_manifest_page_response,
+    encode_get_manifest_page_response_from_arc, encode_get_shard_descriptor_request,
+    encode_get_shard_descriptor_request_with_policy, encode_get_shard_descriptor_response,
+    encode_get_shard_descriptor_response_from_arc, encode_get_shard_objects_request,
+    encode_get_shard_objects_request_with_policy, encode_has_shard_request,
+    encode_has_shard_request_with_policy, encode_has_shard_response,
+    encode_has_shard_response_with_policy, encode_list_shards_request,
+    encode_list_shards_request_with_policy, encode_list_shards_response,
+    encode_list_shards_response_with_policy, encode_shard_object_stream_frame,
+    encode_shard_object_stream_frame_with_policy, is_shard_control_operation,
+    is_shard_payload_operation, shard_object_stream_frame_max_bytes,
+};
 pub use wire::{
     ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, GetObjectRequest,
     HAS_OBJECT_RESPONSE_BYTES, HasObjectRequest, HasObjectResponse, LIST_ROOTS_REQUEST_BYTES,
@@ -153,5 +217,5 @@ pub use wire::{
     encode_has_object_request_with_policy, encode_has_object_response,
     encode_has_object_response_with_policy, encode_list_roots_request,
     encode_list_roots_request_with_policy, encode_list_roots_response,
-    encode_list_roots_response_with_policy, is_control_operation,
+    encode_list_roots_response_with_policy, is_control_operation, is_payload_operation,
 };

@@ -430,7 +430,7 @@ impl ShardRetentionStatus {
 
 /// Options governing [`crate::Host::release_shard_with_options`] and
 /// [`crate::Host::release_shards`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShardReleaseOptions {
     /// Additional unpinned root CIDs whose locally reachable subgraphs must be
     /// preserved during shard release (sharing [`crate::RetireOptions`]'s GC
@@ -439,6 +439,16 @@ pub struct ShardReleaseOptions {
     /// Optional normative [`ShardBounds`] override used when inspecting
     /// retained shard descriptors and manifests.
     pub shard_bounds: Option<ShardBounds>,
+    /// When `true` (default), successful deliberate release also untracks the
+    /// released shard(s) and records local re-admission suppression against
+    /// `OP_LIST_SHARDS` and `OP_ANNOUNCE_SHARD` until explicit local opt-in.
+    pub untrack_shards: bool,
+}
+
+impl Default for ShardReleaseOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ShardReleaseOptions {
@@ -448,6 +458,7 @@ impl ShardReleaseOptions {
         Self {
             retained_roots: Vec::new(),
             shard_bounds: None,
+            untrack_shards: true,
         }
     }
 
@@ -464,6 +475,15 @@ impl ShardReleaseOptions {
     #[must_use]
     pub const fn with_shard_bounds(mut self, bounds: ShardBounds) -> Self {
         self.shard_bounds = Some(bounds);
+        self
+    }
+
+    /// Configure whether releasing shards also untracks them and suppresses
+    /// automatic re-admission (`true`, default) or preserves existing shard
+    /// tracking state (`false`).
+    #[must_use]
+    pub const fn with_untrack_shards(mut self, untrack: bool) -> Self {
+        self.untrack_shards = untrack;
         self
     }
 
@@ -489,6 +509,9 @@ pub struct ShardReleaseOutcome {
     /// Deduplicated `ShardId`s processed by this release call that were
     /// actually retained before release.
     pub released_shards: Vec<ShardId>,
+    /// Canonically sorted `ShardId`s removed from `tracked_shards` when
+    /// `ShardReleaseOptions::untrack_shards` is `true`.
+    pub untracked_shards: Vec<ShardId>,
     /// `ShardId`s whose descriptor metadata entry was deleted.
     pub deleted_descriptor_shards: Vec<ShardId>,
     /// Manifest page CIDs deleted from `SHARD_MANIFEST_PAGES_NAMESPACE`

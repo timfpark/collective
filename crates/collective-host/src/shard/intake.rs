@@ -15,7 +15,6 @@ use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::{LocalStoreError, ShardVerificationError};
 use collective_transport::{PeerId, TransportError};
 
-use crate::host::Host;
 use crate::peer::validate_cid_verifiable;
 use crate::shard::config::{
     ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionTelemetry, ShardIntakeCaps,
@@ -24,6 +23,7 @@ use crate::shard::error::{ShardAdmissionError, ShardFetchError};
 use crate::shard::fetch::{ShardFetchRequest, ShardFetchSource};
 use crate::shard::metadata::{SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE};
 use crate::shard::release::ArcPageLookup;
+use crate::shard::state::ShardRuntime;
 
 #[derive(Clone)]
 pub(crate) struct AdmissionCancel {
@@ -302,7 +302,7 @@ pub(crate) fn overflow_admission_err(
     )
 }
 
-impl Host {
+impl ShardRuntime {
     pub(crate) async fn fetch_and_verify_descriptor(
         &self,
         shard_id: &ShardId,
@@ -330,7 +330,7 @@ impl Host {
                     shard_id,
                     &local_bytes,
                     shard_bounds,
-                    self.config.policy,
+                    self.policy,
                 ) {
                     Ok(desc) => return Ok((desc, local_bytes)),
                     Err(err) if err.is_peer_fault() => {
@@ -429,7 +429,7 @@ impl Host {
                 shard_id,
                 &fetched.raw_bytes,
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(desc) => {
                     return Ok((desc, Arc::from(fetched.raw_bytes.as_ref())));
@@ -493,7 +493,7 @@ impl Host {
                 descriptor,
                 &ArcPageLookup(&pages),
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(ManifestVerification::Complete(verified)) => return Ok((verified, pages)),
                 Ok(ManifestVerification::Incomplete { missing_pages }) => {
@@ -551,13 +551,8 @@ impl Host {
                 return Err(ShardAdmissionError::cancelled(telemetry.clone()));
             }
             Either::Second(Ok(Some(local_bytes))) => {
-                if verify_page_cid_within_bounds(
-                    page_cid,
-                    &local_bytes,
-                    shard_bounds,
-                    self.config.policy,
-                )
-                .is_ok()
+                if verify_page_cid_within_bounds(page_cid, &local_bytes, shard_bounds, self.policy)
+                    .is_ok()
                 {
                     return Ok(local_bytes);
                 }
@@ -572,7 +567,7 @@ impl Host {
             }
         }
 
-        if let Err(err) = map_verifiability_to_shard_error(page_cid, self.config.policy) {
+        if let Err(err) = map_verifiability_to_shard_error(page_cid, self.policy) {
             return Err(ShardAdmissionError::unquarantined_verification(
                 shard_id,
                 ShardVerificationError::Shard(err),
@@ -649,7 +644,7 @@ impl Host {
                 page_cid,
                 &fetched.raw_bytes,
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(()) => return Ok(Arc::from(fetched.raw_bytes.as_ref())),
                 Err(err) if err.is_peer_fault() => {
