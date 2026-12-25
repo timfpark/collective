@@ -888,6 +888,10 @@ fn assert_expected_error(id: &str, actual_err: &ShardError, expected: &Json) {
                     expected: expected.field("expected").as_u8(),
                     actual: expected.field("actual").as_u8(),
                 },
+                "DescriptorVersionMismatch" => ShardLayoutViolation::DescriptorVersionMismatch {
+                    expected: ShardDescriptorVersion::from_u8(expected.field("expected").as_u8()),
+                    actual: ShardDescriptorVersion::from_u8(expected.field("actual").as_u8()),
+                },
                 other => panic!("unknown ShardLayoutViolation `{other}`"),
             };
             assert_eq!(

@@ -22,7 +22,8 @@ use crate::shard::types::{
     verify_cid_raw_bytes_within_limit,
 };
 use crate::shard::wire::{
-    decode_manifest_page, decode_record_header, encode_manifest_page, encode_shard_descriptor,
+    decode_manifest_page, decode_record_header_for_version, encode_manifest_page,
+    encode_shard_descriptor,
 };
 
 /// A single encoded canonical manifest page pairing its bare [`Cid`], parsed
@@ -616,6 +617,7 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
     let expected_version = descriptor.descriptor_version();
 
     let mut cumulative_metadata_bytes: usize = 0;
+    let mut remaining_min_metadata_bytes: u128 = plan.min_total_metadata_bytes();
     let mut visited_pages: usize = 0;
 
     let mut current_level = vec![ExpectedNode {
@@ -626,8 +628,9 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
         expected_key_range: None,
     }];
 
-    // Traverse internal levels top-down (`depth` down to `1`), verifying the
-    // entire level and pre-descent bounds before fetching any page at `level - 1`.
+    // Traverse internal levels top-down (`depth` down to `1`), updating the
+    // running metadata lower bound on every fetched page so impossible budgets
+    // are rejected before requesting any subsequent sibling or child page.
     for level in (1..=depth).rev() {
         let mut next_level = Vec::with_capacity(plan.level_count(level - 1) as usize);
         let mut missing_pages = Vec::new();
@@ -660,23 +663,20 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
                     field: ShardOverflowField::ManifestMetadataBytes,
                 },
             )?;
-            if cumulative_metadata_bytes > bounds.max_manifest_metadata_bytes {
+            let page_min = plan.min_page_bytes(level, node.node_idx);
+            debug_assert!(remaining_min_metadata_bytes >= page_min);
+            remaining_min_metadata_bytes = remaining_min_metadata_bytes.saturating_sub(page_min);
+            let projected_min_total =
+                (cumulative_metadata_bytes as u128) + remaining_min_metadata_bytes;
+            if projected_min_total > bounds.max_manifest_metadata_bytes as u128 {
                 return Err(ShardError::BoundsExceeded {
                     kind: ShardBoundKind::ManifestMetadataBytes,
-                    actual: cumulative_metadata_bytes as u64,
+                    actual: u64::try_from(projected_min_total).unwrap_or(u64::MAX),
                     limit: bounds.max_manifest_metadata_bytes as u64,
                 });
             }
 
-            let (page_version, kind, _) = decode_record_header(raw, policy)?;
-            if page_version != expected_version {
-                return Err(ShardError::NonCanonicalLayout {
-                    violation: ShardLayoutViolation::DescriptorVersionMismatch {
-                        expected: expected_version,
-                        actual: page_version,
-                    },
-                });
-            }
+            let (kind, _) = decode_record_header_for_version(raw, expected_version, policy)?;
             match kind {
                 ShardRecordKind::ShardDescriptor => {
                     return Err(ShardError::UnexpectedRecordKind {
@@ -775,17 +775,6 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
             return Ok(ManifestVerification::Incomplete { missing_pages });
         }
 
-        // Pre-descent traversal cap check before fetching ANY page at `level - 1`.
-        let projected_min_total =
-            (cumulative_metadata_bytes as u128) + plan.min_metadata_bytes_up_to_level(level - 1);
-        if projected_min_total > bounds.max_manifest_metadata_bytes as u128 {
-            return Err(ShardError::BoundsExceeded {
-                kind: ShardBoundKind::ManifestMetadataBytes,
-                actual: u64::try_from(projected_min_total).unwrap_or(u64::MAX),
-                limit: bounds.max_manifest_metadata_bytes as u64,
-            });
-        }
-
         current_level = next_level;
     }
 
@@ -825,23 +814,20 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
                 field: ShardOverflowField::ManifestMetadataBytes,
             },
         )?;
-        if cumulative_metadata_bytes > bounds.max_manifest_metadata_bytes {
+        let page_min = plan.min_page_bytes(0, node.node_idx);
+        debug_assert!(remaining_min_metadata_bytes >= page_min);
+        remaining_min_metadata_bytes = remaining_min_metadata_bytes.saturating_sub(page_min);
+        let projected_min_total =
+            (cumulative_metadata_bytes as u128) + remaining_min_metadata_bytes;
+        if projected_min_total > bounds.max_manifest_metadata_bytes as u128 {
             return Err(ShardError::BoundsExceeded {
                 kind: ShardBoundKind::ManifestMetadataBytes,
-                actual: cumulative_metadata_bytes as u64,
+                actual: u64::try_from(projected_min_total).unwrap_or(u64::MAX),
                 limit: bounds.max_manifest_metadata_bytes as u64,
             });
         }
 
-        let (page_version, kind, _) = decode_record_header(raw, policy)?;
-        if page_version != expected_version {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::DescriptorVersionMismatch {
-                    expected: expected_version,
-                    actual: page_version,
-                },
-            });
-        }
+        let (kind, _) = decode_record_header_for_version(raw, expected_version, policy)?;
         match kind {
             ShardRecordKind::ShardDescriptor => {
                 return Err(ShardError::UnexpectedRecordKind {

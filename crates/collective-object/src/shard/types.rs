@@ -444,6 +444,24 @@ impl CanonicalTreePlan {
         end - start
     }
 
+    /// Mathematical lower bound on the encoded byte length of canonical page
+    /// `node_idx` at `level` (`0` = leaf, `1..=depth()` = internal).
+    #[must_use]
+    pub fn min_page_bytes(&self, level: u8, node_idx: u64) -> u128 {
+        if level == 0 {
+            let entries = self.subtree_object_count(0, node_idx);
+            let header = (SHARD_RECORD_HEADER_LEN + uvarint_encoded_len(entries)) as u128;
+            let min_entry_bytes = (MIN_CID_WIRE_LEN + 1) as u128;
+            header + u128::from(entries) * min_entry_bytes
+        } else {
+            let (child_start, child_end) = self.child_range(level, node_idx);
+            let fanout = child_end - child_start;
+            let header = (SHARD_RECORD_HEADER_LEN + 1 + uvarint_encoded_len(fanout)) as u128;
+            let min_child_bytes = (3 * MIN_CID_WIRE_LEN + 2) as u128;
+            header + u128::from(fanout) * min_child_bytes
+        }
+    }
+
     /// Mathematical lower bound on encoded bytes for levels `0..=max_level`
     /// (assuming minimum 4-byte CIDs and 1-byte `uvarint` lengths), used to
     /// reject impossible `max_manifest_metadata_bytes` budgets before
@@ -464,15 +482,21 @@ impl CanonicalTreePlan {
             + u128::from(self.total_objects) * min_entry_bytes;
 
         // Internal levels 1..=max_level:
-        // Each internal page has 12-byte header (11 + tree_level) + >= 1-byte
-        // child_count, and each child ref has >= 3 * MIN_CID_WIRE_LEN + 2 bytes.
-        let min_internal_header = (SHARD_RECORD_HEADER_LEN + 2) as u128;
+        // Each internal page has 12-byte header (11 + tree_level) +
+        // uvarint_len(fanout), and each child ref has >= 3 * MIN_CID_WIRE_LEN + 2 bytes.
         let min_child_bytes = (3 * MIN_CID_WIRE_LEN + 2) as u128;
         for h in 1..=usize::from(max_level) {
             let ph = self.level_counts[h];
             let children_total = self.level_counts[h - 1];
-            total +=
-                u128::from(ph) * min_internal_header + u128::from(children_total) * min_child_bytes;
+            let fanout_base = children_total / ph;
+            let fanout_rem = children_total % ph;
+            let hi_int_header =
+                (SHARD_RECORD_HEADER_LEN + 1 + uvarint_encoded_len(fanout_base + 1)) as u128;
+            let lo_int_header =
+                (SHARD_RECORD_HEADER_LEN + 1 + uvarint_encoded_len(fanout_base)) as u128;
+            total += u128::from(fanout_rem) * hi_int_header
+                + u128::from(ph - fanout_rem) * lo_int_header
+                + u128::from(children_total) * min_child_bytes;
         }
         total
     }

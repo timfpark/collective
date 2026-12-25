@@ -111,10 +111,18 @@ Normative domain-separation rules:
    `MalformedEncoding` (`Publisher` fault).
 2. `descriptor_version` is validated before `record_kind`:
    - `0x00` or `0xFF` -> `MalformedEncoding` (`Publisher` fault).
-   - Unstable draft ID (`0x80..=0xFE`) under `FormatPolicy::DurableOnly` ->
-     `UnsupportedDescriptorVersion(DraftNotAllowed)` (`PolicyGap`).
-   - Unrecognized version ID -> `UnsupportedDescriptorVersion(Unknown)`
-     (`PolicyGap`).
+   - During **standalone** record decoding (`decode_shard_descriptor`,
+     `decode_manifest_page`, `verify_and_decode_*`):
+     - Unstable draft ID (`0x80..=0xFE`) under `FormatPolicy::DurableOnly` ->
+       `UnsupportedDescriptorVersion(DraftNotAllowed)` (`PolicyGap`).
+     - Unrecognized version ID -> `UnsupportedDescriptorVersion(Unknown)`
+       (`PolicyGap`).
+   - During **manifest tree verification** beneath an already-validated
+     `ShardDescriptor`: after raw-byte CID verification passes and before
+     interpreting `record_kind` or the page body, any non-sentinel
+     `page.descriptor_version != descriptor.descriptor_version` ->
+     `NonCanonicalLayout(DescriptorVersionMismatch)` (`Publisher` fault, with
+     zero child descent).
 3. `record_kind` separates `ShardDescriptor` (`0x81`), `ManifestPage::Leaf`
    (`0x82`), and `ManifestPage::Internal` (`0x83`) so a descriptor can never be
    parsed as a manifest page or vice versa (`UnexpectedRecordKind`,
@@ -300,43 +308,62 @@ manifest tree is uniquely determined as follows:
    - Because `F = 8 >= 3`, every internal page in every multi-page tree has at
      least `2` children (zero unary internal nodes), and every leaf lies at
      exact depth `d` (uniform tree shape).
-4. **Pre-descent lower bound on manifest metadata bytes:**
+4. **Running lower bound on manifest metadata bytes:**
    Because every encoded leaf has an 11-byte header, a `uvarint` count, and
    `>= 5` bytes per entry (`MIN_CID_WIRE_LEN + 1`), and every encoded internal
-   page has a 12-byte header, a `>= 1`-byte count, and `>= 14` bytes per child
-   (`3 * MIN_CID_WIRE_LEN + 2`), the minimum possible metadata bytes across
-   levels `0..=m` is:
+   page has a 12-byte header (`11 + tree_level`), a `uvarint` child count, and
+   `>= 14` bytes per child (`3 * MIN_CID_WIRE_LEN + 2`), each canonical page
+   `(level, idx)` has an exact minimum possible encoded length:
+
+   ```text
+   min_page_bytes(0, idx) = 11 + uvarint_len(entries(idx)) + entries(idx) * 5
+   min_page_bytes(h, idx) = 12 + uvarint_len(fanout(h, idx))
+                          + fanout(h, idx) * 14
+   ```
+
+   Summing `min_page_bytes` across levels `0..=m` yields:
 
    ```text
    min_bytes(0) = rem * (11 + uvarint_len(base + 1))
                 + (P_0 - rem) * (11 + uvarint_len(base))
                 + N * 5
    min_bytes(m) = min_bytes(0)
-                + sum_{h = 1..=m} (P_h * 13 + P_{h - 1} * 14)
+                + sum_{h = 1..=m} (sum_{idx = 0..P_h} min_page_bytes(h, idx))
    ```
 
-   where `base = floor(N / P_0)` and `rem = N mod P_0`. Verifiers check
-   `cumulative_metadata_bytes + min_bytes(level - 1) <=
-   max_manifest_metadata_bytes` **before** fetching any page at `level - 1`.
+   where `base = floor(N / P_0)` and `rem = N mod P_0`. Verifiers initialize
+   `remaining_min_metadata_bytes = min_bytes(d)` at descriptor admission and,
+   after each CID-verified page `(level, idx)` is fetched, add its actual
+   `len(raw_bytes)` to `cumulative_metadata_bytes`, subtract
+   `min_page_bytes(level, idx)` from `remaining_min_metadata_bytes`, and
+   immediately reject if
+   `cumulative_metadata_bytes + remaining_min_metadata_bytes >
+   max_manifest_metadata_bytes` **before** requesting any subsequent sibling
+   or child page (missing siblings keep their `min_page_bytes` in
+   `remaining_min_metadata_bytes`).
 
 ## 7. Ordered verification pipeline and fault attribution
 
 Every conforming verifier classifies failures into three disjoint fault classes
-([ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)):
+([ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)). Raw-byte
+CID verifiability, intake byte caps, and constant-time digest verification
+**strictly precede** parsing and semantic validation for every untrusted record
+(`ShardDescriptor`, `ManifestPage`, and edition object bytes):
 
 | Step | Check performed | Error class | Fault attribution |
 | --- | --- | --- | --- |
-| 0 | Validate `ShardDescriptor` version/policy, CID verifiability of `manifest_root`/`entry_roots`, ordering, disjointness, totals, descriptor size, and derived `depth`/`total_pages`/`min_total_metadata_bytes` caps | `UnsupportedDescriptorVersion`, `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` (`PolicyGap`); `BoundsExceeded`, `MalformedEncoding`, `EmptyEntryRoots`, `UnsortedOrDuplicateCids`, `BoundaryOverlap`, `InvalidTotals` (`Publisher`) | `PolicyGap` or `Publisher` (0 pages fetched) |
-| 1a | Check `ShardId` / page CID / object CID version and hash support under `FormatPolicy` | `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` | `PolicyGap` |
-| 1b | Enforce raw byte length cap (`max_descriptor_bytes`, `max_manifest_page_bytes`, `max_raw_object_bytes`) before hashing | `RawRecordTooLarge` | `Peer` |
-| 1c | Recompute cryptographic digest over exact received raw bytes and compare in constant time | `IntegrityMismatch` | `Peer` |
-| 2 | Charge page count and cumulative metadata bytes; verify header magic, version match, expected `record_kind`, canonical decoding, `tree_level`, exact `(object_count, total_bytes)`, exact `(min_object_cid, max_object_cid)`, canonical fanout, and exact child `subtree_object_count` | `MalformedEncoding`, `UnexpectedRecordKind`, `BoundsExceeded`, `NonCanonicalLayout`, `InvalidKeyRange`, `OverlappingOrUnsortedChildRanges`, `ChildKeyRangeMismatch`, `SubtotalMismatch`, `ArithmeticOverflow`, `UnsortedOrDuplicateCids`, `ZeroEntryByteLength` | `Publisher` (before child descent) |
-| 3 | Enforce pre-descent metadata byte lower bound for levels `0..=(level - 1)` before fetching child pages | `BoundsExceeded(ManifestMetadataBytes)` | `Publisher` (before child descent) |
-| 4 | On verified leaves, enforce `stop_boundaries ∩ M(S) == ∅` immediately and `entry_roots ⊆ M(S)` once all leaves are verified | `BoundaryOverlap`, `MissingEntryRoot` | `Publisher` |
-| 5 | When verifying raw edition object bytes against a `ManifestEntry`, run Steps 1a–1c first (`max_raw_object_bytes` cap, never truncated to untrusted `raw_byte_length`), then confirm `len(raw_bytes) == entry.raw_byte_length` | `EntryByteLengthMismatch` | `Publisher` (never blame honest peer) |
+| 1a | Check `ShardId` CID version and hash support under `FormatPolicy` before hashing or parsing raw descriptor bytes | `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` | `PolicyGap` |
+| 1b | Enforce raw descriptor byte cap (`len(raw_bytes) <= max_descriptor_bytes`) before hashing or parsing | `RawRecordTooLarge` | `Peer` |
+| 1c | Recompute cryptographic digest over exact received raw descriptor bytes and compare against `ShardId` in constant time before any descriptor parsing | `IntegrityMismatch` | `Peer` |
+| 2 | Parse and admit CID-verified `ShardDescriptor`: domain header, `descriptor_version` under `FormatPolicy`, `record_kind == 0x81`, canonical fields, `entry_roots`/`stop_boundaries` ordering and disjointness, CID verifiability of `manifest_root`/`entry_roots`, totals, and derived `depth`/`total_pages`/`min_total_metadata_bytes` caps | `UnsupportedDescriptorVersion`, `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` (`PolicyGap`); `BoundsExceeded`, `MalformedEncoding`, `UnexpectedRecordKind`, `EmptyEntryRoots`, `UnsortedOrDuplicateCids`, `BoundaryOverlap`, `InvalidTotals` (`Publisher`) | `PolicyGap` or `Publisher` (0 manifest pages fetched) |
+| 3 | For each fetched manifest page (before parsing): check page CID verifiability under `FormatPolicy` (`PolicyGap`), enforce `len(raw_bytes) <= max_manifest_page_bytes` before hashing (`RawRecordTooLarge`, `Peer`), and verify constant-time digest against expected page CID (`IntegrityMismatch`, `Peer`) | `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` (`PolicyGap`); `RawRecordTooLarge`, `IntegrityMismatch` (`Peer`) | `PolicyGap` or `Peer` |
+| 4 | Charge page count (`<= max_manifest_pages`), update `cumulative_metadata_bytes` and `remaining_min_metadata_bytes`, and reject immediately if `cumulative + remaining_min > max_manifest_metadata_bytes` before any further sibling or child lookup; verify domain header magic and non-sentinel version, enforce `page.descriptor_version == descriptor.descriptor_version` (`DescriptorVersionMismatch`) before interpreting `record_kind` or body, then verify expected `record_kind`, canonical decoding, `tree_level`, exact `(object_count, total_bytes)`, exact `(min_object_cid, max_object_cid)`, canonical fanout, and exact child `subtree_object_count` | `BoundsExceeded`, `MalformedEncoding`, `UnexpectedRecordKind`, `NonCanonicalLayout`, `InvalidKeyRange`, `OverlappingOrUnsortedChildRanges`, `ChildKeyRangeMismatch`, `SubtotalMismatch`, `ArithmeticOverflow`, `UnsortedOrDuplicateCids`, `ZeroEntryByteLength` | `Publisher` (before further lookups or child descent) |
+| 5 | On each verified leaf, enforce `stop_boundaries ∩ M(S) == ∅` immediately and `entry_roots ⊆ M(S)` once all leaves are verified | `BoundaryOverlap`, `MissingEntryRoot` | `Publisher` |
+| 6 | When verifying raw edition object bytes against a `ManifestEntry`, check `object_cid` verifiability (`PolicyGap`), enforce `len(raw_bytes) <= max_raw_object_bytes` before hashing (never truncating to untrusted `raw_byte_length`; `RawRecordTooLarge`, `Peer`), verify constant-time digest against `object_cid` (`IntegrityMismatch`, `Peer`), then confirm `len(raw_bytes) == entry.raw_byte_length` | `UnsupportedCidVersion`, `UnsupportedHashAlgorithm` (`PolicyGap`); `RawRecordTooLarge`, `IntegrityMismatch` (`Peer`); `EntryByteLengthMismatch` (`Publisher`) | `PolicyGap`, `Peer`, or `Publisher` (never blame honest peer for length mismatch) |
 
 Missing local manifest pages are reported as `Incomplete { missing_pages }`
-(local availability gap) rather than a fault.
+(local availability gap) rather than a fault, unless an already-fetched page
+proves the manifest cannot fit within `max_manifest_metadata_bytes` (Step 4).
 
 ## 8. Experimental `draft-shard-v0` normative bounds
 
@@ -348,11 +375,11 @@ paired simulation runs.
 | --- | --- | --- |
 | `leaf_capacity` (`L`) | `32` entries | Canonical layout (fixed by `0x81`) |
 | `internal_fanout` (`F`) | `8` children | Canonical layout (fixed by `0x81`) |
-| `max_descriptor_bytes` | `65,536` (64 KiB) | Step 1b (`Peer`) & Step 0/2 (`Publisher`) |
-| `max_entry_roots` | `256` | `ShardDescriptor` decode/validate |
-| `max_stop_boundaries` | `1,024` | `ShardDescriptor` decode/validate |
-| `max_raw_object_bytes` | `4,194,304` (4 MiB) | Entry bytes Step 1b (`Peer`) & manifest validation (`Publisher`) |
-| `max_manifest_page_bytes` | `65,536` (64 KiB) | Page Step 1b (`Peer`) & decode/encode (`Publisher`) |
-| `max_manifest_depth` | `4` (up to `131,072` objects) | Step 0 & internal page decode before descent |
-| `max_manifest_pages` | `4,681` | Step 0 & level traversal before descent |
-| `max_manifest_metadata_bytes` | `8,388,608` (8 MiB) | Step 0, per-page verify, & pre-descent check |
+| `max_descriptor_bytes` | `65,536` (64 KiB) | Step 1b (`Peer`) & Step 2 / encode (`Publisher`) |
+| `max_entry_roots` | `256` | Step 2 (`ShardDescriptor` decode/validate) |
+| `max_stop_boundaries` | `1,024` | Step 2 (`ShardDescriptor` decode/validate) |
+| `max_raw_object_bytes` | `4,194,304` (4 MiB) | Step 6 (`Peer`) & Steps 2/4 / encode (`Publisher`) |
+| `max_manifest_page_bytes` | `65,536` (64 KiB) | Step 3 (`Peer`) & Step 4 / encode (`Publisher`) |
+| `max_manifest_depth` | `4` (up to `131,072` objects) | Step 2 & Step 4 / encode before descent |
+| `max_manifest_pages` | `4,681` | Step 2 & Step 4 before descent |
+| `max_manifest_metadata_bytes` | `8,388,608` (8 MiB) | Step 2 & Step 4 per-page before further lookups |

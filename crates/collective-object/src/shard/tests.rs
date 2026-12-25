@@ -1048,3 +1048,449 @@ fn handles_u64_max_totals_and_remaining_layout_edge_cases() {
     );
     assert!(err.is_publisher_fault());
 }
+
+#[test]
+fn rejects_exhausted_metadata_budget_before_sibling_lookups_at_leaf_and_internal_levels() {
+    // 1. Depth-1 shard (33 objects -> root + leaf_0 + leaf_1): exhaust budget
+    //    after root + leaf_0 with leaf_1 absent. Must return BoundsExceeded
+    //    (Publisher), not Incomplete, and never request leaf_1.
+    let d1_entries = make_entries(DRAFT_V1_LEAF_CAPACITY + 1);
+    let d1_root_obj = d1_entries[0].object_cid().clone();
+    let d1 = build_shard(
+        ShardFormat::DRAFT_V1,
+        d1_entries,
+        [d1_root_obj],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("build depth-1");
+
+    let d1_plan = ShardLayout::DRAFT_V1.plan_for(33).unwrap();
+    let d1_root_cid = d1.descriptor().manifest_root().clone();
+    let d1_leaf0_cid = d1.manifest().ordered_pages()[0].cid().clone();
+    let d1_leaf1_cid = d1.manifest().ordered_pages()[1].cid().clone();
+    let d1_root_len = d1.manifest().pages()[&d1_root_cid].len();
+    let d1_leaf0_len = d1.manifest().pages()[&d1_leaf0_cid].len();
+    let d1_limit = d1_root_len + d1_leaf0_len;
+    let d1_expected_actual = d1_limit as u64 + d1_plan.min_page_bytes(0, 1) as u64;
+
+    let d1_requested = RefCell::new(Vec::new());
+    let d1_lookup = FnManifestPageLookup(|cid: &Cid| {
+        d1_requested.borrow_mut().push(cid.clone());
+        if cid == &d1_leaf1_cid {
+            None
+        } else {
+            d1.manifest().pages().get(cid).cloned()
+        }
+    });
+    let d1_bounds = ShardBounds {
+        max_manifest_metadata_bytes: d1_limit,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let err = verify_manifest(
+        d1.descriptor(),
+        &d1_lookup,
+        &d1_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestMetadataBytes,
+            actual: d1_expected_actual,
+            limit: d1_limit as u64,
+        }
+    );
+    assert!(err.is_publisher_fault());
+    assert_eq!(*d1_requested.borrow(), vec![d1_root_cid, d1_leaf0_cid]);
+
+    // 2. Depth-2 shard (257 objects -> root + 2 level-1 internal pages + 9 leaves):
+    //    exhaust budget after root + l1_0 with l1_1 and all leaves absent.
+    //    Must never request l1_1 or any leaf.
+    let d2_count = DRAFT_V1_LEAF_CAPACITY * DRAFT_V1_INTERNAL_FANOUT + 1;
+    let d2_entries = make_entries(d2_count);
+    let d2_root_obj = d2_entries[0].object_cid().clone();
+    let d2 = build_shard(
+        ShardFormat::DRAFT_V1,
+        d2_entries,
+        [d2_root_obj],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("build depth-2");
+
+    let d2_plan = ShardLayout::DRAFT_V1.plan_for(d2_count as u64).unwrap();
+    let d2_root_cid = d2.descriptor().manifest_root().clone();
+    // ordered_pages: 9 leaves (0..9), 2 level-1 internal pages (9..11), 1 root (11)
+    let d2_l1_0_cid = d2.manifest().ordered_pages()[9].cid().clone();
+    let d2_l1_1_cid = d2.manifest().ordered_pages()[10].cid().clone();
+    let d2_root_len = d2.manifest().pages()[&d2_root_cid].len();
+    let d2_l1_0_len = d2.manifest().pages()[&d2_l1_0_cid].len();
+    let projected_after_l1_0 = (d2_root_len + d2_l1_0_len) as u128
+        + d2_plan.min_page_bytes(1, 1)
+        + d2_plan.min_metadata_bytes_up_to_level(0);
+    let d2_limit = (projected_after_l1_0 - 1) as usize;
+    // Confirm the budget passes after root alone so l1_0 is actually visited.
+    assert!((d2_root_len as u128) + d2_plan.min_metadata_bytes_up_to_level(1) <= d2_limit as u128);
+
+    let d2_requested = RefCell::new(Vec::new());
+    let d2_lookup = FnManifestPageLookup(|cid: &Cid| {
+        d2_requested.borrow_mut().push(cid.clone());
+        if cid == &d2_root_cid || cid == &d2_l1_0_cid {
+            d2.manifest().pages().get(cid).cloned()
+        } else {
+            None
+        }
+    });
+    let d2_bounds = ShardBounds {
+        max_manifest_metadata_bytes: d2_limit,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let err = verify_manifest(
+        d2.descriptor(),
+        &d2_lookup,
+        &d2_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestMetadataBytes,
+            actual: projected_after_l1_0 as u64,
+            limit: d2_limit as u64,
+        }
+    );
+    assert!(err.is_publisher_fault());
+    assert!(!d2_requested.borrow().contains(&d2_l1_1_cid));
+    assert_eq!(*d2_requested.borrow(), vec![d2_root_cid, d2_l1_0_cid]);
+}
+
+#[test]
+fn mismatched_page_descriptor_version_is_publisher_fault_in_tree_and_policy_gap_standalone() {
+    let future_version = ShardDescriptorVersion::from_u8(0x82);
+
+    // 1. Single-leaf root declaring 0x82 beneath 0x81 descriptor.
+    let single_entries = make_entries(3);
+    let single_root_obj = single_entries[0].object_cid().clone();
+    let single = build_shard(
+        ShardFormat::DRAFT_V1,
+        single_entries,
+        [single_root_obj],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("build single");
+    let mut bad_leaf_raw = single.manifest().ordered_pages()[0].raw_bytes().to_vec();
+    bad_leaf_raw[SHARD_DOMAIN_MAGIC.len()] = future_version.as_u8();
+    let bad_leaf_cid = Cid::from_draft_sha256(&bad_leaf_raw);
+
+    // Standalone decode/verify still classifies unknown 0x82 as PolicyGap.
+    assert_eq!(
+        decode_manifest_page(
+            &bad_leaf_raw,
+            &ShardBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        ),
+        Err(ShardError::UnsupportedDescriptorVersion {
+            version: future_version,
+            reason: UnsupportedVersionReason::Unknown,
+        })
+    );
+    let standalone_err = verify_and_decode_manifest_page(
+        &bad_leaf_cid,
+        &bad_leaf_raw,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(standalone_err.is_policy_gap());
+
+    // Tree verification under 0x81 descriptor attributes Publisher fault.
+    let single_desc = ShardDescriptor::new(
+        ShardDescriptorVersion::DRAFT_V1,
+        bad_leaf_cid.clone(),
+        single.descriptor().entry_roots().to_vec(),
+        vec![],
+        single.descriptor().total_objects(),
+        single.descriptor().total_bytes(),
+    )
+    .unwrap();
+    let mut single_pages = BTreeMap::new();
+    single_pages.insert(bad_leaf_cid, bad_leaf_raw);
+    let tree_leaf_err = verify_manifest(
+        &single_desc,
+        &single_pages,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        tree_leaf_err,
+        ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::DescriptorVersionMismatch {
+                expected: ShardDescriptorVersion::DRAFT_V1,
+                actual: future_version,
+            },
+        }
+    );
+    assert!(tree_leaf_err.is_publisher_fault());
+
+    // 2. Depth-1 internal root declaring 0x82 beneath 0x81 descriptor (0 child lookups).
+    let d1_entries = make_entries(DRAFT_V1_LEAF_CAPACITY + 1);
+    let d1_root_obj = d1_entries[0].object_cid().clone();
+    let d1 = build_shard(
+        ShardFormat::DRAFT_V1,
+        d1_entries,
+        [d1_root_obj],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("build depth-1");
+    let mut bad_int_raw = d1.manifest().pages()[d1.descriptor().manifest_root()].clone();
+    bad_int_raw[SHARD_DOMAIN_MAGIC.len()] = future_version.as_u8();
+    let bad_int_cid = Cid::from_draft_sha256(&bad_int_raw);
+
+    let standalone_int_err = verify_and_decode_manifest_page(
+        &bad_int_cid,
+        &bad_int_raw,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(standalone_int_err.is_policy_gap());
+
+    let d1_bad_desc = ShardDescriptor::new(
+        ShardDescriptorVersion::DRAFT_V1,
+        bad_int_cid.clone(),
+        d1.descriptor().entry_roots().to_vec(),
+        vec![],
+        d1.descriptor().total_objects(),
+        d1.descriptor().total_bytes(),
+    )
+    .unwrap();
+    let child_lookups = RefCell::new(0usize);
+    let int_lookup = FnManifestPageLookup(|cid: &Cid| {
+        if cid == &bad_int_cid {
+            Some(bad_int_raw.clone())
+        } else {
+            *child_lookups.borrow_mut() += 1;
+            None
+        }
+    });
+    let tree_int_err = verify_manifest(
+        &d1_bad_desc,
+        &int_lookup,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        tree_int_err,
+        ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::DescriptorVersionMismatch {
+                expected: ShardDescriptorVersion::DRAFT_V1,
+                actual: future_version,
+            },
+        }
+    );
+    assert!(tree_int_err.is_publisher_fault());
+    assert_eq!(*child_lookups.borrow(), 0);
+}
+
+#[test]
+fn encode_manifest_page_revalidates_tightened_bounds_matching_decode() {
+    let cid_a = sample_cid("tight-a");
+    let cid_b = sample_cid("tight-b");
+    let (lo, hi) = if cid_a < cid_b {
+        (cid_a, cid_b)
+    } else {
+        (cid_b, cid_a)
+    };
+
+    // 1. Leaf constructed with default bounds (100-byte entry) must fail encode
+    //    under tightened max_raw_object_bytes = 50, matching decode.
+    let leaf = ManifestLeafPage::new(
+        ShardDescriptorVersion::DRAFT_V1,
+        vec![ManifestEntry::new(lo.clone(), 100).unwrap()],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let leaf_page = ManifestPage::Leaf(leaf);
+    let default_leaf_raw = encode_manifest_page(
+        &leaf_page,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+
+    let tight_obj_bounds = ShardBounds {
+        max_raw_object_bytes: 50,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let expected_leaf_err = ShardError::BoundsExceeded {
+        kind: ShardBoundKind::RawObjectBytes,
+        actual: 100,
+        limit: 50,
+    };
+    assert_eq!(
+        encode_manifest_page(&leaf_page, &tight_obj_bounds, FormatPolicy::AllowDraft),
+        Err(expected_leaf_err.clone())
+    );
+    assert_eq!(
+        decode_manifest_page(
+            &default_leaf_raw,
+            &tight_obj_bounds,
+            FormatPolicy::AllowDraft
+        ),
+        Err(expected_leaf_err)
+    );
+
+    // 2. Internal page constructed with tree_level = 2 and 100-byte children
+    //    must fail encode under tightened max_manifest_depth = 1 and under
+    //    tightened max_raw_object_bytes = 50, matching decode.
+    let internal = ManifestInternalPage::new(
+        ShardDescriptorVersion::DRAFT_V1,
+        2,
+        vec![
+            ManifestChildRef::new(
+                sample_cid("child-0"),
+                lo.clone(),
+                lo.clone(),
+                1,
+                100,
+                ShardBounds::DRAFT_DEFAULT.max_raw_object_bytes,
+            )
+            .unwrap(),
+            ManifestChildRef::new(
+                sample_cid("child-1"),
+                hi.clone(),
+                hi.clone(),
+                1,
+                100,
+                ShardBounds::DRAFT_DEFAULT.max_raw_object_bytes,
+            )
+            .unwrap(),
+        ],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let internal_page = ManifestPage::Internal(internal);
+    let default_int_raw = encode_manifest_page(
+        &internal_page,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+
+    let tight_depth_bounds = ShardBounds {
+        max_manifest_depth: 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let expected_depth_err = ShardError::BoundsExceeded {
+        kind: ShardBoundKind::ManifestDepth,
+        actual: 2,
+        limit: 1,
+    };
+    assert_eq!(
+        encode_manifest_page(
+            &internal_page,
+            &tight_depth_bounds,
+            FormatPolicy::AllowDraft
+        ),
+        Err(expected_depth_err.clone())
+    );
+    assert_eq!(
+        decode_manifest_page(
+            &default_int_raw,
+            &tight_depth_bounds,
+            FormatPolicy::AllowDraft
+        ),
+        Err(expected_depth_err)
+    );
+
+    let enc_obj_err =
+        encode_manifest_page(&internal_page, &tight_obj_bounds, FormatPolicy::AllowDraft)
+            .unwrap_err();
+    let dec_obj_err = decode_manifest_page(
+        &default_int_raw,
+        &tight_obj_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(enc_obj_err, dec_obj_err);
+    assert!(matches!(enc_obj_err, ShardError::InvalidTotals { .. }));
+    assert!(enc_obj_err.is_publisher_fault());
+
+    // 3. Exact tightened bounds that still accommodate both pages round-trip cleanly.
+    let exact_bounds = ShardBounds {
+        max_raw_object_bytes: 100,
+        max_manifest_depth: 2,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let rt_leaf = encode_manifest_page(&leaf_page, &exact_bounds, FormatPolicy::AllowDraft)
+        .expect("leaf encodes under exact bounds");
+    assert_eq!(
+        decode_manifest_page(&rt_leaf, &exact_bounds, FormatPolicy::AllowDraft).unwrap(),
+        leaf_page
+    );
+    let rt_int = encode_manifest_page(&internal_page, &exact_bounds, FormatPolicy::AllowDraft)
+        .expect("internal encodes under exact bounds");
+    assert_eq!(
+        decode_manifest_page(&rt_int, &exact_bounds, FormatPolicy::AllowDraft).unwrap(),
+        internal_page
+    );
+}
+
+#[test]
+fn verify_and_decode_shard_descriptor_enforces_peer_integrity_before_parsing() {
+    let expected_sid = ShardId::from_draft_sha256(b"genuine-descriptor-bytes");
+
+    // Malformed (invalid magic, unsupported version 0x82, truncated) AND CID-mismatched
+    // must report IntegrityMismatch (Peer) rather than MalformedEncoding or PolicyGap.
+    let corrupt_bytes = b"\x81NOTSHARD\x82\xff\x00";
+    let err = verify_and_decode_shard_descriptor(
+        &expected_sid,
+        corrupt_bytes,
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ShardError::IntegrityMismatch {
+            expected: expected_sid.as_cid().clone(),
+            actual: Cid::from_draft_sha256(corrupt_bytes),
+        }
+    );
+    assert!(err.is_peer_fault());
+
+    // Oversized malformed descriptor bytes fail pre-hash with RawRecordTooLarge (Peer).
+    let tiny_bounds = ShardBounds {
+        max_descriptor_bytes: 4,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let oversize_err = verify_and_decode_shard_descriptor(
+        &expected_sid,
+        corrupt_bytes,
+        &tiny_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        oversize_err,
+        ShardError::RawRecordTooLarge {
+            kind: ShardBoundKind::DescriptorBytes,
+            actual: corrupt_bytes.len(),
+            limit: 4,
+        }
+    );
+    assert!(oversize_err.is_peer_fault());
+}

@@ -16,6 +16,7 @@ use crate::shard::error::{
 use crate::shard::types::{
     ShardBounds, ShardDescriptorVersion, ShardRecordKind, check_cid_verifiable,
 };
+use crate::shard::wire::{internal_children_encoded_len, leaf_entries_encoded_len};
 
 /// One leaf entry in a shard's canonical paged Merkle manifest (ADR 0014).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,66 +199,28 @@ impl ManifestLeafPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
-        let layout = descriptor_version.validate(policy)?;
-        if entries.is_empty() {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::EmptyPage,
-            });
-        }
-        if entries.len() > layout.leaf_capacity {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::LeafExceedsCapacity {
-                    actual: entries.len(),
-                    limit: layout.leaf_capacity,
-                },
-            });
-        }
-
-        let mut total_bytes: u64 = 0;
-        for (idx, entry) in entries.iter().enumerate() {
-            if entry.raw_byte_length == 0 {
-                return Err(ShardError::ZeroEntryByteLength {
-                    object_cid: entry.object_cid.clone(),
-                });
-            }
-            if entry.raw_byte_length > bounds.max_raw_object_bytes as u64 {
-                return Err(ShardError::BoundsExceeded {
-                    kind: ShardBoundKind::RawObjectBytes,
-                    actual: entry.raw_byte_length,
-                    limit: bounds.max_raw_object_bytes as u64,
-                });
-            }
-            if idx > 0 {
-                match entries[idx - 1].object_cid.cmp(&entry.object_cid) {
-                    Ordering::Less => {}
-                    Ordering::Equal => {
-                        return Err(ShardError::UnsortedOrDuplicateCids {
-                            field: ShardCidListField::ManifestEntries,
-                            index: idx,
-                            kind: LinkOrderViolation::Duplicate,
-                        });
-                    }
-                    Ordering::Greater => {
-                        return Err(ShardError::UnsortedOrDuplicateCids {
-                            field: ShardCidListField::ManifestEntries,
-                            index: idx,
-                            kind: LinkOrderViolation::Unsorted,
-                        });
-                    }
-                }
-            }
-            total_bytes = total_bytes.checked_add(entry.raw_byte_length).ok_or(
-                ShardError::ArithmeticOverflow {
-                    field: ShardOverflowField::LeafTotalBytes,
-                },
-            )?;
-        }
-
+        let total_bytes = validate_leaf_page_parts(descriptor_version, &entries, bounds, policy)?;
         Ok(Self {
             descriptor_version,
             entries,
             total_bytes,
         })
+    }
+
+    /// Re-verifies every leaf-page invariant and bound against `bounds` and
+    /// `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShardError`] if version policy, entry byte limits, ordering,
+    /// overflow, or `max_manifest_page_bytes` fails under `bounds`/`policy`.
+    pub fn validate_with_policy(
+        &self,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+    ) -> Result<(), ShardError> {
+        validate_leaf_page_parts(self.descriptor_version, &self.entries, bounds, policy)?;
+        Ok(())
     }
 
     /// Returns the shard descriptor format version committed by this leaf page.
@@ -324,80 +287,13 @@ impl ManifestInternalPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
-        let layout = descriptor_version.validate(policy)?;
-        if tree_level == 0 {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::UnexpectedTreeLevel {
-                    expected: 1,
-                    actual: 0,
-                },
-            });
-        }
-        if tree_level > bounds.max_manifest_depth {
-            return Err(ShardError::BoundsExceeded {
-                kind: ShardBoundKind::ManifestDepth,
-                actual: u64::from(tree_level),
-                limit: u64::from(bounds.max_manifest_depth),
-            });
-        }
-        if children.is_empty() {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::EmptyPage,
-            });
-        }
-        if children.len() == 1 {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::UnaryInternalPage,
-            });
-        }
-        if children.len() > layout.internal_fanout {
-            return Err(ShardError::NonCanonicalLayout {
-                violation: ShardLayoutViolation::FanoutExceedsCapacity {
-                    actual: children.len(),
-                    limit: layout.internal_fanout,
-                },
-            });
-        }
-
-        let mut total_objects: u64 = 0;
-        let mut total_bytes: u64 = 0;
-        for (idx, child) in children.iter().enumerate() {
-            validate_child_ref_parts(
-                &child.min_object_cid,
-                &child.max_object_cid,
-                child.subtree_object_count,
-                child.subtree_total_bytes,
-                bounds.max_raw_object_bytes,
-                idx,
-            )?;
-            if idx > 0 && children[idx - 1].max_object_cid >= child.min_object_cid {
-                return Err(ShardError::OverlappingOrUnsortedChildRanges { child_index: idx });
-            }
-            for prev in &children[..idx] {
-                if prev.child_page_cid == child.child_page_cid {
-                    return Err(ShardError::NonCanonicalLayout {
-                        violation: ShardLayoutViolation::DuplicateChildPageCid { child_index: idx },
-                    });
-                }
-            }
-            total_objects = total_objects
-                .checked_add(child.subtree_object_count)
-                .ok_or(ShardError::ArithmeticOverflow {
-                    field: ShardOverflowField::SubtreeObjectCount,
-                })?;
-            total_bytes = total_bytes.checked_add(child.subtree_total_bytes).ok_or(
-                ShardError::ArithmeticOverflow {
-                    field: ShardOverflowField::SubtreeTotalBytes,
-                },
-            )?;
-        }
-
-        // After structural/publisher checks pass, confirm every child_page_cid
-        // is verifiable under active policy (unfamiliar hash -> PolicyGap).
-        for child in &children {
-            check_cid_verifiable(&child.child_page_cid, policy)?;
-        }
-
+        let (total_objects, total_bytes) = validate_internal_page_parts(
+            descriptor_version,
+            tree_level,
+            &children,
+            bounds,
+            policy,
+        )?;
         Ok(Self {
             descriptor_version,
             tree_level,
@@ -405,6 +301,29 @@ impl ManifestInternalPage {
             total_objects,
             total_bytes,
         })
+    }
+
+    /// Re-verifies every internal-page invariant and bound against `bounds` and
+    /// `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShardError`] if version policy, `max_manifest_depth`,
+    /// child subtree byte/range invariants, CID verifiability, or
+    /// `max_manifest_page_bytes` fails under `bounds`/`policy`.
+    pub fn validate_with_policy(
+        &self,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+    ) -> Result<(), ShardError> {
+        validate_internal_page_parts(
+            self.descriptor_version,
+            self.tree_level,
+            &self.children,
+            bounds,
+            policy,
+        )?;
+        Ok(())
     }
 
     /// Returns the shard descriptor format version committed by this page.
@@ -505,6 +424,25 @@ impl ManifestPage {
         }
     }
 
+    /// Re-verifies every bound- and policy-dependent invariant of this page
+    /// against `bounds` and `policy`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShardError`] if version policy, encoded page length,
+    /// `max_raw_object_bytes`, `max_manifest_depth`, or child CID verifiability
+    /// fails under `bounds`/`policy`.
+    pub fn validate_with_policy(
+        &self,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+    ) -> Result<(), ShardError> {
+        match self {
+            Self::Leaf(page) => page.validate_with_policy(bounds, policy),
+            Self::Internal(page) => page.validate_with_policy(bounds, policy),
+        }
+    }
+
     /// Returns the total byte sum committed by this page.
     #[must_use]
     pub const fn total_bytes(&self) -> u64 {
@@ -513,6 +451,181 @@ impl ManifestPage {
             Self::Internal(page) => page.total_bytes(),
         }
     }
+}
+
+fn validate_leaf_page_parts(
+    descriptor_version: ShardDescriptorVersion,
+    entries: &[ManifestEntry],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+) -> Result<u64, ShardError> {
+    let layout = descriptor_version.validate(policy)?;
+    if entries.is_empty() {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::EmptyPage,
+        });
+    }
+    if entries.len() > layout.leaf_capacity {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::LeafExceedsCapacity {
+                actual: entries.len(),
+                limit: layout.leaf_capacity,
+            },
+        });
+    }
+
+    let mut total_bytes: u64 = 0;
+    for (idx, entry) in entries.iter().enumerate() {
+        if entry.raw_byte_length == 0 {
+            return Err(ShardError::ZeroEntryByteLength {
+                object_cid: entry.object_cid.clone(),
+            });
+        }
+        if entry.raw_byte_length > bounds.max_raw_object_bytes as u64 {
+            return Err(ShardError::BoundsExceeded {
+                kind: ShardBoundKind::RawObjectBytes,
+                actual: entry.raw_byte_length,
+                limit: bounds.max_raw_object_bytes as u64,
+            });
+        }
+        if idx > 0 {
+            match entries[idx - 1].object_cid.cmp(&entry.object_cid) {
+                Ordering::Less => {}
+                Ordering::Equal => {
+                    return Err(ShardError::UnsortedOrDuplicateCids {
+                        field: ShardCidListField::ManifestEntries,
+                        index: idx,
+                        kind: LinkOrderViolation::Duplicate,
+                    });
+                }
+                Ordering::Greater => {
+                    return Err(ShardError::UnsortedOrDuplicateCids {
+                        field: ShardCidListField::ManifestEntries,
+                        index: idx,
+                        kind: LinkOrderViolation::Unsorted,
+                    });
+                }
+            }
+        }
+        total_bytes = total_bytes.checked_add(entry.raw_byte_length).ok_or(
+            ShardError::ArithmeticOverflow {
+                field: ShardOverflowField::LeafTotalBytes,
+            },
+        )?;
+    }
+
+    let encoded_len = leaf_entries_encoded_len(entries).ok_or(ShardError::BoundsExceeded {
+        kind: ShardBoundKind::ManifestPageBytes,
+        actual: u64::MAX,
+        limit: bounds.max_manifest_page_bytes as u64,
+    })?;
+    if encoded_len > bounds.max_manifest_page_bytes {
+        return Err(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual: encoded_len as u64,
+            limit: bounds.max_manifest_page_bytes as u64,
+        });
+    }
+
+    Ok(total_bytes)
+}
+
+fn validate_internal_page_parts(
+    descriptor_version: ShardDescriptorVersion,
+    tree_level: u8,
+    children: &[ManifestChildRef],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+) -> Result<(u64, u64), ShardError> {
+    let layout = descriptor_version.validate(policy)?;
+    if tree_level == 0 {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::UnexpectedTreeLevel {
+                expected: 1,
+                actual: 0,
+            },
+        });
+    }
+    if tree_level > bounds.max_manifest_depth {
+        return Err(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestDepth,
+            actual: u64::from(tree_level),
+            limit: u64::from(bounds.max_manifest_depth),
+        });
+    }
+    if children.is_empty() {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::EmptyPage,
+        });
+    }
+    if children.len() == 1 {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::UnaryInternalPage,
+        });
+    }
+    if children.len() > layout.internal_fanout {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::FanoutExceedsCapacity {
+                actual: children.len(),
+                limit: layout.internal_fanout,
+            },
+        });
+    }
+
+    let mut total_objects: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    for (idx, child) in children.iter().enumerate() {
+        validate_child_ref_parts(
+            &child.min_object_cid,
+            &child.max_object_cid,
+            child.subtree_object_count,
+            child.subtree_total_bytes,
+            bounds.max_raw_object_bytes,
+            idx,
+        )?;
+        if idx > 0 && children[idx - 1].max_object_cid >= child.min_object_cid {
+            return Err(ShardError::OverlappingOrUnsortedChildRanges { child_index: idx });
+        }
+        for prev in &children[..idx] {
+            if prev.child_page_cid == child.child_page_cid {
+                return Err(ShardError::NonCanonicalLayout {
+                    violation: ShardLayoutViolation::DuplicateChildPageCid { child_index: idx },
+                });
+            }
+        }
+        total_objects = total_objects
+            .checked_add(child.subtree_object_count)
+            .ok_or(ShardError::ArithmeticOverflow {
+                field: ShardOverflowField::SubtreeObjectCount,
+            })?;
+        total_bytes = total_bytes.checked_add(child.subtree_total_bytes).ok_or(
+            ShardError::ArithmeticOverflow {
+                field: ShardOverflowField::SubtreeTotalBytes,
+            },
+        )?;
+    }
+
+    // After structural/publisher checks pass, confirm every child_page_cid
+    // is verifiable under active policy (unfamiliar hash -> PolicyGap).
+    for child in children {
+        check_cid_verifiable(&child.child_page_cid, policy)?;
+    }
+
+    let encoded_len =
+        internal_children_encoded_len(children).ok_or(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual: u64::MAX,
+            limit: bounds.max_manifest_page_bytes as u64,
+        })?;
+    if encoded_len > bounds.max_manifest_page_bytes {
+        return Err(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual: encoded_len as u64,
+            limit: bounds.max_manifest_page_bytes as u64,
+        });
+    }
+
+    Ok((total_objects, total_bytes))
 }
 
 pub(crate) fn validate_child_ref_parts(

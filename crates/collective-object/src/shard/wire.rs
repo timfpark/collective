@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 
 use crate::cid::{Cid, MIN_CID_WIRE_LEN};
-use crate::id::FormatPolicy;
+use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO};
 use crate::shard::error::{ShardBoundKind, ShardError, ShardLayoutViolation};
 use crate::shard::page::{
     ManifestChildRef, ManifestEntry, ManifestInternalPage, ManifestLeafPage, ManifestPage,
@@ -71,9 +71,13 @@ pub fn manifest_page_encoded_len(page: &ManifestPage) -> Option<usize> {
 }
 
 fn leaf_page_encoded_len(leaf: &ManifestLeafPage) -> Option<usize> {
+    leaf_entries_encoded_len(leaf.entries())
+}
+
+pub(crate) fn leaf_entries_encoded_len(entries: &[ManifestEntry]) -> Option<usize> {
     let mut total =
-        SHARD_RECORD_HEADER_LEN.checked_add(uvarint_encoded_len(leaf.entries().len() as u64))?;
-    for entry in leaf.entries() {
+        SHARD_RECORD_HEADER_LEN.checked_add(uvarint_encoded_len(entries.len() as u64))?;
+    for entry in entries {
         total = total.checked_add(entry.object_cid().as_canonical_bytes().len())?;
         total = total.checked_add(uvarint_encoded_len(entry.raw_byte_length()))?;
     }
@@ -81,10 +85,14 @@ fn leaf_page_encoded_len(leaf: &ManifestLeafPage) -> Option<usize> {
 }
 
 fn internal_page_encoded_len(internal: &ManifestInternalPage) -> Option<usize> {
+    internal_children_encoded_len(internal.children())
+}
+
+pub(crate) fn internal_children_encoded_len(children: &[ManifestChildRef]) -> Option<usize> {
     let mut total = SHARD_RECORD_HEADER_LEN
         .checked_add(1)?
-        .checked_add(uvarint_encoded_len(internal.children().len() as u64))?;
-    for child in internal.children() {
+        .checked_add(uvarint_encoded_len(children.len() as u64))?;
+    for child in children {
         total = total.checked_add(child.child_page_cid().as_canonical_bytes().len())?;
         total = total.checked_add(child.min_object_cid().as_canonical_bytes().len())?;
         total = total.checked_add(child.max_object_cid().as_canonical_bytes().len())?;
@@ -250,30 +258,24 @@ pub fn verify_and_decode_shard_descriptor(
 }
 
 /// Encodes a validated [`ManifestPage`] into its canonical `draft-shard-v0`
-/// raw byte representation, enforcing `bounds.max_manifest_page_bytes` and
-/// `policy`.
+/// raw byte representation, revalidating all bound- and policy-dependent page
+/// invariants against `bounds` and `policy` before encoding.
 ///
 /// # Errors
 ///
-/// Returns [`ShardError`] if version policy or page byte bounds fail.
+/// Returns [`ShardError`] if version policy, entry/depth/subtree bounds, or
+/// page byte bounds fail under `bounds`/`policy`.
 pub fn encode_manifest_page(
     page: &ManifestPage,
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<Vec<u8>, ShardError> {
-    page.descriptor_version().validate(policy)?;
+    page.validate_with_policy(bounds, policy)?;
     let encoded_len = manifest_page_encoded_len(page).ok_or(ShardError::BoundsExceeded {
         kind: ShardBoundKind::ManifestPageBytes,
         actual: u64::MAX,
         limit: bounds.max_manifest_page_bytes as u64,
     })?;
-    if encoded_len > bounds.max_manifest_page_bytes {
-        return Err(ShardError::BoundsExceeded {
-            kind: ShardBoundKind::ManifestPageBytes,
-            actual: encoded_len as u64,
-            limit: bounds.max_manifest_page_bytes as u64,
-        });
-    }
 
     let mut out = Vec::with_capacity(encoded_len);
     out.extend_from_slice(SHARD_DOMAIN_MAGIC);
@@ -470,10 +472,14 @@ pub fn verify_and_decode_manifest_page(
     decode_manifest_page(raw_bytes, bounds, policy)
 }
 
-pub(crate) fn decode_record_header(
+/// Parses the 11-byte domain-separated shard header without validating
+/// standalone version support under `policy`.
+///
+/// Rejects truncated headers, bad domain magic, and reserved sentinel version
+/// bytes (`0x00` / `0xFF`) as [`ShardError::MalformedEncoding`] (`Publisher`).
+fn parse_raw_record_header(
     raw_bytes: &[u8],
-    policy: FormatPolicy,
-) -> Result<(ShardDescriptorVersion, ShardRecordKind, &[u8]), ShardError> {
+) -> Result<(ShardDescriptorVersion, u8, &[u8]), ShardError> {
     if raw_bytes.len() < SHARD_RECORD_HEADER_LEN {
         return Err(ShardError::MalformedEncoding {
             detail: "shard record shorter than 11-byte domain header",
@@ -484,12 +490,55 @@ pub(crate) fn decode_record_header(
             detail: "invalid shard record domain-separation prefix",
         });
     }
-    let version = ShardDescriptorVersion::from_u8(raw_bytes[SHARD_DOMAIN_MAGIC.len()]);
+    let raw_version = raw_bytes[SHARD_DOMAIN_MAGIC.len()];
+    if raw_version == RESERVED_ZERO || raw_version == RESERVED_MAX {
+        return Err(ShardError::MalformedEncoding {
+            detail: "shard descriptor_version uses reserved sentinel byte",
+        });
+    }
+    let version = ShardDescriptorVersion::from_u8(raw_version);
+    let raw_kind = raw_bytes[SHARD_DOMAIN_MAGIC.len() + 1];
+    Ok((version, raw_kind, &raw_bytes[SHARD_RECORD_HEADER_LEN..]))
+}
+
+pub(crate) fn decode_record_header(
+    raw_bytes: &[u8],
+    policy: FormatPolicy,
+) -> Result<(ShardDescriptorVersion, ShardRecordKind, &[u8]), ShardError> {
+    let (version, raw_kind, rest) = parse_raw_record_header(raw_bytes)?;
     version.validate(policy)?;
 
-    let raw_kind = raw_bytes[SHARD_DOMAIN_MAGIC.len() + 1];
     let kind = ShardRecordKind::from_draft_u8(raw_kind).ok_or(ShardError::MalformedEncoding {
         detail: "invalid shard record kind byte",
     })?;
-    Ok((version, kind, &raw_bytes[SHARD_RECORD_HEADER_LEN..]))
+    Ok((version, kind, rest))
+}
+
+/// Decodes a manifest page header under an already-validated owning
+/// `expected_version`.
+///
+/// Enforces `page_version == expected_version` after CID verification and
+/// before interpreting `record_kind` or the page body, attributing version
+/// disagreement beneath a known descriptor to [`ShardError::NonCanonicalLayout`]
+/// (`Publisher`) rather than `PolicyGap`.
+pub(crate) fn decode_record_header_for_version(
+    raw_bytes: &[u8],
+    expected_version: ShardDescriptorVersion,
+    policy: FormatPolicy,
+) -> Result<(ShardRecordKind, &[u8]), ShardError> {
+    let (version, raw_kind, rest) = parse_raw_record_header(raw_bytes)?;
+    if version != expected_version {
+        return Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::DescriptorVersionMismatch {
+                expected: expected_version,
+                actual: version,
+            },
+        });
+    }
+    version.validate(policy)?;
+
+    let kind = ShardRecordKind::from_draft_u8(raw_kind).ok_or(ShardError::MalformedEncoding {
+        detail: "invalid shard record kind byte",
+    })?;
+    Ok((kind, rest))
 }

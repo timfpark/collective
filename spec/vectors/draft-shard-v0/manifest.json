@@ -2370,6 +2370,100 @@
         "max_manifest_metadata_bytes": 300
       },
       "max_child_lookups": 0
+    },
+    {
+      "id": "bounds-metadata-exhausted-after-first-leaf",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/bounds-metadata-sibling-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c53484152448181818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120167b1a03fe1b7acc6571efc2d0bed2d1937dc2add96d1bf1fc7f07c380d2f427",
+      "pages": [
+        {
+          "file": "malformed/bounds-metadata-sibling-root.bin",
+          "cid": "818120e9e4968c76d620232b569d03de33bcf773d01e206315d840ced65a8658b05ea4",
+          "raw_hex": "00434f4c53484152448183010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        },
+        {
+          "file": "malformed/bounds-metadata-sibling-leaf-0.bin",
+          "cid": "81812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6",
+          "raw_hex": "00434f4c5348415244818211818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c769a0d8181201415c9f8156669ecc26e3116e75fe4054a45d18677b36062f202a0311a6b12fdb80281812018eefe19c1f4b120c8d9e30d66cbf528141894d9b7c4da360241953a7dc7f30a9e0881812020260e011fc6f50d4e0fb0f4e7e1621b35f7ecd8fe65f2d73e2258b8ae54238fbd098181202085432b7520f34698148410f3561cc986560c8b3ea00d5655d69f83f04e9b7fb00c81812021345bbf4f287cbc7604f605f0fc2f57d09021ce4bcf3dab94a93dee95e3041ce005818120287fe1139ca6ef984c390638f672739618eaceeaf850d6cf245591430e5bc6a3ff0681812038989d4ee054e7d601bf651a4274882ea2b7c40569acccf14cd6b8d31b71d8beb40781812045dff9371b93cf2ec6726875cc485a48f91dbf0ab40b3dbce25841d2297fa482fb0b81812051446907f3c9f4266d910cf012eb11a422e438b94ca80d5c5559d1c538dbf5488302818120519d5be39b7077358dcc50d30d5b50a3ccb6d0ed980262248035a4040c1a24ffd7038181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2de9078181206325e02bd305a71f9ebac71b2f9744e8974524277eefadd88e827a3dcb7edbfc88098181206f201a9cff047d8b58d45626cecc5c50ab32f091dc675074ec601034bf812115a20381812073c6b839227f7a8c24326e3fd6ee16e9cc291510b175c1c8dda7533423a15dfc840e818120743ba412bac164ad78b66efa717a634e7dad6fce5351b25bc675f2250e6b9c5b8c048181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c9901"
+        }
+      ],
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "Publisher",
+        "bound_kind": "ManifestMetadataBytes",
+        "actual": 962,
+        "limit": 870
+      },
+      "description": "Depth-1 manifest whose metadata budget (870 B) is exhausted after root (229 B) + first leaf (641 B) is rejected via remaining lower bound (962 > 870) without requesting the absent second leaf.",
+      "bounds": {
+        "max_manifest_metadata_bytes": 870
+      },
+      "max_total_lookups": 2,
+      "max_child_lookups": 1
+    },
+    {
+      "id": "tree-leaf-version-mismatch",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-leaf-version-mismatch-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c534841524481818181204df5dd0f98069e4192059c41c443c189b641847594a6670d14881c820928ea150181812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf001818120d541f745642b9d0120f03a42d5fca0f63eb41a518687fe3d398b9cc79fd54f37058c2e",
+      "shard_id": "81812050c3a9522069514050d0d5ffcede1a5a3500907d6d778bea768f921913734d3f",
+      "pages": [
+        {
+          "file": "malformed/tree-leaf-version-mismatch-root.bin",
+          "cid": "8181204df5dd0f98069e4192059c41c443c189b641847594a6670d14881c820928ea15",
+          "raw_hex": "00434f4c534841524482820581812032b09dbf45f693cc2c4f1cc70aa7c945b40969c340be9f8b0a557d1287f9d584900381812058dc75bb14ea13f68355a8cabb117ff14b0c889162ff4f48e85a8ffbfde59cf0f403818120867b72c913bf75c40b873a210c48559c16d2429f5d9046377a1f767b7709f42dd00f818120b4a53454fa6f2d9ee713f72e61a84473329281ecb9edda5b0bb76b8be2e31170e807818120dbfab5b7c4726d82756d249b5d4c7455625e52eabf55591610ccd513dfe60bcad00f"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "DescriptorVersionMismatch",
+        "expected": 129,
+        "actual": 130
+      },
+      "description": "CID-valid leaf page declaring descriptor_version 0x82 beneath a supported 0x81 ShardDescriptor is rejected as DescriptorVersionMismatch (Publisher fault, not PolicyGap).",
+      "max_total_lookups": 1,
+      "max_child_lookups": 0
+    },
+    {
+      "id": "tree-internal-version-mismatch",
+      "kind": "manifest_tree",
+      "descriptor_file": "malformed/tree-internal-version-mismatch-descriptor.bin",
+      "descriptor_raw_hex": "00434f4c534841524481818181205d0cc8422fcb08132071849f317e38bbafba3e591e6995cfd8b4bd1591147573028181205ec3dac5b0bee84ac0bf6143488b20af02a04f094604de656e0c00b7604a7c2d818120c503a6bf563a9853c676134773f0421ce4836f8d6b5b60007d4dc7c7dc717bd6018181202a9d75bf635bab81766a8e38f2a34af707dc6a9a4326b62f16f91f51e5676cfc21b4f401",
+      "shard_id": "818120cb69239e17d6920c5e5a32e902c0df4841210720af1702818ab5629fdc8b8c50",
+      "pages": [
+        {
+          "file": "malformed/tree-internal-version-mismatch-root.bin",
+          "cid": "8181205d0cc8422fcb08132071849f317e38bbafba3e591e6995cfd8b4bd1591147573",
+          "raw_hex": "00434f4c53484152448283010281812034802776a30c3f56aca2239680c20bd4a5f52f18ab06a6dd647ee09add90e5a6818120109d1867d2d41be06dcab80d58a4eb454f28502c7f030c3eec98835db3d55c768181207b6e374fdf61e368ca388842c5b23879e18faaa090f8b907e01e11ea067c699c11817b8181202aa54383df9c00b92e58ac793e2c5d5ba3a54a70b31e431d814af0746497f2958181207bb1714f129dac6d3c8a7fc33fe36958f67d18e1fd3ae410b11f14a5cd5254b2818120f67054ee20f7baddcd3b09b0a62cd4e4c5f1a0943a0a56efe0b145c7c6d3934210b379"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalLayout",
+        "fault_attribution": "Publisher",
+        "violation": "DescriptorVersionMismatch",
+        "expected": 129,
+        "actual": 130
+      },
+      "description": "CID-valid internal page declaring descriptor_version 0x82 beneath a supported 0x81 ShardDescriptor is rejected as DescriptorVersionMismatch (Publisher fault) with 0 child lookups.",
+      "max_total_lookups": 1,
+      "max_child_lookups": 0
+    },
+    {
+      "id": "descriptor-malformed-and-cid-mismatch",
+      "kind": "descriptor_verify",
+      "file": "malformed/descriptor-malformed-and-cid-mismatch.bin",
+      "raw_hex": "814e4f54534841524482ff00",
+      "expected_shard_id": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+      "expected_error": {
+        "variant": "IntegrityMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "8181201f80239e9622473461c82f5139870c7eaeb066ab82c1636377dc365707ba4d1a",
+        "actual_cid": "818120b2b4f056ba5a2bf894400d453c3592469c7ec23c03b6bc8dd14ad7b7905374ea"
+      },
+      "description": "Descriptor bytes that are both syntactically malformed and CID-mismatched fail Step 1c IntegrityMismatch (Peer fault) before any descriptor parsing or semantic validation."
     }
   ]
 }
