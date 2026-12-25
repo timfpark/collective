@@ -1,0 +1,3134 @@
+{
+  "active_stage": 2,
+  "dimensions": {
+    "attack_survival": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "durability": {
+      "stage": 2,
+      "status": "active"
+    },
+    "ease_of_use": {
+      "stage": 4,
+      "status": "not_yet_active"
+    },
+    "edit_cost": {
+      "stage": 2,
+      "status": "active"
+    },
+    "fairness": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "hosting_cost": {
+      "stage": 2,
+      "status": "active"
+    },
+    "opening_speed": {
+      "stage": 1,
+      "status": "active"
+    },
+    "privacy": {
+      "stage": 3,
+      "status": "not_yet_active"
+    }
+  },
+  "milestone_id": "0004-stage2-holdout-baseline",
+  "notes": "Untouched Stage 2 ('Edits & departures') pre-sharding Holdout baseline (n=20, disjoint seeds 90000..=90019) across direct, tor, and dual.",
+  "previous_milestone_id": null,
+  "provenance": {
+    "baseline_sha256": "4fb9822ddc63b422fedf34f0c378a8f58876244185aa020d54e40a133b698a7d",
+    "link_profile_sha256": "48ba37db695dc80695f10bc8336f9498f418e7c15b94bcd2981b14c0a11021be",
+    "link_profiles_sha256": {
+      "direct": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+      "dual": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+      "tor": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b"
+    },
+    "rebaseline_id": null,
+    "scenario_manifest_sha256": "1d593c351d5e491b78e30c031736f24c7e44791e2a2bc07b9bb4c58c33a9ceb0",
+    "scenario_manifests_sha256": {
+      "holdout-edit-offsets-shared-dag": "9358f915c159887ece6053bbbd8d2da78213810cb329c2d7bb41171ae079efc6",
+      "holdout-mobile-harsh-small-objects": "908bb464f99be56d161311dcbcc0477a4457f5a1fcecfe84f7622dea46932d63",
+      "holdout-retirement-collect-unreferenced": "db644fe6cc76ffd9a3ef81bcbb589b5aea128ba46ad313367333a7a15ecdfbb5",
+      "holdout-retirement-unpin-only": "90c69dc17ea4b6bc547f5d292359e87217846c0aa5b526a8434eda62970849fb",
+      "holdout-staggered-correlated-departures": "a4f41ef62bc5a5005b9222db68fe51b2f8906204e536e423b3729be2f8b611f2"
+    },
+    "seed_set_id": "holdout-v1",
+    "seeds": [
+      90000,
+      90001,
+      90002,
+      90003,
+      90004,
+      90005,
+      90006,
+      90007,
+      90008,
+      90009,
+      90010,
+      90011,
+      90012,
+      90013,
+      90014,
+      90015,
+      90016,
+      90017,
+      90018,
+      90019
+    ],
+    "simulator_version": "0.1.0",
+    "suite": "holdout",
+    "thresholds_sha256": "4b9d92b1dab541404a3b0b77e80c8fa2d313d460d261eab0058e639b60069da7"
+  },
+  "record_kind": "scorecard_milestone",
+  "references": {
+    "adr": "ADR 0008",
+    "amendment": null,
+    "pr": "#121"
+  },
+  "safety_invariants": {
+    "all_passed": true,
+    "profiles": {
+      "holdout-edit-offsets-shared-dag": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "dual": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      },
+      "holdout-mobile-harsh-small-objects": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "dual": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      },
+      "holdout-retirement-collect-unreferenced": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "dual": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      },
+      "holdout-retirement-unpin-only": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "dual": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      },
+      "holdout-staggered-correlated-departures": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "dual": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      }
+    }
+  },
+  "scenarios": {
+    "holdout-edit-offsets-shared-dag": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 66000.0,
+                "measurement_state": "measured",
+                "median": 61394.0,
+                "p25": 52683.0,
+                "p75": 78866.0,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 25000.0,
+                "unit": "bytes",
+                "worst": 107740.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 194000.0,
+                "measurement_state": "measured",
+                "median": 182806.0,
+                "p25": 138966.0,
+                "p75": 196767.0,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 75000.0,
+                "unit": "bytes",
+                "worst": 286555.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.6,
+                "measurement_state": "measured",
+                "median": 5.21632447,
+                "p25": 4.739212789,
+                "p75": 5.466586843,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 2.0,
+                "unit": "s",
+                "worst": 6.878762095,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 9.0,
+                "measurement_state": "measured",
+                "median": 8.482473642,
+                "p25": 6.418665845,
+                "p75": 9.857312604,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 3.5,
+                "unit": "s",
+                "worst": 10.882260196,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.0,
+                "measurement_state": "measured",
+                "median": 4.0,
+                "p25": 4.0,
+                "p75": 4.0,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "TARGET_MET",
+                "target": 4.0,
+                "unit": "objects_pre_sharding",
+                "worst": 4.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 6.0,
+                "measurement_state": "measured",
+                "median": 6.0,
+                "p25": 6.0,
+                "p75": 6.0,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "TARGET_MET",
+                "target": 6.0,
+                "unit": "objects_pre_sharding",
+                "worst": 6.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.7,
+                "measurement_state": "measured",
+                "median": 5.363732683307782,
+                "p25": 4.7113897778356515,
+                "p75": 6.1275094791778955,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 7.190108981235944,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 35.5,
+                "measurement_state": "measured",
+                "median": 33.1306879031025,
+                "p25": 30.38874042933579,
+                "p75": 35.78126641745062,
+                "rebaseline_id": "prov:ab850d7be2daa50b",
+                "status": "PASS",
+                "target": 10.0,
+                "unit": "GB/GB",
+                "worst": 38.90646830182912,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "9358f915c159887ece6053bbbd8d2da78213810cb329c2d7bb41171ae079efc6"
+      },
+      "dual": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 60000.0,
+                "measurement_state": "measured",
+                "median": 55266.0,
+                "p25": 49455.0,
+                "p75": 69669.0,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 20000.0,
+                "unit": "bytes",
+                "worst": 117903.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 166000.0,
+                "measurement_state": "measured",
+                "median": 154749.0,
+                "p25": 105828.0,
+                "p75": 169144.0,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 60000.0,
+                "unit": "bytes",
+                "worst": 242854.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.4,
+                "measurement_state": "measured",
+                "median": 5.052578903,
+                "p25": 4.317349656,
+                "p75": 6.841895828,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 2.0,
+                "unit": "s",
+                "worst": 7.623674558,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.3,
+                "measurement_state": "measured",
+                "median": 9.688950053,
+                "p25": 7.039323522,
+                "p75": 10.571481225,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 4.0,
+                "unit": "s",
+                "worst": 14.216912253,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.0,
+                "measurement_state": "measured",
+                "median": 4.0,
+                "p25": 4.0,
+                "p75": 4.0,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "TARGET_MET",
+                "target": 4.0,
+                "unit": "objects_pre_sharding",
+                "worst": 4.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 6.0,
+                "measurement_state": "measured",
+                "median": 6.0,
+                "p25": 6.0,
+                "p75": 6.0,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "TARGET_MET",
+                "target": 6.0,
+                "unit": "objects_pre_sharding",
+                "worst": 6.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.2,
+                "measurement_state": "measured",
+                "median": 6.7270492683606085,
+                "p25": 6.017187961338275,
+                "p75": 7.163709459606245,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 8.234455444686299,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 27.0,
+                "measurement_state": "measured",
+                "median": 25.442053609839714,
+                "p25": 22.539486024851275,
+                "p75": 25.958510634934505,
+                "rebaseline_id": "prov:8676bdea9db958b3",
+                "status": "PASS",
+                "target": 7.5,
+                "unit": "GB/GB",
+                "worst": 30.816443850528103,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "scenario_manifest_sha256": "9358f915c159887ece6053bbbd8d2da78213810cb329c2d7bb41171ae079efc6"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 260000.0,
+                "measurement_state": "measured",
+                "median": 243373.0,
+                "p25": 214807.0,
+                "p75": 256914.0,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 95000.0,
+                "unit": "bytes",
+                "worst": 318376.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1510000.0,
+                "measurement_state": "measured",
+                "median": 1420403.0,
+                "p25": 1301203.0,
+                "p75": 1527326.0,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 570000.0,
+                "unit": "bytes",
+                "worst": 1929355.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 58.5,
+                "measurement_state": "measured",
+                "median": 54.853031927,
+                "p25": 48.357824103,
+                "p75": 57.817115775,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 20.0,
+                "unit": "s",
+                "worst": 70.056821937,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 86.0,
+                "measurement_state": "measured",
+                "median": 81.078329519,
+                "p25": 77.856432718,
+                "p75": 85.931902686,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 30.0,
+                "unit": "s",
+                "worst": 100.339176506,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.0,
+                "measurement_state": "measured",
+                "median": 4.0,
+                "p25": 4.0,
+                "p75": 4.0,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "TARGET_MET",
+                "target": 4.0,
+                "unit": "objects_pre_sharding",
+                "worst": 4.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 6.0,
+                "measurement_state": "measured",
+                "median": 6.0,
+                "p25": 6.0,
+                "p75": 6.0,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "TARGET_MET",
+                "target": 6.0,
+                "unit": "objects_pre_sharding",
+                "worst": 6.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 9.3,
+                "measurement_state": "measured",
+                "median": 8.695129034139448,
+                "p25": 8.440694575041471,
+                "p75": 8.966054007396048,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 3.5,
+                "unit": "GB/GB",
+                "worst": 9.717199520134917,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 33.5,
+                "measurement_state": "measured",
+                "median": 31.298079632483493,
+                "p25": 30.240372144927907,
+                "p75": 32.02296494415812,
+                "rebaseline_id": "prov:8148c4e344a97be7",
+                "status": "PASS",
+                "target": 9.5,
+                "unit": "GB/GB",
+                "worst": 34.127852258600385,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "9358f915c159887ece6053bbbd8d2da78213810cb329c2d7bb41171ae079efc6"
+      }
+    },
+    "holdout-mobile-harsh-small-objects": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 18.5,
+                "measurement_state": "measured",
+                "median": 17.261856658489744,
+                "p25": 15.838071531344024,
+                "p75": 18.938901565054344,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 21.922416473760236,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 14.5,
+                "measurement_state": "measured",
+                "median": 13.42079983561503,
+                "p25": 12.349214788156388,
+                "p75": 14.467556811627638,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "PASS",
+                "target": 4.0,
+                "unit": "GB/GB",
+                "worst": 17.47672133888881,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.95,
+                "measurement_state": "measured",
+                "median": 1.8337507326690468,
+                "p25": 1.6683205217796413,
+                "p75": 1.953790062743768,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 2.2156162216707123,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 55.0,
+                "measurement_state": "measured",
+                "median": 51.3084,
+                "p25": 21.1476,
+                "p75": 71.55396,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "PASS",
+                "target": 35.0,
+                "unit": "ms",
+                "worst": 124.675143,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 395.0,
+                "measurement_state": "measured",
+                "median": 368.346429,
+                "p25": 305.283315,
+                "p75": 400.644067,
+                "rebaseline_id": "prov:cb4a116d8fbbf4a2",
+                "status": "PASS",
+                "target": 300.0,
+                "unit": "ms",
+                "worst": 492.676534,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "908bb464f99be56d161311dcbcc0477a4457f5a1fcecfe84f7622dea46932d63"
+      },
+      "dual": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 14.5,
+                "measurement_state": "measured",
+                "median": 13.294534734487973,
+                "p25": 12.095440729483283,
+                "p75": 14.789505970881727,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 20.275507551289504,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 30.0,
+                "measurement_state": "measured",
+                "median": 27.993842078673932,
+                "p25": 27.273053703192204,
+                "p75": 28.74645287807129,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "PASS",
+                "target": 8.5,
+                "unit": "GB/GB",
+                "worst": 30.83276885222174,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.77,
+                "measurement_state": "measured",
+                "median": 1.6636891276673786,
+                "p25": 1.5366646441882639,
+                "p75": 1.8258637469586374,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 1.9449028335685594,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 0.9818181818181818,
+                "worst_seed_floor": 0.96
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 120.0,
+                "measurement_state": "measured",
+                "median": 110.8814,
+                "p25": 77.003694,
+                "p75": 139.917854,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "PASS",
+                "target": 80.0,
+                "unit": "ms",
+                "worst": 806.916,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4750.0,
+                "measurement_state": "measured",
+                "median": 4472.989,
+                "p25": 4055.338,
+                "p75": 4864.383,
+                "rebaseline_id": "prov:235fcd4258d54359",
+                "status": "PASS",
+                "target": 1000.0,
+                "unit": "ms",
+                "worst": 7657.007128,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "scenario_manifest_sha256": "908bb464f99be56d161311dcbcc0477a4457f5a1fcecfe84f7622dea46932d63"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.7,
+                "measurement_state": "measured",
+                "median": 5.269138122716925,
+                "p25": 5.191311875344298,
+                "p75": 5.439263666894274,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "PASS",
+                "target": 3.5,
+                "unit": "GB/GB",
+                "worst": 5.653723036105664,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 41.5,
+                "measurement_state": "measured",
+                "median": 39.025621802207056,
+                "p25": 38.58066528066528,
+                "p75": 41.01831078162233,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "PASS",
+                "target": 11.5,
+                "unit": "GB/GB",
+                "worst": 42.83444782168186,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 2.2,
+                "measurement_state": "measured",
+                "median": 2.075025046052419,
+                "p25": 2.040299982182484,
+                "p75": 2.122720287359514,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "PASS",
+                "target": 1.25,
+                "unit": "ratio",
+                "worst": 2.274349750968456,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4950.0,
+                "measurement_state": "measured",
+                "median": 4654.1661,
+                "p25": 4424.525,
+                "p75": 4856.565108,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "PASS",
+                "target": 1200.0,
+                "unit": "ms",
+                "worst": 5512.57696,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 11500.0,
+                "measurement_state": "measured",
+                "median": 10704.698467,
+                "p25": 9710.7818,
+                "p75": 11583.28,
+                "rebaseline_id": "prov:b755211e027b7304",
+                "status": "PASS",
+                "target": 2500.0,
+                "unit": "ms",
+                "worst": 12627.713667,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "908bb464f99be56d161311dcbcc0477a4457f5a1fcecfe84f7622dea46932d63"
+      }
+    },
+    "holdout-retirement-collect-unreferenced": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 70000.0,
+                "measurement_state": "measured",
+                "median": 64681.0,
+                "p25": 59718.0,
+                "p75": 73223.0,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 25000.0,
+                "unit": "bytes",
+                "worst": 78548.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 88000.0,
+                "measurement_state": "measured",
+                "median": 81873.0,
+                "p25": 72400.0,
+                "p75": 90154.0,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 35000.0,
+                "unit": "bytes",
+                "worst": 119379.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 3.9,
+                "measurement_state": "measured",
+                "median": 3.648227619,
+                "p25": 2.876527139,
+                "p75": 4.045636479,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 1.5,
+                "unit": "s",
+                "worst": 4.610901945,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.2,
+                "measurement_state": "measured",
+                "median": 4.840588847,
+                "p25": 4.202538963,
+                "p75": 5.548399566,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 2.0,
+                "unit": "s",
+                "worst": 6.296430551,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.7,
+                "measurement_state": "measured",
+                "median": 7.258132933772211,
+                "p25": 6.845029452847118,
+                "p75": 7.748623530422183,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 9.771046312362884,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 38.5,
+                "measurement_state": "measured",
+                "median": 36.229911655759444,
+                "p25": 35.10182281894876,
+                "p75": 37.14557994686673,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 11.0,
+                "unit": "GB/GB",
+                "worst": 46.38190044011503,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 2.27,
+                "measurement_state": "measured",
+                "median": 2.132495833867453,
+                "p25": 1.9830572573935406,
+                "p75": 2.290452145971999,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 2.4951946771808773,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 135.0,
+                "measurement_state": "measured",
+                "median": 126.362362,
+                "p25": 110.296961,
+                "p75": 135.085467,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 100.0,
+                "unit": "ms",
+                "worst": 208.385268,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 505.0,
+                "measurement_state": "measured",
+                "median": 471.758411,
+                "p25": 359.651754,
+                "p75": 592.138583,
+                "rebaseline_id": "prov:5102fe8566f86fe3",
+                "status": "PASS",
+                "target": 300.0,
+                "unit": "ms",
+                "worst": 696.987355,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "db644fe6cc76ffd9a3ef81bcbb589b5aea128ba46ad313367333a7a15ecdfbb5"
+      },
+      "dual": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 74000.0,
+                "measurement_state": "measured",
+                "median": 69127.0,
+                "p25": 59917.0,
+                "p75": 76383.0,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 30000.0,
+                "unit": "bytes",
+                "worst": 98067.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 90000.0,
+                "measurement_state": "measured",
+                "median": 84554.0,
+                "p25": 80185.0,
+                "p75": 98622.0,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 35000.0,
+                "unit": "bytes",
+                "worst": 108744.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.6,
+                "measurement_state": "measured",
+                "median": 4.304577688,
+                "p25": 3.667154359,
+                "p75": 5.015454727,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 1.5,
+                "unit": "s",
+                "worst": 7.233180976,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.1,
+                "measurement_state": "measured",
+                "median": 6.609643279,
+                "p25": 5.923975018,
+                "p75": 7.361248889,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 2.5,
+                "unit": "s",
+                "worst": 8.268188015,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.6,
+                "measurement_state": "measured",
+                "median": 9.963054077856585,
+                "p25": 8.98809641266933,
+                "p75": 10.63124965714532,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 11.279724486291606,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 24.0,
+                "measurement_state": "measured",
+                "median": 22.24197565127544,
+                "p25": 20.799652187741145,
+                "p75": 25.421846662431072,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 6.5,
+                "unit": "GB/GB",
+                "worst": 26.91620751352504,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 2.27,
+                "measurement_state": "measured",
+                "median": 2.1334060738316056,
+                "p25": 1.9583800380135483,
+                "p75": 2.3936772731953453,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 2.7052752954742,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 15.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 40.1248,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "ms",
+                "worst": 110.273694,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 225.0,
+                "measurement_state": "measured",
+                "median": 209.263802,
+                "p25": 187.391495,
+                "p75": 527.877,
+                "rebaseline_id": "prov:71b8ed8f02e72410",
+                "status": "PASS",
+                "target": 150.0,
+                "unit": "ms",
+                "worst": 799.269,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "scenario_manifest_sha256": "db644fe6cc76ffd9a3ef81bcbb589b5aea128ba46ad313367333a7a15ecdfbb5"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 245000.0,
+                "measurement_state": "measured",
+                "median": 230256.0,
+                "p25": 206282.0,
+                "p75": 249133.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 90000.0,
+                "unit": "bytes",
+                "worst": 283323.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 910000.0,
+                "measurement_state": "measured",
+                "median": 857455.0,
+                "p25": 808671.0,
+                "p75": 925428.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 340000.0,
+                "unit": "bytes",
+                "worst": 1073368.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 48.5,
+                "measurement_state": "measured",
+                "median": 45.291348935,
+                "p25": 43.839560131,
+                "p75": 46.328369012,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 20.0,
+                "unit": "s",
+                "worst": 48.124426095,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 106.0,
+                "measurement_state": "measured",
+                "median": 99.970554585,
+                "p25": 96.884956062,
+                "p75": 109.007541811,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 40.0,
+                "unit": "s",
+                "worst": 120.660799265,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 13.0,
+                "measurement_state": "measured",
+                "median": 12.043248484076381,
+                "p25": 11.178419749656797,
+                "p75": 12.425938568727435,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 3.5,
+                "unit": "GB/GB",
+                "worst": 12.744165571282341,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 37.0,
+                "measurement_state": "measured",
+                "median": 34.87329426636326,
+                "p25": 33.11766615979218,
+                "p75": 35.74517250792842,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 10.5,
+                "unit": "GB/GB",
+                "worst": 38.82537770244484,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 0.97,
+                "measurement_state": "measured",
+                "median": 0.9133528081417264,
+                "p25": 0.8262378435091401,
+                "p75": 1.2380395215808633,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 0.8,
+                "unit": "ratio",
+                "worst": 1.617072777150234,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 30.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "ms",
+                "worst": 534.6214,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1710.0,
+                "measurement_state": "measured",
+                "median": 1606.529001,
+                "p25": 1471.3265,
+                "p75": 3183.062602,
+                "rebaseline_id": "prov:0a2162ba68c7748c",
+                "status": "PASS",
+                "target": 1100.0,
+                "unit": "ms",
+                "worst": 4216.347669,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "db644fe6cc76ffd9a3ef81bcbb589b5aea128ba46ad313367333a7a15ecdfbb5"
+      }
+    },
+    "holdout-retirement-unpin-only": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 70000.0,
+                "measurement_state": "measured",
+                "median": 64681.0,
+                "p25": 59718.0,
+                "p75": 73223.0,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 25000.0,
+                "unit": "bytes",
+                "worst": 78548.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 88000.0,
+                "measurement_state": "measured",
+                "median": 81873.0,
+                "p25": 72400.0,
+                "p75": 90154.0,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 35000.0,
+                "unit": "bytes",
+                "worst": 119379.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 3.9,
+                "measurement_state": "measured",
+                "median": 3.648227619,
+                "p25": 2.876527139,
+                "p75": 4.045636479,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 1.5,
+                "unit": "s",
+                "worst": 4.610901945,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.2,
+                "measurement_state": "measured",
+                "median": 4.840588847,
+                "p25": 4.202538963,
+                "p75": 5.548399566,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 2.0,
+                "unit": "s",
+                "worst": 6.296430551,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 8.2,
+                "measurement_state": "measured",
+                "median": 7.6927374568276585,
+                "p25": 7.0775807799180885,
+                "p75": 8.89546123254594,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 11.310571950930091,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 32.5,
+                "measurement_state": "measured",
+                "median": 30.324097082694102,
+                "p25": 28.743732024327404,
+                "p75": 30.995910348300995,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 9.0,
+                "unit": "GB/GB",
+                "worst": 33.012284541416875,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.96,
+                "measurement_state": "measured",
+                "median": 1.8490236664255966,
+                "p25": 1.731295801851957,
+                "p75": 2.036152692319466,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 2.418186298669295,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 125.0,
+                "measurement_state": "measured",
+                "median": 117.196268,
+                "p25": 99.302388,
+                "p75": 137.671841,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 100.0,
+                "unit": "ms",
+                "worst": 175.196188,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 400.0,
+                "measurement_state": "measured",
+                "median": 375.208935,
+                "p25": 351.094878,
+                "p75": 422.446411,
+                "rebaseline_id": "prov:c2f92fe24903ab2a",
+                "status": "PASS",
+                "target": 300.0,
+                "unit": "ms",
+                "worst": 547.402869,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "90c69dc17ea4b6bc547f5d292359e87217846c0aa5b526a8434eda62970849fb"
+      },
+      "dual": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 74000.0,
+                "measurement_state": "measured",
+                "median": 69127.0,
+                "p25": 59917.0,
+                "p75": 76383.0,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 30000.0,
+                "unit": "bytes",
+                "worst": 98067.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 90000.0,
+                "measurement_state": "measured",
+                "median": 84554.0,
+                "p25": 80185.0,
+                "p75": 98622.0,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 35000.0,
+                "unit": "bytes",
+                "worst": 108744.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.6,
+                "measurement_state": "measured",
+                "median": 4.304577688,
+                "p25": 3.667154359,
+                "p75": 5.015454727,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 1.5,
+                "unit": "s",
+                "worst": 7.233180976,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.1,
+                "measurement_state": "measured",
+                "median": 6.609643279,
+                "p25": 5.923975018,
+                "p75": 7.361248889,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 2.5,
+                "unit": "s",
+                "worst": 8.268188015,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 12.0,
+                "measurement_state": "measured",
+                "median": 11.116824120371568,
+                "p25": 9.952170582856128,
+                "p75": 11.645196296758543,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 3.3,
+                "unit": "GB/GB",
+                "worst": 13.264040309552957,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 20.5,
+                "measurement_state": "measured",
+                "median": 19.106559915962983,
+                "p25": 17.247089934945425,
+                "p75": 20.192025184905653,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 5.5,
+                "unit": "GB/GB",
+                "worst": 21.7306912500792,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.87,
+                "measurement_state": "measured",
+                "median": 1.7551050246113358,
+                "p25": 1.516558552406965,
+                "p75": 2.128337926446831,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 2.448534047919294,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 15.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 38.728494,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "ms",
+                "worst": 82.303001,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 205.0,
+                "measurement_state": "measured",
+                "median": 190.995802,
+                "p25": 153.492335,
+                "p75": 259.029,
+                "rebaseline_id": "prov:f270e77af9aa858e",
+                "status": "PASS",
+                "target": 150.0,
+                "unit": "ms",
+                "worst": 1062.896,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "scenario_manifest_sha256": "90c69dc17ea4b6bc547f5d292359e87217846c0aa5b526a8434eda62970849fb"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p50.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 245000.0,
+                "measurement_state": "measured",
+                "median": 230256.0,
+                "p25": 206282.0,
+                "p75": 249133.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 90000.0,
+                "unit": "bytes",
+                "worst": 283323.0,
+                "worst_seed_floor": null
+              },
+              "bytes_sent_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.bytes_sent_per_edit_p95.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 910000.0,
+                "measurement_state": "measured",
+                "median": 857455.0,
+                "p25": 808671.0,
+                "p75": 925428.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 340000.0,
+                "unit": "bytes",
+                "worst": 1073368.0,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p50_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p50_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 48.5,
+                "measurement_state": "measured",
+                "median": 45.291348935,
+                "p25": 43.839560131,
+                "p75": 46.328369012,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 20.0,
+                "unit": "s",
+                "worst": 48.124426095,
+                "worst_seed_floor": null
+              },
+              "edit_propagation_time_p95_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.edit_propagation_time_p95_s.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 106.0,
+                "measurement_state": "measured",
+                "median": 99.970554585,
+                "p25": 96.884956062,
+                "p75": 109.007541811,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 40.0,
+                "unit": "s",
+                "worst": 120.660799265,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p50": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p50.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              },
+              "shards_changed_per_edit_p95": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "edit_cost.shards_changed_per_edit_p95.objects_pre_sharding.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 7.0,
+                "measurement_state": "measured",
+                "median": 7.0,
+                "p25": 7.0,
+                "p75": 7.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "TARGET_MET",
+                "target": 7.0,
+                "unit": "objects_pre_sharding",
+                "worst": 7.0,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 13.5,
+                "measurement_state": "measured",
+                "median": 12.672902815759228,
+                "p25": 11.797277402917556,
+                "p75": 12.892726550863129,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 3.5,
+                "unit": "GB/GB",
+                "worst": 13.085625303855668,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 33.5,
+                "measurement_state": "measured",
+                "median": 31.53107422184043,
+                "p25": 29.727292023062788,
+                "p75": 32.779394749697886,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 9.5,
+                "unit": "GB/GB",
+                "worst": 36.52611749491276,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 0.97,
+                "measurement_state": "measured",
+                "median": 0.9062522825213644,
+                "p25": 0.8247851176304427,
+                "p75": 1.196849132176235,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 0.8,
+                "unit": "ratio",
+                "worst": 1.612272067129256,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.98,
+                "measurement_state": "measured",
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "TARGET_MET",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 1.0,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 30.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "ms",
+                "worst": 517.4044,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 2300.0,
+                "measurement_state": "measured",
+                "median": 2146.962334,
+                "p25": 1491.071667,
+                "p75": 2367.772001,
+                "rebaseline_id": "prov:665e9e1bd03ee029",
+                "status": "PASS",
+                "target": 1500.0,
+                "unit": "ms",
+                "worst": 4887.504491,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "90c69dc17ea4b6bc547f5d292359e87217846c0aa5b526a8434eda62970849fb"
+      }
+    },
+    "holdout-staggered-correlated-departures": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "metrics": {
+              "data_loss_fraction": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.data_loss_fraction.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 0.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "rate",
+                "worst": 0.0,
+                "worst_seed_floor": 0.0
+              },
+              "recovery_time_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.recovery_time_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 259.363533245,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "s",
+                "worst": 603.830932257,
+                "worst_seed_floor": null
+              },
+              "time_below_k2_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.time_below_k2_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "s",
+                "worst": 0.0,
+                "worst_seed_floor": null
+              }
+            },
+            "recovery_completed": true,
+            "status": "active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 5.5,
+                "measurement_state": "measured",
+                "median": 5.108170431334984,
+                "p25": 3.844076134261799,
+                "p75": 5.276601683706248,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "PASS",
+                "target": 3.0,
+                "unit": "GB/GB",
+                "worst": 5.831492725408101,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 11.0,
+                "measurement_state": "measured",
+                "median": 10.270762397161237,
+                "p25": 8.082422028734285,
+                "p75": 11.371798231699747,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "PASS",
+                "target": 3.1,
+                "unit": "GB/GB",
+                "worst": 14.256144024779141,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb_per_day": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb_per_day.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 33.0,
+                "measurement_state": "measured",
+                "median": 30.812287191483712,
+                "p25": 24.247266086202856,
+                "p75": 34.11539469509924,
+                "rebaseline_id": "prov:44e835c799153090",
+                "status": "PASS",
+                "target": 9.0,
+                "unit": "GB/GB/day",
+                "worst": 42.768432074337426,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "a4f41ef62bc5a5005b9222db68fe51b2f8906204e536e423b3729be2f8b611f2"
+      },
+      "dual": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "metrics": {
+              "data_loss_fraction": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.data_loss_fraction.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 0.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "rate",
+                "worst": 0.0,
+                "worst_seed_floor": 0.0
+              },
+              "recovery_time_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.recovery_time_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "s",
+                "worst": 0.0,
+                "worst_seed_floor": null
+              },
+              "time_below_k2_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.time_below_k2_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "s",
+                "worst": 0.0,
+                "worst_seed_floor": null
+              }
+            },
+            "recovery_completed": true,
+            "status": "active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 6.3,
+                "measurement_state": "measured",
+                "median": 5.894510276979064,
+                "p25": 5.21677805283651,
+                "p75": 6.016712813895971,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "PASS",
+                "target": 3.0,
+                "unit": "GB/GB",
+                "worst": 6.614561824014999,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10.0,
+                "measurement_state": "measured",
+                "median": 9.350773911893107,
+                "p25": 7.548444913445195,
+                "p75": 10.705808739574591,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "PASS",
+                "target": 2.8,
+                "unit": "GB/GB",
+                "worst": 16.67798591566212,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb_per_day": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb_per_day.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 30.0,
+                "measurement_state": "measured",
+                "median": 28.05232173567932,
+                "p25": 22.645334740335585,
+                "p75": 32.11742621872377,
+                "rebaseline_id": "prov:de62090294df91de",
+                "status": "PASS",
+                "target": 8.5,
+                "unit": "GB/GB/day",
+                "worst": 50.03395774698636,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "scenario_manifest_sha256": "a4f41ef62bc5a5005b9222db68fe51b2f8906204e536e423b3729be2f8b611f2"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "metrics": {
+              "data_loss_fraction": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.data_loss_fraction.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 0.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "rate",
+                "worst": 0.0,
+                "worst_seed_floor": 0.0
+              },
+              "recovery_time_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.recovery_time_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1100.0,
+                "measurement_state": "measured",
+                "median": 1020.74340801,
+                "p25": 707.061424172,
+                "p75": 1260.70080372,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "PASS",
+                "target": 300.0,
+                "unit": "s",
+                "worst": 1522.014821211,
+                "worst_seed_floor": null
+              },
+              "time_below_k2_s": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "durability.time_below_k2_s.full_copy.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 15.0,
+                "measurement_state": "measured",
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "TARGET_MET",
+                "target": 0.0,
+                "unit": "s",
+                "worst": 0.0,
+                "worst_seed_floor": null
+              }
+            },
+            "recovery_completed": true,
+            "status": "active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.storage_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 4.0,
+                "measurement_state": "measured",
+                "median": 3.6808952034977906,
+                "p25": 3.479995521524892,
+                "p75": 3.830701806493369,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "PASS",
+                "target": 3.0,
+                "unit": "GB/GB",
+                "worst": 4.3936435673112335,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 19.0,
+                "measurement_state": "measured",
+                "median": 17.779464881205012,
+                "p25": 11.656353341378844,
+                "p75": 22.370035287615323,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "PASS",
+                "target": 5.5,
+                "unit": "GB/GB",
+                "worst": 29.498695032261704,
+                "worst_seed_floor": null
+              },
+              "traffic_gb_per_useful_gb_per_day": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "hosting_cost.traffic_gb_per_useful_gb_per_day.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 57.0,
+                "measurement_state": "measured",
+                "median": 53.33839464361504,
+                "p25": 34.96906002413654,
+                "p75": 67.11010586284597,
+                "rebaseline_id": "prov:43ea1be2558599ea",
+                "status": "PASS",
+                "target": 16.0,
+                "unit": "GB/GB/day",
+                "worst": 88.4960850967851,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "status": "not_yet_active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "a4f41ef62bc5a5005b9222db68fe51b2f8906204e536e423b3729be2f8b611f2"
+      }
+    }
+  },
+  "schema_version": 1,
+  "title": "Stage 2 Holdout baseline"
+}

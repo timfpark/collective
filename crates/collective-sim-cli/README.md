@@ -47,7 +47,24 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
 - `src/main.rs` / `src/cli.rs` — Binary entrypoint, CLI flag parsing, seed
   range expansion, command dispatch, and usage text for `run`, `smoke`, `full`,
-  `holdout`, and `compare`.
+  `holdout`, `compare`, `record`, and `history`.
+- `src/milestone/` — ADR 0008 milestone snapshot recording (`record`) and
+  deterministic `scorecard/HISTORY.md` progression ledger generation (`history`):
+  - `src/milestone/mod.rs` — Public data models (`MilestoneRecord`,
+    `MilestoneUnit`, `MeasurementState`, `SeriesIdentity`, `TransitionKind`),
+    suite/ID validators, and deterministic `definition_id`/`rebaseline_id`
+    helpers.
+  - `src/milestone/schema.rs` — Canonical sorted-key JSON serialization and
+    strict validation for milestone records plus forward-compatible
+    `HistoryThresholds` loading.
+  - `src/milestone/record.rs` — `record_milestone` baseline/threshold
+    validation, safety-invariant summarization, and compatible `--previous`
+    delta computation (median diffs and paired ChaCha20 bootstrap CIs).
+  - `src/milestone/history.rs` — Chronological record loading, strict series
+    segmentation across unit/definition/amendment/re-baseline/provenance
+    boundaries, `markdownlint-cli2`-clean `HISTORY.md` rendering, and `--check`
+    drift verification.
+  - `src/milestone/tests.rs` — Extracted unit tests for `src/milestone/`.
 - `src/config/` — Versioned (`schema_version: 1`) scenario manifest and link
   profile loading, validation, and SHA-256 provenance hashing:
   - `src/config/mod.rs` — `ConfigError`, `SUPPORTED_SCHEMA_VERSION`,
@@ -304,6 +321,59 @@ for `m <= 64`), diagnostic-only exact paired sign tests, and
 comparison table (never collapsing dimensions into a composite number), and
 exits non-zero strictly on invalid inputs/coverage, provenance drift,
 invariant/determinism failures, or floor breaches.
+
+### Record a milestone snapshot
+
+```sh
+collective-sim-cli record \
+  --id <milestone-id> \
+  --title <label> \
+  --suite <smoke|full|holdout> \
+  --baseline <baseline.json> \
+  [--previous <prev-record-or-baseline.json>] \
+  --thresholds scorecard/thresholds.json \
+  --out scorecard/records/<milestone-id>.json \
+  [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] \
+  [--definition-override <selector>=<id>]... \
+  [--amendment <ref|selector=ref>]... \
+  [--notes <text>]
+```
+
+Validates `--baseline` against `--thresholds` for `--suite` (resolving
+optional per-metric `definition_id`, `amendment`, and `rebaseline_id` metadata
+from CLI overrides — with unscoped `--amendment <ref>` falling back across all
+active metrics — then from `--thresholds`, then canonical defaults), persists
+exact raw-recomputed summaries (`median`/`p25`/`p75`/`worst`), zero-tolerance
+safety invariants, per-measurement `unit`, `definition_id`, `rebaseline_id`,
+`amendment`, `measurement_state` (`measured`, `unmeasurable`, `failed`), and
+Floor/Target status in canonical sorted-key JSON, and computes deltas against
+`--previous` only across fully compatible series (emitting explicit
+`not_comparable` reasons on unit switches, formula amendments, re-baselines,
+provenance changes, activations, or unmeasurable/failed runs).
+
+### Generate or verify `scorecard/HISTORY.md`
+
+```sh
+collective-sim-cli history \
+  [--records-dir scorecard/records] \
+  [--thresholds scorecard/thresholds.json] \
+  [--out scorecard/HISTORY.md] \
+  [--check]
+```
+
+Loads all committed milestone records in deterministic chronological order
+(skipping canonical `compare --json-out` ADR comparison reports and
+`non_simulated_report` companion files while validating milestone records and
+stored `median_diff` consistency), segments each
+`(suite, scenario, profile, dimension, metric)` trajectory into strictly
+compatible series across unit, formula-definition, amendment, re-baseline, and
+provenance boundaries, preserves matching raw-baseline `paired` deltas
+distinctly from plain differences of medians, renders separate `direct`,
+`tor`, and `dual` tables against current Floor and Target without retrospective
+comparisons across superseded or incompatible series, distinguishes
+`not yet active`, `UNMEASURABLE`/`FAILED`, and measured zero, and writes
+`markdownlint-cli2`-clean Markdown. Passing `--check` verifies `--out` matches
+bit-for-bit without modifying disk and exits non-zero on drift.
 
 ## Stage 1 and Stage 2 scorecard metrics and safety invariants
 

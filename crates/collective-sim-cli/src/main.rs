@@ -9,8 +9,11 @@
 //!
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
-//!   output for the `run`, `smoke`, `full`, `holdout`, and `compare`
-//!   subcommands.
+//!   output for the `run`, `smoke`, `full`, `holdout`, `compare`, `record`, and
+//!   `history` subcommands.
+//! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
+//!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
+//!   progression ledger generation and `--check` drift verification (`history`).
 //! - `compare`: ADR 0008 Dimensions 1–4 scorecard comparison, provenance and
 //!   unit/formula enforcement, suite-wide partial-dimension coverage,
 //!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
@@ -64,6 +67,7 @@ mod fixture;
 #[cfg(test)]
 mod fixture_tests;
 mod json;
+mod milestone;
 mod runner;
 mod scorecard;
 mod stage2;
@@ -75,10 +79,12 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::cli::{
-    CliCommand, CompareArgs, FullArgs, HoldoutArgs, RunArgs, SmokeArgs, parse_cli_args, usage_text,
+    CliCommand, CompareArgs, FullArgs, HistoryArgs, HoldoutArgs, RecordArgs, RunArgs, SmokeArgs,
+    parse_cli_args, usage_text,
 };
 use crate::compare::{CompareOptions, ParsedScorecardReport, ThresholdsConfig, compare_scorecards};
 use crate::config::{LoadedLinkProfile, LoadedScenario};
+use crate::milestone::{HistoryOptions, RecordOptions, record_milestone, run_history_command};
 use crate::runner::run_scenario_with_jobs;
 use crate::suite::{SuiteRunOptions, run_full_suite, run_holdout_suite, run_smoke_suite};
 
@@ -97,6 +103,8 @@ fn main() -> ExitCode {
         Ok(CliCommand::Full(args)) => execute_full(&args),
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
+        Ok(CliCommand::Record(args)) => execute_record(&args),
+        Ok(CliCommand::History(args)) => execute_history(&args),
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(2)
@@ -323,4 +331,84 @@ fn execute_compare(args: &CompareArgs) -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+fn execute_record(args: &RecordArgs) -> ExitCode {
+    let options = RecordOptions {
+        id: args.id.clone(),
+        title: args.title.clone(),
+        suite: args.suite.clone(),
+        baseline: args.baseline.clone(),
+        previous: args.previous.clone(),
+        thresholds: args.thresholds.clone(),
+        out: args.out.clone(),
+        adr: args.adr.clone(),
+        pr: args.pr.clone(),
+        rebaseline_id: args.rebaseline_id.clone(),
+        definition_overrides: args.definition_overrides.clone(),
+        amendment_overrides: args.amendment_overrides.clone(),
+        milestone_amendment: args.milestone_amendment.clone(),
+        notes: args.notes.clone(),
+    };
+
+    match record_milestone(&options) {
+        Ok(summary) => {
+            println!(
+                "Recorded milestone '{}' (suite: {}, Stage {}, {} scenario(s), {} active metric(s), safety: {}, TARGET_MET: {}, PASS: {}, FLOOR_FAIL: {}) -> {}",
+                summary.milestone_id,
+                summary.suite,
+                summary.active_stage,
+                summary.scenarios_recorded,
+                summary.active_metrics_recorded,
+                if summary.safety_all_passed {
+                    "PASS"
+                } else {
+                    "FAIL"
+                },
+                summary.target_met_count,
+                summary.pass_count,
+                summary.floor_fail_count,
+                summary.out_path.display(),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute_history(args: &HistoryArgs) -> ExitCode {
+    let options = HistoryOptions {
+        records_dir: args.records_dir.clone(),
+        thresholds: args.thresholds.clone(),
+        out: args.out.clone(),
+        check: args.check,
+    };
+
+    match run_history_command(&options) {
+        Ok(outcome) => {
+            if outcome.check_only {
+                println!(
+                    "Verified '{}' is in sync ({} milestone record(s), {} suite(s)).",
+                    outcome.out_path.display(),
+                    outcome.records_loaded,
+                    outcome.suites_rendered,
+                );
+            } else {
+                println!(
+                    "Generated '{}' from {} milestone record(s) across {} suite(s).",
+                    outcome.out_path.display(),
+                    outcome.records_loaded,
+                    outcome.suites_rendered,
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }

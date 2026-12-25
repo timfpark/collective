@@ -859,11 +859,44 @@ impl DecimalBound {
     }
 }
 
+/// Canonical allowed top-level keys in `scorecard/thresholds.json`, shared by
+/// `compare`, `record`, and `history`.
+pub const THRESHOLD_ROOT_ALLOWED_KEYS: &[&str] = &[
+    "schema_version",
+    "active_stage",
+    "description",
+    "bootstrap_resamples",
+    "bootstrap_seed",
+    "dimensions",
+    "safety_invariants",
+    "suites",
+    "scenarios",
+];
+
+/// Canonical allowed per-metric keys in `scorecard/thresholds.json`, shared by
+/// `compare`, `record`, and `history`.
+pub const METRIC_THRESHOLD_ALLOWED_KEYS: &[&str] = &[
+    "direction",
+    "unit",
+    "definition_id",
+    "amendment",
+    "rebaseline_id",
+    "floor",
+    "worst_seed_floor",
+    "target",
+    "min_practical_effect_abs",
+    "min_practical_effect_rel",
+    "notes",
+];
+
 /// Per-`(scenario, profile, dimension, metric)` threshold configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetricThreshold {
     pub direction: MetricDirection,
     pub unit: MetricUnit,
+    pub definition_id: Option<String>,
+    pub amendment: Option<String>,
+    pub rebaseline_id: Option<String>,
     pub floor: f64,
     pub worst_seed_floor: Option<f64>,
     pub target: f64,
@@ -913,21 +946,7 @@ impl ThresholdsConfig {
         let root = JsonValue::parse(input)
             .map_err(|err| CompareError::invalid(format!("JSON error: {err}")))?;
         let obj = require_object(&root, "thresholds root")?;
-        reject_unknown_keys(
-            obj,
-            "thresholds root",
-            &[
-                "schema_version",
-                "active_stage",
-                "description",
-                "bootstrap_resamples",
-                "bootstrap_seed",
-                "dimensions",
-                "safety_invariants",
-                "suites",
-                "scenarios",
-            ],
-        )?;
+        reject_unknown_keys(obj, "thresholds root", THRESHOLD_ROOT_ALLOWED_KEYS)?;
 
         let version = require_u64(obj, "schema_version", "thresholds root")?;
         if version != SCORECARD_SCHEMA_VERSION {
@@ -1466,20 +1485,7 @@ fn parse_metric_threshold(
     ctx: &str,
 ) -> Result<MetricThreshold, CompareError> {
     let obj = require_object(val, ctx)?;
-    reject_unknown_keys(
-        obj,
-        ctx,
-        &[
-            "direction",
-            "unit",
-            "floor",
-            "worst_seed_floor",
-            "target",
-            "min_practical_effect_abs",
-            "min_practical_effect_rel",
-            "notes",
-        ],
-    )?;
+    reject_unknown_keys(obj, ctx, METRIC_THRESHOLD_ALLOWED_KEYS)?;
 
     let direction = match require_str(obj, "direction", ctx)? {
         "lower_is_better" => MetricDirection::LowerIsBetter,
@@ -1491,6 +1497,9 @@ fn parse_metric_threshold(
         }
     };
     let unit = MetricUnit::parse(require_str(obj, "unit", ctx)?, &format!("{ctx}.unit"))?;
+    let definition_id = optional_non_empty_str(obj, "definition_id", ctx)?.map(str::to_owned);
+    let amendment = optional_non_empty_str(obj, "amendment", ctx)?.map(str::to_owned);
+    let rebaseline_id = optional_non_empty_str(obj, "rebaseline_id", ctx)?.map(str::to_owned);
     let floor = require_finite_f64(obj, "floor", ctx)?;
     let worst_seed_floor = optional_finite_f64(obj, "worst_seed_floor", ctx)?;
     let target = require_finite_f64(obj, "target", ctx)?;
@@ -1559,6 +1568,9 @@ fn parse_metric_threshold(
     let threshold = MetricThreshold {
         direction,
         unit,
+        definition_id,
+        amendment,
+        rebaseline_id,
         floor,
         worst_seed_floor,
         target,
@@ -5594,6 +5606,20 @@ fn optional_str<'a>(
     }
 }
 
+fn optional_non_empty_str<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, CompareError> {
+    match optional_str(obj, key, ctx)? {
+        None => Ok(None),
+        Some(s) if s.trim().is_empty() => Err(CompareError::invalid(format!(
+            "{ctx}.{key}: must not be empty when present"
+        ))),
+        Some(s) => Ok(Some(s)),
+    }
+}
+
 fn require_sha256_hex(
     obj: &BTreeMap<String, JsonValue>,
     key: &str,
@@ -8242,6 +8268,9 @@ mod tests {
         let skew_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
             unit: MetricUnit::Milliseconds,
+            definition_id: None,
+            amendment: None,
+            rebaseline_id: None,
             floor: 2000.0,
             worst_seed_floor: None,
             target: 50.0,
@@ -8309,6 +8338,9 @@ mod tests {
         let prop_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
             unit: MetricUnit::Seconds,
+            definition_id: None,
+            amendment: None,
+            rebaseline_id: None,
             floor: 10.0,
             worst_seed_floor: None,
             target: 2.0,
@@ -8376,6 +8408,9 @@ mod tests {
         let big_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
             unit: MetricUnit::Bytes,
+            definition_id: None,
+            amendment: None,
+            rebaseline_id: None,
             floor: 1e18,
             worst_seed_floor: None,
             target: 1.0,
@@ -8440,6 +8475,9 @@ mod tests {
         let rat_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
             unit: MetricUnit::GbPerUsefulGb,
+            definition_id: None,
+            amendment: None,
+            rebaseline_id: None,
             floor: 4.0,
             worst_seed_floor: None,
             target: 3.0,
@@ -8605,6 +8643,9 @@ mod tests {
         let rat_rel_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
             unit: MetricUnit::GbPerUsefulGb,
+            definition_id: None,
+            amendment: None,
+            rebaseline_id: None,
             floor: 4.0,
             worst_seed_floor: None,
             target: 2.5,
