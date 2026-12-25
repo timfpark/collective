@@ -35,6 +35,7 @@ use crate::error::{LinkOrderViolation, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
 use crate::wire::{
     append_envelope_prefix, decode_uvarint, encode_uvarint, envelope_prefix_encoded_len,
+    uvarint_encoded_len,
 };
 
 /// Unstable draft entity-type identifier for immutable [`PolicyRecord`] stored
@@ -473,6 +474,58 @@ pub fn policy_endorsement_signing_transcript(
     out
 }
 
+/// Computes the exact canonical `draft-collection-v0` wire byte length of a
+/// [`PolicyEndorsement`], or `None` on `usize` overflow.
+#[must_use]
+pub(crate) fn policy_endorsement_encoded_len(endorsement: &PolicyEndorsement) -> Option<usize> {
+    let mut total = COLLECTION_RECORD_HEADER_LEN
+        .checked_add(endorsement.collection_id().as_canonical_bytes().len())?
+        .checked_add(uvarint_encoded_len(endorsement.policy_seq()))?
+        .checked_add(endorsement.policy_cid().as_canonical_bytes().len())?
+        .checked_add(uvarint_encoded_len(
+            endorsement.governance_signatures().len() as u64,
+        ))?;
+    for sig in endorsement.governance_signatures() {
+        total = total
+            .checked_add(uvarint_encoded_len(sig.public_key.len() as u64))?
+            .checked_add(sig.public_key.len())?
+            .checked_add(uvarint_encoded_len(sig.signature.len() as u64))?
+            .checked_add(sig.signature.len())?;
+    }
+    Some(total)
+}
+
+/// Computes the exact canonical `draft-collection-v0` wire byte length of a
+/// [`SignedHead`], or `None` on `usize` overflow.
+#[must_use]
+pub(crate) fn signed_head_encoded_len(head: &SignedHead) -> Option<usize> {
+    let mut total = COLLECTION_RECORD_HEADER_LEN
+        .checked_add(head.collection_id().as_canonical_bytes().len())?
+        .checked_add(uvarint_encoded_len(head.policy_seq()))?
+        .checked_add(head.policy_cid().as_canonical_bytes().len())?
+        .checked_add(uvarint_encoded_len(head.seq()))?
+        .checked_add(head.target_cid().as_canonical_bytes().len())?;
+    total = total.checked_add(1)?;
+    if let Some(prev) = head.prev_head_hash() {
+        total = total.checked_add(prev.as_canonical_bytes().len())?;
+    }
+    total = total.checked_add(1)?;
+    if let Some(cid) = head.history_index() {
+        total = total.checked_add(cid.as_canonical_bytes().len())?;
+    }
+    total = total.checked_add(if head.issued_at().is_some() { 9 } else { 1 })?;
+    total = total.checked_add(if head.valid_until().is_some() { 9 } else { 1 })?;
+    total = total.checked_add(uvarint_encoded_len(head.publisher_signatures().len() as u64))?;
+    for sig in head.publisher_signatures() {
+        total = total
+            .checked_add(uvarint_encoded_len(sig.public_key.len() as u64))?
+            .checked_add(sig.public_key.len())?
+            .checked_add(uvarint_encoded_len(sig.signature.len() as u64))?
+            .checked_add(sig.signature.len())?;
+    }
+    Some(total)
+}
+
 /// Encodes a validated [`PolicyEndorsement`] into its canonical domain-separated
 /// wire bytes (`0x00 || "COLCOLL" || 0x81 || ...`).
 ///
@@ -486,7 +539,13 @@ pub fn encode_policy_endorsement(
     policy: FormatPolicy,
 ) -> Result<Vec<u8>, CollectionError> {
     endorsement.validate(bounds, policy)?;
-    let mut out = Vec::new();
+    let expected_len =
+        policy_endorsement_encoded_len(endorsement).ok_or(CollectionError::BoundsExceeded {
+            kind: CollectionBoundKind::EndorsementBytes,
+            actual: usize::MAX,
+            limit: bounds.max_endorsement_bytes,
+        })?;
+    let mut out = Vec::with_capacity(expected_len);
     out.extend_from_slice(COLLECTION_RECORD_DOMAIN_MAGIC);
     out.push(CollectionRecordKind::DRAFT_POLICY_ENDORSEMENT);
     out.push(endorsement.endorsement_version().as_u8());
@@ -498,6 +557,7 @@ pub fn encode_policy_endorsement(
         encode_len_prefixed_bytes(sig.public_key.as_bytes(), &mut out);
         encode_len_prefixed_bytes(sig.signature.as_bytes(), &mut out);
     }
+    debug_assert_eq!(out.len(), expected_len);
     if out.len() > bounds.max_endorsement_bytes {
         return Err(CollectionError::BoundsExceeded {
             kind: CollectionBoundKind::EndorsementBytes,
@@ -671,7 +731,12 @@ pub fn encode_signed_head(
     policy: FormatPolicy,
 ) -> Result<Vec<u8>, CollectionError> {
     head.validate(bounds, policy)?;
-    let mut out = Vec::new();
+    let expected_len = signed_head_encoded_len(head).ok_or(CollectionError::BoundsExceeded {
+        kind: CollectionBoundKind::SignedHeadBytes,
+        actual: usize::MAX,
+        limit: bounds.max_signed_head_bytes,
+    })?;
+    let mut out = Vec::with_capacity(expected_len);
     out.extend_from_slice(COLLECTION_RECORD_DOMAIN_MAGIC);
     out.push(CollectionRecordKind::DRAFT_SIGNED_HEAD);
     encode_signed_head_body_into(head, &mut out);
@@ -680,6 +745,7 @@ pub fn encode_signed_head(
         encode_len_prefixed_bytes(sig.public_key.as_bytes(), &mut out);
         encode_len_prefixed_bytes(sig.signature.as_bytes(), &mut out);
     }
+    debug_assert_eq!(out.len(), expected_len);
     if out.len() > bounds.max_signed_head_bytes {
         return Err(CollectionError::BoundsExceeded {
             kind: CollectionBoundKind::SignedHeadBytes,

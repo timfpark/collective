@@ -7,18 +7,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use collective_object::{
-    Cid, CidVersion, CollectionBounds, CollectionError, CollectionFaultAttribution,
-    CollectionFormatField, CollectionId, CollectionIdVersion, CollectionKeyListField,
-    CollectionRecordKind, EnvelopeVersion, FormatPolicy, GovernancePublicKey, HashAlgorithm,
-    HeadFreshness, HeadOrdering, HeadPosition, LinkOrderViolation, ObjectBounds,
-    PayloadCodecVersion, PolicyAnchor, PolicyChainInput, PolicyChainStep, PolicyFormatSpec,
-    PolicyVersion, PublisherPublicKey, STALE_HEAD_WARNING_BANNER, SerializationCodec,
-    ThresholdRole, UnsupportedFormatReason, compute_signed_head_hash, decode_policy_endorsement,
-    decode_policy_format_spec, decode_policy_record_payload, decode_signed_head,
-    encode_genesis_policy_object, encode_policy_endorsement, encode_policy_format_spec,
-    encode_policy_record_payload, encode_signed_head, encode_successor_policy_object,
-    evaluate_head_freshness, policy_endorsement_signing_transcript, signed_head_signing_transcript,
-    verify_policy_chain, verify_signed_head,
+    Cid, CidVersion, CollectionBoundKind, CollectionBounds, CollectionError,
+    CollectionFaultAttribution, CollectionFormatField, CollectionId, CollectionIdVersion,
+    CollectionKeyListField, CollectionRecordKind, EnvelopeVersion, FormatPolicy,
+    GovernancePublicKey, HashAlgorithm, HeadFreshness, HeadOrdering, HeadPosition,
+    LinkOrderViolation, ObjectBounds, PayloadCodecVersion, PolicyAnchor, PolicyChainInput,
+    PolicyChainStep, PolicyFormatSpec, PolicyVersion, PublisherPublicKey,
+    STALE_HEAD_WARNING_BANNER, SerializationCodec, ThresholdRole, UnsupportedFormatReason,
+    compute_signed_head_hash, decode_policy_endorsement, decode_policy_format_spec,
+    decode_policy_record_payload, decode_signed_head, encode_genesis_policy_object,
+    encode_policy_endorsement, encode_policy_format_spec, encode_policy_record_payload,
+    encode_signed_head, encode_successor_policy_object, evaluate_head_freshness,
+    policy_endorsement_signing_transcript, signed_head_signing_transcript, verify_policy_chain,
+    verify_signed_head,
 };
 use sha2::{Digest, Sha256};
 
@@ -1338,5 +1339,148 @@ fn end_to_end_subset_independence_key_role_separation_and_two_epoch_migration() 
     assert_eq!(
         verified_head2.head_hash.hash_algorithm(),
         HashAlgorithm::DRAFT_SHA512
+    );
+}
+
+#[test]
+fn typed_verifiers_enforce_aggregate_wire_size_bounds_before_signature_callbacks() {
+    let obj_bounds = ObjectBounds::DRAFT_DEFAULT;
+    let default_bounds = CollectionBounds::DRAFT_DEFAULT;
+
+    let col_id =
+        CollectionId::from_canonical_bytes(&read_rel_fixture("valid/collection-id-sha256.bin"))
+            .expect("col_id");
+    let p0_raw = read_rel_fixture("valid/policy-genesis-v0-object.bin");
+    let p1_raw = read_rel_fixture("valid/policy-successor-v1-object.bin");
+    let end1_raw = read_rel_fixture("valid/policy-endorsement-v1-quorum-ab.bin");
+    let end1 = decode_policy_endorsement(&end1_raw, &default_bounds, FormatPolicy::AllowDraft)
+        .expect("decode end1");
+
+    // PolicyEndorsement: exact wire length verifies; 1 byte below rejects before callback.
+    let exact_end_bounds = CollectionBounds {
+        max_endorsement_bytes: end1_raw.len(),
+        ..default_bounds
+    };
+    let chain = verify_policy_chain(
+        &col_id,
+        PolicyChainInput::new(
+            &p0_raw,
+            &[PolicyChainStep {
+                raw_policy_bytes: &p1_raw,
+                endorsement: &end1,
+            }],
+        ),
+        None,
+        &obj_bounds,
+        &exact_end_bounds,
+        FormatPolicy::AllowDraft,
+        fixture_verify_governance,
+    )
+    .expect("exact max_endorsement_bytes must verify");
+    assert_eq!(chain.active_policy_seq(), 1);
+
+    let tight_end_bounds = CollectionBounds {
+        max_endorsement_bytes: end1_raw.len() - 1,
+        ..default_bounds
+    };
+    let mut gov_calls = 0usize;
+    let end_err = verify_policy_chain(
+        &col_id,
+        PolicyChainInput::new(
+            &p0_raw,
+            &[PolicyChainStep {
+                raw_policy_bytes: &p1_raw,
+                endorsement: &end1,
+            }],
+        ),
+        None,
+        &obj_bounds,
+        &tight_end_bounds,
+        FormatPolicy::AllowDraft,
+        |pk, tr, sig| {
+            gov_calls += 1;
+            fixture_verify_governance(pk, tr, sig)
+        },
+    )
+    .expect_err("endorsement 1 byte over max_endorsement_bytes must fail");
+    assert_eq!(
+        end_err,
+        CollectionError::BoundsExceeded {
+            kind: CollectionBoundKind::EndorsementBytes,
+            actual: end1_raw.len(),
+            limit: end1_raw.len() - 1,
+        }
+    );
+    assert_eq!(
+        end_err.fault_attribution(),
+        CollectionFaultAttribution::Protocol
+    );
+    assert_eq!(
+        gov_calls, 0,
+        "governance signature callback must not run when max_endorsement_bytes is exceeded"
+    );
+
+    // SignedHead: exact wire length verifies; 1 byte below rejects before callback.
+    let chain0 = verify_policy_chain(
+        &col_id,
+        PolicyChainInput::genesis_only(&p0_raw),
+        None,
+        &obj_bounds,
+        &default_bounds,
+        FormatPolicy::AllowDraft,
+        fixture_verify_governance,
+    )
+    .expect("chain0");
+    let head0_raw = read_rel_fixture("valid/signed-head-epoch0-seq1.bin");
+    let head0 = decode_signed_head(&head0_raw, &default_bounds, FormatPolicy::AllowDraft)
+        .expect("decode head0");
+
+    let exact_head_bounds = CollectionBounds {
+        max_signed_head_bytes: head0_raw.len(),
+        ..default_bounds
+    };
+    let verified = verify_signed_head(
+        &head0,
+        &chain0,
+        None,
+        &exact_head_bounds,
+        FormatPolicy::AllowDraft,
+        fixture_verify_publisher,
+    )
+    .expect("exact max_signed_head_bytes must verify");
+    assert_eq!(verified.position, HeadPosition::new(0, 1));
+
+    let tight_head_bounds = CollectionBounds {
+        max_signed_head_bytes: head0_raw.len() - 1,
+        ..default_bounds
+    };
+    let mut pub_calls = 0usize;
+    let head_err = verify_signed_head(
+        &head0,
+        &chain0,
+        None,
+        &tight_head_bounds,
+        FormatPolicy::AllowDraft,
+        |pk, tr, sig| {
+            pub_calls += 1;
+            fixture_verify_publisher(pk, tr, sig)
+        },
+    )
+    .expect_err("head 1 byte over max_signed_head_bytes must fail");
+    assert_eq!(
+        head_err,
+        CollectionError::BoundsExceeded {
+            kind: CollectionBoundKind::SignedHeadBytes,
+            actual: head0_raw.len(),
+            limit: head0_raw.len() - 1,
+        }
+    );
+    assert_eq!(
+        head_err.fault_attribution(),
+        CollectionFaultAttribution::Protocol
+    );
+    assert_eq!(
+        pub_calls, 0,
+        "publisher signature callback must not run when max_signed_head_bytes is exceeded"
     );
 }

@@ -16,6 +16,7 @@ use crate::collection::error::{
 };
 use crate::collection::id::{CollectionId, check_not_sentinel, check_version_id};
 use crate::collection::policy::{PublisherSignature, validate_signature_list};
+use crate::collection::wire::signed_head_encoded_len;
 use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
 
 /// Fixed length in bytes of the [`HeadHash`] binary header
@@ -353,7 +354,20 @@ impl SignedHead {
             CollectionBoundKind::PublisherKeys,
             |s| s.public_key.as_bytes(),
             |s| s.signature.as_bytes(),
-        )
+        )?;
+        let encoded_len = signed_head_encoded_len(self).ok_or(CollectionError::BoundsExceeded {
+            kind: CollectionBoundKind::SignedHeadBytes,
+            actual: usize::MAX,
+            limit: bounds.max_signed_head_bytes,
+        })?;
+        if encoded_len > bounds.max_signed_head_bytes {
+            return Err(CollectionError::BoundsExceeded {
+                kind: CollectionBoundKind::SignedHeadBytes,
+                actual: encoded_len,
+                limit: bounds.max_signed_head_bytes,
+            });
+        }
+        Ok(())
     }
 
     /// Returns the head record version.

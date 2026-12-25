@@ -15,6 +15,7 @@ use crate::collection::id::{
     CollectionId, GenesisCidFormat, PolicyFormatSpec, PolicyVersion,
     check_policy_version_supported, check_version_id,
 };
+use crate::collection::wire::policy_endorsement_encoded_len;
 use crate::error::LinkOrderViolation;
 use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
 
@@ -537,7 +538,21 @@ impl PolicyEndorsement {
             CollectionBoundKind::GovernanceKeys,
             |s| s.public_key.as_bytes(),
             |s| s.signature.as_bytes(),
-        )
+        )?;
+        let encoded_len =
+            policy_endorsement_encoded_len(self).ok_or(CollectionError::BoundsExceeded {
+                kind: CollectionBoundKind::EndorsementBytes,
+                actual: usize::MAX,
+                limit: bounds.max_endorsement_bytes,
+            })?;
+        if encoded_len > bounds.max_endorsement_bytes {
+            return Err(CollectionError::BoundsExceeded {
+                kind: CollectionBoundKind::EndorsementBytes,
+                actual: encoded_len,
+                limit: bounds.max_endorsement_bytes,
+            });
+        }
+        Ok(())
     }
 
     /// Returns the endorsement record version.
