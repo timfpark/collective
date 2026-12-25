@@ -1,9 +1,9 @@
-//! Generic schema-agnostic Merkle DAG bottom-up path-rewrite edits, built-in
-//! draft [`DagNode`] orchestration, and offline immutable [`Commit`] chaining
-//! on [`Host`] (ADRs 0001, 0002, 0003, 0008, 0009, and 0010).
+//! Generic schema-agnostic Merkle DAG bottom-up path-rewrite edits and
+//! built-in draft [`DagNode`] orchestration on [`Host`] (ADRs 0001, 0002,
+//! 0003, 0008, 0009, and 0010).
 //!
-//! All edit and commit operations stay strictly schema-agnostic (zero file,
-//! directory, book, or page semantics):
+//! All edit operations stay strictly schema-agnostic (zero file, directory,
+//! book, or page semantics):
 //! - [`Host::edit_dag`] rewrites **only** the affected ancestor path(s) up to
 //!   a new root `R2` for any caller-supplied [`DagEditCodec`], copying all
 //!   unchanged sibling [`ObjectRef`] values verbatim without re-fetching or
@@ -13,10 +13,9 @@
 //! - No-op edits producing `R2.cid() == R1.cid()` are rejected with
 //!   [`EditError::NoOpEdit`] before mutating [`collective_storage::LocalStore`]
 //!   (ADR 0008).
-//! - [`Host::commit_edition`] writes and flushes a minimal immutable [`Commit`]
-//!   object 100% offline (`0` peer bytes) whose visible `links` contain solely
-//!   `[root.cid()]`, keeping any optional historical `parent` commit mention
-//!   strictly inside the payload (ADR 0003).
+//!
+//! Immutable commit history orchestration lives in [`crate::commit`] per
+//! ADR 0013.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -31,10 +30,7 @@ use collective_object::{
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::LocalStoreError;
 
-use crate::dag::{
-    Commit, DagNode, decode_commit_object, decode_dag_node_object, encode_commit_object,
-    encode_dag_node, encode_dag_node_object,
-};
+use crate::dag::{DagNode, decode_dag_node_object, encode_dag_node, encode_dag_node_object};
 use crate::host::{
     AccessGrantResolver, CachePolicy, DagPathOutcome, DagPathStep, DagTraversalError, Host,
     ObjectEncryption, PublishAccessEnvelope, PublishError, PublishedAccessEnvelope, RawSource,
@@ -1134,95 +1130,6 @@ pub struct DagNodeReadOutcome {
     pub telemetry: ReadTelemetry,
 }
 
-/// Options controlling [`Host::commit_edition`].
-#[derive(Clone, Debug, Default)]
-pub struct CommitOptions {
-    /// Encryption mode for the `Commit` object itself.
-    ///
-    /// When `None` (default), matches `root`: [`ObjectEncryption::Keyed`] for
-    /// a keyed `root` (preventing plaintext key exposure per ADR 0010), and
-    /// [`ObjectEncryption::Public`] for a public `root`. Requesting
-    /// [`ObjectEncryption::Public`] for a keyed `root` is rejected.
-    pub encryption: Option<ObjectEncryption>,
-    /// Optional recipient-anonymous [`AccessEnvelope`] wrapping the published
-    /// keyed commit [`ObjectRef`] (ADR 0010). Rejected if the commit is not
-    /// keyed.
-    pub access_envelope: Option<PublishAccessEnvelope>,
-    /// Optional override for pinning the published commit CID (and any
-    /// published `AccessEnvelope` CID). When `None`, inherits
-    /// [`crate::HostConfig::pin_published_roots`].
-    pub pin_roots: Option<bool>,
-}
-
-impl CommitOptions {
-    /// Construct default [`CommitOptions`] (matches `root` encryption mode,
-    /// no access envelope, inherits `pin_published_roots`).
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            encryption: None,
-            access_envelope: None,
-            pin_roots: None,
-        }
-    }
-
-    /// Override the commit object's [`ObjectEncryption`] mode.
-    #[must_use]
-    pub const fn with_encryption(mut self, encryption: ObjectEncryption) -> Self {
-        self.encryption = Some(encryption);
-        self
-    }
-
-    /// Attach a recipient-anonymous [`AccessEnvelope`] wrapping the keyed
-    /// commit [`ObjectRef`].
-    #[must_use]
-    pub fn with_access_envelope(mut self, envelope: PublishAccessEnvelope) -> Self {
-        self.access_envelope = Some(envelope);
-        self
-    }
-
-    /// Explicitly enable or disable pinning of the published commit CID (and
-    /// any published `AccessEnvelope` CID).
-    #[must_use]
-    pub const fn with_pin_roots(mut self, pin: bool) -> Self {
-        self.pin_roots = Some(pin);
-        self
-    }
-}
-
-/// Durable result returned by [`Host::commit_edition`] after
-/// [`collective_storage::LocalStore::flush`] succeeds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublishedCommit {
-    /// Reference to the stored immutable [`Commit`] object
-    /// ([`ObjectRef::Public`] or [`ObjectRef::Keyed`]).
-    pub commit_ref: ObjectRef,
-    /// Validated [`Commit`] entity (`parent` + `root`).
-    pub commit: Commit,
-    /// Optional published [`AccessEnvelope`] wrapping `commit_ref`.
-    pub access_envelope: Option<PublishedAccessEnvelope>,
-    /// Number of distinct objects written to `LocalStore` (`1`, or `2` with an
-    /// `AccessEnvelope`).
-    pub objects_written: usize,
-    /// Total raw stored object bytes written to `LocalStore`.
-    pub bytes_written: u64,
-}
-
-/// Verified and decoded [`Commit`] outcome returned by [`Host::read_commit`]
-/// and [`Host::read_commit_via_envelope`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitReadOutcome {
-    /// Verified bare [`Cid`] of the `Commit` object.
-    pub cid: Cid,
-    /// Validated [`Commit`] entity (`parent` + `root`).
-    pub commit: Commit,
-    /// Verified [`AccessEnvelope`] CID when opened via an access envelope, or
-    /// `None` otherwise.
-    pub envelope_cid: Option<Cid>,
-    /// Read telemetry accumulated while retrieving this commit (and envelope).
-    pub telemetry: ReadTelemetry,
-}
-
 enum EditTrieNode<K, E> {
     Target(DagMutation<E>),
     Interior(BTreeMap<K, EditTrieNode<K, E>>),
@@ -1306,32 +1213,6 @@ impl Host {
             encode_dag_node_object(
                 node,
                 compression,
-                enc,
-                &self.config.bounds,
-                self.config.policy,
-            )
-        })
-    }
-
-    /// Encode one minimal canonical draft [`Commit`] into a content-addressed
-    /// [`EncodedObject`] and trusted [`ObjectRef`] whose visible `links` equal
-    /// `[commit.root().cid()]` (strictly excluding `commit.parent()` per
-    /// ADR 0003).
-    ///
-    /// Does not write to `LocalStore`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ObjectError`] on policy, key-exposure, or bounds violations.
-    pub fn encode_commit(
-        &self,
-        commit: &Commit,
-        encryption: ObjectEncryption,
-    ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
-        self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
-            encode_commit_object(
-                commit,
-                CompressionCodec::NONE,
                 enc,
                 &self.config.bounds,
                 self.config.policy,
@@ -1657,194 +1538,8 @@ impl Host {
             .await
     }
 
-    /// Local-first offline immutable commit save (`0` peer bytes): verifies
-    /// that `root` exists locally in `LocalStore` and decodes cleanly under
-    /// `root`, encodes a canonical draft [`Commit`] linking `root` (keeping
-    /// any optional historical `parent` commit CID strictly outside visible
-    /// `links` per ADR 0003), optionally wraps a keyed commit in a
-    /// recipient-anonymous [`AccessEnvelope`], writes and optionally pins the
-    /// commit in `LocalStore`, and calls `LocalStore::flush()` atomically with
-    /// rollback on failure.
-    ///
-    /// Per ADR 0013, saving a commit locally is **distinct from publication**:
-    /// this method never reserves a tracked-root slot, never adds the commit
-    /// or its access envelope to `tracked_roots` / `OP_LIST_ROOTS`, and never
-    /// advances a mutable head. Explicitly publish the flushed commit (or its
-    /// outer access envelope) via [`Self::publish_dag`],
-    /// [`Self::publish_access_envelope`], or [`Self::track_root`] /
-    /// [`Self::announce_root`] when ready to advertise it to peers.
-    ///
-    /// # Errors
-    ///
-    /// - [`PublishError::ShutDown`] if the host has been shut down.
-    /// - [`PublishError::Object`] on unverifiable `root`, policy/bounds
-    ///   violation, public commit wrapping a keyed `root`, or access-envelope
-    ///   misconfiguration.
-    /// - [`PublishError::LocalStore`] / [`PublishError::IncompleteRollback`]
-    ///   if `root` is absent/corrupt locally or persisting/flushing fails.
-    pub async fn commit_edition(
-        &self,
-        parent: Option<Cid>,
-        root: ObjectRef,
-        options: &CommitOptions,
-    ) -> Result<PublishedCommit, PublishError> {
-        if self.is_shut_down() {
-            return Err(PublishError::ShutDown);
-        }
-        validate_cid_verifiable(root.cid(), self.config.policy)?;
-
-        let encryption = options.encryption.unwrap_or(if root.is_keyed() {
-            ObjectEncryption::Keyed
-        } else {
-            ObjectEncryption::Public
-        });
-        if root.is_keyed() && encryption == ObjectEncryption::Public {
-            return Err(PublishError::Object(ObjectError::MalformedEncoding {
-                detail: "unencrypted Commit cannot carry a keyed root ObjectRef",
-            }));
-        }
-
-        let commit = Commit::new(parent, root);
-
-        // Coordinate local root lookup, encoding, pinning, and flushing under
-        // the write gate so concurrent rollbacks or retirements cannot race
-        // with committing an edition root (100% offline, 0 peer bytes).
-        let _write_permit = self.acquire_storage_write_permit().await?;
-        let host_cancel = self.tasks.cancellation_token();
-        let existing_root_bytes = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.get_object(commit.root().cid())),
-        )
-        .await
-        {
-            Either::First(()) => return Err(PublishError::ShutDown),
-            Either::Second(res) => res?,
-        };
-        decode_object_for_ref(
-            commit.root(),
-            &existing_root_bytes,
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(map_local_publish_decode_error)?;
-
-        let (encoded_commit, commit_ref) = self.encode_commit(&commit, encryption)?;
-        let mut objects = vec![encoded_commit];
-        let mut seen: BTreeSet<Cid> = [commit_ref.cid().clone()].into_iter().collect();
-
-        let published_envelope = match &options.access_envelope {
-            None => None,
-            Some(spec) => {
-                let (encoded_env, published_env) =
-                    self.encode_access_envelope(&commit_ref, spec)?;
-                push_unique_object(&mut objects, &mut seen, encoded_env);
-                Some(published_env)
-            }
-        };
-
-        let pin_roots = options.pin_roots.unwrap_or(self.config.pin_published_roots);
-        let mut roots_to_pin = Vec::new();
-        if pin_roots {
-            roots_to_pin.push(commit_ref.cid().clone());
-            if let Some(env) = &published_envelope {
-                roots_to_pin.push(env.cid.clone());
-            }
-        }
-        let roots_to_pin = dedup_cids(roots_to_pin);
-
-        let objects_written = objects.len();
-        let bytes_written = sum_object_bytes(&objects);
-        self.write_pin_and_flush_locked(&objects, &roots_to_pin)
-            .await?;
-
-        Ok(PublishedCommit {
-            commit_ref,
-            commit,
-            access_envelope: published_envelope,
-            objects_written,
-            bytes_written,
-        })
-    }
-
-    /// Local-first verified [`Commit`] read executing ADR 0009 / ADR 0010
-    /// Steps 1–6 (verifying visible `links == [commit.root().cid()]` before
-    /// opportunistic caching).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReadError`] on unavailability, peer exhaustion, Step 1–6
-    /// validation failure (including `LinkMismatch` if `parent` leaked into
-    /// visible `links`), local storage error, or cancellation.
-    pub async fn read_commit(&self, reference: &ObjectRef) -> Result<CommitReadOutcome, ReadError> {
-        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.read_commit_inner(reference, None, &cancel, &mut ReadState::default())
-            .await
-    }
-
-    /// Local-first verified [`Commit`] read bound to both [`Host::shutdown`]
-    /// and an explicit caller [`CancellationToken`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the same [`ReadError`] variants as [`Self::read_commit`].
-    pub async fn read_commit_with_cancel(
-        &self,
-        reference: &ObjectRef,
-        caller_cancel: CancellationToken,
-    ) -> Result<CommitReadOutcome, ReadError> {
-        let cancel =
-            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.read_commit_inner(reference, None, &cancel, &mut ReadState::default())
-            .await
-    }
-
-    /// Local-first verified [`Commit`] read opened via an [`AccessEnvelope`]
-    /// CID (ADR 0010).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ReadError`] on envelope or commit failure, missing
-    /// permission, local storage error, or cancellation.
-    pub async fn read_commit_via_envelope(
-        &self,
-        envelope_cid: &Cid,
-        resolver: &dyn AccessGrantResolver,
-    ) -> Result<CommitReadOutcome, ReadError> {
-        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        let mut state = ReadState::default();
-        let (commit_ref, _env) = self
-            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
-            .await?;
-        self.read_commit_inner(&commit_ref, Some(envelope_cid.clone()), &cancel, &mut state)
-            .await
-    }
-
-    /// Local-first verified [`Commit`] read via an [`AccessEnvelope`] CID
-    /// bound to both [`Host::shutdown`] and an explicit caller
-    /// [`CancellationToken`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the same [`ReadError`] variants as
-    /// [`Self::read_commit_via_envelope`].
-    pub async fn read_commit_via_envelope_with_cancel(
-        &self,
-        envelope_cid: &Cid,
-        resolver: &dyn AccessGrantResolver,
-        caller_cancel: CancellationToken,
-    ) -> Result<CommitReadOutcome, ReadError> {
-        let cancel =
-            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        let mut state = ReadState::default();
-        let (commit_ref, _env) = self
-            .fetch_and_unwrap_envelope(envelope_cid, resolver, &cancel, &mut state)
-            .await?;
-        self.read_commit_inner(&commit_ref, Some(envelope_cid.clone()), &cancel, &mut state)
-            .await
-    }
-
     // -----------------------------------------------------------------------
-    // Internal edit, DagNode read, and Commit read helpers
+    // Internal edit and DagNode read helpers
     // -----------------------------------------------------------------------
 
     async fn read_dag_node_inner(
@@ -1882,46 +1577,6 @@ impl Host {
         Ok(DagNodeReadOutcome {
             cid: reference.cid().clone(),
             node,
-            envelope_cid,
-            telemetry: state.telemetry,
-        })
-    }
-
-    async fn read_commit_inner(
-        &self,
-        reference: &ObjectRef,
-        envelope_cid: Option<Cid>,
-        cancel: &ReadCancel,
-        state: &mut ReadState,
-    ) -> Result<CommitReadOutcome, ReadError> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
-        let mut step = |_depth: usize, _ref: &ObjectRef, decoded: DecodedObject| {
-            decode_commit_object(&decoded, &bounds, policy)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)
-        };
-        let commit = match self
-            .resolve_and_run_step(0, reference, cancel, state, &mut step)
-            .await
-        {
-            Ok(commit) => commit,
-            Err(
-                DagTraversalError::Read { source, .. } | DagTraversalError::AccessEnvelope(source),
-            ) => {
-                return Err(source);
-            }
-            Err(DagTraversalError::Callback { error, .. }) => match error {},
-        };
-        self.flush_cached_reads(reference.cid(), cancel, state)
-            .await?;
-        if cancel.is_cancelled() {
-            return Err(ReadError::Cancelled {
-                telemetry: state.telemetry,
-            });
-        }
-        Ok(CommitReadOutcome {
-            cid: reference.cid().clone(),
-            commit,
             envelope_cid,
             telemetry: state.telemetry,
         })

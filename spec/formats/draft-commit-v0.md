@@ -54,9 +54,10 @@ All identifiers obey the namespace rules in
 | Entity schema version (`schema_version`) | `draft-history-index-v1` | `0x81` | Unstable draft |
 
 Draft entity types `0x81` (`draft-access-envelope`), `0x82..=0x84` (Stage 1
-library fixtures), `0x85` (`draft-dag-node`), and `0x86` (legacy temporary
-Stage 2 host commit) are already occupied in the simulation draft namespace;
-`0x87` and `0x88` are assigned without collision.
+library fixtures), `0x85` (`draft-dag-node`), and `0x86` (retired temporary
+Stage 2 host commit, removed once `collective-host` migrated to `0x87`) are
+already occupied in the simulation draft namespace; `0x87` and `0x88` are
+assigned without collision.
 
 ## 3. Primitive encodings
 

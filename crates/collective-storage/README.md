@@ -35,9 +35,11 @@ independent of peer networking) and keys immutable objects strictly by bare
   capacity limits, surfacing local integrity failures, and protecting pinned
   objects from eviction.
 - **Metadata namespaces (`metadata`):** Validated canonical lowercase ASCII
-  `MetadataNamespace` identifiers (`InvalidMetadataNamespace`) isolating
-  mutable host-local records (pins, shard boundaries, placement state, routing
-  records, drafts) from immutable content-addressed edition objects.
+  `MetadataNamespace` identifiers (`InvalidMetadataNamespace`) and standardized
+  constants (`MetadataNamespace::COLLECTION_LOCAL_COMMITS` for ADR 0013 pending
+  offline local commit tips) isolating mutable host-local records (pins, shard
+  boundaries, placement state, routing records, drafts, pending local commits)
+  from immutable content-addressed edition objects.
 - **Capacity budget math (`budget`):** Exact integer `u64` accounting via
   `StorageUsage`, `CapacityBudget`, `metadata_entry_bytes`,
   `pin_record_bytes`, `validate_delete_allowed`, `EvictionCandidate`, and
