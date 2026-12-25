@@ -45,8 +45,9 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
 ## Internal module layout
 
-- `src/cli.rs` — CLI flag parsing, seed range expansion, and usage text for
-  `run`, `smoke`, `full`, `holdout`, and `compare`.
+- `src/main.rs` / `src/cli.rs` — Binary entrypoint, CLI flag parsing, seed
+  range expansion, command dispatch, and usage text for `run`, `smoke`, `full`,
+  `holdout`, and `compare`.
 - `src/config/` — Versioned (`schema_version: 1`) scenario manifest and link
   profile loading, validation, and SHA-256 provenance hashing:
   - `src/config/mod.rs` — `ConfigError`, `SUPPORTED_SCHEMA_VERSION`,
@@ -78,8 +79,24 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 - `src/stage2.rs` — Zero-timer continuous durable-storage timeline, logical
   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path survival
   verification, and Stage 2 lifecycle telemetry.
-- `src/runner.rs` — Composition root wiring `collective-host::Host` instances
-  into `collective-sim::Simulator` capabilities and executing seeds.
+- `src/runner/` — Composition root wiring `collective-host::Host` instances
+  into `collective-sim::Simulator` capabilities and executing seeds:
+  - `src/runner/mod.rs` — Runner public boundary (`RunError`, `run_scenario`,
+    `run_scenario_with_jobs`, `run_single_seed`), host wiring, initial seeding,
+    simulation stepping loop, and end-of-run safety-invariant verification.
+  - `src/runner/wire.rs` — Zero-perturbation per-read-attempt `PeerTransport`
+    wire attribution (`ActiveWireCounterGuard`, `WithWireCounter`,
+    `AttemptScopedTransport`).
+  - `src/runner/workload.rs` — Initial dataset publishing, collection fixture
+    builder, deterministic reader workload scheduling, read target execution,
+    and `OpeningSpeedAccumulator`.
+  - `src/runner/lifecycle.rs` — Stage 2 lifecycle event scheduling and helpers:
+    sleep/wake outages, permanent departures and repair horizons,
+    quiet-background DAG edits (with runner-boundary no-op rejection), and
+    edition retirements.
+  - `src/runner/tests/` — Extracted runner unit and composition test suites
+    split by domain (`opening_speed_and_wire.rs`, `departures.rs`,
+    `durability.rs`, `edits.rs`, `hosting_and_retirements.rs`, `shared_dag.rs`).
 - `src/suite.rs` — Multi-scenario, multi-profile `smoke`, `full`, and `holdout`
   suite orchestration, holdout isolation guards, duplicate-seed trace checks,
   and bounded `--jobs` parallel execution.
