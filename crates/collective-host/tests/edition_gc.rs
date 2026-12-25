@@ -2271,3 +2271,386 @@ fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_
     );
     assert_eq!(replica_store.usage_snapshot().durable_metadata_bytes, 0);
 }
+
+#[test]
+fn partial_holdings_survive_two_pass_reconciliation_with_unavailable_intermediate_ancestor() {
+    let net = TestNet::new();
+    let ph_ns = MetadataNamespace::from_static("replication.partial_holdings");
+
+    // Build a 3-level DAG: R -> M -> D.
+    // Pass 1 (k_target = 2):
+    //   - peer1 holds {R, M, D} (complete copy = 1)
+    //   - peer2 holds {R, M} (present_count = 2 for R and M -> InspectLinksOnly)
+    //   - D has present_count = 1 < 2 -> StoreUnderReplicated
+    // So Pass 1 inspects R and M without storing them and persists D under partial_holdings[R].
+    let peer1_id = PeerId::new("two-pass-peer-1");
+    let peer1_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer1 = net.host(
+        HostConfig::new(peer1_id.clone()),
+        8520,
+        Arc::clone(&peer1_store),
+    );
+    net.transport
+        .register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let (leaf_d_enc, leaf_d_ref) = peer1
+        .encode_object(
+            &[],
+            b"deep-durable-descendant-D",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (mid_m_enc, mid_m_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(leaf_d_ref.cid()),
+            b"intermediate-ancestor-M",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (root_r_enc, root_r_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(mid_m_ref.cid()),
+            b"tracked-root-R",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [leaf_d_enc, mid_m_enc.clone(), root_r_enc.clone()],
+        root_r_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    let peer2_id = PeerId::new("two-pass-peer-2");
+    let peer2_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer2 = net.host(
+        HostConfig::new(peer2_id.clone()),
+        8521,
+        Arc::clone(&peer2_store),
+    );
+    net.transport
+        .register_peer(peer2_id.clone(), peer2.peer_handler());
+    block_on_ready(peer2.write_objects([mid_m_enc.clone(), root_r_enc], &[])).unwrap();
+
+    let replica_store = Arc::new(MemoryLocalStore::unlimited());
+    let replica = net.host(
+        HostConfig::new(PeerId::new("two-pass-replica"))
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()]),
+            ),
+        8522,
+        Arc::clone(&replica_store),
+    );
+
+    // Pass 1: inspect R and M without storing them; persist D + partial_holdings[R].
+    let pass1 = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(pass1.total_objects_pulled, 1);
+    assert!(pass1.flushes_completed >= 1);
+    assert!(!block_on_ready(replica_store.contains_object(root_r_ref.cid())).unwrap());
+    assert!(!block_on_ready(replica_store.contains_object(mid_m_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+
+    // Pass 2: R drops to present_count = 1 (stored locally!) while intermediate ancestor M is
+    // unavailable on all peers (PulledObject::Unavailable). The flush for R must NOT discard
+    // partial_holdings[R] because D is still not locally reachable from R.
+    block_on_ready(peer2_store.delete_object(root_r_ref.cid())).unwrap();
+    block_on_ready(peer2_store.delete_object(mid_m_ref.cid())).unwrap();
+    block_on_ready(peer2_store.flush()).unwrap();
+    block_on_ready(peer1_store.delete_object(mid_m_ref.cid())).unwrap();
+    block_on_ready(peer1_store.flush()).unwrap();
+
+    let pass2 = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(pass2.total_objects_pulled, 1);
+    assert!(pass2.flushes_completed >= 1);
+    assert!(block_on_ready(replica_store.is_object_durable(root_r_ref.cid())).unwrap());
+    assert!(!block_on_ready(replica_store.contains_object(mid_m_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+
+    // Plant a stray orphan, simulate crash, reconstruct a fresh Host with the same tracked root,
+    // and run an offline full-store sweep BEFORE any reconciliation: stray is reclaimed while
+    // BOTH durable R and durable D survive intact!
+    let (stray_enc, stray_ref) = replica
+        .encode_object(
+            &[],
+            b"two-pass-stray-orphan",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(replica.write_objects([stray_enc], &[])).unwrap();
+    drop(replica);
+    replica_store.simulate_crash();
+
+    let fault_store = Arc::new(GcFaultStore::new(Arc::clone(&replica_store)));
+    let rebuilt = net.host(
+        HostConfig::new(PeerId::new("two-pass-replica-rebuilt"))
+            .with_known_peers([peer1_id, peer2_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()]),
+            ),
+        8523,
+        Arc::clone(&fault_store),
+    );
+
+    let peer_calls_before_gc = net.total_peer_calls();
+    let gc_out =
+        block_on_ready(rebuilt.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(gc_out.deleted_cids, vec![stray_ref.cid().clone()]);
+    assert!(block_on_ready(replica_store.is_object_durable(root_r_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    replica_store.simulate_crash();
+    assert!(block_on_ready(replica_store.contains_object(root_r_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
+
+    // Pass 3: once M becomes available again, if flush fails during metadata pruning,
+    // partial_holdings[R] is restored in live state; once flush succeeds and R -> M -> D is
+    // proven locally reachable, partial_holdings[R] is cleanly removed and all 3 objects survive
+    // offline GC after reconstruction!
+    block_on_ready(peer1.write_objects([mid_m_enc], &[])).unwrap();
+    fault_store.fail_next_flush(LocalStoreError::Io(
+        "injected flush failure during partial-holdings pruning".into(),
+    ));
+    let pass3_err = block_on_ready(rebuilt.reconcile_once()).unwrap_err();
+    assert!(matches!(
+        pass3_err,
+        collective_host::ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+
+    let pass3 = block_on_ready(rebuilt.reconcile_once()).unwrap();
+    assert!(pass3.flushes_completed >= 1);
+    assert!(block_on_ready(replica_store.is_object_durable(mid_m_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(replica_store.usage_snapshot().durable_metadata_bytes, 0);
+
+    let peer_calls_after_pass3 = net.total_peer_calls();
+    let gc_complete =
+        block_on_ready(rebuilt.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_after_pass3);
+    assert!(gc_complete.deleted_cids.is_empty());
+    assert!(block_on_ready(replica_store.is_object_durable(root_r_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(mid_m_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+}
+
+#[test]
+fn partial_holdings_metadata_budget_exhaustion_fails_closed_before_admitting_dependent_writes() {
+    let net = TestNet::new();
+    let ph_ns = MetadataNamespace::from_static("replication.partial_holdings");
+
+    // Build DAG R -> B -> D where D is tiny (fits in remaining budget) while R's partial-holdings
+    // metadata entry for detached branch B requires more bytes than remaining capacity.
+    let peer1_id = PeerId::new("budget-meta-peer-1");
+    let peer1_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer1 = net.host(
+        HostConfig::new(peer1_id.clone()),
+        8530,
+        Arc::clone(&peer1_store),
+    );
+    net.transport
+        .register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let (leaf_d_enc, leaf_d_ref) = peer1
+        .encode_object(&[], b"d", CompressionCodec::NONE, ObjectEncryption::Public)
+        .unwrap();
+    let (branch_b_enc, branch_b_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(leaf_d_ref.cid()),
+            b"cached-detached-branch-B",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (root_r_enc, root_r_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(branch_b_ref.cid()),
+            b"absent-inspected-root-R",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [leaf_d_enc, branch_b_enc.clone(), root_r_enc.clone()],
+        root_r_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    // peer2 holds only R so R has present_count = 2 >= k_target, complete_copy_count = 1 < 2
+    // (InspectLinksOnly), while D has present_count = 1 < 2 (StoreUnderReplicated).
+    let peer2_id = PeerId::new("budget-meta-peer-2");
+    let peer2_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer2 = net.host(
+        HostConfig::new(peer2_id.clone()),
+        8531,
+        Arc::clone(&peer2_store),
+    );
+    net.transport
+        .register_peer(peer2_id.clone(), peer2.peer_handler());
+    block_on_ready(peer2.write_objects([root_r_enc], &[])).unwrap();
+
+    let replica_store = Arc::new(MemoryLocalStore::unlimited());
+    let replica = net.host(
+        HostConfig::new(PeerId::new("budget-meta-replica"))
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()]),
+            ),
+        8532,
+        Arc::clone(&replica_store),
+    );
+
+    // Pre-cache B locally (unpinned, durable, no partial_holdings metadata yet).
+    block_on_ready(replica.write_objects([branch_b_enc.clone()], &[])).unwrap();
+    let pre_usage = replica_store.usage_snapshot().durable_bytes();
+    let d_len = block_on_ready(peer1_store.object_size(leaf_d_ref.cid())).unwrap();
+    // Exact byte cost of `replication.partial_holdings` entry for R -> {B}:
+    // namespace bytes + key (R CID) + value (1B version + 4B count + B CID).
+    let meta_len = (ph_ns.as_str().len()
+        + root_r_ref.cid().as_canonical_bytes().len()
+        + 1
+        + 4
+        + branch_b_ref.cid().as_canonical_bytes().len()) as u64;
+    assert!(
+        d_len < meta_len,
+        "test requires D ({d_len} B) to fit while ownership metadata ({meta_len} B) does not"
+    );
+
+    // Budget fits D with headroom, but CANNOT fit the partial-holdings ownership entry for B.
+    let budget_for_d_only = pre_usage + d_len + 16;
+    assert!(budget_for_d_only < pre_usage + meta_len);
+    replica_store.set_budget(budget_for_d_only).unwrap();
+
+    // Reconciliation must fail closed on B's ownership metadata BEFORE admitting dependent write D!
+    let rec_exhausted = block_on_ready(replica.reconcile_once()).unwrap();
+    assert!(rec_exhausted.budget_exhausted);
+    assert_eq!(rec_exhausted.total_objects_pulled, 0);
+    assert_eq!(rec_exhausted.flushes_completed, 0);
+    assert!(!block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_none()
+    );
+
+    // Also verify zero-headroom in-place corrupt repair behind absent R fails closed when B is
+    // not yet recorded in partial_holdings[R].
+    replica_store.set_budget(pre_usage).unwrap();
+    replica_store.corrupt_stored_object(branch_b_ref.cid());
+    let rec_corrupt = block_on_ready(replica.reconcile_once()).unwrap();
+    assert!(rec_corrupt.budget_exhausted);
+    assert_eq!(rec_corrupt.total_objects_pulled, 0);
+    assert_eq!(rec_corrupt.flushes_completed, 0);
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_none()
+    );
+    // Restore clean B before crash/reconstruction check.
+    replica_store.set_budget(u64::MAX).unwrap();
+    block_on_ready(replica.write_objects([branch_b_enc.clone()], &[])).unwrap();
+    replica_store.set_budget(budget_for_d_only).unwrap();
+
+    // Reconstruct the host over the crash-recovered store and sweep offline: D was never admitted
+    // unprotected, and unowned cached B is cleanly reclaimable with zero peer I/O.
+    drop(replica);
+    replica_store.simulate_crash();
+    let rebuilt_exhausted = net.host(
+        HostConfig::new(PeerId::new("budget-meta-replica-rebuilt-1"))
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()]),
+            ),
+        8533,
+        Arc::clone(&replica_store),
+    );
+    let peer_calls_before_gc = net.total_peer_calls();
+    let gc_exhausted =
+        block_on_ready(rebuilt_exhausted.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert!(!block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
+    assert_eq!(gc_exhausted.deleted_cids, vec![branch_b_ref.cid().clone()]);
+
+    // Companion control: re-cache B and grant exact budget for partial_holdings[R] = {B} + D.
+    // Ownership is established BEFORE D is admitted, both flush atomically, and BOTH B and D
+    // survive host reconstruction and offline GC!
+    replica_store
+        .set_budget(pre_usage + meta_len + d_len)
+        .unwrap();
+    block_on_ready(rebuilt_exhausted.write_objects([branch_b_enc], &[])).unwrap();
+    let rec_exact = block_on_ready(rebuilt_exhausted.reconcile_once()).unwrap();
+    assert!(!rec_exact.budget_exhausted);
+    assert_eq!(rec_exact.total_objects_pulled, 1);
+    assert!(rec_exact.flushes_completed >= 1);
+    assert!(block_on_ready(replica_store.is_object_durable(branch_b_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+
+    drop(rebuilt_exhausted);
+    replica_store.simulate_crash();
+    let rebuilt_protected = net.host(
+        HostConfig::new(PeerId::new("budget-meta-replica-rebuilt-2"))
+            .with_known_peers([peer1_id, peer2_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()]),
+            ),
+        8534,
+        Arc::clone(&replica_store),
+    );
+    let peer_calls_before_protected_gc = net.total_peer_calls();
+    let gc_protected =
+        block_on_ready(rebuilt_protected.collect_garbage(&RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_protected_gc);
+    assert!(gc_protected.deleted_cids.is_empty());
+    assert!(block_on_ready(replica_store.is_object_durable(branch_b_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+}

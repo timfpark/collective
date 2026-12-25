@@ -1592,16 +1592,24 @@ enum PulledObject {
 
 enum StorePullOutcome {
     Stored { newly_inserted: bool },
-    AlreadyDurable,
+    AlreadyDurable { metadata_updated: bool },
     BudgetExhausted,
     RootStale,
 }
 
-enum SyncPartialHoldingsOutcome {
-    Unchanged,
-    Updated,
+enum EnsurePartialHoldingOutcome {
+    AlreadyRecorded,
+    Recorded,
     BudgetExhausted,
+    ObjectMissing,
+    ObjectCorrupt,
     RootStale,
+}
+
+enum EnsurePartialHoldingLocked {
+    AlreadyRecorded,
+    Recorded { prev_raw: Option<Arc<[u8]>> },
+    BudgetExhausted,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2195,8 +2203,6 @@ impl ReplicationEngine {
         let mut needs_flush = false;
         let mut pass_volatile_writes: Vec<Cid> = Vec::new();
         let mut pass_partial_holdings_prev: Option<Option<Arc<[u8]>>> = None;
-        let mut detached_roots: BTreeSet<Cid> = BTreeSet::new();
-        let mut had_absent_ancestor = false;
         // Separate budget-exhaustion reporting from write gating so an
         // oversized optional volunteered copy failing capacity does not block
         // smaller under-replicated descendant repairs when positive headroom
@@ -2249,42 +2255,131 @@ impl ReplicationEngine {
                 Ok(raw_bytes) => {
                     match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
                         Ok(envelope) => {
-                            self.control_state.record_tracked_root_holding(
-                                root_cid,
-                                track_gen,
-                                cid.clone(),
-                            );
+                            let mut ownership_established = true;
+                            let mut local_outcome = (true, false);
                             if parent_absent {
-                                detached_roots.insert(cid.clone());
-                            }
-                            if self.control_state.is_unflushed(&cid)
-                                || !self.is_local_object_durable(&cid, cancel).await?
-                            {
-                                needs_flush = true;
-                            }
-                            for child in envelope.links() {
-                                if visited.insert(child.clone()) {
-                                    queue.push_back((child.clone(), false));
+                                // Establish durable ownership for a detached
+                                // subtree root BEFORE admitting dependent
+                                // writes or flushing its subtree.
+                                match self
+                                    .ensure_detached_partial_holding_for_root(
+                                        root_cid,
+                                        track_gen,
+                                        &cid,
+                                        &mut pass_partial_holdings_prev,
+                                        cancel,
+                                    )
+                                    .await?
+                                {
+                                    EnsurePartialHoldingOutcome::AlreadyRecorded => {}
+                                    EnsurePartialHoldingOutcome::Recorded => {
+                                        needs_flush = true;
+                                    }
+                                    EnsurePartialHoldingOutcome::BudgetExhausted => {
+                                        budget_exhausted = true;
+                                        work.budget_exhausted = true;
+                                        ownership_established = false;
+                                    }
+                                    EnsurePartialHoldingOutcome::ObjectMissing => {
+                                        ownership_established = false;
+                                        local_outcome = (false, false);
+                                    }
+                                    EnsurePartialHoldingOutcome::ObjectCorrupt => {
+                                        ownership_established = false;
+                                        local_outcome = (false, true);
+                                    }
+                                    EnsurePartialHoldingOutcome::RootStale => {
+                                        self.cleanup_stale_volatile_writes(
+                                            root_cid,
+                                            track_gen,
+                                            &pass_volatile_writes,
+                                            &mut pass_partial_holdings_prev,
+                                            cancel,
+                                        )
+                                        .await?;
+                                        return Ok(None);
+                                    }
                                 }
                             }
-                            (true, false)
+                            if ownership_established {
+                                self.control_state.record_tracked_root_holding(
+                                    root_cid,
+                                    track_gen,
+                                    cid.clone(),
+                                );
+                                if self.control_state.is_unflushed(&cid)
+                                    || !self.is_local_object_durable(&cid, cancel).await?
+                                {
+                                    needs_flush = true;
+                                }
+                                for child in envelope.links() {
+                                    if visited.insert(child.clone()) {
+                                        queue.push_back((child.clone(), false));
+                                    }
+                                }
+                            }
+                            local_outcome
                         }
                         Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
                             // ADR 0003: intact bytes with unfamiliar
                             // envelope version — never assume zero links,
                             // never claim complete copy.
-                            self.control_state.record_tracked_root_holding(
-                                root_cid,
-                                track_gen,
-                                cid.clone(),
-                            );
+                            let mut ownership_established = true;
+                            let mut local_outcome = (true, false);
                             if parent_absent {
-                                detached_roots.insert(cid.clone());
+                                match self
+                                    .ensure_detached_partial_holding_for_root(
+                                        root_cid,
+                                        track_gen,
+                                        &cid,
+                                        &mut pass_partial_holdings_prev,
+                                        cancel,
+                                    )
+                                    .await?
+                                {
+                                    EnsurePartialHoldingOutcome::AlreadyRecorded => {}
+                                    EnsurePartialHoldingOutcome::Recorded => {
+                                        needs_flush = true;
+                                    }
+                                    EnsurePartialHoldingOutcome::BudgetExhausted => {
+                                        budget_exhausted = true;
+                                        work.budget_exhausted = true;
+                                        ownership_established = false;
+                                    }
+                                    EnsurePartialHoldingOutcome::ObjectMissing => {
+                                        ownership_established = false;
+                                        local_outcome = (false, false);
+                                    }
+                                    EnsurePartialHoldingOutcome::ObjectCorrupt => {
+                                        ownership_established = false;
+                                        local_outcome = (false, true);
+                                    }
+                                    EnsurePartialHoldingOutcome::RootStale => {
+                                        self.cleanup_stale_volatile_writes(
+                                            root_cid,
+                                            track_gen,
+                                            &pass_volatile_writes,
+                                            &mut pass_partial_holdings_prev,
+                                            cancel,
+                                        )
+                                        .await?;
+                                        return Ok(None);
+                                    }
+                                }
                             }
-                            unknown_envelope_cids.push(cid.clone());
-                            work.unknown_envelope_encounters =
-                                work.unknown_envelope_encounters.saturating_add(1);
-                            (true, false)
+                            if local_outcome.0 {
+                                if ownership_established {
+                                    self.control_state.record_tracked_root_holding(
+                                        root_cid,
+                                        track_gen,
+                                        cid.clone(),
+                                    );
+                                }
+                                unknown_envelope_cids.push(cid.clone());
+                                work.unknown_envelope_encounters =
+                                    work.unknown_envelope_encounters.saturating_add(1);
+                            }
+                            local_outcome
                         }
                         Err(_) => {
                             // Writer-fault/malformed local envelope.
@@ -2482,9 +2577,6 @@ impl ReplicationEngine {
                         {
                             StorePullOutcome::Stored { newly_inserted } => {
                                 stored_locally = true;
-                                if parent_absent {
-                                    detached_roots.insert(cid.clone());
-                                }
                                 if newly_inserted {
                                     pass_volatile_writes.push(cid.clone());
                                 }
@@ -2494,10 +2586,10 @@ impl ReplicationEngine {
                                 work.bytes_pulled = work.bytes_pulled.saturating_add(raw_len);
                                 needs_flush = true;
                             }
-                            StorePullOutcome::AlreadyDurable => {
+                            StorePullOutcome::AlreadyDurable { metadata_updated } => {
                                 stored_locally = true;
-                                if parent_absent {
-                                    detached_roots.insert(cid.clone());
+                                if metadata_updated {
+                                    needs_flush = true;
                                 }
                             }
                             StorePullOutcome::RootStale => {
@@ -2574,9 +2666,6 @@ impl ReplicationEngine {
                         }
                     }
 
-                    if !stored_locally {
-                        had_absent_ancestor = true;
-                    }
                     for child in envelope.links() {
                         if visited.insert(child.clone()) {
                             queue.push_back((child.clone(), !stored_locally));
@@ -2594,42 +2683,8 @@ impl ReplicationEngine {
             }
         }
 
-        if !detached_roots.is_empty() {
-            match self
-                .sync_detached_partial_holdings_for_root(
-                    root_cid,
-                    track_gen,
-                    &detached_roots,
-                    &mut pass_partial_holdings_prev,
-                    cancel,
-                )
-                .await?
-            {
-                SyncPartialHoldingsOutcome::Unchanged => {}
-                SyncPartialHoldingsOutcome::Updated => {
-                    needs_flush = true;
-                }
-                SyncPartialHoldingsOutcome::BudgetExhausted => {
-                    budget_exhausted = true;
-                    work.budget_exhausted = true;
-                }
-                SyncPartialHoldingsOutcome::RootStale => {
-                    self.cleanup_stale_volatile_writes(
-                        root_cid,
-                        track_gen,
-                        &pass_volatile_writes,
-                        &mut pass_partial_holdings_prev,
-                        cancel,
-                    )
-                    .await?;
-                    return Ok(None);
-                }
-            }
-        }
-
         // Flush verified objects stored during this root pass so replicas
         // become crash-durable before peers count them (ADR 0003, ADR 0005).
-        let clear_stale_partial_holdings = !had_absent_ancestor && detached_roots.is_empty();
         let flushed = if needs_flush {
             if self
                 .flush_local_store_for_root(
@@ -2637,7 +2692,6 @@ impl ReplicationEngine {
                     track_gen,
                     &pass_volatile_writes,
                     &mut pass_partial_holdings_prev,
-                    clear_stale_partial_holdings,
                     cancel,
                 )
                 .await?
@@ -2952,12 +3006,31 @@ impl ReplicationEngine {
             {
                 Either::First(()) => return Err(ReplicationError::Cancelled),
                 Either::Second(Ok(true)) => {
+                    let metadata_updated = if parent_absent {
+                        match self
+                            .ensure_partial_holding_locked(root_cid, cid, cancel)
+                            .await?
+                        {
+                            EnsurePartialHoldingLocked::AlreadyRecorded => false,
+                            EnsurePartialHoldingLocked::Recorded { prev_raw } => {
+                                if pass_partial_holdings_prev.is_none() {
+                                    *pass_partial_holdings_prev = Some(prev_raw);
+                                }
+                                true
+                            }
+                            EnsurePartialHoldingLocked::BudgetExhausted => {
+                                return Ok(StorePullOutcome::BudgetExhausted);
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     self.control_state.record_tracked_root_holding(
                         root_cid,
                         track_gen,
                         cid.clone(),
                     );
-                    return Ok(StorePullOutcome::AlreadyDurable);
+                    return Ok(StorePullOutcome::AlreadyDurable { metadata_updated });
                 }
                 Either::Second(
                     Ok(false)
@@ -2979,31 +3052,21 @@ impl ReplicationEngine {
             }
         };
 
-        // Pre-read persisted partial-holdings metadata before mutating object
-        // storage when storing behind an absent ancestor so read/corruption
-        // errors fail cleanly without leaving volatile objects behind.
-        let partial_holdings_plan = if parent_absent {
-            let root_key = root_cid.as_canonical_bytes();
-            let prev_raw = match select_biased(
-                pin!(cancel.cancelled()),
-                pin!(
-                    self.store
-                        .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
-                ),
-            )
-            .await
+        // Establish durable ownership metadata BEFORE mutating object storage
+        // when storing behind an absent ancestor so budget exhaustion or
+        // corrupt metadata fails closed without leaving an unprotected object
+        // (including when replacing an existing volatile or corrupt entry).
+        let metadata_written_prev = if parent_absent {
+            match self
+                .ensure_partial_holding_locked(root_cid, cid, cancel)
+                .await?
             {
-                Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Ok(raw)) => raw,
-                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
-            };
-            let persisted = match &prev_raw {
-                Some(bytes) => {
-                    decode_partial_holdings(bytes).map_err(ReplicationError::LocalStore)?
+                EnsurePartialHoldingLocked::AlreadyRecorded => None,
+                EnsurePartialHoldingLocked::Recorded { prev_raw } => Some(prev_raw),
+                EnsurePartialHoldingLocked::BudgetExhausted => {
+                    return Ok(StorePullOutcome::BudgetExhausted);
                 }
-                None => BTreeSet::new(),
-            };
-            Some((prev_raw, persisted))
+            }
         } else {
             None
         };
@@ -3017,55 +3080,26 @@ impl ReplicationEngine {
         )
         .await
         {
-            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::First(()) => {
+                self.control_state.unmark_unflushed(cid);
+                if let Some(prev_raw) = metadata_written_prev {
+                    let _ = self
+                        .restore_partial_holdings_metadata_locked(root_cid, prev_raw)
+                        .await;
+                }
+                return Err(ReplicationError::Cancelled);
+            }
             Either::Second(res) => res,
         };
 
         match put_result {
             Ok(()) => {
-                let newly_inserted = !existed_before;
-                if let Some((prev_raw, mut persisted)) = partial_holdings_plan
-                    && persisted.insert(cid.clone())
+                if let Some(prev_raw) = metadata_written_prev
+                    && pass_partial_holdings_prev.is_none()
                 {
-                    let root_key = root_cid.as_canonical_bytes();
-                    let encoded: Arc<[u8]> = Arc::from(encode_partial_holdings(&persisted));
-                    match select_biased(
-                        pin!(cancel.cancelled()),
-                        pin!(self.store.put_metadata(
-                            &PARTIAL_HOLDINGS_NAMESPACE,
-                            root_key,
-                            encoded,
-                        )),
-                    )
-                    .await
-                    {
-                        Either::First(()) => return Err(ReplicationError::Cancelled),
-                        Either::Second(Ok(())) => {
-                            if pass_partial_holdings_prev.is_none() {
-                                *pass_partial_holdings_prev = Some(prev_raw);
-                            }
-                        }
-                        Either::Second(Err(LocalStoreError::CapacityExceeded { .. })) => {
-                            if newly_inserted {
-                                match self.store.delete_object(cid).await {
-                                    Ok(()) | Err(LocalStoreError::UnavailableLocally) => {}
-                                    Err(del_err) => {
-                                        return Err(ReplicationError::LocalStore(del_err));
-                                    }
-                                }
-                                self.control_state.unmark_unflushed(cid);
-                                return Ok(StorePullOutcome::BudgetExhausted);
-                            }
-                        }
-                        Either::Second(Err(err)) => {
-                            if newly_inserted {
-                                let _ = self.store.delete_object(cid).await;
-                            }
-                            self.control_state.unmark_unflushed(cid);
-                            return Err(ReplicationError::LocalStore(err));
-                        }
-                    }
+                    *pass_partial_holdings_prev = Some(prev_raw);
                 }
+                let newly_inserted = !existed_before;
                 self.control_state
                     .record_tracked_root_holding(root_cid, track_gen, cid.clone());
                 if newly_inserted {
@@ -3079,23 +3113,101 @@ impl ReplicationEngine {
             }
             Err(LocalStoreError::CapacityExceeded { .. }) => {
                 self.control_state.unmark_unflushed(cid);
+                if let Some(prev_raw) = metadata_written_prev {
+                    self.restore_partial_holdings_metadata_locked(root_cid, prev_raw)
+                        .await?;
+                }
                 Ok(StorePullOutcome::BudgetExhausted)
             }
             Err(err) => {
                 self.control_state.unmark_unflushed(cid);
+                if let Some(prev_raw) = metadata_written_prev {
+                    let _ = self
+                        .restore_partial_holdings_metadata_locked(root_cid, prev_raw)
+                        .await;
+                }
                 Err(ReplicationError::LocalStore(err))
             }
         }
     }
 
-    async fn sync_detached_partial_holdings_for_root(
+    async fn ensure_partial_holding_locked(
+        &self,
+        root_cid: &Cid,
+        cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<EnsurePartialHoldingLocked, ReplicationError> {
+        let root_key = root_cid.as_canonical_bytes();
+        let prev_raw = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(
+                self.store
+                    .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+            ),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Ok(raw)) => raw,
+            Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+        };
+        let mut persisted = match &prev_raw {
+            Some(bytes) => decode_partial_holdings(bytes).map_err(ReplicationError::LocalStore)?,
+            None => BTreeSet::new(),
+        };
+        if !persisted.insert(cid.clone()) {
+            return Ok(EnsurePartialHoldingLocked::AlreadyRecorded);
+        }
+        let encoded: Arc<[u8]> = Arc::from(encode_partial_holdings(&persisted));
+        match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(
+                self.store
+                    .put_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key, encoded)
+            ),
+        )
+        .await
+        {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(Ok(())) => Ok(EnsurePartialHoldingLocked::Recorded { prev_raw }),
+            Either::Second(Err(LocalStoreError::CapacityExceeded { .. })) => {
+                Ok(EnsurePartialHoldingLocked::BudgetExhausted)
+            }
+            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
+        }
+    }
+
+    async fn restore_partial_holdings_metadata_locked(
+        &self,
+        root_cid: &Cid,
+        prev_meta: Option<Arc<[u8]>>,
+    ) -> Result<(), ReplicationError> {
+        let root_key = root_cid.as_canonical_bytes();
+        match prev_meta {
+            Some(prev_bytes) => self
+                .store
+                .put_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key, prev_bytes)
+                .await
+                .map_err(ReplicationError::LocalStore),
+            None => match self
+                .store
+                .delete_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+                .await
+            {
+                Ok(()) | Err(LocalStoreError::UnavailableLocally) => Ok(()),
+                Err(err) => Err(ReplicationError::LocalStore(err)),
+            },
+        }
+    }
+
+    async fn ensure_detached_partial_holding_for_root(
         &self,
         root_cid: &Cid,
         track_gen: u64,
-        detached_roots: &BTreeSet<Cid>,
+        cid: &Cid,
         pass_partial_holdings_prev: &mut Option<Option<Arc<[u8]>>>,
         cancel: &ReplicationCancel,
-    ) -> Result<SyncPartialHoldingsOutcome, ReplicationError> {
+    ) -> Result<EnsurePartialHoldingOutcome, ReplicationError> {
         if cancel.is_cancelled() {
             return Err(ReplicationError::Cancelled);
         }
@@ -3115,53 +3227,103 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
         if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
-            return Ok(SyncPartialHoldingsOutcome::RootStale);
+            return Ok(EnsurePartialHoldingOutcome::RootStale);
         }
 
-        let root_key = root_cid.as_canonical_bytes();
-        let prev_raw = match select_biased(
+        match select_biased(
             pin!(cancel.cancelled()),
-            pin!(
-                self.store
-                    .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
-            ),
+            pin!(self.store.contains_object(cid)),
         )
         .await
         {
             Either::First(()) => return Err(ReplicationError::Cancelled),
-            Either::Second(Ok(raw)) => raw,
+            Either::Second(Ok(true)) => {}
+            Either::Second(Ok(false)) => return Ok(EnsurePartialHoldingOutcome::ObjectMissing),
+            Either::Second(Err(LocalStoreError::CorruptLocalData(_))) => {
+                return Ok(EnsurePartialHoldingOutcome::ObjectCorrupt);
+            }
             Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
-        };
-        let mut persisted = match &prev_raw {
-            Some(bytes) => decode_partial_holdings(bytes).map_err(ReplicationError::LocalStore)?,
-            None => BTreeSet::new(),
-        };
-        if detached_roots.is_subset(&persisted) {
-            return Ok(SyncPartialHoldingsOutcome::Unchanged);
         }
-        persisted.extend(detached_roots.iter().cloned());
-        let encoded: Arc<[u8]> = Arc::from(encode_partial_holdings(&persisted));
-        match select_biased(
-            pin!(cancel.cancelled()),
-            pin!(
-                self.store
-                    .put_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key, encoded,)
-            ),
-        )
-        .await
+
+        match self
+            .ensure_partial_holding_locked(root_cid, cid, cancel)
+            .await?
         {
-            Either::First(()) => Err(ReplicationError::Cancelled),
-            Either::Second(Ok(())) => {
+            EnsurePartialHoldingLocked::AlreadyRecorded => {
+                Ok(EnsurePartialHoldingOutcome::AlreadyRecorded)
+            }
+            EnsurePartialHoldingLocked::Recorded { prev_raw } => {
                 if pass_partial_holdings_prev.is_none() {
                     *pass_partial_holdings_prev = Some(prev_raw);
                 }
-                Ok(SyncPartialHoldingsOutcome::Updated)
+                Ok(EnsurePartialHoldingOutcome::Recorded)
             }
-            Either::Second(Err(LocalStoreError::CapacityExceeded { .. })) => {
-                Ok(SyncPartialHoldingsOutcome::BudgetExhausted)
+            EnsurePartialHoldingLocked::BudgetExhausted => {
+                Ok(EnsurePartialHoldingOutcome::BudgetExhausted)
             }
-            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
         }
+    }
+
+    async fn are_all_cids_locally_reachable_from_root(
+        &self,
+        root_cid: &Cid,
+        targets: &BTreeSet<Cid>,
+        cancel: &ReplicationCancel,
+    ) -> Result<bool, ReplicationError> {
+        if targets.is_empty() {
+            return Ok(true);
+        }
+        let mut remaining: BTreeSet<Cid> = targets.clone();
+        let mut visited: BTreeSet<Cid> = BTreeSet::new();
+        let mut queue: VecDeque<Cid> = VecDeque::new();
+        visited.insert(root_cid.clone());
+        queue.push_back(root_cid.clone());
+
+        while let Some(cid) = queue.pop_front() {
+            if cancel.is_cancelled() {
+                return Err(ReplicationError::Cancelled);
+            }
+            if validate_cid_verifiable(&cid, self.policy).is_err() {
+                continue;
+            }
+            let raw_bytes =
+                match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(&cid)))
+                    .await
+                {
+                    Either::First(()) => return Err(ReplicationError::Cancelled),
+                    Either::Second(Ok(bytes)) => bytes,
+                    Either::Second(Err(
+                        LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_),
+                    )) => continue,
+                    Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+                };
+
+            match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
+                Ok(envelope) => {
+                    remaining.remove(&cid);
+                    if remaining.is_empty() {
+                        return Ok(true);
+                    }
+                    for link in envelope.links() {
+                        if visited.insert(link.clone()) {
+                            queue.push_back(link.clone());
+                        }
+                    }
+                }
+                Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                    // Raw bytes already passed CID verification, so offline GC
+                    // walking from `root_cid` reaches `cid` and fails closed on
+                    // its unfamiliar envelope version; do not traverse past it.
+                    remaining.remove(&cid);
+                    if remaining.is_empty() {
+                        return Ok(true);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+
+        Ok(remaining.is_empty())
     }
 
     async fn flush_local_store_for_root(
@@ -3170,7 +3332,6 @@ impl ReplicationEngine {
         track_gen: u64,
         pass_volatile_writes: &[Cid],
         pass_partial_holdings_prev: &mut Option<Option<Arc<[u8]>>>,
-        clear_stale_partial_holdings: bool,
         cancel: &ReplicationCancel,
     ) -> Result<bool, ReplicationError> {
         if cancel.is_cancelled() {
@@ -3204,22 +3365,31 @@ impl ReplicationEngine {
             return Ok(false);
         }
 
-        if clear_stale_partial_holdings {
-            let root_key = root_cid.as_canonical_bytes();
-            let existing = match select_biased(
-                pin!(cancel.cancelled()),
-                pin!(
-                    self.store
-                        .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
-                ),
-            )
-            .await
+        // Only remove persisted partial-holdings metadata once every recorded
+        // detached subtree root is proven reachable from `root_cid` through
+        // locally stored, CID-verified links under `storage_write_gate`.
+        let root_key = root_cid.as_canonical_bytes();
+        let existing_partial_holdings = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(
+                self.store
+                    .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+            ),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Ok(val)) => val,
+            Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+        };
+        let mut cleared_partial_holdings: Option<Arc<[u8]>> = None;
+        if let Some(raw_bytes) = existing_partial_holdings {
+            let persisted =
+                decode_partial_holdings(&raw_bytes).map_err(ReplicationError::LocalStore)?;
+            if self
+                .are_all_cids_locally_reachable_from_root(root_cid, &persisted, cancel)
+                .await?
             {
-                Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Ok(val)) => val,
-                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
-            };
-            if existing.is_some() {
                 match select_biased(
                     pin!(cancel.cancelled()),
                     pin!(
@@ -3230,14 +3400,24 @@ impl ReplicationEngine {
                 .await
                 {
                     Either::First(()) => return Err(ReplicationError::Cancelled),
-                    Either::Second(Ok(()) | Err(LocalStoreError::UnavailableLocally)) => {}
+                    Either::Second(Ok(())) => {
+                        cleared_partial_holdings = Some(raw_bytes);
+                    }
+                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => {}
                     Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
                 }
             }
         }
 
         match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
-            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::First(()) => {
+                if let Some(prev_bytes) = cleared_partial_holdings {
+                    let _ = self
+                        .restore_partial_holdings_metadata_locked(root_cid, Some(prev_bytes))
+                        .await;
+                }
+                Err(ReplicationError::Cancelled)
+            }
             Either::Second(Ok(())) => {
                 self.control_state.clear_unflushed();
                 self.control_state
@@ -3245,7 +3425,14 @@ impl ReplicationEngine {
                 *pass_partial_holdings_prev = None;
                 Ok(true)
             }
-            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
+            Either::Second(Err(err)) => {
+                if let Some(prev_bytes) = cleared_partial_holdings {
+                    let _ = self
+                        .restore_partial_holdings_metadata_locked(root_cid, Some(prev_bytes))
+                        .await;
+                }
+                Err(ReplicationError::LocalStore(err))
+            }
         }
     }
 
