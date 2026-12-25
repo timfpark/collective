@@ -11,14 +11,19 @@ same order
 ## Layout
 
 - [`profiles/`](./profiles/README.md) — calibrated link, latency, bandwidth,
-  NAT, Tor, and host-churn profiles.
+  NAT, Tor, and mixed dual-transport host profiles.
 - [`smoke/`](./smoke/README.md) — fast pull-request smoke scenarios.
+- [`full/`](./full/README.md) — Stage 2 Full ADR scenario suite (`n = 20`,
+  seeds `10000..=10019`, 100–200 host generic Merkle DAG workloads across
+  `direct`, `tor`, and `dual`).
 
 ## Status
 
-Stage 1 calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json)
-and [`profiles/tor.json`](./profiles/tor.json)) and the initial pull-request
-smoke scenario ([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json))
-are active and run automatically via [`./tools/check`](../tools/check).
-`full/` and protected `holdout/` scenario tiers will be added in later
-scorecard rollout stages.
+Calibrated link profiles ([`profiles/direct.json`](./profiles/direct.json),
+[`profiles/tor.json`](./profiles/tor.json), and
+[`profiles/dual.json`](./profiles/dual.json)), the Stage 1 pull-request smoke
+scenario ([`smoke/stage1-opening-speed.json`](./smoke/stage1-opening-speed.json),
+run automatically via [`./tools/check`](../tools/check)), and the Stage 2 Full
+ADR scenario suite ([`full/`](./full/README.md), executed via
+`collective-sim-cli full`) are active. Protected `holdout/` scenarios will be
+added in a later scorecard rollout story.

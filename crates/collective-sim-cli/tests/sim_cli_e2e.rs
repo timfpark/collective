@@ -2871,3 +2871,304 @@ fn stage2_shared_dag_separate_process_determinism_and_invalid_sharing_rejection(
         String::from_utf8_lossy(&bad_res.stderr)
     );
 }
+
+#[test]
+fn committed_full_adr_scenarios_statically_validate_schema_coverage_and_pairing() {
+    let root = repo_root();
+    let full_dir = root.join("scenarios/full");
+    let profiles_dir = root.join("scenarios/profiles");
+    assert!(
+        full_dir.join("README.md").is_file(),
+        "scenarios/full/README.md must exist"
+    );
+
+    let mut profile_cohorts: BTreeMap<&str, BTreeMap<String, ()>> = BTreeMap::new();
+    for prof in ["direct", "tor", "dual"] {
+        let path = profiles_dir.join(format!("{prof}.json"));
+        let raw = fs::read_to_string(&path).expect("read committed profile");
+        let parsed = TestJson::parse_and_assert_canonical_key_order(&raw);
+        let cohorts = parsed.obj()["cohorts"]
+            .obj()
+            .keys()
+            .map(|k| (k.clone(), ()))
+            .collect();
+        profile_cohorts.insert(prof, cohorts);
+    }
+
+    let mut paths: Vec<PathBuf> = fs::read_dir(&full_dir)
+        .expect("read scenarios/full")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    paths.sort();
+    assert!(
+        (4..=6).contains(&paths.len()),
+        "expected lean 4..=6 Full ADR scenarios, found {}",
+        paths.len()
+    );
+
+    let expected_seeds: Vec<u64> = (10_000..=10_019).collect();
+    let mut manifests: BTreeMap<String, TestJson> = BTreeMap::new();
+    let (mut d1, mut d2, mut d3, mut d4) = (false, false, false, false);
+    let (mut diamonds, mut leaves_4k, mut in_place, mut prepend) = (false, false, false, false);
+    let (mut dep_30pct_pub, mut diurnal_daily, mut correlated_waves) = (false, false, false);
+
+    for path in &paths {
+        let raw = fs::read_to_string(path).expect("read full scenario manifest");
+        let parsed = TestJson::parse_and_assert_canonical_key_order(&raw);
+        let obj = parsed.obj();
+        let name = obj["name"].as_str().to_owned();
+        assert_eq!(obj["schema_version"].as_u64(), 1, "{name}: schema_version");
+        assert_eq!(obj["suite"].as_str(), "full_adr", "{name}: suite");
+        assert_eq!(
+            obj["seed_set_id"].as_str(),
+            "full-adr-v1",
+            "{name}: seed_set_id"
+        );
+        let seeds: Vec<u64> = obj["seeds"].arr().iter().map(TestJson::as_u64).collect();
+        assert_eq!(seeds, expected_seeds, "{name}: seeds must be 10000..=10019");
+        assert!(
+            !obj["sources"].arr().is_empty() && !obj["description"].as_str().trim().is_empty(),
+            "{name}: requires non-empty sources and description"
+        );
+
+        let hosts = obj["hosts"].obj();
+        let count = hosts["count"].as_u64();
+        assert!(
+            (100..=250).contains(&count),
+            "{name}: hosts.count={count} outside 100..=250"
+        );
+        let mut cohort_sum = 0u64;
+        for c in hosts["cohorts"].arr() {
+            let cname = c.obj()["cohort"].as_str();
+            cohort_sum += c.obj()["count"].as_u64();
+            for (prof, cmap) in &profile_cohorts {
+                assert!(
+                    cmap.contains_key(cname),
+                    "{name}: cohort '{cname}' incompatible with profile '{prof}'"
+                );
+            }
+        }
+        assert_eq!(cohort_sum, count, "{name}: cohort counts must match count");
+
+        if obj.contains_key("workload") {
+            d1 = true;
+        }
+        if let Some(dag) = obj.get("dag").map(TestJson::obj) {
+            d3 = true;
+            if dag.get("leaf_bytes").map(TestJson::as_u64) == Some(4096) {
+                leaves_4k = true;
+            }
+            if let Some(sh) = dag.get("sharing").map(TestJson::obj)
+                && sh.contains_key("shared_subtrees")
+                && sh.contains_key("shared_leaves")
+                && sh["subtree_share_bps"].as_u64() > 0
+                && sh["leaf_share_bps"].as_u64() > 0
+            {
+                diamonds = true;
+            }
+        }
+        if let Some(edits) = obj.get("edits").map(TestJson::arr) {
+            d4 |= !edits.is_empty();
+            for e in edits {
+                match e.obj().get("mutation").map(TestJson::as_str) {
+                    None | Some("in_place") => in_place = true,
+                    Some("prepend_insert") => prepend = true,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(deps) = obj.get("departures").map(TestJson::arr) {
+            d2 |= !deps.is_empty();
+            let mut explicit_with_pub = false;
+            for dep in deps {
+                let dobj = dep.obj();
+                if dobj.get("fraction_bps").map(TestJson::as_u64) == Some(3000)
+                    && dobj
+                        .get("include_original_publisher")
+                        .is_some_and(TestJson::as_bool)
+                {
+                    dep_30pct_pub = true;
+                }
+                if let Some(hl) = dobj.get("hosts").map(TestJson::arr)
+                    && hl.iter().any(|h| h.as_u64() == 0)
+                {
+                    explicit_with_pub = true;
+                }
+            }
+            if explicit_with_pub && deps.len() >= 2 && obj.contains_key("sleep_outages") {
+                correlated_waves = true;
+            }
+        }
+        if let Some(sleeps) = obj.get("sleep_outages").map(TestJson::arr)
+            && sleeps
+                .iter()
+                .any(|s| s.obj().contains_key("repeat_interval_ms"))
+            && obj["windows"].obj()["measurement_ms"].as_u64() >= 21_600_000
+        {
+            diurnal_daily = true;
+        }
+        manifests.insert(name, parsed);
+    }
+
+    assert!(
+        d1 && d2 && d3 && d4,
+        "suite must cover Dimensions 1-4 (d1={d1}, d2={d2}, d3={d3}, d4={d4})"
+    );
+    assert!(
+        diamonds
+            && leaves_4k
+            && in_place
+            && prepend
+            && dep_30pct_pub
+            && diurnal_daily
+            && correlated_waves,
+        "missing required Stage 2 workload coverage"
+    );
+
+    // Matched tight-budget retirement pair must be identical except name, description, and mode.
+    let unpin = manifests["full-retire-unpin-only"].obj();
+    let collect = manifests["full-retire-collect-unreferenced"].obj();
+    assert_eq!(unpin.len(), collect.len());
+    for (k, uv) in unpin {
+        if k == "name" || k == "description" || k == "edition_retirements" {
+            continue;
+        }
+        assert_eq!(uv, &collect[k], "matched retirement key '{k}' must match");
+    }
+    assert!(unpin["replication"].obj()["discover_roots_from_peers"].as_bool());
+    let u_rets = unpin["edition_retirements"].arr();
+    let c_rets = collect["edition_retirements"].arr();
+    assert_eq!(u_rets.len(), c_rets.len());
+    assert!(!u_rets.is_empty());
+    for (u, c) in u_rets.iter().zip(c_rets.iter()) {
+        let (uo, co) = (u.obj(), c.obj());
+        assert_eq!(uo["mode"].as_str(), "unpin_only");
+        assert_eq!(co["mode"].as_str(), "collect_unreferenced");
+        assert!(uo["grace_period_ms"].as_u64() > 0 && uo["untrack_root"].as_bool());
+        for (rk, rv) in uo {
+            if rk != "mode" {
+                assert_eq!(rv, &co[rk], "matched retirement field '{rk}' must match");
+            }
+        }
+    }
+}
+
+#[test]
+fn committed_full_adr_matched_retirement_sample_runs_direct_tor_dual_deterministically() {
+    let root = repo_root();
+    let dir = TempTestDir::new("full-adr-matched-retirement-sample");
+    let out_path = dir.path("full-sample.json");
+
+    let jobs = std::thread::available_parallelism()
+        .map_or(4, |n| n.get().clamp(2, 8))
+        .to_string();
+    let res = run_cli(&[
+        "full",
+        "--scenarios-dir",
+        root.join("scenarios/full").to_str().unwrap(),
+        "--profiles-dir",
+        root.join("scenarios/profiles").to_str().unwrap(),
+        "--scenario",
+        "full-retire-unpin-only",
+        "--scenario",
+        "full-retire-collect-unreferenced",
+        "--seeds",
+        "10000",
+        "--jobs",
+        &jobs,
+        "--output",
+        out_path.to_str().unwrap(),
+    ]);
+    assert!(
+        res.status.success(),
+        "bounded full sample failed:\nstderr={}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let parsed =
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(&out_path).unwrap());
+    let prov = parsed.obj()["provenance"].obj();
+    assert_eq!(prov["suite"].as_str(), "full_adr");
+    assert_eq!(prov["seed_set_id"].as_str(), "full-adr-v1");
+
+    let scenarios = parsed.obj()["scenarios"].obj();
+    let unpin_profs = scenarios["full-retire-unpin-only"].obj();
+    let collect_profs = scenarios["full-retire-collect-unreferenced"].obj();
+    assert_eq!(unpin_profs.len(), 3);
+    assert_eq!(collect_profs.len(), 3);
+
+    let mut direct_ttfp_p50_ns = 0u64;
+    let mut tor_ttfp_p50_ns = 0u64;
+
+    for prof in ["direct", "tor", "dual"] {
+        let u_entry = unpin_profs[prof].obj();
+        let c_entry = collect_profs[prof].obj();
+        for (label, entry) in [("unpin", u_entry), ("collect", c_entry)] {
+            let safety = entry["safety_invariants"].obj();
+            assert!(safety["all_passed"].as_bool(), "{label}/{prof} safety");
+            assert!(
+                safety["duplicate_seed_trace_check"].obj()["all_passed"].as_bool(),
+                "{label}/{prof} duplicate-seed determinism"
+            );
+            let dims = entry["dimensions"].obj();
+            let os = dims["opening_speed"].obj()["metrics"].obj();
+            assert_eq!(
+                os["read_success_rate"].obj()["median"].as_f64(),
+                1.0,
+                "{label}/{prof} post-retirement shared & edited reads must succeed 100%"
+            );
+            assert!(!os["ttfp_p95_ms"].obj()["censored"].as_bool());
+            assert!(dims["edit_cost"].obj()["edit_converged"].as_bool());
+            assert!(
+                dims["hosting_cost"].obj()["metrics"].obj()["storage_gb_per_useful_gb"].obj()
+                    ["median"]
+                    .as_f64()
+                    > 0.0
+            );
+        }
+
+        let p50_ns =
+            c_entry["dimensions"].obj()["opening_speed"].obj()["metrics"].obj()["ttfp_p50_ms"]
+                .obj()["median_ns"]
+                .as_u64();
+        if prof == "direct" {
+            direct_ttfp_p50_ns = p50_ns;
+        } else if prof == "tor" {
+            tor_ttfp_p50_ns = p50_ns;
+        }
+
+        let u_ret = u_entry["dimensions"].obj()["hosting_cost"].obj()["diagnostics"].obj()
+            ["edition_retirements"]
+            .obj();
+        let c_ret = c_entry["dimensions"].obj()["hosting_cost"].obj()["diagnostics"].obj()
+            ["edition_retirements"]
+            .obj();
+        let u_reclaimed = u_ret["total_bytes_reclaimed"].obj()["median"].as_u64();
+        let u_orphaned = u_ret["total_remaining_orphaned_bytes"].obj()["median"].as_u64();
+        let c_reclaimed = c_ret["total_bytes_reclaimed"].obj()["median"].as_u64();
+        let c_orphaned = c_ret["total_remaining_orphaned_bytes"].obj()["median"].as_u64();
+        assert_eq!(u_reclaimed, 0);
+        assert!(u_orphaned > 0);
+        assert_eq!(c_reclaimed, u_orphaned);
+        assert_eq!(c_orphaned, 0);
+        assert!(c_ret["total_objects_deleted"].obj()["median"].as_u64() > 0);
+
+        let u_pg = u_ret["post_grace_storage_gb_per_useful_gb"].obj();
+        let c_pg = c_ret["post_grace_storage_gb_per_useful_gb"].obj();
+        assert_eq!(
+            u_pg["per_seed_byte_ns"].arr()[0].arr()[1].as_u128(),
+            c_pg["per_seed_byte_ns"].arr()[0].arr()[1].as_u128(),
+            "{prof}: matched post-grace U_corpus denominator must match"
+        );
+        assert!(
+            c_pg["median"].as_f64() < u_pg["median"].as_f64(),
+            "{prof}: collect_unreferenced post-grace storage must be strictly lower than unpin_only"
+        );
+    }
+
+    assert!(
+        tor_ttfp_p50_ns > direct_ttfp_p50_ns,
+        "Tor p50 ({tor_ttfp_p50_ns}ns) must exceed direct p50 ({direct_ttfp_p50_ns}ns)"
+    );
+}
