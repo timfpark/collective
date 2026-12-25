@@ -9,8 +9,11 @@ including its index, read [adrs/AGENTS.md](./adrs/AGENTS.md) before editing.
   subsystem works in its design documentation and link to the ADR that
   explains why it works that way.
 - Put documentation in the right home:
-  - `crates/<crate>/README.md` (see [`crates/AGENTS.md`](../crates/AGENTS.md))
-    — per-crate live responsibilities and public boundaries.
+  - `crates/<crate>/` (see [`crates/AGENTS.md`](../crates/AGENTS.md)) — slim
+    crate metadata and top-level responsibility in `README.md`, short
+    breadcrumbs in `docs/external/` (public interface) and `docs/internal/`
+    (internal modules and invariants) linked from a static `AGENTS.md`, and
+    detailed API documentation in Rust `///` and `//!` comments in `src/`.
   - [`docs/adrs/`](./adrs/README.md) — consequential architectural decisions,
     trade-offs, and amendments.
   - `docs/` — cross-crate design guides and user-facing documentation.

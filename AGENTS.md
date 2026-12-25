@@ -5,15 +5,16 @@ not guarantees about the current implementation.
 
 - Before changing a subsystem, consult the [decision index](./docs/adrs/README.md)
   and read the relevant decision summaries and amendments.
-- Read the scoped `AGENTS.md` guide for the directory you are editing (and
-  `crates/<crate>/README.md` before changing any Rust crate).
+- Read the scoped `AGENTS.md` guide for the directory you are editing (for a
+  Rust crate, read `crates/<crate>/AGENTS.md`, `crates/<crate>/README.md`, and
+  relevant breadcrumbs under `crates/<crate>/docs/`).
 - Run [`./tools/check`](./tools/check) before committing.
 
 ## Repository map
 
 | Path | Entrypoint | Scoped guide | Purpose |
 | --- | --- | --- | --- |
-| `crates/` | [`Cargo.toml`](./Cargo.toml), `./crates/<crate>/README.md` | [`crates/AGENTS.md`](./crates/AGENTS.md) | Rust workspace crates (`kit`, `contract`, `implementation`, `binary`) |
+| `crates/` | [`Cargo.toml`](./Cargo.toml), `crates/<crate>/README.md`, `crates/<crate>/docs/` | [`crates/AGENTS.md`](./crates/AGENTS.md), `crates/<crate>/AGENTS.md` | Rust workspace crates (`kit`, `contract`, `implementation`, `binary`) |
 | `spec/` | [`spec/README.md`](./spec/README.md) | [`spec/AGENTS.md`](./spec/AGENTS.md) | Language-neutral stored-format byte specs and test vectors |
 | `scenarios/` | [`scenarios/README.md`](./scenarios/README.md) | [`scenarios/AGENTS.md`](./scenarios/AGENTS.md) | Versioned deterministic simulation manifests and calibrated link profiles |
 | `scorecard/` | [`scorecard/README.md`](./scorecard/README.md) | [`scorecard/AGENTS.md`](./scorecard/AGENTS.md) | Eight-dimension scorecard thresholds, locked baselines, and ADR records |

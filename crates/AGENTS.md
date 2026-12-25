@@ -1,13 +1,62 @@
 # Working in `crates/`
 
 Follow the [repository guidance](../AGENTS.md). Before modifying any crate,
-read its `crates/<crate>/README.md` and crate root (`src/lib.rs` or
-`src/main.rs`). Whenever a crate's public boundary, modules, or classification
-changes, update `crates/<crate>/README.md` in the same PR (required by
-[ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md) and
-enforced by [`tools/check-workspace-deps`](../tools/check-workspace-deps)).
-Do not add per-crate `crates/<crate>/AGENTS.md` files; keep crate-specific
-details in `crates/<crate>/README.md`.
+read its `crates/<crate>/AGENTS.md`, `crates/<crate>/README.md`, relevant
+breadcrumbs under `crates/<crate>/docs/` (`external/` for callers, `internal/`
+for contributors), and crate root (`src/lib.rs` or `src/main.rs`).
+
+## Per-crate documentation
+
+Keep per-crate documentation lightweight, scannable, and conflict-resistant by
+separating slim crate metadata, short external/internal breadcrumb maps, and
+deep Rust doc comments:
+
+- **Per-crate `docs/` layout:** Every workspace crate maintains a
+  `crates/<crate>/docs/` directory with two subdirectories:
+  - `crates/<crate>/docs/external/` — short breadcrumb documentation for the
+    interface the crate exposes to external clients (public traits, types,
+    entrypoints, and error/boundary invariants for library crates; CLI
+    subcommands, flags, manifest inputs, and output schemas for binary crates).
+    Always includes `docs/external/README.md` as its entrypoint index, with
+    concise per-subsystem topic files when a crate has multiple distinct public
+    areas.
+  - `crates/<crate>/docs/internal/` — short breadcrumb documentation for
+    internal interfaces, module layout, cross-module invariants, state/lock
+    choreography, and test-double internals used when modifying the crate.
+    Always includes `docs/internal/README.md` as its entrypoint index, with
+    concise per-subsystem topic files where warranted.
+- **Short breadcrumbs in `docs/`, deep documentation in code:** Keep Markdown
+  files under `docs/external/` and `docs/internal/` concise and scannable:
+  orientation maps, module-to-responsibility pointers, and key invariants that
+  help an agent jump straight to the right source files. Keep detailed API
+  documentation (parameter semantics, edge cases, exact contracts) in Rust
+  `///` and `//!` doc comments next to the functions and types in `src/`. Avoid
+  copying signatures or exhaustive symbol lists into Markdown.
+- **Slim `crates/<crate>/README.md`:** Factor detailed public-boundary prose
+  out of `README.md` into `docs/external/` and internal architecture notes into
+  `docs/internal/`. Keep `crates/<crate>/README.md` short: the `- **Kind:**`
+  and `- **Runtime:**` metadata lines (required by
+  [ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md) and
+  enforced by [`tools/check-workspace-deps`](../tools/check-workspace-deps)),
+  workspace dependencies, a concise responsibility summary, and relative links
+  to `./docs/external/README.md` and `./docs/internal/README.md`. Keep root
+  [`AGENTS.md`](../AGENTS.md)'s workspace crate table links to
+  `./crates/<crate>/README.md` intact (enforced by
+  `tools/check-workspace-deps`).
+- **Static per-crate `crates/<crate>/AGENTS.md`:** Every workspace crate
+  maintains a short, static `crates/<crate>/AGENTS.md` pointing agents to
+  `../AGENTS.md`, `./README.md`, `./docs/external/README.md`, and
+  `./docs/internal/README.md`, and reminding contributors to keep `docs/` in
+  sync when interfaces change. Keep `crates/<crate>/AGENTS.md` strictly static
+  — link only to the `docs/external/` and `docs/internal/` indexes, never
+  enumerate individual topic files — so routine feature PRs edit `docs/`
+  without touching `**/AGENTS.md` (which triggers
+  [`.fabrica/config.yml`](../.fabrica/config.yml)'s `merge.require_human_paths`
+  gate).
+- **Maintenance invariant:** PRs changing a crate's public or internal module
+  boundary must update the affected files in `docs/external/` or
+  `docs/internal/` in the same PR, and update `crates/<crate>/README.md` when
+  classification, workspace dependencies, or top-level responsibility changes.
 
 ## Workspace rules (ADR 0007)
 
