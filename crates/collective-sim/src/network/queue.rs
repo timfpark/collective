@@ -159,6 +159,7 @@ struct ActiveTx {
     finish_waker: Option<Waker>,
     tx_counter: Option<OutboundWireCounter>,
     op: Option<OperationId>,
+    counter_scoped: bool,
 }
 
 struct WaitingTx {
@@ -169,14 +170,21 @@ struct WaitingTx {
     start_waker: Waker,
     tx_counter: Option<OutboundWireCounter>,
     op: Option<OperationId>,
+    counter_scoped: bool,
 }
 
-type ZeroDelayReadyEntry = (InstantNs, Option<OutboundWireCounter>, Option<OperationId>);
+type ZeroDelayReadyEntry = (
+    InstantNs,
+    Option<OutboundWireCounter>,
+    Option<OperationId>,
+    bool,
+);
 
 struct LinkQueueState {
     next_tx_id: u64,
     completed_bytes: u64,
     completed_bytes_by_op: BTreeMap<OperationId, u64>,
+    completed_unscoped_bytes_by_op: BTreeMap<OperationId, u64>,
     active: Option<ActiveTx>,
     waiting: VecDeque<WaitingTx>,
     finished: BTreeMap<u64, InstantNs>,
@@ -184,13 +192,25 @@ struct LinkQueueState {
 }
 
 impl LinkQueueState {
-    fn record_completed_bytes(&mut self, bytes: u64, op: Option<&OperationId>) {
+    fn record_completed_bytes(
+        &mut self,
+        bytes: u64,
+        op: Option<&OperationId>,
+        counter_scoped: bool,
+    ) {
         self.completed_bytes = self.completed_bytes.saturating_add(bytes);
         if bytes > 0
             && let Some(op_id) = op
         {
             let entry = self.completed_bytes_by_op.entry(op_id.clone()).or_insert(0);
             *entry = entry.saturating_add(bytes);
+            if !counter_scoped {
+                let unscoped = self
+                    .completed_unscoped_bytes_by_op
+                    .entry(op_id.clone())
+                    .or_insert(0);
+                *unscoped = unscoped.saturating_add(bytes);
+            }
         }
     }
 }
@@ -210,6 +230,7 @@ impl LinkQueue {
                 next_tx_id: 0,
                 completed_bytes: 0,
                 completed_bytes_by_op: BTreeMap::new(),
+                completed_unscoped_bytes_by_op: BTreeMap::new(),
                 active: None,
                 waiting: VecDeque::new(),
                 finished: BTreeMap::new(),
@@ -243,6 +264,32 @@ impl LinkQueue {
         (state.completed_bytes.saturating_add(active_bytes), by_op)
     }
 
+    /// Return exact per-[`OperationId`] bytes serialized onto this link up
+    /// through the current monotonic simulation timestamp excluding calls
+    /// initiated with an attached [`OutboundWireCounter`] (such as isolated
+    /// reader-attempt traffic).
+    pub(crate) fn serialized_unscoped_bytes_now_by_op(&self) -> BTreeMap<OperationId, u64> {
+        let now = self.scheduler.now();
+        let state = self.state.lock().expect("link queue lock poisoned");
+        let mut by_op = state.completed_unscoped_bytes_by_op.clone();
+        if let Some(a) = state.active.as_ref()
+            && !a.counter_scoped
+        {
+            let partial = serialized_bytes_in(
+                now.saturating_duration_since(a.started_at),
+                a.bits_per_sec,
+                a.bytes,
+            );
+            if partial > 0
+                && let Some(op_id) = &a.op
+            {
+                let entry = by_op.entry(op_id.clone()).or_insert(0);
+                *entry = entry.saturating_add(partial);
+            }
+        }
+        by_op
+    }
+
     /// Begin transmitting `bytes` at `bits_per_sec` once this transmission
     /// reaches the head of the FIFO queue, registering its cancellation handle
     /// with `tracker` when provided.
@@ -256,6 +303,7 @@ impl LinkQueue {
         tracker: Option<CancelTracker>,
         tx_counter: Option<OutboundWireCounter>,
         op: Option<OperationId>,
+        counter_scoped: bool,
     ) -> StartTxFuture {
         let delay = serialization_delay_ns(bytes, bits_per_sec);
         StartTxFuture {
@@ -268,6 +316,7 @@ impl LinkQueue {
             tracker_id: None,
             tx_counter,
             op,
+            counter_scoped,
         }
     }
 
@@ -288,9 +337,10 @@ impl LinkQueue {
                 // Defer committing `next.bytes` until `StartTxFuture::poll`
                 // observes readiness so a simultaneous cancellation before poll
                 // contributes zero bytes.
-                state
-                    .zero_delay_ready
-                    .insert(next.id, (now, next.tx_counter, next.op));
+                state.zero_delay_ready.insert(
+                    next.id,
+                    (now, next.tx_counter, next.op, next.counter_scoped),
+                );
                 wakers.push(next.start_waker);
             } else {
                 let event_id = self.schedule_completion(next.id, next.delay);
@@ -303,6 +353,7 @@ impl LinkQueue {
                     finish_waker: None,
                     tx_counter: next.tx_counter,
                     op: next.op,
+                    counter_scoped: next.counter_scoped,
                 });
                 wakers.push(next.start_waker);
                 break;
@@ -317,7 +368,7 @@ impl LinkQueue {
                 return;
             }
             let active = state.active.take().expect("checked active tx must exist");
-            state.record_completed_bytes(active.bytes, active.op.as_ref());
+            state.record_completed_bytes(active.bytes, active.op.as_ref(), active.counter_scoped);
             if let Some(counter) = &active.tx_counter {
                 counter.add_tx(active.bytes);
             }
@@ -349,7 +400,7 @@ impl LinkQueue {
                 let active = state.active.take().expect("checked active tx must exist");
                 let elapsed = now.saturating_duration_since(active.started_at);
                 let partial = serialized_bytes_in(elapsed, active.bits_per_sec, active.bytes);
-                state.record_completed_bytes(partial, active.op.as_ref());
+                state.record_completed_bytes(partial, active.op.as_ref(), active.counter_scoped);
                 if let Some(counter) = &active.tx_counter {
                     counter.add_tx(partial);
                 }
@@ -386,6 +437,7 @@ pub(crate) struct StartTxFuture {
     tracker_id: Option<u64>,
     tx_counter: Option<OutboundWireCounter>,
     op: Option<OperationId>,
+    counter_scoped: bool,
 }
 
 impl StartTxFuture {
@@ -405,8 +457,10 @@ impl Future for StartTxFuture {
         let (result, displaced_waker, register_tx_id) = {
             let mut state = this.queue.state.lock().expect("link queue lock poisoned");
             if let Some(id) = this.tx_id {
-                if let Some((started_at, tx_counter, op)) = state.zero_delay_ready.remove(&id) {
-                    state.record_completed_bytes(this.bytes, op.as_ref());
+                if let Some((started_at, tx_counter, op, counter_scoped)) =
+                    state.zero_delay_ready.remove(&id)
+                {
+                    state.record_completed_bytes(this.bytes, op.as_ref(), counter_scoped);
                     if let Some(counter) = &tx_counter {
                         counter.add_tx(this.bytes);
                     }
@@ -457,9 +511,10 @@ impl Future for StartTxFuture {
 
                 let tx_counter = this.tx_counter.take();
                 let op = this.op.take();
+                let counter_scoped = this.counter_scoped;
                 if state.active.is_none() && state.waiting.is_empty() {
                     if this.delay.is_zero() {
-                        state.record_completed_bytes(this.bytes, op.as_ref());
+                        state.record_completed_bytes(this.bytes, op.as_ref(), counter_scoped);
                         if let Some(counter) = &tx_counter {
                             counter.add_tx(this.bytes);
                         }
@@ -479,6 +534,7 @@ impl Future for StartTxFuture {
                             finish_waker: None,
                             tx_counter,
                             op,
+                            counter_scoped,
                         });
                         (
                             Poll::Ready(StartedTx::active(
@@ -501,6 +557,7 @@ impl Future for StartTxFuture {
                         start_waker: cx.waker().clone(),
                         tx_counter,
                         op,
+                        counter_scoped,
                     });
                     this.tx_id = Some(id);
                     (Poll::Pending, None, Some(id))
@@ -895,6 +952,7 @@ pub(crate) struct WireDelivery<'a> {
     pub(crate) sender_uplink_bps: u64,
     pub(crate) sender_tx_counter: Option<OutboundWireCounter>,
     pub(crate) sender_op: Option<OperationId>,
+    pub(crate) sender_counter_scoped: bool,
     pub(crate) receiver_downlink: Arc<LinkQueue>,
     pub(crate) receiver_downlink_bps: u64,
     pub(crate) tor_circuit_queue: Option<(Arc<LinkQueue>, u64)>,
@@ -921,6 +979,7 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
         sender_uplink_bps,
         sender_tx_counter,
         sender_op,
+        sender_counter_scoped,
         receiver_downlink,
         receiver_downlink_bps,
         tor_circuit_queue,
@@ -942,6 +1001,7 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
         Some(cancel_tracker.clone()),
         sender_tx_counter,
         sender_op,
+        sender_counter_scoped,
     ));
     let started_up = match select_biased(disconnect.cancelled(), start_fut).await {
         Either::First(()) => return Err(TransportError::Unreachable),
@@ -972,7 +1032,14 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
             let tracker_down = cancel_tracker;
             let branch_tor_and_down = Box::pin(async move {
                 let started_tor = circuit_queue
-                    .start_tracked(bytes, circuit_bps, Some(tracker_tor.clone()), None, None)
+                    .start_tracked(
+                        bytes,
+                        circuit_bps,
+                        Some(tracker_tor.clone()),
+                        None,
+                        None,
+                        false,
+                    )
                     .await;
                 if started_tor.was_cancelled() {
                     return;
@@ -992,7 +1059,14 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
                     )
                     .await;
                     let started_down = receiver_downlink
-                        .start_tracked(bytes, receiver_downlink_bps, Some(tracker_down), None, None)
+                        .start_tracked(
+                            bytes,
+                            receiver_downlink_bps,
+                            Some(tracker_down),
+                            None,
+                            None,
+                            false,
+                        )
                         .await;
                     if started_down.was_cancelled() {
                         return;
@@ -1029,7 +1103,14 @@ pub(crate) async fn deliver_wire_frame(delivery: WireDelivery<'_>) -> Result<(),
                 NetworkDelay::new_tracked(sched_down, one_way_delay, Some(tracker_down.clone()))
                     .await;
                 let started_down = receiver_downlink
-                    .start_tracked(bytes, receiver_downlink_bps, Some(tracker_down), None, None)
+                    .start_tracked(
+                        bytes,
+                        receiver_downlink_bps,
+                        Some(tracker_down),
+                        None,
+                        None,
+                        false,
+                    )
                     .await;
                 if started_down.was_cancelled() {
                     return;

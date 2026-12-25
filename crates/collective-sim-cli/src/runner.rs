@@ -1965,7 +1965,7 @@ fn run_single_seed_inner(
                     );
                     return;
                 }
-                let wire_at_commit = obs_edits.snapshot_community_wire();
+                let wire_at_commit = obs_edits.snapshot_community_edit_wire();
                 let deadline_ns = commit_at_ns.saturating_add(edit_spec.convergence_deadline_ns);
 
                 let (exact_new_cids, exact_new_bytes) = match &outcome.diff {
@@ -8130,5 +8130,127 @@ mod tests {
             assert_eq!(diag.tracked_roots_count, 3);
             assert_eq!(diag.retired_roots_count, 0);
         }
+    }
+
+    #[test]
+    fn edit_window_excludes_overlapping_unrelated_remote_reads_when_concurrent_reads_allowed() {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 200
+                }
+            }"#,
+        )
+        .expect("valid slow direct profile");
+
+        // Hosts 0 (publisher/editor) and 1 are replication volunteers; host 2 is
+        // an isolated cold reader (`reader_initial_cache = "empty"`, not a
+        // volunteer) that performs an unrelated remote read of leaf 1 right
+        // inside host-0 -> host-1 edit[0] propagation of leaf 0.
+        let build_manifest = |workload_json: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "edit-concurrent-read-isolation",
+                    "windows": {{
+                        "warmup_ms": 3000,
+                        "measurement_ms": 15000,
+                        "read_timeout_ms": 6000
+                    }},
+                    "hosts": {{
+                        "count": 3,
+                        "storage_budget_bytes": 10485760,
+                        "reader_initial_cache": "empty",
+                        "peer_order": "seeded_shuffle",
+                        "request_timeout_ms": 3000,
+                        "max_retries_per_peer": 1
+                    }},
+                    "dag": {{
+                        "depth": 1,
+                        "fan_out": 2,
+                        "leaf_bytes": 16384,
+                        "publish_mode": "public",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 2,
+                        "reconcile_interval_ms": 2000,
+                        "initial_jitter_max_ms": 100,
+                        "wake_jitter_max_ms": 50,
+                        "warmup_convergence_ms": 3000,
+                        "volunteer_hosts": [0, 1]
+                    }},
+                    "edits": [{{
+                        "at_ms": 5000,
+                        "convergence_deadline_ms": 8000,
+                        "editor_host": 0,
+                        "leaf_index": 0,
+                        "mutation": "in_place",
+                        "pin_new_root": true,
+                        "announce": true,
+                        "allow_concurrent_reads": true
+                    }}]{workload_json}
+                }}"#
+            ))
+            .expect("valid manifest")
+        };
+
+        let quiet_manifest = build_manifest("");
+        let overlap_manifest = build_manifest(
+            r#",
+            "workload": {
+                "requests": [{ "at_ms": 5050, "reader_host": 2, "leaf_index": 1 }]
+            }"#,
+        );
+
+        let quiet = run_single_seed(&quiet_manifest, &slow_profile, 7701).expect("quiet run");
+        let overlap = run_single_seed(&overlap_manifest, &slow_profile, 7701).expect("overlap run");
+
+        assert!(quiet.safety.all_passed());
+        assert!(overlap.safety.all_passed());
+
+        // Confirm the overlapping remote read completed during the edit window
+        // and transmitted > 16 KiB of real remote reader wire bytes on the community.
+        assert_eq!(overlap.opening_speed.completed_remote_reads, 1);
+        assert!(
+            overlap.opening_speed.total_honest_read_wire_bytes > 16_384,
+            "expected > 16 KiB remote read wire traffic, got {}",
+            overlap.opening_speed.total_honest_read_wire_bytes
+        );
+        assert!(
+            overlap.total_honest_tx_bytes > quiet.total_honest_tx_bytes + 16_384,
+            "total honest tx must reflect the overlapping reader response (> 16 KiB)"
+        );
+
+        // Confirm edit converged and occurred strictly overlapping the read at 5050ms.
+        let q_edit = &quiet.stage2.edits[0];
+        let o_edit = &overlap.stage2.edits[0];
+        assert!(q_edit.converged && o_edit.converged);
+        let o_prop_end = o_edit.t_propagated_ns.expect("propagated timestamp");
+        assert!(
+            o_prop_end > 5_050_000_000,
+            "edit propagation ({o_prop_end}ns) must overlap the 5050ms remote read"
+        );
+
+        // Edit-window byte accounting MUST exclude unrelated reader traffic
+        // (both reader request tx and honest responder response tx) while
+        // retaining normal control and edit payload traffic.
+        let q_ec = quiet.edit_cost.as_ref().expect("quiet edit cost");
+        let o_ec = overlap.edit_cost.as_ref().expect("overlap edit cost");
+        assert!(o_edit.window_wire.control_tx_bytes > 0);
+        assert!(o_edit.window_wire.payload_tx_bytes > 0);
+        assert_eq!(
+            o_ec.bytes_sent_per_edit_p50, q_ec.bytes_sent_per_edit_p50,
+            "overlapping unrelated remote read must not contaminate bytes_sent_per_edit_p50"
+        );
+        assert_eq!(
+            o_edit.bytes_sent_per_edit, q_edit.bytes_sent_per_edit,
+            "overlapping unrelated remote read must not contaminate EditWindowTelemetry bytes_sent_per_edit"
+        );
     }
 }

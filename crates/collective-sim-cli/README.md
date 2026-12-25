@@ -168,8 +168,10 @@ display units:
     `shards_changed_per_edit_p95` counting `|Objects(R2) \ Objects(R1)|` with
     `unit: "objects_pre_sharding"`, `bytes_sent_per_edit_p50` and
     `bytes_sent_per_edit_p95` measuring all honest-host `PeerTransport` `tx`
-    bytes (including normal control traffic during quiet edit windows without
-    unrelated concurrent reads) from local commit `t_edit` to `t_propagated`
+    bytes (including normal control traffic while excluding unrelated
+    reader-attributed transmissions via
+    `SimPeerTransport::unscoped_per_operation_telemetry`) from local commit
+    `t_edit` to `t_propagated`
     (`k_target >= 2` CID-verified flushed copies on distinct honest hosts), and
     `edit_propagation_time_p50_s` / `edit_propagation_time_p95_s`
     (`t_propagated - t_edit`).

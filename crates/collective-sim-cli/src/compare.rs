@@ -15,7 +15,7 @@ use crate::json::{JsonError, JsonValue};
 use crate::scorecard::{
     MIN_STEADY_STATE_WINDOW_NS, NANOS_PER_DAY, PRE_SHARDING_OBJECTS_UNIT, RatioMetricSummary,
     RatioPair, RatioPairU128, SCORECARD_SCHEMA_VERSION, ScalarU64MetricSummary,
-    WideRatioMetricSummary, nanos_to_ms, nanos_to_secs, nearest_rank_index,
+    WideRatioMetricSummary, nanos_to_ms, nanos_to_secs, nearest_rank_index, nearest_rank_u64,
 };
 
 /// Default ADR 0008 bootstrap resample count for 95% paired confidence intervals.
@@ -1124,6 +1124,13 @@ pub enum RawPerSeedValues {
     RatioU128(Vec<RatioPairU128>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedTrafficRawBytes {
+    pub total: Vec<u64>,
+    pub egress: Vec<u64>,
+    pub ingress: Vec<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedMetricData {
     pub unit: Option<MetricUnit>,
@@ -1141,6 +1148,7 @@ pub struct ParsedMetricData {
     pub edit_converged: Option<bool>,
     pub per_seed_edit_converged: Option<Vec<bool>>,
     pub byte_ns_denominators: Option<Vec<u128>>,
+    pub traffic_raw_bytes: Option<ParsedTrafficRawBytes>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1393,29 +1401,35 @@ fn parse_profile_entry(
                 None | Some(JsonValue::Null) => None,
                 Some(v) => Some(require_object(v, &format!("{dctx}.diagnostics"))?),
             };
-            let window_duration_ns = match diagnostics_obj {
-                Some(diag) if dim_name == "hosting_cost" => {
-                    optional_u64(diag, "window_duration_ns", &format!("{dctx}.diagnostics"))?
+            let window_duration_ns = if dim_name == "hosting_cost" {
+                let diag = diagnostics_obj.ok_or_else(|| {
+                    CompareError::invalid(format!(
+                        "{dctx}: active hosting_cost dimension requires 'diagnostics' with 'window_duration_ns'"
+                    ))
+                })?;
+                let win_ns =
+                    require_u64(diag, "window_duration_ns", &format!("{dctx}.diagnostics"))?;
+                if win_ns == 0 {
+                    return Err(CompareError::invalid(format!(
+                        "{dctx}.diagnostics.window_duration_ns must be > 0"
+                    )));
                 }
-                _ => None,
-            };
-            let steady_daily_applicable = match diagnostics_obj {
-                Some(diag) if dim_name == "hosting_cost" => optional_bool(
+                if let Some(daily_flag) = optional_bool(
                     diag,
                     "steady_state_daily_rate_applicable",
                     &format!("{dctx}.diagnostics"),
-                )?,
-                _ => None,
-            };
-            if let (Some(win_ns), Some(daily_flag)) = (window_duration_ns, steady_daily_applicable)
-            {
-                let expected = win_ns >= MIN_STEADY_STATE_WINDOW_NS;
-                if daily_flag != expected {
-                    return Err(CompareError::invalid(format!(
-                        "{dctx}.diagnostics.steady_state_daily_rate_applicable ({daily_flag}) disagrees with window_duration_ns ({win_ns} ns vs threshold {MIN_STEADY_STATE_WINDOW_NS} ns)"
-                    )));
+                )? {
+                    let expected = win_ns >= MIN_STEADY_STATE_WINDOW_NS;
+                    if daily_flag != expected {
+                        return Err(CompareError::invalid(format!(
+                            "{dctx}.diagnostics.steady_state_daily_rate_applicable ({daily_flag}) disagrees with window_duration_ns ({win_ns} ns vs threshold {MIN_STEADY_STATE_WINDOW_NS} ns)"
+                        )));
+                    }
                 }
-            }
+                Some(win_ns)
+            } else {
+                None
+            };
 
             let mval = require_field(dobj, "metrics", &dctx)?;
             let mobj = require_object(mval, &format!("{dctx}.metrics"))?;
@@ -1439,22 +1453,29 @@ fn parse_profile_entry(
 
             match dim_name.as_str() {
                 "durability" => {
-                    let (rc, per_seed_rc) =
-                        validate_durability_flags(dobj, &metrics, seed_count, &dctx)?;
+                    let (rc, per_seed_rc) = validate_durability_flags(
+                        dobj,
+                        diagnostics_obj,
+                        &metrics,
+                        seed_count,
+                        &dctx,
+                    )?;
                     recovery_completed = rc;
                     per_seed_recovery_completed = per_seed_rc;
                 }
                 "hosting_cost" => {
-                    validate_hosting_cost_consistency(
+                    let diag = diagnostics_obj.expect("validated hosting_cost diagnostics");
+                    let win_ns = window_duration_ns.expect("validated window_duration_ns");
+                    validate_hosting_cost_consistency(diag, &metrics, win_ns, seed_count, &dctx)?;
+                }
+                "edit_cost" => {
+                    let (ec, per_seed_ec) = validate_edit_cost_flags(
+                        dobj,
+                        diagnostics_obj,
                         &metrics,
-                        steady_daily_applicable,
                         seed_count,
                         &dctx,
                     )?;
-                }
-                "edit_cost" => {
-                    let (ec, per_seed_ec) =
-                        validate_edit_cost_flags(dobj, &metrics, seed_count, &dctx)?;
                     edit_converged = ec;
                     per_seed_edit_converged = per_seed_ec;
                 }
@@ -1483,10 +1504,59 @@ fn parse_profile_entry(
 
 fn validate_durability_flags(
     dobj: &BTreeMap<String, JsonValue>,
+    diagnostics_obj: Option<&BTreeMap<String, JsonValue>>,
     metrics: &BTreeMap<String, ParsedMetricData>,
     seed_count: usize,
     dctx: &str,
 ) -> Result<(Option<bool>, Option<Vec<bool>>), CompareError> {
+    let diag = diagnostics_obj.ok_or_else(|| {
+        CompareError::invalid(format!(
+            "{dctx}: active durability dimension requires 'diagnostics' with canonical departure byte arrays"
+        ))
+    })?;
+    let diag_ctx = format!("{dctx}.diagnostics");
+    let pre_depart_bytes = parse_u64_array(
+        require_field(diag, "pre_depart_bytes_per_seed", &diag_ctx)?,
+        seed_count,
+        &format!("{diag_ctx}.pre_depart_bytes_per_seed"),
+    )?;
+    let surviving_bytes = parse_u64_array(
+        require_field(diag, "verifiable_surviving_bytes_per_seed", &diag_ctx)?,
+        seed_count,
+        &format!("{diag_ctx}.verifiable_surviving_bytes_per_seed"),
+    )?;
+    for idx in 0..seed_count {
+        if pre_depart_bytes[idx] == 0 {
+            return Err(CompareError::invalid(format!(
+                "{diag_ctx}.pre_depart_bytes_per_seed[{idx}]: pre_depart_bytes must be > 0 (ADR 0008)"
+            )));
+        }
+        if surviving_bytes[idx] > pre_depart_bytes[idx] {
+            return Err(CompareError::invalid(format!(
+                "{diag_ctx}.verifiable_surviving_bytes_per_seed[{idx}] ({}) exceeds pre_depart_bytes_per_seed[{idx}] ({})",
+                surviving_bytes[idx], pre_depart_bytes[idx]
+            )));
+        }
+    }
+    if let Some(dlf) = metrics.get("data_loss_fraction")
+        && let RawPerSeedValues::RatioU64(pairs) = &dlf.raw_per_seed
+    {
+        for idx in 0..seed_count {
+            let expected_lost = pre_depart_bytes[idx] - surviving_bytes[idx];
+            if pairs[idx].denominator != pre_depart_bytes[idx]
+                || pairs[idx].numerator != expected_lost
+            {
+                return Err(CompareError::invalid(format!(
+                    "{dctx}.metrics.data_loss_fraction.per_seed_bytes[{idx}] ([{}, {}]) disagrees with canonical departure bytes (pre_depart={}, verifiable_surviving={}, expected_lost={expected_lost})",
+                    pairs[idx].numerator,
+                    pairs[idx].denominator,
+                    pre_depart_bytes[idx],
+                    surviving_bytes[idx]
+                )));
+            }
+        }
+    }
+
     let dim_rc = optional_bool(dobj, "recovery_completed", dctx)?;
     let dim_per_seed_rc =
         optional_bool_array(dobj, "per_seed_recovery_completed", seed_count, dctx)?;
@@ -1538,17 +1608,17 @@ fn validate_durability_flags(
 }
 
 fn validate_hosting_cost_consistency(
+    diagnostics_obj: &BTreeMap<String, JsonValue>,
     metrics: &BTreeMap<String, ParsedMetricData>,
-    steady_daily_applicable: Option<bool>,
+    window_duration_ns: u64,
     seed_count: usize,
     dctx: &str,
 ) -> Result<(), CompareError> {
+    let expected_daily = window_duration_ns >= MIN_STEADY_STATE_WINDOW_NS;
     let has_daily = metrics.contains_key("traffic_gb_per_useful_gb_per_day");
-    if let Some(expected_daily) = steady_daily_applicable
-        && has_daily != expected_daily
-    {
+    if has_daily != expected_daily {
         return Err(CompareError::invalid(format!(
-            "{dctx}: traffic_gb_per_useful_gb_per_day presence ({has_daily}) disagrees with diagnostics.steady_state_daily_rate_applicable ({expected_daily})"
+            "{dctx}: traffic_gb_per_useful_gb_per_day presence ({has_daily}) disagrees with window_duration_ns ({window_duration_ns} ns; daily rate required iff >= {MIN_STEADY_STATE_WINDOW_NS} ns per ADR 0008)"
         )));
     }
 
@@ -1580,132 +1650,317 @@ fn validate_hosting_cost_consistency(
             }
         }
     }
+
+    // Cross-check ordinary and daily traffic raw wire totals and directional bytes.
+    if let (Some(ord), Some(daily)) = (
+        metrics.get("traffic_gb_per_useful_gb"),
+        metrics.get("traffic_gb_per_useful_gb_per_day"),
+    ) && let (Some(ord_raw), Some(daily_raw)) =
+        (&ord.traffic_raw_bytes, &daily.traffic_raw_bytes)
+    {
+        if ord_raw.total != daily_raw.total {
+            return Err(CompareError::invalid(format!(
+                "{dctx}: traffic_gb_per_useful_gb_per_day per_seed_wire_bytes ({:?}) disagrees with traffic_gb_per_useful_gb ({:?})",
+                daily_raw.total, ord_raw.total
+            )));
+        }
+        if ord_raw.egress != daily_raw.egress {
+            return Err(CompareError::invalid(format!(
+                "{dctx}: traffic_gb_per_useful_gb_per_day egress bytes ({:?}) disagrees with traffic_gb_per_useful_gb ({:?})",
+                daily_raw.egress, ord_raw.egress
+            )));
+        }
+        if ord_raw.ingress != daily_raw.ingress {
+            return Err(CompareError::invalid(format!(
+                "{dctx}: traffic_gb_per_useful_gb_per_day ingress bytes ({:?}) disagrees with traffic_gb_per_useful_gb ({:?})",
+                daily_raw.ingress, ord_raw.ingress
+            )));
+        }
+    }
+
+    // When diagnostic directional byte arrays are present, cross-check against traffic metrics.
+    if let Some(ord) = metrics.get("traffic_gb_per_useful_gb")
+        && let Some(ord_raw) = &ord.traffic_raw_bytes
+    {
+        let diag_ctx = format!("{dctx}.diagnostics");
+        if let Some(val) = diagnostics_obj.get("window_egress_bytes_per_seed") {
+            let diag_eg = parse_u64_array(
+                val,
+                seed_count,
+                &format!("{diag_ctx}.window_egress_bytes_per_seed"),
+            )?;
+            if diag_eg != ord_raw.egress {
+                return Err(CompareError::invalid(format!(
+                    "{diag_ctx}.window_egress_bytes_per_seed ({diag_eg:?}) disagrees with traffic_gb_per_useful_gb.egress.per_seed_bytes ({:?})",
+                    ord_raw.egress
+                )));
+            }
+        }
+        if let Some(val) = diagnostics_obj.get("window_ingress_bytes_per_seed") {
+            let diag_in = parse_u64_array(
+                val,
+                seed_count,
+                &format!("{diag_ctx}.window_ingress_bytes_per_seed"),
+            )?;
+            if diag_in != ord_raw.ingress {
+                return Err(CompareError::invalid(format!(
+                    "{diag_ctx}.window_ingress_bytes_per_seed ({diag_in:?}) disagrees with traffic_gb_per_useful_gb.ingress.per_seed_bytes ({:?})",
+                    ord_raw.ingress
+                )));
+            }
+        }
+    }
+
     Ok(())
 }
 
 fn validate_edit_cost_flags(
     dobj: &BTreeMap<String, JsonValue>,
+    diagnostics_obj: Option<&BTreeMap<String, JsonValue>>,
     metrics: &BTreeMap<String, ParsedMetricData>,
     seed_count: usize,
     dctx: &str,
 ) -> Result<(Option<bool>, Option<Vec<bool>>), CompareError> {
-    let dim_conv = optional_bool(dobj, "edit_converged", dctx)?;
-    let dim_per_seed = optional_bool_array(dobj, "per_seed_edit_converged", seed_count, dctx)?;
+    let diag = diagnostics_obj.ok_or_else(|| {
+        CompareError::invalid(format!(
+            "{dctx}: active edit_cost dimension requires 'diagnostics' with canonical per_seed_edits and edit counts"
+        ))
+    })?;
+    let diag_ctx = format!("{dctx}.diagnostics");
 
-    // Determine authoritative per-seed convergence from propagation metrics
-    // (or explicit flags if propagation metrics are absent).
-    let prop_p50_conv = metrics
-        .get("edit_propagation_time_p50_s")
-        .map(|m| m.per_seed.iter().map(Option::is_some).collect::<Vec<_>>());
-    let prop_p95_conv = metrics
-        .get("edit_propagation_time_p95_s")
-        .map(|m| m.per_seed.iter().map(Option::is_some).collect::<Vec<_>>());
-
-    if let (Some(p50), Some(p95)) = (&prop_p50_conv, &prop_p95_conv)
-        && p50 != p95
-    {
+    let scheduled_per_seed = parse_u64_array(
+        require_field(diag, "scheduled_edits_per_seed", &diag_ctx)?,
+        seed_count,
+        &format!("{diag_ctx}.scheduled_edits_per_seed"),
+    )?;
+    let committed_per_seed = parse_u64_array(
+        require_field(diag, "committed_edits_per_seed", &diag_ctx)?,
+        seed_count,
+        &format!("{diag_ctx}.committed_edits_per_seed"),
+    )?;
+    let converged_per_seed = parse_u64_array(
+        require_field(diag, "converged_edits_per_seed", &diag_ctx)?,
+        seed_count,
+        &format!("{diag_ctx}.converged_edits_per_seed"),
+    )?;
+    let per_seed_edits_arr = require_array(
+        require_field(diag, "per_seed_edits", &diag_ctx)?,
+        &format!("{diag_ctx}.per_seed_edits"),
+    )?;
+    if per_seed_edits_arr.len() != seed_count {
         return Err(CompareError::invalid(format!(
-            "{dctx}: edit_propagation_time_p50_s and edit_propagation_time_p95_s have disagreeing null seeds ({p50:?} vs {p95:?})"
+            "{diag_ctx}.per_seed_edits: length {} does not match provenance seed count {seed_count}",
+            per_seed_edits_arr.len()
         )));
     }
 
-    let resolved_per_seed = prop_p50_conv
-        .or(prop_p95_conv)
-        .or_else(|| dim_per_seed.clone())
-        .or_else(|| {
-            metrics
-                .values()
-                .find_map(|m| m.per_seed_edit_converged.clone())
-        });
+    let mut authoritative_per_seed_conv = Vec::with_capacity(seed_count);
+    let mut exp_shards_p50 = Vec::with_capacity(seed_count);
+    let mut exp_shards_p95 = Vec::with_capacity(seed_count);
+    let mut exp_bytes_p50 = Vec::with_capacity(seed_count);
+    let mut exp_bytes_p95 = Vec::with_capacity(seed_count);
+    let mut exp_prop_p50_ns = Vec::with_capacity(seed_count);
+    let mut exp_prop_p95_ns = Vec::with_capacity(seed_count);
 
-    let resolved_agg = match (&resolved_per_seed, dim_conv) {
-        (Some(per), Some(agg)) => {
-            let expected = per.iter().all(|&b| b);
-            if agg != expected {
+    for seed_idx in 0..seed_count {
+        let seed_ctx = format!("{diag_ctx}.per_seed_edits[{seed_idx}]");
+        let edits_arr = require_array(&per_seed_edits_arr[seed_idx], &seed_ctx)?;
+        if edits_arr.is_empty() {
+            return Err(CompareError::invalid(format!(
+                "{seed_ctx}: active edit_cost seed must record at least one scheduled edit"
+            )));
+        }
+        let scheduled = scheduled_per_seed[seed_idx];
+        if edits_arr.len() as u64 != scheduled {
+            return Err(CompareError::invalid(format!(
+                "{seed_ctx}: edit count ({}) disagrees with scheduled_edits_per_seed[{seed_idx}] ({scheduled})",
+                edits_arr.len()
+            )));
+        }
+
+        let mut actual_committed = 0u64;
+        let mut actual_converged = 0u64;
+        let mut changed_samples = Vec::with_capacity(edits_arr.len());
+        let mut bytes_samples = Vec::with_capacity(edits_arr.len());
+        let mut prop_ns_samples = Vec::with_capacity(edits_arr.len());
+
+        for (edit_pos, edit_val) in edits_arr.iter().enumerate() {
+            let ectx = format!("{seed_ctx}[{edit_pos}]");
+            let eobj = require_object(edit_val, &ectx)?;
+            let committed = require_bool(eobj, "committed", &ectx)?;
+            let converged = require_bool(eobj, "converged", &ectx)?;
+            let k_target = require_u64(eobj, "k_target", &ectx)?;
+            if k_target < 2 {
                 return Err(CompareError::invalid(format!(
-                    "{dctx}.edit_converged ({agg}) disagrees with per-seed convergence ({per:?})"
+                    "{ectx}.k_target ({k_target}) must be >= 2 (ADR 0008)"
                 )));
             }
-            Some(expected)
-        }
-        (Some(per), None) => Some(per.iter().all(|&b| b)),
-        (None, Some(agg)) => Some(agg),
-        (None, None) => None,
-    };
+            let observed_tx = require_u64(eobj, "observed_tx_bytes", &ectx)?;
+            let observed_ctrl = require_u64(eobj, "observed_control_tx_bytes", &ectx)?;
+            let observed_pay = require_u64(eobj, "observed_payload_tx_bytes", &ectx)?;
+            if observed_ctrl.checked_add(observed_pay) != Some(observed_tx) {
+                return Err(CompareError::invalid(format!(
+                    "{ectx}: observed_control_tx_bytes ({observed_ctrl}) + observed_payload_tx_bytes ({observed_pay}) != observed_tx_bytes ({observed_tx})"
+                )));
+            }
+            let objects_changed = optional_u64(eobj, "objects_changed", &ectx)?;
+            let new_object_bytes = optional_u64(eobj, "new_object_bytes", &ectx)?;
+            let bytes_sent = optional_u64(eobj, "bytes_sent_per_edit", &ectx)?;
+            let prop_ns = optional_u64(eobj, "propagation_duration_ns", &ectx)?;
 
-    if let (Some(explicit_per), Some(resolved_per)) = (&dim_per_seed, &resolved_per_seed)
-        && explicit_per != resolved_per
+            if committed {
+                let Some(changed) = objects_changed else {
+                    return Err(CompareError::invalid(format!(
+                        "{ectx}: committed edit must have non-null objects_changed"
+                    )));
+                };
+                if changed == 0 {
+                    return Err(CompareError::invalid(format!(
+                        "{ectx}: committed no-op edit (objects_changed == 0) is forbidden (ADR 0008)"
+                    )));
+                }
+                if new_object_bytes.is_none() {
+                    return Err(CompareError::invalid(format!(
+                        "{ectx}: committed edit must have non-null new_object_bytes"
+                    )));
+                }
+                actual_committed += 1;
+                changed_samples.push(changed);
+
+                if converged {
+                    let Some(bs) = bytes_sent else {
+                        return Err(CompareError::invalid(format!(
+                            "{ectx}: converged edit must have non-null bytes_sent_per_edit"
+                        )));
+                    };
+                    if bs != observed_tx {
+                        return Err(CompareError::invalid(format!(
+                            "{ectx}: bytes_sent_per_edit ({bs}) disagrees with observed_tx_bytes ({observed_tx})"
+                        )));
+                    }
+                    let Some(pns) = prop_ns else {
+                        return Err(CompareError::invalid(format!(
+                            "{ectx}: converged edit must have non-null propagation_duration_ns"
+                        )));
+                    };
+                    actual_converged += 1;
+                    bytes_samples.push(bs);
+                    prop_ns_samples.push(pns);
+                } else {
+                    if bytes_sent.is_some() || prop_ns.is_some() {
+                        return Err(CompareError::invalid(format!(
+                            "{ectx}: unconverged edit must have null bytes_sent_per_edit and propagation_duration_ns"
+                        )));
+                    }
+                }
+            } else {
+                if converged
+                    || objects_changed.is_some()
+                    || new_object_bytes.is_some()
+                    || bytes_sent.is_some()
+                    || prop_ns.is_some()
+                {
+                    return Err(CompareError::invalid(format!(
+                        "{ectx}: uncommitted edit must have converged=false and null objects_changed/new_object_bytes/bytes_sent_per_edit/propagation_duration_ns"
+                    )));
+                }
+            }
+        }
+
+        if actual_committed != committed_per_seed[seed_idx] {
+            return Err(CompareError::invalid(format!(
+                "{diag_ctx}.committed_edits_per_seed[{seed_idx}] ({}) disagrees with per_seed_edits committed count ({actual_committed})",
+                committed_per_seed[seed_idx]
+            )));
+        }
+        if actual_converged != converged_per_seed[seed_idx] {
+            return Err(CompareError::invalid(format!(
+                "{diag_ctx}.converged_edits_per_seed[{seed_idx}] ({}) disagrees with per_seed_edits converged count ({actual_converged})",
+                converged_per_seed[seed_idx]
+            )));
+        }
+
+        let seed_all_committed = actual_committed == scheduled;
+        let seed_converged = actual_converged == scheduled;
+        authoritative_per_seed_conv.push(seed_converged);
+
+        if seed_all_committed {
+            exp_shards_p50.push(nearest_rank_u64(&changed_samples, 50));
+            exp_shards_p95.push(nearest_rank_u64(&changed_samples, 95));
+        } else {
+            exp_shards_p50.push(None);
+            exp_shards_p95.push(None);
+        }
+
+        if seed_converged {
+            exp_bytes_p50.push(nearest_rank_u64(&bytes_samples, 50));
+            exp_bytes_p95.push(nearest_rank_u64(&bytes_samples, 95));
+            exp_prop_p50_ns.push(nearest_rank_u64(&prop_ns_samples, 50));
+            exp_prop_p95_ns.push(nearest_rank_u64(&prop_ns_samples, 95));
+        } else {
+            exp_bytes_p50.push(None);
+            exp_bytes_p95.push(None);
+            exp_prop_p50_ns.push(None);
+            exp_prop_p95_ns.push(None);
+        }
+    }
+
+    // Recomputed per-seed nearest-rank values must match every reported metric.
+    for (metric_name, expected_raw) in [
+        ("shards_changed_per_edit_p50", &exp_shards_p50),
+        ("shards_changed_per_edit_p95", &exp_shards_p95),
+        ("bytes_sent_per_edit_p50", &exp_bytes_p50),
+        ("bytes_sent_per_edit_p95", &exp_bytes_p95),
+        ("edit_propagation_time_p50_s", &exp_prop_p50_ns),
+        ("edit_propagation_time_p95_s", &exp_prop_p95_ns),
+    ] {
+        if let Some(m) = metrics.get(metric_name)
+            && let RawPerSeedValues::U64(reported) = &m.raw_per_seed
+            && reported != expected_raw
+        {
+            return Err(CompareError::invalid(format!(
+                "{dctx}.metrics.{metric_name}: per-seed raw values ({reported:?}) disagree with nearest-rank recomputation from diagnostics.per_seed_edits ({expected_raw:?})"
+            )));
+        }
+    }
+
+    let authoritative_agg = authoritative_per_seed_conv.iter().all(|&b| b);
+    let dim_conv = optional_bool(dobj, "edit_converged", dctx)?;
+    let dim_per_seed = optional_bool_array(dobj, "per_seed_edit_converged", seed_count, dctx)?;
+
+    if let Some(agg) = dim_conv
+        && agg != authoritative_agg
     {
         return Err(CompareError::invalid(format!(
-            "{dctx}.per_seed_edit_converged ({explicit_per:?}) disagrees with edit_propagation_time per_seed_ns ({resolved_per:?})"
+            "{dctx}.edit_converged ({agg}) disagrees with diagnostics.per_seed_edits convergence ({authoritative_agg})"
+        )));
+    }
+    if let Some(ref per) = dim_per_seed
+        && per != &authoritative_per_seed_conv
+    {
+        return Err(CompareError::invalid(format!(
+            "{dctx}.per_seed_edit_converged ({per:?}) disagrees with diagnostics.per_seed_edits convergence ({authoritative_per_seed_conv:?})"
         )));
     }
 
     for (metric_name, m) in metrics {
-        if let (Some(m_agg), Some(r_agg)) = (m.edit_converged, resolved_agg)
-            && m_agg != r_agg
+        if let Some(m_agg) = m.edit_converged
+            && m_agg != authoritative_agg
         {
             return Err(CompareError::invalid(format!(
-                "{dctx}.metrics.{metric_name}.edit_converged ({m_agg}) disagrees with dimension edit_converged ({r_agg})"
+                "{dctx}.metrics.{metric_name}.edit_converged ({m_agg}) disagrees with diagnostics.per_seed_edits convergence ({authoritative_agg})"
             )));
         }
-        if let (Some(m_per), Some(r_per)) = (&m.per_seed_edit_converged, &resolved_per_seed)
-            && m_per != r_per
+        if let Some(ref m_per) = m.per_seed_edit_converged
+            && m_per != &authoritative_per_seed_conv
         {
             return Err(CompareError::invalid(format!(
-                "{dctx}.metrics.{metric_name}.per_seed_edit_converged ({m_per:?}) disagrees with dimension per_seed_edit_converged ({r_per:?})"
+                "{dctx}.metrics.{metric_name}.per_seed_edit_converged ({m_per:?}) disagrees with diagnostics.per_seed_edits convergence ({authoritative_per_seed_conv:?})"
             )));
-        }
-        if let Some(r_per) = &resolved_per_seed {
-            match metric_name.as_str() {
-                "bytes_sent_per_edit_p50" | "bytes_sent_per_edit_p95" => {
-                    let present: Vec<bool> = m.per_seed.iter().map(Option::is_some).collect();
-                    if &present != r_per {
-                        return Err(CompareError::invalid(format!(
-                            "{dctx}.metrics.{metric_name}: non-null seeds ({present:?}) disagree with per_seed_edit_converged ({r_per:?})"
-                        )));
-                    }
-                }
-                "shards_changed_per_edit_p50" | "shards_changed_per_edit_p95" => {
-                    for (idx, (&conv, val)) in r_per.iter().zip(m.per_seed.iter()).enumerate() {
-                        if conv && val.is_none() {
-                            return Err(CompareError::invalid(format!(
-                                "{dctx}.metrics.{metric_name}: seed index {idx} is null despite edit_converged == true"
-                            )));
-                        }
-                    }
-                }
-                _ => {}
-            }
         }
     }
 
-    // Enforce p50 <= p95 per seed across Edit Cost percentile pairs.
-    for (p50_name, p95_name) in [
-        ("shards_changed_per_edit_p50", "shards_changed_per_edit_p95"),
-        ("bytes_sent_per_edit_p50", "bytes_sent_per_edit_p95"),
-        ("edit_propagation_time_p50_s", "edit_propagation_time_p95_s"),
-    ] {
-        if let (Some(p50), Some(p95)) = (metrics.get(p50_name), metrics.get(p95_name)) {
-            for (idx, (a, b)) in p50.per_seed.iter().zip(p95.per_seed.iter()).enumerate() {
-                match (a, b) {
-                    (Some(x), Some(y)) if *x > *y => {
-                        return Err(CompareError::invalid(format!(
-                            "{dctx}: {p50_name}[{idx}] ({x}) exceeds {p95_name}[{idx}] ({y})"
-                        )));
-                    }
-                    (None, Some(_)) | (Some(_), None) => {
-                        return Err(CompareError::invalid(format!(
-                            "{dctx}: {p50_name}[{idx}] and {p95_name}[{idx}] disagree on nullability"
-                        )));
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    Ok((resolved_agg, resolved_per_seed))
+    Ok((Some(authoritative_agg), Some(authoritative_per_seed_conv)))
 }
 
 fn parse_invariant_counter(
@@ -1798,6 +2053,7 @@ fn parse_metric_data(
     };
 
     let mut byte_ns_denominators = None;
+    let mut traffic_raw_bytes = None;
     let (raw_per_seed, per_seed, expected_median, expected_p25, expected_p75, expected_worst) =
         match raw_kind {
             RawMetricKind::DurationNsMs | RawMetricKind::DurationNsSecs => {
@@ -1887,7 +2143,7 @@ fn parse_metric_data(
                         "{ctx}.per_seed_byte_ns: U_corpus integral denominator must be > 0 (ADR 0008)"
                     )));
                 }
-                validate_traffic_subfields(
+                traffic_raw_bytes = validate_traffic_subfields(
                     metric_name,
                     obj,
                     &pairs,
@@ -1937,6 +2193,19 @@ fn parse_metric_data(
                 {
                     return Err(CompareError::invalid(format!(
                         "{ctx}.{field}: data_loss_fraction lost_bytes exceeds pre_depart_bytes"
+                    )));
+                }
+                if (metric_name == "read_success_rate"
+                    || metric_name == "local_hit_rate"
+                    || spec.is_some_and(|sp| sp.allowed_units == [MetricUnit::Rate]))
+                    && let Some((idx, pair)) = pairs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, p)| p.numerator > p.denominator)
+                {
+                    return Err(CompareError::invalid(format!(
+                        "{ctx}.{field}[{idx}]: rate numerator ({}) exceeds denominator ({}) for '{metric_name}'",
+                        pair.numerator, pair.denominator
                     )));
                 }
                 let higher_is_better = spec.map_or_else(
@@ -2070,6 +2339,7 @@ fn parse_metric_data(
         edit_converged,
         per_seed_edit_converged,
         byte_ns_denominators,
+        traffic_raw_bytes,
     })
 }
 
@@ -2192,107 +2462,115 @@ fn validate_traffic_subfields(
     seed_count: usize,
     window_duration_ns: Option<u64>,
     ctx: &str,
-) -> Result<(), CompareError> {
+) -> Result<Option<ParsedTrafficRawBytes>, CompareError> {
     if !matches!(
         metric_name,
         "traffic_gb_per_useful_gb" | "traffic_gb_per_useful_gb_per_day"
     ) {
-        return Ok(());
+        return Ok(None);
     }
 
-    let wire_bytes = match obj.get("per_seed_wire_bytes") {
-        None | Some(JsonValue::Null) => None,
-        Some(val) => Some(parse_u64_array(
-            val,
-            seed_count,
-            &format!("{ctx}.per_seed_wire_bytes"),
-        )?),
+    let win_ns = window_duration_ns.ok_or_else(|| {
+        CompareError::invalid(format!(
+            "{ctx}: traffic metric requires hosting_cost diagnostics.window_duration_ns"
+        ))
+    })?;
+    let scale_ns = if metric_name == "traffic_gb_per_useful_gb_per_day" {
+        if win_ns < MIN_STEADY_STATE_WINDOW_NS {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: traffic_gb_per_useful_gb_per_day emitted for short window {win_ns} ns (< {MIN_STEADY_STATE_WINDOW_NS} ns)"
+            )));
+        }
+        NANOS_PER_DAY
+    } else {
+        win_ns
     };
 
-    // Validate exact scaling against NANOS_PER_DAY or window_duration_ns when present.
-    if let Some(ref raw_wire) = wire_bytes {
-        let scale_ns = if metric_name == "traffic_gb_per_useful_gb_per_day" {
-            if let Some(win_ns) = window_duration_ns
-                && win_ns < MIN_STEADY_STATE_WINDOW_NS
-            {
-                return Err(CompareError::invalid(format!(
-                    "{ctx}: traffic_gb_per_useful_gb_per_day emitted for short window {win_ns} ns (< {MIN_STEADY_STATE_WINDOW_NS} ns)"
-                )));
-            }
-            Some(NANOS_PER_DAY)
-        } else {
-            window_duration_ns
-        };
-        if let Some(scale) = scale_ns {
-            for (idx, (&bytes, pair)) in raw_wire.iter().zip(total_pairs.iter()).enumerate() {
-                let expected_num = u128::from(bytes) * u128::from(scale);
-                if pair.numerator != expected_num {
-                    return Err(CompareError::invalid(format!(
-                        "{ctx}.per_seed_byte_ns[{idx}][0] ({}) disagrees with per_seed_wire_bytes[{idx}] ({bytes}) * {scale} ({expected_num})",
-                        pair.numerator
-                    )));
-                }
-            }
+    let raw_wire = parse_u64_array(
+        require_field(obj, "per_seed_wire_bytes", ctx)?,
+        seed_count,
+        &format!("{ctx}.per_seed_wire_bytes"),
+    )?;
+
+    for (idx, (&bytes, pair)) in raw_wire.iter().zip(total_pairs.iter()).enumerate() {
+        let expected_num = u128::from(bytes) * u128::from(scale_ns);
+        if pair.numerator != expected_num {
+            return Err(CompareError::invalid(format!(
+                "{ctx}.per_seed_byte_ns[{idx}][0] ({}) disagrees with per_seed_wire_bytes[{idx}] ({bytes}) * {scale_ns} ({expected_num})",
+                pair.numerator
+            )));
         }
     }
 
-    // Validate egress + ingress == total conservation when present.
-    if let (Some(eg_val), Some(in_val)) = (obj.get("egress"), obj.get("ingress")) {
-        let eg_obj = require_object(eg_val, &format!("{ctx}.egress"))?;
-        let in_obj = require_object(in_val, &format!("{ctx}.ingress"))?;
-        let eg_pairs = parse_u128_pairs(
-            require_field(eg_obj, "per_seed_byte_ns", &format!("{ctx}.egress"))?,
-            seed_count,
-            &format!("{ctx}.egress.per_seed_byte_ns"),
-        )?;
-        let in_pairs = parse_u128_pairs(
-            require_field(in_obj, "per_seed_byte_ns", &format!("{ctx}.ingress"))?,
-            seed_count,
-            &format!("{ctx}.ingress.per_seed_byte_ns"),
-        )?;
-        for idx in 0..seed_count {
-            if eg_pairs[idx].denominator != total_pairs[idx].denominator
-                || in_pairs[idx].denominator != total_pairs[idx].denominator
-            {
-                return Err(CompareError::invalid(format!(
-                    "{ctx}: egress/ingress per_seed_byte_ns[{idx}] denominator disagrees with total"
-                )));
-            }
-            if eg_pairs[idx].numerator.checked_add(in_pairs[idx].numerator)
-                != Some(total_pairs[idx].numerator)
-            {
-                return Err(CompareError::invalid(format!(
-                    "{ctx}: egress + ingress per_seed_byte_ns[{idx}] numerator disagrees with total"
-                )));
-            }
+    // Require and validate egress + ingress == total conservation and exact scaling.
+    let eg_obj = require_object(require_field(obj, "egress", ctx)?, &format!("{ctx}.egress"))?;
+    let in_obj = require_object(
+        require_field(obj, "ingress", ctx)?,
+        &format!("{ctx}.ingress"),
+    )?;
+    let eg_pairs = parse_u128_pairs(
+        require_field(eg_obj, "per_seed_byte_ns", &format!("{ctx}.egress"))?,
+        seed_count,
+        &format!("{ctx}.egress.per_seed_byte_ns"),
+    )?;
+    let in_pairs = parse_u128_pairs(
+        require_field(in_obj, "per_seed_byte_ns", &format!("{ctx}.ingress"))?,
+        seed_count,
+        &format!("{ctx}.ingress.per_seed_byte_ns"),
+    )?;
+    let eg_b = parse_u64_array(
+        require_field(eg_obj, "per_seed_bytes", &format!("{ctx}.egress"))?,
+        seed_count,
+        &format!("{ctx}.egress.per_seed_bytes"),
+    )?;
+    let in_b = parse_u64_array(
+        require_field(in_obj, "per_seed_bytes", &format!("{ctx}.ingress"))?,
+        seed_count,
+        &format!("{ctx}.ingress.per_seed_bytes"),
+    )?;
+
+    for idx in 0..seed_count {
+        if eg_pairs[idx].denominator != total_pairs[idx].denominator
+            || in_pairs[idx].denominator != total_pairs[idx].denominator
+        {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: egress/ingress per_seed_byte_ns[{idx}] denominator disagrees with total"
+            )));
         }
-        if let (Some(ref raw_wire), Some(eg_b_val), Some(in_b_val)) = (
-            wire_bytes,
-            eg_obj.get("per_seed_bytes"),
-            in_obj.get("per_seed_bytes"),
-        ) {
-            let eg_b = parse_u64_array(
-                eg_b_val,
-                seed_count,
-                &format!("{ctx}.egress.per_seed_bytes"),
-            )?;
-            let in_b = parse_u64_array(
-                in_b_val,
-                seed_count,
-                &format!("{ctx}.ingress.per_seed_bytes"),
-            )?;
-            for idx in 0..seed_count {
-                if eg_b[idx].checked_add(in_b[idx]) != Some(raw_wire[idx]) {
-                    return Err(CompareError::invalid(format!(
-                        "{ctx}: egress ({}) + ingress ({}) != per_seed_wire_bytes ({}) at seed index {idx}",
-                        eg_b[idx], in_b[idx], raw_wire[idx]
-                    )));
-                }
-            }
+        let exp_eg_num = u128::from(eg_b[idx]) * u128::from(scale_ns);
+        if eg_pairs[idx].numerator != exp_eg_num {
+            return Err(CompareError::invalid(format!(
+                "{ctx}.egress.per_seed_byte_ns[{idx}][0] ({}) disagrees with egress.per_seed_bytes[{idx}] ({}) * {scale_ns} ({exp_eg_num})",
+                eg_pairs[idx].numerator, eg_b[idx]
+            )));
+        }
+        let exp_in_num = u128::from(in_b[idx]) * u128::from(scale_ns);
+        if in_pairs[idx].numerator != exp_in_num {
+            return Err(CompareError::invalid(format!(
+                "{ctx}.ingress.per_seed_byte_ns[{idx}][0] ({}) disagrees with ingress.per_seed_bytes[{idx}] ({}) * {scale_ns} ({exp_in_num})",
+                in_pairs[idx].numerator, in_b[idx]
+            )));
+        }
+        if eg_b[idx].checked_add(in_b[idx]) != Some(raw_wire[idx]) {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: egress ({}) + ingress ({}) != per_seed_wire_bytes ({}) at seed index {idx}",
+                eg_b[idx], in_b[idx], raw_wire[idx]
+            )));
+        }
+        if eg_pairs[idx].numerator.checked_add(in_pairs[idx].numerator)
+            != Some(total_pairs[idx].numerator)
+        {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: egress + ingress per_seed_byte_ns[{idx}] numerator disagrees with total"
+            )));
         }
     }
 
-    Ok(())
+    Ok(Some(ParsedTrafficRawBytes {
+        total: raw_wire,
+        egress: eg_b,
+        ingress: in_b,
+    }))
 }
 
 fn parse_u64_array(
@@ -2589,6 +2867,15 @@ pub fn compare_scorecards(
 
     let seeds_paired = baseline.provenance.seeds == candidate.provenance.seeds;
     let total_seeds = candidate.provenance.seeds.len();
+    if seeds_paired
+        && total_seeds >= FULL_ADR_MIN_SEEDS
+        && thresholds.bootstrap_resamples != DEFAULT_BOOTSTRAP_RESAMPLES
+    {
+        return Err(CompareError::invalid(format!(
+            "Full ADR paired comparisons (n = {total_seeds} >= {FULL_ADR_MIN_SEEDS}) require bootstrap_resamples == {DEFAULT_BOOTSTRAP_RESAMPLES} per ADR 0008, found {}",
+            thresholds.bootstrap_resamples
+        )));
+    }
     let active_rollout_dimensions: Vec<&str> = ALL_DIMENSIONS
         .iter()
         .filter_map(|(name, _)| {
@@ -3244,6 +3531,92 @@ impl ExactPairedDelta {
         }
     }
 
+    fn is_negative(self) -> bool {
+        !self.is_zero() && !self.is_positive()
+    }
+
+    fn cmp_signed(self, other: Self) -> std::cmp::Ordering {
+        let sign_rank = |d: Self| -> i8 {
+            if d.is_negative() {
+                -1
+            } else if d.is_positive() {
+                1
+            } else {
+                0
+            }
+        };
+        match sign_rank(self).cmp(&sign_rank(other)) {
+            std::cmp::Ordering::Equal => {
+                if self.is_negative() {
+                    other.cmp_abs(self)
+                } else {
+                    self.cmp_abs(other)
+                }
+            }
+            ord => ord,
+        }
+    }
+
+    fn to_f64_raw(self, raw_kind: RawMetricKind) -> f64 {
+        match self {
+            Self::Int128(d) => match raw_kind {
+                RawMetricKind::DurationNsMs => (d as f64) / 1_000_000.0,
+                RawMetricKind::DurationNsSecs => (d as f64) / 1_000_000_000.0,
+                _ => d as f64,
+            },
+            Self::RatU128 {
+                positive,
+                abs_num,
+                den,
+            } => {
+                if abs_num == 0 {
+                    0.0
+                } else {
+                    let mag = (abs_num as f64) / (den as f64);
+                    if positive { mag } else { -mag }
+                }
+            }
+            Self::RatU256 {
+                positive,
+                abs_num,
+                den,
+            } => {
+                if abs_num == [0; 4] {
+                    0.0
+                } else {
+                    let mag = u256_to_f64(abs_num) / u256_to_f64(den);
+                    if positive { mag } else { -mag }
+                }
+            }
+            #[cfg(test)]
+            Self::Float(d) => d,
+        }
+    }
+
+    fn to_f64_display(self, raw_kind: RawMetricKind, unit: MetricUnit) -> f64 {
+        match unit {
+            MetricUnit::Rate => match self {
+                Self::RatU128 {
+                    positive,
+                    abs_num,
+                    den,
+                } => {
+                    if abs_num == 0 {
+                        0.0
+                    } else {
+                        let mag = match abs_num.checked_mul(100) {
+                            Some(scaled) => (scaled as f64) / (den as f64),
+                            None => (abs_num as f64) * 100.0 / (den as f64),
+                        };
+                        if positive { mag } else { -mag }
+                    }
+                }
+                _ => self.to_f64_raw(raw_kind) * 100.0,
+            },
+            _ => self.to_f64_raw(raw_kind),
+        }
+    }
+
     fn cmp_abs(self, other: Self) -> std::cmp::Ordering {
         match (self, other) {
             (Self::Int128(a), Self::Int128(b)) => a.unsigned_abs().cmp(&b.unsigned_abs()),
@@ -3276,6 +3649,13 @@ impl ExactPairedDelta {
             _ => unreachable!("exact paired deltas in one metric share one representation"),
         }
     }
+}
+
+fn u256_to_f64(v: [u64; 4]) -> f64 {
+    const TWO_64: f64 = 18_446_744_073_709_551_616.0;
+    const TWO_128: f64 = TWO_64 * TWO_64;
+    const TWO_192: f64 = TWO_128 * TWO_64;
+    (v[3] as f64) * TWO_192 + (v[2] as f64) * TWO_128 + (v[1] as f64) * TWO_64 + (v[0] as f64)
 }
 
 fn u256_from_mul_u128(a: u128, b: u128) -> [u64; 4] {
@@ -3436,33 +3816,24 @@ fn compute_paired_statistics(
         return (None, None, StatisticalClassification::NotApplicable);
     };
 
-    let mut raw_deltas = Vec::with_capacity(baseline.per_seed.len());
-    for (b, c) in baseline.per_seed.iter().zip(candidate.per_seed.iter()) {
-        let (Some(bv), Some(cv)) = (*b, *c) else {
-            return (None, None, StatisticalClassification::NotApplicable);
-        };
-        raw_deltas.push(cv - bv);
-    }
-
-    let Some(paired_delta) = compute_paired_delta(
-        &baseline.per_seed,
-        &candidate.per_seed,
-        threshold.unit,
-        resamples,
-        bootstrap_seed,
-        scenario,
-        profile,
-        dimension,
-        metric,
-    ) else {
+    let Some((paired_delta, median_exact, ci95_low_exact, ci95_high_exact)) =
+        compute_paired_delta_from_exact(
+            &exact_deltas,
+            baseline.raw_kind,
+            threshold.unit,
+            resamples,
+            bootstrap_seed,
+            scenario,
+            profile,
+            dimension,
+            metric,
+        )
+    else {
         return (None, None, StatisticalClassification::NotApplicable);
     };
 
-    let n = raw_deltas.len();
-    let median_idx = nearest_rank_index(n, 50);
-    let mut sorted_raw = raw_deltas.clone();
-    sorted_raw.sort_by(f64::total_cmp);
-    let median_delta_raw = sorted_raw[median_idx];
+    let n = exact_deltas.len();
+    let median_delta_raw = median_exact.to_f64_raw(baseline.raw_kind);
 
     let wilcoxon = compute_wilcoxon_from_exact(&exact_deltas);
     let sign_test = compute_sign_test_from_exact(&exact_deltas);
@@ -3480,17 +3851,17 @@ fn compute_paired_statistics(
 
     let abs_median = median_delta_raw.abs();
     let clears_practical_effect = if practical_effect_threshold_raw == 0.0 {
-        abs_median > 0.0
+        !median_exact.is_zero()
     } else {
         abs_median >= practical_effect_threshold_raw
     };
 
     let (ci_excludes_zero_improving, ci_excludes_zero_regressing) = match threshold.direction {
         MetricDirection::LowerIsBetter => {
-            (paired_delta.ci95_high < 0.0, paired_delta.ci95_low > 0.0)
+            (ci95_high_exact.is_negative(), ci95_low_exact.is_positive())
         }
         MetricDirection::HigherIsBetter => {
-            (paired_delta.ci95_low > 0.0, paired_delta.ci95_high < 0.0)
+            (ci95_low_exact.is_positive(), ci95_high_exact.is_negative())
         }
     };
 
@@ -3721,9 +4092,7 @@ fn compute_sign_test_from_exact(deltas: &[ExactPairedDelta]) -> SignTestResult {
             let two_tail = tail.saturating_mul(2).min(total);
             ((two_tail as f64) / (total as f64)).clamp(0.0, 1.0)
         } else {
-            let diff = ((m as f64) - 2.0 * (k as f64)).abs();
-            let z = (diff - 1.0).max(0.0) / (m as f64).sqrt();
-            erfc_approx(z / std::f64::consts::SQRT_2)
+            exact_two_sided_binomial_tail_f64(m, k)
         }
     };
 
@@ -3736,8 +4105,91 @@ fn compute_sign_test_from_exact(deltas: &[ExactPairedDelta]) -> SignTestResult {
     }
 }
 
+/// Normalize a positive finite `f64` into `[1.0, 2.0)` while accumulating the
+/// exact binary exponent shift into `exp2` (zero rounding error).
+fn normalize_mantissa(mut mant: f64, mut exp2: i64) -> (f64, i64) {
+    if mant == 0.0 || !mant.is_finite() {
+        return (mant, exp2);
+    }
+    let bits = mant.to_bits();
+    let biased_exp = ((bits >> 52) & 0x7ff) as i64;
+    if biased_exp == 0 {
+        while mant < 1.0 {
+            mant *= 2.0;
+            exp2 -= 1;
+        }
+        return (mant, exp2);
+    }
+    let delta = biased_exp - 1023;
+    if delta != 0 {
+        let normalized_bits = (bits & !(0x7ffu64 << 52)) | (1023u64 << 52);
+        mant = f64::from_bits(normalized_bits);
+        exp2 += delta;
+    }
+    (mant, exp2)
+}
+
+/// Multiply `val` by `2^exp2` using exact power-of-2 IEEE 754 scaling,
+/// preserving exact subnormal results and cleanly underflowing below `2^-1074`.
+fn scale_by_pow2(mut val: f64, mut exp2: i64) -> f64 {
+    if val == 0.0 || !val.is_finite() {
+        return val;
+    }
+    while exp2 > 1023 {
+        val *= f64::from_bits(2046u64 << 52);
+        exp2 -= 1023;
+    }
+    while exp2 < -1022 {
+        val *= f64::from_bits(1u64 << 52);
+        exp2 += 1022;
+        if val == 0.0 {
+            return 0.0;
+        }
+    }
+    let scale = f64::from_bits(((exp2 + 1023) as u64) << 52);
+    val * scale
+}
+
+/// Numerically stable exact two-sided binomial tail
+/// `2 * sum_{i=0..=k} C(m, i) * 2^{-m}` for `2 * k < m` and arbitrarily large
+/// `m`, without overflow or normal-approximation drift.
+fn exact_two_sided_binomial_tail_f64(m: usize, k: usize) -> f64 {
+    debug_assert!(2 * k < m);
+    // Compute 2 * C(m, k) * 2^{-m} = C(m, k) * 2^{-(m - 1)} in normalized
+    // `(mantissa, exp2)` form so intermediate binomial coefficients never
+    // overflow `f64::MAX`.
+    let mut mant = 1.0_f64;
+    let mut exp2 = -(m as i64 - 1);
+    for j in 1..=k {
+        mant *= (m - k + j) as f64;
+        mant /= j as f64;
+        (mant, exp2) = normalize_mantissa(mant, exp2);
+    }
+
+    // Sum relative tail ratios `r_i = C(m, i) / C(m, k)` backwards from
+    // `i = k` down to `0` (`r_k = 1.0`, `r_{i-1} = r_i * i / (m - i + 1)`),
+    // which decrease strictly monotonically and never overflow.
+    let mut term = 1.0_f64;
+    let mut sum = 1.0_f64;
+    let mut comp = 0.0_f64;
+    for i in (1..=k).rev() {
+        term *= (i as f64) / ((m - i + 1) as f64);
+        if term == 0.0 || term < sum * 1e-18 {
+            break;
+        }
+        let y = term - comp;
+        let t = sum + y;
+        comp = (t - sum) - y;
+        sum = t;
+    }
+
+    mant *= sum;
+    (mant, exp2) = normalize_mantissa(mant, exp2);
+    scale_by_pow2(mant, exp2).clamp(0.0, 1.0)
+}
+
 /// Abramowitz & Stegun 7.1.26 complementary error function approximation
-/// (`|error| <= 1.5e-7`) used only for the `m > 64` normal fallback.
+/// (`|error| <= 1.5e-7`) used only for the `m > 64` Wilcoxon normal fallback.
 fn erfc_approx(x: f64) -> f64 {
     if x < 0.0 {
         return 2.0 - erfc_approx(-x);
@@ -3751,11 +4203,13 @@ fn erfc_approx(x: f64) -> f64 {
 }
 
 /// Compute the paired per-seed nearest-rank median delta and deterministic
-/// 95% ChaCha20 bootstrap CI (`resamples` resamples with replacement).
+/// 95% ChaCha20 bootstrap CI (`resamples` resamples with replacement) directly
+/// on lossless [`ExactPairedDelta`] values, converting to display units only
+/// after exact differences, median selection, and resampling complete.
 #[allow(clippy::too_many_arguments)]
-fn compute_paired_delta(
-    baseline: &[Option<f64>],
-    candidate: &[Option<f64>],
+fn compute_paired_delta_from_exact(
+    exact_deltas: &[ExactPairedDelta],
+    raw_kind: RawMetricKind,
     unit: MetricUnit,
     resamples: usize,
     bootstrap_seed: u64,
@@ -3763,37 +4217,36 @@ fn compute_paired_delta(
     profile: &str,
     dimension: &str,
     metric: &str,
-) -> Option<PairedDeltaSummary> {
-    if baseline.is_empty() || baseline.len() != candidate.len() {
+) -> Option<(
+    PairedDeltaSummary,
+    ExactPairedDelta,
+    ExactPairedDelta,
+    ExactPairedDelta,
+)> {
+    if exact_deltas.is_empty() {
         return None;
     }
 
-    let scale = match unit {
-        MetricUnit::Rate => 100.0,
-        _ => 1.0,
-    };
-
-    let mut deltas = Vec::with_capacity(baseline.len());
-    for (b, c) in baseline.iter().zip(candidate.iter()) {
-        let bv = (*b)?;
-        let cv = (*c)?;
-        deltas.push((cv - bv) * scale);
-    }
-
-    let n = deltas.len();
+    let n = exact_deltas.len();
     let median_idx = nearest_rank_index(n, 50);
-    let mut sorted_deltas = deltas.clone();
-    sorted_deltas.sort_by(f64::total_cmp);
-    let median_delta = sorted_deltas[median_idx];
+    let mut sorted_deltas = exact_deltas.to_vec();
+    sorted_deltas.sort_by(|a, b| a.cmp_signed(*b));
+    let median_exact = sorted_deltas[median_idx];
 
-    // Fast path when all paired deltas are identical (exact mathematical
+    // Fast path when all exact paired deltas are identical (exact mathematical
     // equivalence with constant bootstrap resamples).
-    if sorted_deltas[0].total_cmp(&sorted_deltas[n - 1]).is_eq() {
-        return Some(PairedDeltaSummary {
-            median_delta,
-            ci95_low: median_delta,
-            ci95_high: median_delta,
-        });
+    if sorted_deltas[0].cmp_signed(sorted_deltas[n - 1]).is_eq() {
+        let median_delta = median_exact.to_f64_display(raw_kind, unit);
+        return Some((
+            PairedDeltaSummary {
+                median_delta,
+                ci95_low: median_delta,
+                ci95_high: median_delta,
+            },
+            median_exact,
+            median_exact,
+            median_exact,
+        ));
     }
 
     let mut hasher = Sha256::new();
@@ -3810,25 +4263,32 @@ fn compute_paired_delta(
     let mut rng = ChaCha20Rng::from_seed(seed_bytes);
 
     let mut boot_medians = Vec::with_capacity(resamples);
-    let mut sample = vec![0.0f64; n];
+    let mut sample = vec![exact_deltas[0]; n];
     for _ in 0..resamples {
         for slot in &mut sample {
             let pick = rng.gen_range_usize(0, n);
-            *slot = deltas[pick];
+            *slot = exact_deltas[pick];
         }
-        sample.sort_by(f64::total_cmp);
+        sample.sort_by(|a, b| a.cmp_signed(*b));
         boot_medians.push(sample[median_idx]);
     }
-    boot_medians.sort_by(f64::total_cmp);
+    boot_medians.sort_by(|a, b| a.cmp_signed(*b));
 
     let low_idx = nearest_rank_permille_index(resamples, 25);
     let high_idx = nearest_rank_permille_index(resamples, 975);
+    let ci95_low_exact = boot_medians[low_idx];
+    let ci95_high_exact = boot_medians[high_idx];
 
-    Some(PairedDeltaSummary {
-        median_delta,
-        ci95_low: boot_medians[low_idx],
-        ci95_high: boot_medians[high_idx],
-    })
+    Some((
+        PairedDeltaSummary {
+            median_delta: median_exact.to_f64_display(raw_kind, unit),
+            ci95_low: ci95_low_exact.to_f64_display(raw_kind, unit),
+            ci95_high: ci95_high_exact.to_f64_display(raw_kind, unit),
+        },
+        median_exact,
+        ci95_low_exact,
+        ci95_high_exact,
+    ))
 }
 
 fn nearest_rank_permille_index(len: usize, permille: u128) -> usize {
@@ -4778,6 +5238,7 @@ mod tests {
                     edit_converged: None,
                     per_seed_edit_converged: None,
                     byte_ns_denominators: None,
+                    traffic_raw_bytes: None,
                 },
             );
             metrics.insert(
@@ -4798,6 +5259,7 @@ mod tests {
                     edit_converged: None,
                     per_seed_edit_converged: None,
                     byte_ns_denominators: None,
+                    traffic_raw_bytes: None,
                 },
             );
             metrics.insert(
@@ -4826,6 +5288,7 @@ mod tests {
                     edit_converged: None,
                     per_seed_edit_converged: None,
                     byte_ns_denominators: None,
+                    traffic_raw_bytes: None,
                 },
             );
             metrics.insert(
@@ -4852,6 +5315,7 @@ mod tests {
                     edit_converged: None,
                     per_seed_edit_converged: None,
                     byte_ns_denominators: None,
+                    traffic_raw_bytes: None,
                 },
             );
 
@@ -5065,23 +5529,28 @@ mod tests {
 
     #[test]
     fn bootstrap_ci_is_bit_for_bit_deterministic() {
-        let base = vec![
+        let base = [
             Some(100.0),
             Some(110.0),
             Some(120.0),
             Some(130.0),
             Some(140.0),
         ];
-        let cand = vec![
+        let cand = [
             Some(90.0),
             Some(95.0),
             Some(115.0),
             Some(125.0),
             Some(120.0),
         ];
-        let first = compute_paired_delta(
-            &base,
-            &cand,
+        let exact_deltas: Vec<ExactPairedDelta> = base
+            .iter()
+            .zip(cand.iter())
+            .map(|(b, c)| ExactPairedDelta::Float(c.unwrap() - b.unwrap()))
+            .collect();
+        let (first, _, _, _) = compute_paired_delta_from_exact(
+            &exact_deltas,
+            RawMetricKind::DurationNsMs,
             MetricUnit::Milliseconds,
             10_000,
             DEFAULT_BOOTSTRAP_SEED,
@@ -5091,9 +5560,9 @@ mod tests {
             "ttfp_p95_ms",
         )
         .expect("paired delta");
-        let second = compute_paired_delta(
-            &base,
-            &cand,
+        let (second, _, _, _) = compute_paired_delta_from_exact(
+            &exact_deltas,
+            RawMetricKind::DurationNsMs,
             MetricUnit::Milliseconds,
             10_000,
             DEFAULT_BOOTSTRAP_SEED,
@@ -5740,7 +6209,7 @@ mod tests {
     fn stage2_focused_thresholds_json() -> &'static str {
         r#"{
   "active_stage": 2,
-  "bootstrap_resamples": 1000,
+  "bootstrap_resamples": 10000,
   "bootstrap_seed": 20261223,
   "dimensions": {
     "attack_survival": { "stage": 3, "status": "not_yet_active" },
@@ -5960,7 +6429,21 @@ mod tests {
                 "time_below_k2_s".to_owned(),
                 JsonValue::Object(k2_sum.to_json_map()),
             );
+            let mut diag = BTreeMap::new();
+            diag.insert(
+                "pre_depart_bytes_per_seed".to_owned(),
+                JsonValue::Array(loss.iter().map(|[_, p]| JsonValue::uint(*p)).collect()),
+            );
+            diag.insert(
+                "verifiable_surviving_bytes_per_seed".to_owned(),
+                JsonValue::Array(
+                    loss.iter()
+                        .map(|[l, p]| JsonValue::uint(p.saturating_sub(*l)))
+                        .collect(),
+                ),
+            );
             let mut dim = BTreeMap::new();
+            dim.insert("diagnostics".to_owned(), JsonValue::Object(diag));
             dim.insert("metrics".to_owned(), JsonValue::Object(metrics));
             dim.insert("recovery_completed".to_owned(), JsonValue::Bool(all_rc));
             dim.insert("status".to_owned(), JsonValue::string("active"));
@@ -6100,7 +6583,85 @@ mod tests {
                     "shards_changed_per_edit_p95".to_owned(),
                     JsonValue::Object(ch_p95.to_json_map("per_seed_counts", unit_str)),
                 );
+                let mut scheduled_counts = Vec::with_capacity(n);
+                let mut committed_counts = Vec::with_capacity(n);
+                let mut converged_counts = Vec::with_capacity(n);
+                let mut per_seed_edits_json = Vec::with_capacity(n);
+                for i in 0..n {
+                    let is_committed = ch[i].is_some();
+                    let is_converged = is_committed && by[i].is_some() && pr[i].is_some();
+                    scheduled_counts.push(JsonValue::uint(2));
+                    committed_counts.push(JsonValue::uint(if is_committed { 2 } else { 0 }));
+                    converged_counts.push(JsonValue::uint(if is_converged { 2 } else { 0 }));
+                    let build_rec = |idx: u64, ch_delta: u64, by_delta: u64, pr_delta: u64| {
+                        let oc = ch[i].map(|v| v + ch_delta);
+                        let bs = if is_converged {
+                            by[i].map(|v| v + by_delta)
+                        } else {
+                            None
+                        };
+                        let pns = if is_converged {
+                            pr[i].map(|v| v + pr_delta)
+                        } else {
+                            None
+                        };
+                        let obs_tx = bs.unwrap_or(100);
+                        let obs_ctrl = obs_tx / 10;
+                        let obs_pay = obs_tx - obs_ctrl;
+                        let mut e = BTreeMap::new();
+                        e.insert("bytes_sent_per_edit".to_owned(), JsonValue::opt_uint(bs));
+                        e.insert("committed".to_owned(), JsonValue::Bool(is_committed));
+                        e.insert("converged".to_owned(), JsonValue::Bool(is_converged));
+                        e.insert("edit_index".to_owned(), JsonValue::uint(idx));
+                        e.insert("k_target".to_owned(), JsonValue::uint(2));
+                        e.insert(
+                            "new_object_bytes".to_owned(),
+                            JsonValue::opt_uint(oc.map(|v| v.saturating_mul(1024))),
+                        );
+                        e.insert("objects_changed".to_owned(), JsonValue::opt_uint(oc));
+                        e.insert(
+                            "observed_control_tx_bytes".to_owned(),
+                            JsonValue::uint(obs_ctrl),
+                        );
+                        e.insert(
+                            "observed_payload_tx_bytes".to_owned(),
+                            JsonValue::uint(obs_pay),
+                        );
+                        e.insert("observed_tx_bytes".to_owned(), JsonValue::uint(obs_tx));
+                        e.insert(
+                            "propagation_duration_ns".to_owned(),
+                            JsonValue::opt_uint(pns),
+                        );
+                        e.insert(
+                            "scheduled_at_ns".to_owned(),
+                            JsonValue::uint((idx + 1) * 1_000_000_000),
+                        );
+                        JsonValue::Object(e)
+                    };
+                    per_seed_edits_json.push(JsonValue::Array(vec![
+                        build_rec(0, 0, 0, 0),
+                        build_rec(1, 1, 500, 500_000_000),
+                    ]));
+                }
+                let mut diag = BTreeMap::new();
+                diag.insert(
+                    "committed_edits_per_seed".to_owned(),
+                    JsonValue::Array(committed_counts),
+                );
+                diag.insert(
+                    "converged_edits_per_seed".to_owned(),
+                    JsonValue::Array(converged_counts),
+                );
+                diag.insert(
+                    "per_seed_edits".to_owned(),
+                    JsonValue::Array(per_seed_edits_json),
+                );
+                diag.insert(
+                    "scheduled_edits_per_seed".to_owned(),
+                    JsonValue::Array(scheduled_counts),
+                );
                 let mut dim = BTreeMap::new();
+                dim.insert("diagnostics".to_owned(), JsonValue::Object(diag));
                 dim.insert("edit_converged".to_owned(), JsonValue::Bool(all_conv));
                 dim.insert("metrics".to_owned(), JsonValue::Object(metrics));
                 dim.insert("per_seed_edit_converged".to_owned(), conv_arr());
@@ -6959,6 +7520,7 @@ mod tests {
             edit_converged: None,
             per_seed_edit_converged: None,
             byte_ns_denominators: None,
+            traffic_raw_bytes: None,
         };
         let mut cand_skew_ns = vec![Some(90_000_000u64); 45];
         cand_skew_ns.extend(vec![Some(1_100_000_000u64); 29]);
@@ -6980,6 +7542,7 @@ mod tests {
             edit_converged: None,
             per_seed_edit_converged: None,
             byte_ns_denominators: None,
+            traffic_raw_bytes: None,
         };
         let skew_threshold = MetricThreshold {
             direction: MetricDirection::LowerIsBetter,
@@ -7012,5 +7575,537 @@ mod tests {
             StatisticalClassification::Noise,
             "opposite-sign Wilcoxon regression must never classify as IMPROVED"
         );
+    }
+
+    #[test]
+    fn exact_paired_deltas_govern_practical_bound_equality_and_preserve_large_integer_or_ratio_changes()
+     {
+        // 1. Exact practical-bound equality: 20 identical propagation changes
+        //    from 2.3 s to 1.8 s have exact delta -0.5 s. Floating-point
+        //    subtraction `1.8 - 2.3` yields `-0.4999999999999998`, which would
+        //    incorrectly fail an inclusive 0.5 s bound.
+        let base_prop = ParsedMetricData {
+            unit: Some(MetricUnit::Seconds),
+            raw_kind: RawMetricKind::DurationNsSecs,
+            raw_per_seed: RawPerSeedValues::U64(vec![Some(2_300_000_000); 20]),
+            median: Some(2.3),
+            p25: Some(2.3),
+            p75: Some(2.3),
+            worst: Some(2.3),
+            censored: false,
+            unmeasurable: false,
+            per_seed: vec![Some(2.3); 20],
+            recovery_completed: None,
+            per_seed_recovery_completed: None,
+            edit_converged: Some(true),
+            per_seed_edit_converged: Some(vec![true; 20]),
+            byte_ns_denominators: None,
+            traffic_raw_bytes: None,
+        };
+        let cand_prop = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::U64(vec![Some(1_800_000_000); 20]),
+            median: Some(1.8),
+            p25: Some(1.8),
+            p75: Some(1.8),
+            worst: Some(1.8),
+            per_seed: vec![Some(1.8); 20],
+            ..base_prop.clone()
+        };
+        let prop_threshold = MetricThreshold {
+            direction: MetricDirection::LowerIsBetter,
+            unit: MetricUnit::Seconds,
+            floor: 10.0,
+            worst_seed_floor: None,
+            target: 2.0,
+            min_practical_effect_abs: Some(0.5),
+            min_practical_effect_rel: Some(0.05),
+            notes: None,
+        };
+        let (delta_prop, stats_prop, cls_prop) = compute_paired_statistics(
+            &base_prop,
+            &cand_prop,
+            &prop_threshold,
+            DEFAULT_BOOTSTRAP_RESAMPLES,
+            DEFAULT_BOOTSTRAP_SEED,
+            "exact-bound",
+            "direct",
+            "edit_cost",
+            "edit_propagation_time_p50_s",
+        );
+        let d_prop = delta_prop.expect("delta");
+        let s_prop = stats_prop.expect("stats");
+        assert_eq!(d_prop.median_delta, -0.5);
+        assert_eq!(d_prop.ci95_low, -0.5);
+        assert_eq!(d_prop.ci95_high, -0.5);
+        assert_eq!(s_prop.median_delta_raw, -0.5);
+        assert!(s_prop.clears_practical_effect);
+        assert!(s_prop.ci_excludes_zero_improving);
+        assert_eq!(cls_prop, StatisticalClassification::Improved);
+
+        // 2. Large integer u64 change lost by subtracting rounded f64 operands:
+        //    `2^53` and `2^53 + 1` both round to the same f64 (`9007199254740992.0`),
+        //    yet their exact paired delta is `+1`.
+        let two_53: u64 = 1u64 << 53;
+        let base_big = ParsedMetricData {
+            unit: Some(MetricUnit::Bytes),
+            raw_kind: RawMetricKind::ScalarBytes,
+            raw_per_seed: RawPerSeedValues::U64(vec![Some(two_53); 20]),
+            median: Some(two_53 as f64),
+            p25: Some(two_53 as f64),
+            p75: Some(two_53 as f64),
+            worst: Some(two_53 as f64),
+            censored: false,
+            unmeasurable: false,
+            per_seed: vec![Some(two_53 as f64); 20],
+            recovery_completed: None,
+            per_seed_recovery_completed: None,
+            edit_converged: Some(true),
+            per_seed_edit_converged: Some(vec![true; 20]),
+            byte_ns_denominators: None,
+            traffic_raw_bytes: None,
+        };
+        let cand_big = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::U64(vec![Some(two_53 + 1); 20]),
+            median: Some((two_53 + 1) as f64),
+            p25: Some((two_53 + 1) as f64),
+            p75: Some((two_53 + 1) as f64),
+            worst: Some((two_53 + 1) as f64),
+            per_seed: vec![Some((two_53 + 1) as f64); 20],
+            ..base_big.clone()
+        };
+        assert_eq!(
+            cand_big.per_seed[0].unwrap() - base_big.per_seed[0].unwrap(),
+            0.0,
+            "confirm f64 subtraction loses +1 at 2^53"
+        );
+        let big_threshold = MetricThreshold {
+            direction: MetricDirection::LowerIsBetter,
+            unit: MetricUnit::Bytes,
+            floor: 1e18,
+            worst_seed_floor: None,
+            target: 1.0,
+            min_practical_effect_abs: Some(1.0),
+            min_practical_effect_rel: None,
+            notes: None,
+        };
+        let (delta_big, stats_big, cls_big) = compute_paired_statistics(
+            &base_big,
+            &cand_big,
+            &big_threshold,
+            DEFAULT_BOOTSTRAP_RESAMPLES,
+            DEFAULT_BOOTSTRAP_SEED,
+            "big-u64",
+            "direct",
+            "edit_cost",
+            "bytes_sent_per_edit_p50",
+        );
+        let d_big = delta_big.expect("delta");
+        let s_big = stats_big.expect("stats");
+        assert_eq!(d_big.median_delta, 1.0);
+        assert_eq!(s_big.median_delta_raw, 1.0);
+        assert!(s_big.clears_practical_effect);
+        assert!(s_big.ci_excludes_zero_regressing);
+        assert_eq!(cls_big, StatisticalClassification::Regressed);
+
+        // 3. Large u128 byte-ns ratio change lost by subtracting rounded f64:
+        //    `10^20 / 10^20` and `(10^20 + 1000) / 10^20` both round to `1.0`,
+        //    yet their exact paired delta is `+1e-17`.
+        let den: u128 = 100_000_000_000_000_000_000;
+        let base_rat = ParsedMetricData {
+            unit: Some(MetricUnit::GbPerUsefulGb),
+            raw_kind: RawMetricKind::WideRatioByteNs,
+            raw_per_seed: RawPerSeedValues::RatioU128(vec![RatioPairU128::new(den, den); 20]),
+            median: Some(1.0),
+            p25: Some(1.0),
+            p75: Some(1.0),
+            worst: Some(1.0),
+            censored: false,
+            unmeasurable: false,
+            per_seed: vec![Some(1.0); 20],
+            recovery_completed: None,
+            per_seed_recovery_completed: None,
+            edit_converged: None,
+            per_seed_edit_converged: None,
+            byte_ns_denominators: Some(vec![den; 20]),
+            traffic_raw_bytes: None,
+        };
+        let cand_rat = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::RatioU128(vec![
+                RatioPairU128::new(den + 1_000, den);
+                20
+            ]),
+            ..base_rat.clone()
+        };
+        assert_eq!(
+            RatioPairU128::new(den + 1_000, den).as_f64().unwrap()
+                - RatioPairU128::new(den, den).as_f64().unwrap(),
+            0.0,
+            "confirm f64 subtraction loses 1e-17 on u128 ratios"
+        );
+        let rat_threshold = MetricThreshold {
+            direction: MetricDirection::LowerIsBetter,
+            unit: MetricUnit::GbPerUsefulGb,
+            floor: 4.0,
+            worst_seed_floor: None,
+            target: 3.0,
+            min_practical_effect_abs: None,
+            min_practical_effect_rel: None,
+            notes: None,
+        };
+        let (delta_rat, stats_rat, cls_rat) = compute_paired_statistics(
+            &base_rat,
+            &cand_rat,
+            &rat_threshold,
+            DEFAULT_BOOTSTRAP_RESAMPLES,
+            DEFAULT_BOOTSTRAP_SEED,
+            "big-u128-ratio",
+            "direct",
+            "hosting_cost",
+            "storage_gb_per_useful_gb",
+        );
+        let d_rat = delta_rat.expect("delta");
+        let s_rat = stats_rat.expect("stats");
+        assert!(d_rat.median_delta > 0.0);
+        assert!((s_rat.median_delta_raw - 1e-17).abs() < 1e-30);
+        assert!(s_rat.clears_practical_effect);
+        assert!(s_rat.ci_excludes_zero_regressing);
+        assert_eq!(cls_rat, StatisticalClassification::Regressed);
+    }
+
+    #[test]
+    fn rejects_contradictory_edit_cost_hosting_cost_durability_and_read_success_rate_reports() {
+        let seeds: Vec<u64> = (1000..=1004).collect();
+        let valid_json = build_stage2_suite_report_json(
+            &seeds,
+            &[110_000_000; 5],
+            &[4_000_000_000; 5],
+            &[[100, 100]; 5],
+            &[[0, 10_000]; 5],
+            &[Some(5_000_000_000); 5],
+            &[Some(1_000_000_000); 5],
+            &[Some(3); 5],
+            &[Some(6_000); 5],
+            &[Some(1_000_000_000); 5],
+            PRE_SHARDING_OBJECTS_UNIT,
+        );
+        // Sanity check baseline parses cleanly.
+        ParsedScorecardReport::parse_str(&valid_json).expect("valid report");
+
+        let mutate_json = |f: &dyn Fn(&mut BTreeMap<String, JsonValue>)| -> String {
+            let JsonValue::Object(mut root) = JsonValue::parse(&valid_json).unwrap() else {
+                unreachable!()
+            };
+            f(&mut root);
+            JsonValue::Object(root).to_canonical_pretty().unwrap()
+        };
+
+        // 1a. Hidden failed (unconverged) raw edit behind successful summary percentiles/flags.
+        let hidden_failed_edit = mutate_json(&|root| {
+            let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(s_edit) = scenarios.get_mut("stage2-edits").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(direct) = s_edit.get_mut("direct").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(ec) = dims.get_mut("edit_cost").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(diag) = ec.get_mut("diagnostics").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Array(per_seed) = diag.get_mut("per_seed_edits").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Array(seed0_edits) = &mut per_seed[0] else {
+                unreachable!()
+            };
+            let JsonValue::Object(edit1) = &mut seed0_edits[1] else {
+                unreachable!()
+            };
+            edit1.insert("converged".to_owned(), JsonValue::Bool(false));
+            edit1.insert("bytes_sent_per_edit".to_owned(), JsonValue::Null);
+            edit1.insert("propagation_duration_ns".to_owned(), JsonValue::Null);
+            let JsonValue::Array(conv_counts) = diag.get_mut("converged_edits_per_seed").unwrap()
+            else {
+                unreachable!()
+            };
+            conv_counts[0] = JsonValue::uint(1);
+        });
+        let err = ParsedScorecardReport::parse_str(&hidden_failed_edit)
+            .expect_err("failed raw edit hidden behind successful summaries must be rejected");
+        assert!(
+            err.to_string().contains("per_seed_edits"),
+            "unexpected error: {err}"
+        );
+
+        // 1b. Mismatched nearest-rank percentile vs recorded per_seed_edits.
+        let mismatched_edit_pct = mutate_json(&|root| {
+            let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(s_edit) = scenarios.get_mut("stage2-edits").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(direct) = s_edit.get_mut("direct").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(ec) = dims.get_mut("edit_cost").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(diag) = ec.get_mut("diagnostics").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Array(per_seed) = diag.get_mut("per_seed_edits").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Array(seed0_edits) = &mut per_seed[0] else {
+                unreachable!()
+            };
+            let JsonValue::Object(edit0) = &mut seed0_edits[0] else {
+                unreachable!()
+            };
+            edit0.insert("objects_changed".to_owned(), JsonValue::uint(99));
+        });
+        let err = ParsedScorecardReport::parse_str(&mismatched_edit_pct)
+            .expect_err("mismatched nearest-rank edit percentile must be rejected");
+        assert!(
+            err.to_string().contains("nearest-rank recomputation"),
+            "unexpected error: {err}"
+        );
+
+        // 2a. Contradictory Hosting Cost: nonzero ordinary traffic vs internally
+        //     consistent zero daily traffic.
+        let zero_daily_traffic = mutate_json(&|root| {
+            let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(s_dep) = scenarios.get_mut("stage2-departures").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(direct) = s_dep.get_mut("direct").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(hc) = dims.get_mut("hosting_cost").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(metrics) = hc.get_mut("metrics").unwrap() else {
+                unreachable!()
+            };
+            let u_den: u128 = 1_000_000u128 * u128::from(MIN_STEADY_STATE_WINDOW_NS);
+            let zero_pairs = vec![RatioPairU128::new(0, u_den); 5];
+            let mut eg_m = WideRatioMetricSummary::lower_is_better(zero_pairs.clone())
+                .to_json_map("per_seed_byte_ns");
+            eg_m.insert(
+                "per_seed_bytes".to_owned(),
+                JsonValue::Array(vec![JsonValue::uint(0); 5]),
+            );
+            let mut in_m = WideRatioMetricSummary::lower_is_better(zero_pairs.clone())
+                .to_json_map("per_seed_byte_ns");
+            in_m.insert(
+                "per_seed_bytes".to_owned(),
+                JsonValue::Array(vec![JsonValue::uint(0); 5]),
+            );
+            let mut tot_m =
+                WideRatioMetricSummary::lower_is_better(zero_pairs).to_json_map("per_seed_byte_ns");
+            tot_m.insert("egress".to_owned(), JsonValue::Object(eg_m));
+            tot_m.insert("ingress".to_owned(), JsonValue::Object(in_m));
+            tot_m.insert(
+                "per_seed_wire_bytes".to_owned(),
+                JsonValue::Array(vec![JsonValue::uint(0); 5]),
+            );
+            metrics.insert(
+                "traffic_gb_per_useful_gb_per_day".to_owned(),
+                JsonValue::Object(tot_m),
+            );
+        });
+        let err = ParsedScorecardReport::parse_str(&zero_daily_traffic).expect_err(
+            "zero daily traffic contradicting nonzero ordinary traffic must be rejected",
+        );
+        assert!(
+            err.to_string().contains("traffic_gb_per_useful_gb_per_day")
+                && err.to_string().contains("disagrees"),
+            "unexpected error: {err}"
+        );
+
+        // 2b. Omitted daily traffic on a 6-hour window with optional flag omitted.
+        let omitted_daily = mutate_json(&|root| {
+            let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(s_dep) = scenarios.get_mut("stage2-departures").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(direct) = s_dep.get_mut("direct").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(hc) = dims.get_mut("hosting_cost").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(diag) = hc.get_mut("diagnostics").unwrap() else {
+                unreachable!()
+            };
+            diag.remove("steady_state_daily_rate_applicable");
+            let JsonValue::Object(metrics) = hc.get_mut("metrics").unwrap() else {
+                unreachable!()
+            };
+            metrics.remove("traffic_gb_per_useful_gb_per_day");
+        });
+        let err = ParsedScorecardReport::parse_str(&omitted_daily)
+            .expect_err("omitted daily traffic on 6h window must be rejected even without flag");
+        assert!(
+            err.to_string().contains("window_duration_ns"),
+            "unexpected error: {err}"
+        );
+
+        // 3a. Contradictory Durability loss pair ([0, 10000] vs surviving=9900).
+        let contradictory_loss = mutate_json(&|root| {
+            let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(s_dep) = scenarios.get_mut("stage2-departures").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(direct) = s_dep.get_mut("direct").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(dur) = dims.get_mut("durability").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Object(diag) = dur.get_mut("diagnostics").unwrap() else {
+                unreachable!()
+            };
+            let JsonValue::Array(surv) =
+                diag.get_mut("verifiable_surviving_bytes_per_seed").unwrap()
+            else {
+                unreachable!()
+            };
+            surv[0] = JsonValue::uint(9_900);
+        });
+        let err = ParsedScorecardReport::parse_str(&contradictory_loss)
+            .expect_err("zero loss pair contradicting surviving bytes must be rejected");
+        assert!(
+            err.to_string().contains("canonical departure bytes"),
+            "unexpected error: {err}"
+        );
+
+        // 3b. Impossible read_success_rate count [101, 100] (numerator > denominator).
+        let impossible_rsr = build_stage2_suite_report_json(
+            &seeds,
+            &[110_000_000; 5],
+            &[4_000_000_000; 5],
+            &[[101, 100], [100, 100], [100, 100], [100, 100], [100, 100]],
+            &[[0, 10_000]; 5],
+            &[Some(5_000_000_000); 5],
+            &[Some(1_000_000_000); 5],
+            &[Some(3); 5],
+            &[Some(6_000); 5],
+            &[Some(1_000_000_000); 5],
+            PRE_SHARDING_OBJECTS_UNIT,
+        );
+        let err = ParsedScorecardReport::parse_str(&impossible_rsr)
+            .expect_err("read_success_rate [101, 100] must be rejected");
+        assert!(
+            err.to_string()
+                .contains("rate numerator (101) exceeds denominator (100)"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn full_adr_rejects_non_10000_bootstrap_resamples_and_sign_test_stays_exact_above_100() {
+        // 1. Full ADR (n = 20) rejects bootstrap_resamples != 10_000 so a
+        //    different resample count cannot silently alter classifications.
+        let seeds: Vec<u64> = (3000..3020).collect();
+        let report_json = build_stage2_suite_report_json(
+            &seeds,
+            &[110_000_000; 20],
+            &[4_000_000_000; 20],
+            &[[100, 100]; 20],
+            &[[0, 10_000]; 20],
+            &[Some(5_000_000_000); 20],
+            &[Some(1_000_000_000); 20],
+            &[Some(3); 20],
+            &[Some(6_000); 20],
+            &[Some(1_000_000_000); 20],
+            PRE_SHARDING_OBJECTS_UNIT,
+        );
+        let base = ParsedScorecardReport::parse_str(&report_json).unwrap();
+        let cand = ParsedScorecardReport::parse_str(&report_json).unwrap();
+
+        let bad_thresholds_json = stage2_focused_thresholds_json().replace(
+            r#""bootstrap_resamples": 10000"#,
+            r#""bootstrap_resamples": 1000"#,
+        );
+        let bad_thresholds =
+            ThresholdsConfig::parse_str(&bad_thresholds_json).expect("thresholds parse");
+        let err = compare_scorecards(&base, &cand, &bad_thresholds, CompareOptions::default())
+            .expect_err("Full ADR n>=20 comparison with bootstrap_resamples != 10000 must fail");
+        assert!(
+            err.to_string().contains("bootstrap_resamples == 10000"),
+            "unexpected error: {err}"
+        );
+
+        // 2. Exact two-sided paired sign test above the m = 100 cutoff:
+        //    m = 101, k = 0 -> exact 2^-100 (not a normal approximation).
+        let sign_101_0 = compute_exact_sign_test(&vec![1.0; 101]);
+        assert_eq!(sign_101_0.nonzero_count, 101);
+        let expected_2_neg100 = 2.0_f64.powi(-100);
+        assert_eq!(
+            sign_101_0.p_value, expected_2_neg100,
+            "m=101, k=0 must equal exact 2^-100"
+        );
+
+        //    m = 101, k = 1 -> exact 2 * (1 + 101) * 2^-101 = 102 * 2^-100.
+        let mut d_101_1 = vec![1.0; 100];
+        d_101_1.push(-1.0);
+        let sign_101_1 = compute_exact_sign_test(&d_101_1);
+        let expected_101_1 = 102.0 * 2.0_f64.powi(-100);
+        assert!(
+            ((sign_101_1.p_value - expected_101_1) / expected_101_1).abs() < 1e-14,
+            "m=101, k=1 expected {expected_101_1:e}, got {:e}",
+            sign_101_1.p_value
+        );
+
+        //    m = 102, k = 2 -> exact 2 * (1 + 102 + 5151) * 2^-102 = 5254 * 2^-101.
+        let mut d_102_2 = vec![1.0; 100];
+        d_102_2.extend_from_slice(&[-1.0, -1.0]);
+        let sign_102_2 = compute_exact_sign_test(&d_102_2);
+        let expected_102_2 = 5254.0 * 2.0_f64.powi(-101);
+        assert!(
+            ((sign_102_2.p_value - expected_102_2) / expected_102_2).abs() < 1e-14,
+            "m=102, k=2 expected {expected_102_2:e}, got {:e}",
+            sign_102_2.p_value
+        );
+
+        //    Verify recurrence matches exact u128 formula at m = 100, k = 30
+        //    and stays finite/in-range for m = 1000, k = 450 (C(1000,450) > 10^299).
+        let mut d_100_30 = vec![1.0; 70];
+        d_100_30.extend(vec![-1.0; 30]);
+        let exact_100_30 = compute_exact_sign_test(&d_100_30).p_value;
+        let recur_100_30 = exact_two_sided_binomial_tail_f64(100, 30);
+        assert!(
+            ((recur_100_30 - exact_100_30) / exact_100_30).abs() < 1e-13,
+            "recurrence ({recur_100_30:e}) disagreed with exact u128 ({exact_100_30:e})"
+        );
+        let big_p = exact_two_sided_binomial_tail_f64(1000, 450);
+        assert!(big_p.is_finite() && big_p > 0.0 && big_p < 1.0);
     }
 }

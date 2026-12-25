@@ -650,6 +650,19 @@ impl Stage2ObserverState {
         total
     }
 
+    /// Snapshot honest community wire totals excluding counter-scoped reader
+    /// workload calls (both reader request uplink and honest responder reply
+    /// uplink/downlink bytes) while retaining all normal control and
+    /// replication traffic for ADR 0008 Dimension 4 edit-window accounting.
+    fn snapshot_community_edit_wire_locked(&self) -> WireByteSplit {
+        let mut total = WireByteSplit::default();
+        for transport in self.honest_transports.values() {
+            let per_op = transport.unscoped_per_operation_telemetry();
+            total = total.saturating_add(WireByteSplit::from_per_operation(&per_op));
+        }
+        total
+    }
+
     fn count_durable_replicas_locked(&self, cids: &BTreeSet<Cid>) -> BTreeMap<Cid, usize> {
         let mut counts: BTreeMap<Cid, usize> = cids.iter().map(|c| (c.clone(), 0usize)).collect();
         for (&host_id, store) in &self.honest_stores {
@@ -698,7 +711,7 @@ impl Stage2ObserverState {
         }
         let mut signals = Vec::new();
         if needs_wire {
-            let now_wire = self.snapshot_community_wire_locked();
+            let now_wire = self.snapshot_community_edit_wire_locked();
             for idx in newly_converged {
                 let edit = &mut self.edits[idx];
                 edit.t_propagated_ns = Some(at_ns);
@@ -1035,9 +1048,9 @@ impl Stage2Observer {
         None
     }
 
-    pub(crate) fn snapshot_community_wire(&self) -> WireByteSplit {
+    pub(crate) fn snapshot_community_edit_wire(&self) -> WireByteSplit {
         let state = self.inner.lock().expect("stage2 observer lock poisoned");
-        state.snapshot_community_wire_locked()
+        state.snapshot_community_edit_wire_locked()
     }
 
     pub(crate) fn snapshot_at_warm(&self, t_warm_ns: u64) {
@@ -1475,7 +1488,7 @@ impl Stage2Observer {
                 .iter()
                 .any(|e| e.edit_index == edit_index && e.committed && !e.finalized);
             if needs_wire {
-                let now_wire = state.snapshot_community_wire_locked();
+                let now_wire = state.snapshot_community_edit_wire_locked();
                 if let Some(edit) = state
                     .edits
                     .iter_mut()
@@ -1540,7 +1553,7 @@ impl Stage2Observer {
         // committed = false and zero propagation wire bytes.
         let has_open_committed_edits = state.edits.iter().any(|e| e.committed && !e.finalized);
         if has_open_committed_edits {
-            let end_wire = state.snapshot_community_wire_locked();
+            let end_wire = state.snapshot_community_edit_wire_locked();
             for edit in &mut state.edits {
                 if edit.committed && !edit.finalized {
                     edit.window_wire = Some(end_wire.saturating_sub(edit.wire_at_edit));
