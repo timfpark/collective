@@ -302,25 +302,41 @@ PolicyEndorsement)]`, `VerifiedPolicyChain`, bounds, `FormatPolicy`, and
 4. Group verified steps by canonical `policy_cid` (sorted ascending) and merge
    verified `(GovernancePublicKey, SignatureBytes)` pairs commutatively and
    associatively (retaining the lexicographically smallest signature when the
-   same key signs the same `policy_cid` twice):
+   same key signs the same `policy_cid` twice). Accumulated verified
+   `(key, signature)` evidence is maintained separately from the bounded wire
+   `PolicyEndorsement` representation so incremental classifications never drop
+   verified signatures when a merged union exceeds `max_endorsement_bytes` or a
+   combined conflict/proof byte limit:
    - `1` distinct `policy_cid` -> `Equivalent` (idempotent signer-union merge;
-     never a false governance fork).
+     never a false governance fork). The emitted wire `PolicyEndorsement`
+     carries the full union if it fits `max_endorsement_bytes` and
+     `max_governance_keys`, or otherwise the canonical minimal
+     `governance_threshold`-signature subset minimizing total encoded
+     `key_sig_bytes` length (tie-breaking by ascending public key).
    - `>= 2` distinct `policy_cid`s and any pair overlaps (`G_i ∩ G_j != ∅`) ->
-     `Equivocation` emitting canonical `PolicyEquivocationProof` (from the
-     lexicographically first overlapping pair `(i, j)` in ascending `policy_cid`
-     order, using a canonical minimal `>= threshold` subset containing the
-     overlapping key(s) only if a tight byte bound prevents the full union) and
-     the complete `offending_keys` union across all overlapping pairs.
+     `Equivocation` emitting canonical `PolicyEquivocationProof` (using the
+     canonical size-aware selection rule in Section 8.2.1 below) and the
+     complete `offending_keys` union across all overlapping pairs, while
+     preserving every candidate's complete accumulated verified
+     `(key, signature)` map.
    - `>= 2` distinct `policy_cid`s and all pairs pairwise disjoint ->
-     `GovernanceFork` emitting canonical `GovernanceForkConflict`.
+     `GovernanceFork` emitting canonical `GovernanceForkConflict` (using full
+     unions where individual and combined bounds fit, falling back per
+     candidate or across all candidates to canonical minimal
+     `governance_threshold`-signature subsets ordered by ascending
+     `(encoded_key_sig_len, public_key)` if individual or combined byte/key
+     bounds are tight) while preserving every candidate's complete accumulated
+     verified `(key, signature)` map.
 
 ### 8.2 Delivery-order-independent head classification (`classify_head_conflict`)
 
-Given `candidates: [SignedHead]`, `VerifiedPolicyChain`, bounds, `FormatPolicy`,
-and `verify_publisher`:
+Given `candidates: [SignedHead]` (plus any previously retained verified head
+candidates during incremental classification), `VerifiedPolicyChain`, bounds,
+`FormatPolicy`, and `verify_publisher`:
 
-1. Validate bounds and `candidates.len() >= 1`.
-2. For every candidate head, look up `VerifiedPolicyChain.entry_at(head.policy_seq)`
+1. Validate bounds and require at least one candidate.
+2. For every candidate head (and every retained candidate's accumulated
+   verified signatures), look up `VerifiedPolicyChain.entry_at(head.policy_seq)`
    (`UnknownPolicyEpoch` if absent), verify canonical `policy_cid` format and
    value (`NonCanonicalFormat` before `PolicyCidMismatch`), verify
    `prev_head_hash` algorithm matches `epoch_hash_algorithm`
@@ -330,16 +346,57 @@ and `verify_publisher`:
    (`ConflictPositionMismatch`).
 3. Group verified heads by canonical `signed_head_body` bytes (sorted
    ascending) and merge verified `(PublisherPublicKey, SignatureBytes)` pairs
-   commutatively and associatively:
+   commutatively and associatively (retaining complete verified
+   `(key, signature)` evidence independently of `max_signed_head_bytes`):
    - `1` distinct body -> `Equivalent` (idempotent signer-union merge; never a
-     false conflict).
+     false conflict; bounded wire `SignedHead` uses full union when it fits, or
+     canonical minimal `publisher_threshold` subset ordered by ascending
+     `(encoded_key_sig_len, public_key)` otherwise).
    - `>= 2` distinct bodies and any pair overlaps (`S_i ∩ S_j != ∅`, including
      overlap revealed when a later duplicate body introduces a new verified
-     signer) -> `Equivocation` emitting canonical `EquivocationProof` and all
-     `offending_keys`, plus the full retained verified candidate set `H`.
+     signer) -> `Equivocation` emitting canonical `EquivocationProof` (using
+     Section 8.2.1), all `offending_keys` across all overlapping pairs, and the
+     full retained verified candidate set `H` with complete accumulated
+     `(key, signature)` evidence.
    - `>= 2` distinct bodies and all pairs pairwise disjoint -> `Concurrent`
-     emitting canonical `ConcurrentHeadConflict` retaining the complete verified
-     candidate set `H = {h_1, ..., h_k}`.
+     emitting canonical `ConcurrentHeadConflict` (falling back to canonical
+     minimal `publisher_threshold` subsets when individual `max_signed_head_bytes`
+     or combined `max_concurrent_head_conflict_bytes` limits are tight) while
+     retaining the complete verified candidate set `H = {h_1, ..., h_k}` and
+     complete accumulated `(key, signature)` evidence.
+
+#### 8.2.1 Canonical size-aware bounded subset selection rule
+
+Both `classify_head_conflict` (`classify_head_conflict_incremental`) and
+`classify_policy_conflict` (`classify_policy_conflict_incremental`) construct
+bounded wire records deterministically from the canonical accumulated
+`(key, signature)` maps (so output is 100% delivery-order independent across
+batch and incremental arrivals):
+
+1. **Per-signature encoded weight:** Define
+   `w(k, s) = len(uvarint(len(k))) + len(k) + len(uvarint(len(s))) + len(s)`
+   (the exact canonical `key_sig_bytes` wire length).
+2. **Single-record minimal subset (no required shared key):** When a full
+   signature union exceeds its single-record byte/key bound (or a combined
+   disjoint-conflict byte/key bound), select the first `threshold` entries
+   sorted strictly ascending by `(w(k, s), k)`.
+3. **Equivocation proof selection (preserving a shared signer):** Scan
+   overlapping candidate pairs `(i, j)` in ascending canonical candidate order
+   (`i < j`) and emit the proof for the first pair that admits a fitting proof:
+   - **Full-union fast path:** If both full signature unions satisfy individual
+     record bounds (`max_signed_head_bytes` / `max_endorsement_bytes` and
+     `max_publisher_keys` / `max_governance_keys`) **and** the combined proof
+     limit (`max_equivocation_proof_bytes` /
+     `max_policy_equivocation_proof_bytes`), emit the full-union proof.
+   - **Size-aware minimal shared-signer fallback:** Otherwise, for each shared
+     key `k_shared ∈ overlap(i, j)`, construct `sub_a` (and `sub_b`) as
+     `{k_shared}` plus the first `threshold - 1` remaining entries from side
+     `a` (resp. `b`) sorted strictly ascending by `(w(k, s), k)`. Filter to
+     shared keys whose `(sub_a, sub_b)` satisfy **both** individual record
+     bounds and the combined proof byte bound, and select the fitting pair
+     minimizing `(combined_proof_len, k_shared)`. Because `sub_a` and `sub_b`
+     independently minimize encoded entry length for any fixed `k_shared`, a
+     fitting self-proving proof is guaranteed to be found whenever one exists.
 
 ### 8.3 Direct verification of gossiped conflict proofs
 

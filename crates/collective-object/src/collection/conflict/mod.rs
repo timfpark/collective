@@ -15,11 +15,14 @@
 //!   equivocation proof at `policy_seq = d >= 1` from shared parent `P_{d-1}`.
 //! - [`GovernanceForkConflict`] (`0x86`): pairwise-disjoint governance quorum
 //!   conflict (including default `1-of-2` and `2-of-4` governance).
-//! - [`classify_policy_conflict`] & [`classify_head_conflict`]: pure
-//!   delivery-order-independent classifiers enforcing mandated
-//!   `PolicyFormatSpec` validation strictly before fork classification,
-//!   idempotent signer-union merging for equivalent bodies, and immediate
-//!   overlap escalation.
+//! - [`classify_policy_conflict`], [`classify_policy_conflict_incremental`],
+//!   [`classify_head_conflict`], and [`classify_head_conflict_incremental`]:
+//!   pure delivery-order-independent batch and incremental classifiers
+//!   enforcing mandated `PolicyFormatSpec` validation strictly before fork
+//!   classification, idempotent signer-union merging that preserves complete
+//!   accumulated `(key, signature)` evidence separately from bounded wire
+//!   representations, deterministic size-aware quorum subset selection under
+//!   tight wire limits, and immediate overlap escalation.
 //! - [`verify_equivocation_proof`], [`verify_concurrent_head_conflict`],
 //!   [`verify_policy_equivocation_proof`], and
 //!   [`verify_governance_fork_conflict`]: direct clock-free verifiers for
@@ -30,15 +33,17 @@
 //! rejected under [`crate::FormatPolicy::DurableOnly`].
 
 pub mod classify;
+mod evidence;
 pub mod types;
 pub mod wire;
 
 pub use classify::{
-    HeadConflictClassification, PolicyConflictClassification, VerifiedConcurrentHeadConflict,
-    VerifiedEquivocationProof, VerifiedGovernanceForkConflict, VerifiedHeadCandidate,
-    VerifiedPolicyCandidate, VerifiedPolicyEquivocationProof, classify_head_conflict,
-    classify_policy_conflict, verify_concurrent_head_conflict, verify_equivocation_proof,
-    verify_governance_fork_conflict, verify_policy_equivocation_proof,
+    HeadConflictClassification, PolicyConflictClassification, RetainedPolicyCandidate,
+    VerifiedConcurrentHeadConflict, VerifiedEquivocationProof, VerifiedGovernanceForkConflict,
+    VerifiedHeadCandidate, VerifiedPolicyCandidate, VerifiedPolicyEquivocationProof,
+    classify_head_conflict, classify_head_conflict_incremental, classify_policy_conflict,
+    classify_policy_conflict_incremental, verify_concurrent_head_conflict,
+    verify_equivocation_proof, verify_governance_fork_conflict, verify_policy_equivocation_proof,
 };
 pub use types::{
     ConcurrentHeadConflict, ConflictBounds, ConflictVersion, EquivocationProof,

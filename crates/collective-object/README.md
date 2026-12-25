@@ -66,14 +66,18 @@ randomness, async runtimes, or application entity schemas:
 - **Conflict/equivocation proof codecs and order-independent classifiers
   (`collection::conflict`):** Pure `#![no_std]` types, bounded canonical draft
   codecs (`0x83..=0x86`), direct clock-free proof verifiers (including
-  late-arriving historical proofs), and delivery-order-independent classifiers
-  (`classify_policy_conflict`, `classify_head_conflict`) for
-  `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, and
+  late-arriving historical proofs), and delivery-order-independent batch and
+  incremental classifiers (`classify_policy_conflict`,
+  `classify_policy_conflict_incremental`, `classify_head_conflict`,
+  `classify_head_conflict_incremental`) for `EquivocationProof`,
+  `ConcurrentHeadConflict`, `PolicyEquivocationProof`, and
   `GovernanceForkConflict` — enforcing pre-classification `PolicyFormatSpec`
   validation (`NonCanonicalFormat` vs. `UnsupportedFormat`), idempotent
-  equivalent-body signer-union merges, order-independent overlap escalation,
-  and full canonical head-body retention across 3+ concurrent candidates,
-  implementing
+  equivalent-body signer-union merges preserving complete accumulated
+  `(key, signature)` evidence separately from bounded wire representations,
+  deterministic size-aware quorum subset selection under tight wire limits,
+  order-independent overlap escalation, and full canonical head-body retention
+  across 3+ concurrent candidates, implementing
   [`spec/formats/draft-collection-conflict-v0.md`](../../spec/formats/draft-collection-conflict-v0.md)
   and locked by
   [`spec/vectors/draft-collection-conflict-v0/`](../../spec/vectors/draft-collection-conflict-v0/README.md)
