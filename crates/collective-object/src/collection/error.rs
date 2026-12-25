@@ -73,6 +73,8 @@ pub enum CollectionFormatField {
     HeadVersion,
     /// `SignedHead.prev_head_hash` `hash_algorithm` byte (must match active epoch hash).
     PrevHeadHashAlgorithm,
+    /// Conflict or equivocation proof `conflict_version` byte.
+    ConflictVersion,
 }
 
 impl fmt::Display for CollectionFormatField {
@@ -90,6 +92,7 @@ impl fmt::Display for CollectionFormatField {
             Self::EndorsementVersion => f.write_str("endorsement_version"),
             Self::HeadVersion => f.write_str("head_version"),
             Self::PrevHeadHashAlgorithm => f.write_str("prev_head_hash.hash_algorithm"),
+            Self::ConflictVersion => f.write_str("conflict_version"),
         }
     }
 }
@@ -105,13 +108,22 @@ pub enum UnsupportedFormatReason {
 }
 
 /// Record kind byte for domain-separated collection protocol records outside
-/// the immutable object DAG (`spec/formats/draft-collection-v0.md`).
+/// the immutable object DAG (`spec/formats/draft-collection-v0.md` and
+/// `spec/formats/draft-collection-conflict-v0.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CollectionRecordKind {
     /// Detached `PolicyEndorsement` governance certificate (`0x81`).
     PolicyEndorsement,
     /// Mutable `SignedHead` publisher record (`0x82`).
     SignedHead,
+    /// Self-proving publisher `EquivocationProof` (`0x83`).
+    EquivocationProof,
+    /// Disjoint-quorum `ConcurrentHeadConflict` (`0x84`).
+    ConcurrentHeadConflict,
+    /// Self-proving governance `PolicyEquivocationProof` (`0x85`).
+    PolicyEquivocationProof,
+    /// Disjoint-quorum `GovernanceForkConflict` (`0x86`).
+    GovernanceForkConflict,
 }
 
 impl CollectionRecordKind {
@@ -121,12 +133,28 @@ impl CollectionRecordKind {
     /// Draft wire byte for [`Self::SignedHead`].
     pub const DRAFT_SIGNED_HEAD: u8 = 0x82;
 
+    /// Draft wire byte for [`Self::EquivocationProof`].
+    pub const DRAFT_EQUIVOCATION_PROOF: u8 = 0x83;
+
+    /// Draft wire byte for [`Self::ConcurrentHeadConflict`].
+    pub const DRAFT_CONCURRENT_HEAD_CONFLICT: u8 = 0x84;
+
+    /// Draft wire byte for [`Self::PolicyEquivocationProof`].
+    pub const DRAFT_POLICY_EQUIVOCATION_PROOF: u8 = 0x85;
+
+    /// Draft wire byte for [`Self::GovernanceForkConflict`].
+    pub const DRAFT_GOVERNANCE_FORK_CONFLICT: u8 = 0x86;
+
     /// Returns the draft wire tag byte for this record kind.
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         match self {
             Self::PolicyEndorsement => Self::DRAFT_POLICY_ENDORSEMENT,
             Self::SignedHead => Self::DRAFT_SIGNED_HEAD,
+            Self::EquivocationProof => Self::DRAFT_EQUIVOCATION_PROOF,
+            Self::ConcurrentHeadConflict => Self::DRAFT_CONCURRENT_HEAD_CONFLICT,
+            Self::PolicyEquivocationProof => Self::DRAFT_POLICY_EQUIVOCATION_PROOF,
+            Self::GovernanceForkConflict => Self::DRAFT_GOVERNANCE_FORK_CONFLICT,
         }
     }
 
@@ -136,6 +164,10 @@ impl CollectionRecordKind {
         match raw {
             Self::DRAFT_POLICY_ENDORSEMENT => Some(Self::PolicyEndorsement),
             Self::DRAFT_SIGNED_HEAD => Some(Self::SignedHead),
+            Self::DRAFT_EQUIVOCATION_PROOF => Some(Self::EquivocationProof),
+            Self::DRAFT_CONCURRENT_HEAD_CONFLICT => Some(Self::ConcurrentHeadConflict),
+            Self::DRAFT_POLICY_EQUIVOCATION_PROOF => Some(Self::PolicyEquivocationProof),
+            Self::DRAFT_GOVERNANCE_FORK_CONFLICT => Some(Self::GovernanceForkConflict),
             _ => None,
         }
     }
@@ -146,6 +178,10 @@ impl fmt::Display for CollectionRecordKind {
         match self {
             Self::PolicyEndorsement => f.write_str("PolicyEndorsement"),
             Self::SignedHead => f.write_str("SignedHead"),
+            Self::EquivocationProof => f.write_str("EquivocationProof"),
+            Self::ConcurrentHeadConflict => f.write_str("ConcurrentHeadConflict"),
+            Self::PolicyEquivocationProof => f.write_str("PolicyEquivocationProof"),
+            Self::GovernanceForkConflict => f.write_str("GovernanceForkConflict"),
         }
     }
 }
@@ -217,6 +253,18 @@ pub enum CollectionBoundKind {
     LinkCount,
     /// Decoded payload byte length of a `PolicyRecord`.
     DecompressedBytes,
+    /// Raw wire byte length of an `EquivocationProof` record.
+    EquivocationProofBytes,
+    /// Raw wire byte length of a `ConcurrentHeadConflict` record.
+    ConcurrentHeadConflictBytes,
+    /// Raw wire byte length of a `PolicyEquivocationProof` record.
+    PolicyEquivocationProofBytes,
+    /// Raw wire byte length of a `GovernanceForkConflict` record.
+    GovernanceForkConflictBytes,
+    /// Number of distinct head candidates in a `ConcurrentHeadConflict`.
+    HeadConflictCandidates,
+    /// Number of distinct policy candidates in a `GovernanceForkConflict`.
+    PolicyConflictCandidates,
 }
 
 impl fmt::Display for CollectionBoundKind {
@@ -233,6 +281,12 @@ impl fmt::Display for CollectionBoundKind {
             Self::RawObjectBytes => f.write_str("raw policy object bytes"),
             Self::LinkCount => f.write_str("policy link count"),
             Self::DecompressedBytes => f.write_str("policy payload bytes"),
+            Self::EquivocationProofBytes => f.write_str("equivocation proof bytes"),
+            Self::ConcurrentHeadConflictBytes => f.write_str("concurrent head conflict bytes"),
+            Self::PolicyEquivocationProofBytes => f.write_str("policy equivocation proof bytes"),
+            Self::GovernanceForkConflictBytes => f.write_str("governance fork conflict bytes"),
+            Self::HeadConflictCandidates => f.write_str("head conflict candidate count"),
+            Self::PolicyConflictCandidates => f.write_str("policy conflict candidate count"),
         }
     }
 }
@@ -458,6 +512,38 @@ pub enum CollectionError {
         head_policy_seq: u64,
         active_policy_seq: u64,
     },
+
+    /// Candidates in a head conflict proof or classifier did not share the same
+    /// lexicographic `(policy_seq, seq)` head position.
+    ConflictPositionMismatch {
+        expected: HeadPosition,
+        actual: HeadPosition,
+    },
+
+    /// Conflict record carried fewer than the minimum required competing
+    /// candidates (2).
+    InsufficientConflictCandidates { actual: usize, minimum: usize },
+
+    /// Competing candidates in a conflict record were not strictly ascending
+    /// and duplicate-free in canonical order (`signed_head_body` bytes for head
+    /// conflicts; canonical `policy_cid` bytes for policy conflicts).
+    UnsortedOrDuplicateCandidates {
+        index: usize,
+        kind: LinkOrderViolation,
+    },
+
+    /// An equivocation proof (`EquivocationProof` or `PolicyEquivocationProof`)
+    /// carried pairwise-disjoint signer sets (`S_a ∩ S_b == ∅` or
+    /// `G_a ∩ G_b == ∅`) and therefore does not prove same-key equivocation.
+    NoOverlappingSigners { role: ThresholdRole },
+
+    /// A disjoint-quorum conflict (`ConcurrentHeadConflict` or
+    /// `GovernanceForkConflict`) contained overlapping signers across
+    /// candidates and must instead be escalated to an equivocation proof.
+    OverlappingSigners {
+        role: ThresholdRole,
+        candidate_index: usize,
+    },
 }
 
 impl CollectionError {
@@ -487,7 +573,12 @@ impl CollectionError {
             | Self::PolicyAnchorMismatch { .. }
             | Self::HeadRollback { .. }
             | Self::HeadSeqBelowPolicyMin { .. }
-            | Self::UnknownPolicyEpoch { .. } => CollectionFaultAttribution::Protocol,
+            | Self::UnknownPolicyEpoch { .. }
+            | Self::ConflictPositionMismatch { .. }
+            | Self::InsufficientConflictCandidates { .. }
+            | Self::UnsortedOrDuplicateCandidates { .. }
+            | Self::NoOverlappingSigners { .. }
+            | Self::OverlappingSigners { .. } => CollectionFaultAttribution::Protocol,
         }
     }
 
@@ -658,6 +749,29 @@ impl fmt::Display for CollectionError {
             } => write!(
                 f,
                 "head references unverified policy_seq {head_policy_seq} > active {active_policy_seq}"
+            ),
+            Self::ConflictPositionMismatch { expected, actual } => write!(
+                f,
+                "conflict candidate head position mismatch: expected {expected}, found {actual}"
+            ),
+            Self::InsufficientConflictCandidates { actual, minimum } => write!(
+                f,
+                "insufficient conflict candidates: found {actual}, minimum {minimum}"
+            ),
+            Self::UnsortedOrDuplicateCandidates { index, kind } => write!(
+                f,
+                "non-canonical conflict candidate order ({kind} candidate at index {index})"
+            ),
+            Self::NoOverlappingSigners { role } => write!(
+                f,
+                "equivocation proof has no overlapping {role} signers across candidates"
+            ),
+            Self::OverlappingSigners {
+                role,
+                candidate_index,
+            } => write!(
+                f,
+                "disjoint conflict contains overlapping {role} signer at candidate index {candidate_index}"
             ),
         }
     }

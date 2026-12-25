@@ -474,11 +474,14 @@ pub fn policy_endorsement_signing_transcript(
     out
 }
 
-/// Computes the exact canonical `draft-collection-v0` wire byte length of a
-/// [`PolicyEndorsement`], or `None` on `usize` overflow.
+/// Computes the exact canonical embedded entry byte length of a
+/// [`PolicyEndorsement`] (excluding the outer 9-byte `COLCOLL || record_kind`
+/// prefix), or `None` on `usize` overflow.
 #[must_use]
-pub(crate) fn policy_endorsement_encoded_len(endorsement: &PolicyEndorsement) -> Option<usize> {
-    let mut total = COLLECTION_RECORD_HEADER_LEN
+pub(crate) fn policy_endorsement_entry_encoded_len(
+    endorsement: &PolicyEndorsement,
+) -> Option<usize> {
+    let mut total = 1usize
         .checked_add(endorsement.collection_id().as_canonical_bytes().len())?
         .checked_add(uvarint_encoded_len(endorsement.policy_seq()))?
         .checked_add(endorsement.policy_cid().as_canonical_bytes().len())?
@@ -496,10 +499,19 @@ pub(crate) fn policy_endorsement_encoded_len(endorsement: &PolicyEndorsement) ->
 }
 
 /// Computes the exact canonical `draft-collection-v0` wire byte length of a
-/// [`SignedHead`], or `None` on `usize` overflow.
+/// [`PolicyEndorsement`], or `None` on `usize` overflow.
 #[must_use]
-pub(crate) fn signed_head_encoded_len(head: &SignedHead) -> Option<usize> {
-    let mut total = COLLECTION_RECORD_HEADER_LEN
+pub(crate) fn policy_endorsement_encoded_len(endorsement: &PolicyEndorsement) -> Option<usize> {
+    (COLLECTION_RECORD_DOMAIN_MAGIC.len() + 1)
+        .checked_add(policy_endorsement_entry_encoded_len(endorsement)?)
+}
+
+/// Computes the exact canonical embedded entry byte length of a [`SignedHead`]
+/// (excluding the outer 9-byte `COLCOLL || record_kind` prefix), or `None` on
+/// `usize` overflow.
+#[must_use]
+pub(crate) fn signed_head_entry_encoded_len(head: &SignedHead) -> Option<usize> {
+    let mut total = 1usize
         .checked_add(head.collection_id().as_canonical_bytes().len())?
         .checked_add(uvarint_encoded_len(head.policy_seq()))?
         .checked_add(head.policy_cid().as_canonical_bytes().len())?
@@ -526,6 +538,90 @@ pub(crate) fn signed_head_encoded_len(head: &SignedHead) -> Option<usize> {
     Some(total)
 }
 
+/// Computes the exact canonical `draft-collection-v0` wire byte length of a
+/// [`SignedHead`], or `None` on `usize` overflow.
+#[must_use]
+pub(crate) fn signed_head_encoded_len(head: &SignedHead) -> Option<usize> {
+    (COLLECTION_RECORD_DOMAIN_MAGIC.len() + 1).checked_add(signed_head_entry_encoded_len(head)?)
+}
+
+/// Appends the embedded self-delimiting [`PolicyEndorsement`] entry (from
+/// `endorsement_version` through `governance_signatures`, excluding the outer
+/// `COLCOLL || record_kind` prefix) to `out`.
+pub(crate) fn encode_policy_endorsement_entry_into(
+    endorsement: &PolicyEndorsement,
+    out: &mut Vec<u8>,
+) {
+    out.push(endorsement.endorsement_version().as_u8());
+    out.extend_from_slice(endorsement.collection_id().as_canonical_bytes());
+    encode_uvarint(endorsement.policy_seq(), out);
+    out.extend_from_slice(endorsement.policy_cid().as_canonical_bytes());
+    encode_uvarint(endorsement.governance_signatures().len() as u64, out);
+    for sig in endorsement.governance_signatures() {
+        encode_len_prefixed_bytes(sig.public_key.as_bytes(), out);
+        encode_len_prefixed_bytes(sig.signature.as_bytes(), out);
+    }
+}
+
+/// Decodes one embedded self-delimiting [`PolicyEndorsement`] entry prefix
+/// starting at `endorsement_version`.
+pub(crate) fn decode_policy_endorsement_entry_prefix<'a>(
+    bytes: &'a [u8],
+    bounds: &CollectionBounds,
+    policy: FormatPolicy,
+) -> Result<(PolicyEndorsement, &'a [u8]), CollectionError> {
+    let (&version_byte, rest) = bytes
+        .split_first()
+        .ok_or(CollectionError::MalformedEncoding {
+            detail: "truncated PolicyEndorsement entry before endorsement_version",
+        })?;
+    decode_policy_endorsement_body_prefix(version_byte, rest, bounds, policy)
+}
+
+fn decode_policy_endorsement_body_prefix<'a>(
+    version_byte: u8,
+    rest: &'a [u8],
+    bounds: &CollectionBounds,
+    policy: FormatPolicy,
+) -> Result<(PolicyEndorsement, &'a [u8]), CollectionError> {
+    let endorsement_version = EndorsementVersion::from_u8(version_byte);
+    check_endorsement_version_supported(endorsement_version, policy)?;
+
+    let (collection_id, rest) = CollectionId::decode_prefix(rest)?;
+    let (policy_seq, rest) = decode_uvarint_coll(rest)?;
+    if policy_seq == 0 {
+        return Err(CollectionError::MalformedEncoding {
+            detail: "PolicyEndorsement requires policy_seq >= 1",
+        });
+    }
+    let (policy_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
+
+    let (governance_signatures, rest) = decode_canonical_signature_list(
+        rest,
+        bounds.max_governance_keys,
+        bounds,
+        CollectionKeyListField::GovernanceSignatures,
+        CollectionBoundKind::GovernanceKeys,
+        |pk, sig| GovernanceSignature {
+            public_key: pk,
+            signature: sig,
+        },
+        GovernancePublicKey::from_slice,
+        |s| s.public_key.as_bytes(),
+    )?;
+
+    let endorsement = PolicyEndorsement::new(
+        endorsement_version,
+        collection_id,
+        policy_seq,
+        policy_cid,
+        governance_signatures,
+        bounds,
+        policy,
+    )?;
+    Ok((endorsement, rest))
+}
+
 /// Encodes a validated [`PolicyEndorsement`] into its canonical domain-separated
 /// wire bytes (`0x00 || "COLCOLL" || 0x81 || ...`).
 ///
@@ -548,15 +644,7 @@ pub fn encode_policy_endorsement(
     let mut out = Vec::with_capacity(expected_len);
     out.extend_from_slice(COLLECTION_RECORD_DOMAIN_MAGIC);
     out.push(CollectionRecordKind::DRAFT_POLICY_ENDORSEMENT);
-    out.push(endorsement.endorsement_version().as_u8());
-    out.extend_from_slice(endorsement.collection_id().as_canonical_bytes());
-    encode_uvarint(endorsement.policy_seq(), &mut out);
-    out.extend_from_slice(endorsement.policy_cid().as_canonical_bytes());
-    encode_uvarint(endorsement.governance_signatures().len() as u64, &mut out);
-    for sig in endorsement.governance_signatures() {
-        encode_len_prefixed_bytes(sig.public_key.as_bytes(), &mut out);
-        encode_len_prefixed_bytes(sig.signature.as_bytes(), &mut out);
-    }
+    encode_policy_endorsement_entry_into(endorsement, &mut out);
     debug_assert_eq!(out.len(), expected_len);
     if out.len() > bounds.max_endorsement_bytes {
         return Err(CollectionError::BoundsExceeded {
@@ -590,47 +678,14 @@ pub fn decode_policy_endorsement(
     }
     let (version_byte, rest) =
         decode_record_header(bytes, CollectionRecordKind::PolicyEndorsement)?;
-    let endorsement_version = EndorsementVersion::from_u8(version_byte);
-    check_endorsement_version_supported(endorsement_version, policy)?;
-
-    let (collection_id, rest) = CollectionId::decode_prefix(rest)?;
-    let (policy_seq, rest) = decode_uvarint_coll(rest)?;
-    if policy_seq == 0 {
-        return Err(CollectionError::MalformedEncoding {
-            detail: "PolicyEndorsement requires policy_seq >= 1",
-        });
-    }
-    let (policy_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
-
-    let (governance_signatures, rest) = decode_canonical_signature_list(
-        rest,
-        bounds.max_governance_keys,
-        bounds,
-        CollectionKeyListField::GovernanceSignatures,
-        CollectionBoundKind::GovernanceKeys,
-        |pk, sig| GovernanceSignature {
-            public_key: pk,
-            signature: sig,
-        },
-        GovernancePublicKey::from_slice,
-        |s| s.public_key.as_bytes(),
-    )?;
-
+    let (endorsement, rest) =
+        decode_policy_endorsement_body_prefix(version_byte, rest, bounds, policy)?;
     if !rest.is_empty() {
         return Err(CollectionError::MalformedEncoding {
             detail: "trailing bytes after PolicyEndorsement encoding",
         });
     }
-
-    PolicyEndorsement::new(
-        endorsement_version,
-        collection_id,
-        policy_seq,
-        policy_cid,
-        governance_signatures,
-        bounds,
-        policy,
-    )
+    Ok(endorsement)
 }
 
 /// Appends the canonical [`SignedHead`] body (all fields except
@@ -718,6 +773,98 @@ pub fn compute_signed_head_hash(
     HeadHash::from_parts(hash_algorithm, &digest)
 }
 
+/// Appends the embedded self-delimiting [`SignedHead`] entry (`signed_head_body`
+/// followed by `publisher_signatures`, excluding the outer `COLCOLL ||
+/// record_kind` prefix) to `out`.
+pub(crate) fn encode_signed_head_entry_into(head: &SignedHead, out: &mut Vec<u8>) {
+    encode_signed_head_body_into(head, out);
+    encode_uvarint(head.publisher_signatures().len() as u64, out);
+    for sig in head.publisher_signatures() {
+        encode_len_prefixed_bytes(sig.public_key.as_bytes(), out);
+        encode_len_prefixed_bytes(sig.signature.as_bytes(), out);
+    }
+}
+
+/// Decodes one embedded self-delimiting [`SignedHead`] entry prefix starting at
+/// `head_version`, returning `(head, exact_body_slice, remaining_bytes)`.
+pub(crate) fn decode_signed_head_entry_prefix<'a>(
+    bytes: &'a [u8],
+    bounds: &CollectionBounds,
+    policy: FormatPolicy,
+) -> Result<(SignedHead, &'a [u8], &'a [u8]), CollectionError> {
+    let (&version_byte, rest) = bytes
+        .split_first()
+        .ok_or(CollectionError::MalformedEncoding {
+            detail: "truncated SignedHead entry before head_version",
+        })?;
+    let (head, body_len, remaining) =
+        decode_signed_head_body_prefix(version_byte, rest, bounds, policy)?;
+    Ok((head, &bytes[..body_len], remaining))
+}
+
+fn decode_signed_head_body_prefix<'a>(
+    version_byte: u8,
+    rest_after_version: &'a [u8],
+    bounds: &CollectionBounds,
+    policy: FormatPolicy,
+) -> Result<(SignedHead, usize, &'a [u8]), CollectionError> {
+    let head_version = HeadVersion::from_u8(version_byte);
+    check_head_version_supported(head_version, policy)?;
+
+    let (collection_id, rest) = CollectionId::decode_prefix(rest_after_version)?;
+    let (policy_seq, rest) = decode_uvarint_coll(rest)?;
+    let (policy_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
+    let (seq, rest) = decode_uvarint_coll(rest)?;
+    if seq == 0 {
+        return Err(CollectionError::MalformedEncoding {
+            detail: "SignedHead.seq must be at least 1",
+        });
+    }
+    let (target_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
+
+    let (prev_head_hash, rest) = decode_opt(rest, "prev_head_hash", HeadHash::decode_prefix)?;
+    let (history_index, rest) = decode_opt(rest, "history_index", |b| {
+        Cid::decode_prefix(b).map_err(map_cid_decode_err)
+    })?;
+    let (issued_at, rest) = decode_opt_u64_be(rest, "issued_at")?;
+    let (valid_until, rest) = decode_opt_u64_be(rest, "valid_until")?;
+
+    let body_len = 1 + (rest_after_version.len() - rest.len());
+
+    let (publisher_signatures, rest) = decode_canonical_signature_list(
+        rest,
+        bounds.max_publisher_keys,
+        bounds,
+        CollectionKeyListField::PublisherSignatures,
+        CollectionBoundKind::PublisherKeys,
+        |pk, sig| PublisherSignature {
+            public_key: pk,
+            signature: sig,
+        },
+        PublisherPublicKey::from_slice,
+        |s| s.public_key.as_bytes(),
+    )?;
+
+    let head = SignedHead::new(
+        SignedHeadParams {
+            head_version,
+            collection_id,
+            policy_seq,
+            policy_cid,
+            seq,
+            target_cid,
+            prev_head_hash,
+            history_index,
+            issued_at,
+            valid_until,
+            publisher_signatures,
+        },
+        bounds,
+        policy,
+    )?;
+    Ok((head, body_len, rest))
+}
+
 /// Encodes a validated [`SignedHead`] into its canonical domain-separated wire
 /// bytes (`0x00 || "COLCOLL" || 0x82 || signed_head_body || publisher_signatures`).
 ///
@@ -739,12 +886,7 @@ pub fn encode_signed_head(
     let mut out = Vec::with_capacity(expected_len);
     out.extend_from_slice(COLLECTION_RECORD_DOMAIN_MAGIC);
     out.push(CollectionRecordKind::DRAFT_SIGNED_HEAD);
-    encode_signed_head_body_into(head, &mut out);
-    encode_uvarint(head.publisher_signatures().len() as u64, &mut out);
-    for sig in head.publisher_signatures() {
-        encode_len_prefixed_bytes(sig.public_key.as_bytes(), &mut out);
-        encode_len_prefixed_bytes(sig.signature.as_bytes(), &mut out);
-    }
+    encode_signed_head_entry_into(head, &mut out);
     debug_assert_eq!(out.len(), expected_len);
     if out.len() > bounds.max_signed_head_bytes {
         return Err(CollectionError::BoundsExceeded {
@@ -777,64 +919,13 @@ pub fn decode_signed_head(
         });
     }
     let (version_byte, rest) = decode_record_header(bytes, CollectionRecordKind::SignedHead)?;
-    let head_version = HeadVersion::from_u8(version_byte);
-    check_head_version_supported(head_version, policy)?;
-
-    let (collection_id, rest) = CollectionId::decode_prefix(rest)?;
-    let (policy_seq, rest) = decode_uvarint_coll(rest)?;
-    let (policy_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
-    let (seq, rest) = decode_uvarint_coll(rest)?;
-    if seq == 0 {
-        return Err(CollectionError::MalformedEncoding {
-            detail: "SignedHead.seq must be at least 1",
-        });
-    }
-    let (target_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
-
-    let (prev_head_hash, rest) = decode_opt(rest, "prev_head_hash", HeadHash::decode_prefix)?;
-    let (history_index, rest) = decode_opt(rest, "history_index", |b| {
-        Cid::decode_prefix(b).map_err(map_cid_decode_err)
-    })?;
-    let (issued_at, rest) = decode_opt_u64_be(rest, "issued_at")?;
-    let (valid_until, rest) = decode_opt_u64_be(rest, "valid_until")?;
-
-    let (publisher_signatures, rest) = decode_canonical_signature_list(
-        rest,
-        bounds.max_publisher_keys,
-        bounds,
-        CollectionKeyListField::PublisherSignatures,
-        CollectionBoundKind::PublisherKeys,
-        |pk, sig| PublisherSignature {
-            public_key: pk,
-            signature: sig,
-        },
-        PublisherPublicKey::from_slice,
-        |s| s.public_key.as_bytes(),
-    )?;
-
+    let (head, _, rest) = decode_signed_head_body_prefix(version_byte, rest, bounds, policy)?;
     if !rest.is_empty() {
         return Err(CollectionError::MalformedEncoding {
             detail: "trailing bytes after SignedHead encoding",
         });
     }
-
-    SignedHead::new(
-        SignedHeadParams {
-            head_version,
-            collection_id,
-            policy_seq,
-            policy_cid,
-            seq,
-            target_cid,
-            prev_head_hash,
-            history_index,
-            issued_at,
-            valid_until,
-            publisher_signatures,
-        },
-        bounds,
-        policy,
-    )
+    Ok(head)
 }
 
 // --- Internal wire helpers ---
@@ -844,7 +935,7 @@ fn encode_len_prefixed_bytes(bytes: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(bytes);
 }
 
-fn decode_uvarint_coll(bytes: &[u8]) -> Result<(u64, &[u8]), CollectionError> {
+pub(crate) fn decode_uvarint_coll(bytes: &[u8]) -> Result<(u64, &[u8]), CollectionError> {
     decode_uvarint(bytes).map_err(|err| match err {
         ObjectError::MalformedEncoding { detail } => CollectionError::MalformedEncoding { detail },
         _ => CollectionError::MalformedEncoding {
@@ -853,7 +944,7 @@ fn decode_uvarint_coll(bytes: &[u8]) -> Result<(u64, &[u8]), CollectionError> {
     })
 }
 
-fn decode_record_header(
+pub(crate) fn decode_record_header(
     bytes: &[u8],
     expected_kind: CollectionRecordKind,
 ) -> Result<(u8, &[u8]), CollectionError> {
