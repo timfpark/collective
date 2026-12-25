@@ -5,7 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::ops::RangeInclusive;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -15,6 +16,12 @@ use crate::scorecard::{
     DuplicateSeedTraceCheck, SIMULATOR_VERSION, ScorecardProvenance, ScorecardReport,
     SeedDuplicateTraceCheck, SuiteProfileEntry, SuiteScorecardReport,
 };
+
+/// Reserved ADR 0008 PR smoke tuning seed range (`1000..=1099`).
+pub const PR_SMOKE_RESERVED_SEED_RANGE: RangeInclusive<u64> = 1_000..=1_099;
+
+/// Reserved ADR 0008 Full ADR tuning seed range (`10000..=10999`).
+pub const FULL_ADR_RESERVED_SEED_RANGE: RangeInclusive<u64> = 10_000..=10_999;
 
 /// Default ADR 0008 Stage 1/2 PR smoke paired seeds (`n = 5`).
 pub const DEFAULT_PR_SMOKE_SEEDS: [u64; 5] = [1000, 1001, 1002, 1003, 1004];
@@ -214,6 +221,44 @@ pub fn append_extra_seeds(base_seeds: &[u64], extra_seeds: &[u64]) -> Vec<u64> {
     combined
 }
 
+/// Validate that every resolved holdout seed is disjoint from ADR 0008's
+/// reserved PR smoke (`1000..=1099`) and Full ADR (`10000..=10999`) tuning
+/// seed ranges while permitting both `90000..=99999` and genuinely unseen
+/// CI-drawn seeds outside those reserved tuning ranges.
+pub fn validate_holdout_seeds(seeds: &[u64]) -> Result<(), RunError> {
+    let mut smoke_overlap = Vec::new();
+    let mut full_overlap = Vec::new();
+    for &seed in seeds {
+        if PR_SMOKE_RESERVED_SEED_RANGE.contains(&seed) {
+            smoke_overlap.push(seed);
+        } else if FULL_ADR_RESERVED_SEED_RANGE.contains(&seed) {
+            full_overlap.push(seed);
+        }
+    }
+    if !smoke_overlap.is_empty() || !full_overlap.is_empty() {
+        let mut details = Vec::new();
+        if !smoke_overlap.is_empty() {
+            details.push(format!(
+                "PR smoke tuning range {}..={} (seeds {smoke_overlap:?})",
+                PR_SMOKE_RESERVED_SEED_RANGE.start(),
+                PR_SMOKE_RESERVED_SEED_RANGE.end(),
+            ));
+        }
+        if !full_overlap.is_empty() {
+            details.push(format!(
+                "Full ADR tuning range {}..={} (seeds {full_overlap:?})",
+                FULL_ADR_RESERVED_SEED_RANGE.start(),
+                FULL_ADR_RESERVED_SEED_RANGE.end(),
+            ));
+        }
+        return Err(RunError::new(format!(
+            "holdout seeds must be disjoint from ADR 0008 tuning seed ranges; overlapping {}",
+            details.join(" and ")
+        )));
+    }
+    Ok(())
+}
+
 /// Discover and run PR smoke scenarios (`direct`, `tor`).
 pub fn run_smoke_suite(options: &SuiteRunOptions<'_>) -> Result<SuiteScorecardReport, RunError> {
     run_suite(SuiteTier::Smoke, options)
@@ -246,13 +291,13 @@ pub fn run_suite(
             tier.label()
         )));
     }
-    if !tier.allows_holdout() && path_targets_holdout(options.scenarios_dir) {
-        return Err(RunError::new(format!(
-            "refusing to load holdout directory '{}' in '{}' suite (ADR 0008 isolates holdout scenarios under 'holdout')",
-            options.scenarios_dir.display(),
-            tier.label()
-        )));
-    }
+    let protected_holdout = if tier.allows_holdout() {
+        Vec::new()
+    } else {
+        let roots = protected_holdout_roots(options.scenarios_dir);
+        ensure_dir_not_holdout(tier, options.scenarios_dir, &roots)?;
+        roots
+    };
 
     let scenario_paths = discover_json_files(options.scenarios_dir)?;
     if scenario_paths.is_empty() {
@@ -265,6 +310,9 @@ pub fn run_suite(
 
     let mut loaded_scenarios: BTreeMap<String, LoadedScenario> = BTreeMap::new();
     for path in scenario_paths {
+        if !tier.allows_holdout() {
+            ensure_manifest_not_holdout(tier, &path, &protected_holdout)?;
+        }
         let loaded = LoadedScenario::from_path(&path).map_err(|err| RunError::new(err.message))?;
         if !tier.allows_holdout() && loaded.manifest.suite == "holdout" {
             return Err(RunError::new(format!(
@@ -349,6 +397,9 @@ pub fn run_suite(
         Some(extra) => append_extra_seeds(&base_seeds, extra),
         None => base_seeds,
     };
+    if tier == SuiteTier::Holdout {
+        validate_holdout_seeds(&seeds)?;
+    }
     let seed_set_id =
         resolve_suite_seed_set_id(tier, &loaded_scenarios, options.seed_set_id_override)?;
 
@@ -476,14 +527,89 @@ pub fn run_suite(
     ))
 }
 
-fn path_targets_holdout(path: &Path) -> bool {
-    if path.file_name().and_then(|n| n.to_str()) == Some("holdout") {
-        return true;
+fn dir_path_targets_holdout(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(name) => name
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("holdout")),
+        _ => false,
+    })
+}
+
+fn file_path_targets_holdout(path: &Path) -> bool {
+    path.parent().is_some_and(dir_path_targets_holdout)
+}
+
+fn protected_holdout_roots(scenarios_dir: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(canon) = fs::canonicalize(Path::new("scenarios/holdout")) {
+        roots.push(canon);
     }
-    let comps: Vec<Option<&str>> = path.components().map(|c| c.as_os_str().to_str()).collect();
-    comps
-        .windows(2)
-        .any(|w| w[0] == Some("scenarios") && w[1] == Some("holdout"))
+    if let Ok(canon_dir) = fs::canonicalize(scenarios_dir)
+        && let Some(parent) = canon_dir.parent()
+        && let Ok(sibling) = fs::canonicalize(parent.join("holdout"))
+        && !roots.contains(&sibling)
+    {
+        roots.push(sibling);
+    }
+    roots
+}
+
+fn ensure_dir_not_holdout(
+    tier: SuiteTier,
+    dir: &Path,
+    protected_roots: &[PathBuf],
+) -> Result<(), RunError> {
+    if dir_path_targets_holdout(dir) {
+        return Err(RunError::new(format!(
+            "refusing to load holdout directory '{}' in '{}' suite (ADR 0008 isolates holdout scenarios under 'holdout')",
+            dir.display(),
+            tier.label()
+        )));
+    }
+    if let Ok(canonical) = fs::canonicalize(dir)
+        && (dir_path_targets_holdout(&canonical)
+            || protected_roots.iter().any(|r| canonical.starts_with(r)))
+    {
+        return Err(RunError::new(format!(
+            "refusing to load holdout directory '{}' (resolves to '{}') in '{}' suite (ADR 0008 isolates holdout scenarios under 'holdout')",
+            dir.display(),
+            canonical.display(),
+            tier.label()
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_manifest_not_holdout(
+    tier: SuiteTier,
+    path: &Path,
+    protected_roots: &[PathBuf],
+) -> Result<(), RunError> {
+    if file_path_targets_holdout(path) {
+        return Err(RunError::new(format!(
+            "refusing to load holdout manifest '{}' in '{}' suite (ADR 0008 isolates holdout scenarios under 'holdout')",
+            path.display(),
+            tier.label()
+        )));
+    }
+    let canonical = fs::canonicalize(path).map_err(|err| {
+        RunError::new(format!(
+            "failed to resolve scenario manifest path '{}': {err}",
+            path.display()
+        ))
+    })?;
+    if file_path_targets_holdout(&canonical)
+        || protected_roots.iter().any(|r| canonical.starts_with(r))
+    {
+        return Err(RunError::new(format!(
+            "refusing to load holdout manifest '{}' (resolves to '{}') in '{}' suite (ADR 0008 isolates holdout scenarios under 'holdout')",
+            path.display(),
+            canonical.display(),
+            tier.label()
+        )));
+    }
+    Ok(())
 }
 
 fn discover_json_files(dir: &Path) -> Result<Vec<PathBuf>, RunError> {
@@ -654,5 +780,54 @@ mod tests {
             err.message == "boom-3" || err.message == "boom-7",
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn holdout_seed_validation_rejects_reserved_tuning_ranges_and_allows_unseen_seeds() {
+        // Default holdout range + genuinely unseen CI seeds outside reserved ranges pass.
+        assert!(
+            validate_holdout_seeds(&[90000, 90019, 95000, 99999, 123456, 999, 1100, 9999, 11000])
+                .is_ok()
+        );
+
+        // PR smoke reserved tuning range boundaries (1000..=1099).
+        for seed in [1000, 1004, 1099] {
+            let err = validate_holdout_seeds(&[90000, seed]).expect_err("must reject smoke seed");
+            assert!(err.message.contains("PR smoke tuning range"));
+            assert!(err.message.contains(&seed.to_string()));
+        }
+
+        // Full ADR reserved tuning range boundaries (10000..=10999).
+        for seed in [10000, 10019, 10999] {
+            let err = validate_holdout_seeds(&[90000, seed]).expect_err("must reject full seed");
+            assert!(err.message.contains("Full ADR tuning range"));
+            assert!(err.message.contains(&seed.to_string()));
+        }
+
+        // Combined overlap reports both reserved ranges.
+        let err = validate_holdout_seeds(&[90000, 1000, 10000]).expect_err("must reject both");
+        assert!(err.message.contains("PR smoke tuning range"));
+        assert!(err.message.contains("Full ADR tuning range"));
+    }
+
+    #[test]
+    fn holdout_path_guards_detect_directory_and_file_ancestors() {
+        assert!(dir_path_targets_holdout(Path::new("scenarios/holdout")));
+        assert!(dir_path_targets_holdout(Path::new("/tmp/x/holdout")));
+        assert!(dir_path_targets_holdout(Path::new("/tmp/x/Holdout/nested")));
+        assert!(!dir_path_targets_holdout(Path::new("scenarios/smoke")));
+        assert!(!dir_path_targets_holdout(Path::new(
+            "/tmp/holdout-test/smoke"
+        )));
+
+        assert!(file_path_targets_holdout(Path::new(
+            "scenarios/holdout/a.json"
+        )));
+        assert!(file_path_targets_holdout(Path::new(
+            "/tmp/x/holdout/sub/a.json"
+        )));
+        assert!(!file_path_targets_holdout(Path::new(
+            "scenarios/smoke/a.json"
+        )));
     }
 }

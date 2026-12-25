@@ -1992,6 +1992,9 @@ fn run_single_seed_inner(
                     let mut total_objects_deleted = 0u64;
                     let mut total_bytes_reclaimed = 0u64;
                     let mut total_remaining_orphaned_bytes = 0u64;
+                    let mut remaining_orphaned_objects: BTreeMap<(u64, Cid), u64> = BTreeMap::new();
+                    let mut deleted_objects: BTreeSet<(u64, Cid)> = BTreeSet::new();
+                    let mut shared_retained_objects: BTreeSet<(u64, Cid)> = BTreeSet::new();
 
                     for (host_id, host, store) in running_targets {
                         let mut retained_roots = Vec::new();
@@ -2016,6 +2019,20 @@ fn run_single_seed_inner(
                                     total_bytes_reclaimed.saturating_add(outcome.reclaimed_bytes);
                                 total_remaining_orphaned_bytes = total_remaining_orphaned_bytes
                                     .saturating_add(outcome.remaining_orphaned_bytes);
+                                let host_u64 = host_id.as_u64();
+                                for cid in &outcome.deleted_cids {
+                                    deleted_objects.insert((host_u64, cid.clone()));
+                                }
+                                for cid in &outcome.shared_retained_cids {
+                                    shared_retained_objects.insert((host_u64, cid.clone()));
+                                }
+                                for cid in &outcome.remaining_orphaned_cids {
+                                    let raw_bytes = store
+                                        .get_durable_object(cid)
+                                        .map_or(0, |raw| raw.len() as u64);
+                                    remaining_orphaned_objects
+                                        .insert((host_u64, cid.clone()), raw_bytes);
+                                }
                                 obs_ret.remove_expected_pins(host_id, &outcome.unpinned_roots);
                             }
                             Err(RetireError::UnavailableRetainedObject { .. }) => {
@@ -2052,6 +2069,9 @@ fn run_single_seed_inner(
                         total_objects_deleted,
                         total_bytes_reclaimed,
                         total_remaining_orphaned_bytes,
+                        remaining_orphaned_objects,
+                        deleted_objects,
+                        shared_retained_objects,
                     });
                 });
             })?;

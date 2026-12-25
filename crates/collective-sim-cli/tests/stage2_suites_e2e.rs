@@ -1339,3 +1339,460 @@ fn matched_tight_budget_retirement_unpin_vs_collect_reclaims_bytes_and_preserves
         Some(7_000_000_000)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn holdout_isolation_rejects_directory_and_file_symlinks_before_opening_manifests() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempTestDir::new("holdout-symlinks");
+    let profiles_dir = write_fast_profiles(&dir);
+
+    // Unlabelled manifest inside a synthetic `holdout/` directory (no `"suite"`
+    // field, so if opened it would default to `"custom"` rather than `"holdout"`).
+    let unlabelled_manifest = r#"{
+  "schema_version": 1,
+  "name": "unlabelled-secret",
+  "windows": { "warmup_ms": 500, "measurement_ms": 4000, "read_timeout_ms": 1500 },
+  "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+  "collection": {
+    "books": [{ "title": "Secret", "page_count": 2, "page_bytes": 512 }],
+    "publish_mode": "public",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "workload": {
+    "requests": [{ "at_ms": 800, "reader_host": 1, "book": "Secret", "page": 1 }]
+  }
+}"#;
+    let holdout_unlabelled = dir.write_file("holdout/unlabelled.json", unlabelled_manifest);
+    // Also place an invalid-JSON file in holdout/ to prove the guard fires
+    // BEFORE opening/parsing any file.
+    let holdout_invalid = dir.write_file("holdout/not-even-json.json", "{ invalid json");
+    let holdout_dir = dir.path("holdout");
+
+    // 1. Directory symlink pointing to holdout/ must be rejected by both `smoke` and `full`.
+    let dir_alias = dir.path("innocent-dir-alias");
+    symlink(&holdout_dir, &dir_alias).expect("create dir symlink");
+    for subcmd in ["smoke", "full"] {
+        let res = run_cli(&[
+            subcmd,
+            "--scenarios-dir",
+            dir_alias.to_str().unwrap(),
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+        ]);
+        assert!(
+            !res.status.success(),
+            "{subcmd} must reject directory symlink to holdout/"
+        );
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains("refusing to load holdout directory"),
+            "{subcmd} should reject holdout directory alias before reading files, got:\n{stderr}"
+        );
+    }
+
+    // 2. File symlink inside a clean smoke directory pointing to an unlabelled
+    //    holdout manifest must be rejected by both `smoke` and `full` before opening it.
+    let smoke_dir = dir.path("clean-smoke");
+    fs::create_dir_all(&smoke_dir).expect("create clean-smoke dir");
+    let file_alias = smoke_dir.join("alias.json");
+    symlink(&holdout_unlabelled, &file_alias).expect("create file symlink");
+    for subcmd in ["smoke", "full"] {
+        let res = run_cli(&[
+            subcmd,
+            "--scenarios-dir",
+            smoke_dir.to_str().unwrap(),
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+        ]);
+        assert!(
+            !res.status.success(),
+            "{subcmd} must reject symlinked unlabelled holdout manifest"
+        );
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains("refusing to load holdout manifest"),
+            "{subcmd} should reject holdout manifest symlink before opening it, got:\n{stderr}"
+        );
+    }
+
+    // 3. Chained symlink (file -> dir_alias -> holdout/not-even-json.json) fails
+    //    on holdout isolation rather than JSON parsing, proving the file is never read.
+    let chain_dir = dir.path("chain-smoke");
+    fs::create_dir_all(&chain_dir).expect("create chain-smoke dir");
+    let chain_alias = chain_dir.join("chained.json");
+    symlink(dir_alias.join("not-even-json.json"), &chain_alias).expect("create chained symlink");
+    assert!(holdout_invalid.exists());
+    let chain_res = run_cli(&[
+        "smoke",
+        "--scenarios-dir",
+        chain_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+    ]);
+    assert!(!chain_res.status.success());
+    let chain_stderr = String::from_utf8_lossy(&chain_res.stderr);
+    assert!(
+        chain_stderr.contains("refusing to load holdout manifest"),
+        "chained symlink must be rejected before parsing JSON, got:\n{chain_stderr}"
+    );
+}
+
+#[test]
+fn holdout_rejects_reserved_smoke_and_full_tuning_seeds_across_all_sources() {
+    let dir = TempTestDir::new("holdout-disjoint-seeds");
+    let profiles_dir = write_fast_profiles(&dir);
+
+    let make_holdout_manifest = |seeds_field: &str| {
+        format!(
+            r#"{{
+  "schema_version": 1,
+  "name": "syn-holdout-seed-check",
+  "suite": "holdout",
+  "seed_set_id": "holdout-v1",
+  {seeds_field}
+  "windows": {{ "warmup_ms": 500, "measurement_ms": 4000, "read_timeout_ms": 1500 }},
+  "hosts": {{
+    "count": 3,
+    "storage_budget_bytes": 1048576,
+    "cohorts": [
+      {{ "cohort": "fiber", "count": 1 }},
+      {{ "cohort": "broadband", "count": 1 }},
+      {{ "cohort": "mobile", "count": 1 }}
+    ]
+  }},
+  "collection": {{
+    "books": [{{ "title": "Civic Notes", "page_count": 2, "page_bytes": 512 }}],
+    "publish_mode": "public",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  }},
+  "workload": {{
+    "requests": [{{ "at_ms": 800, "reader_host": 1, "book": "Civic Notes", "page": 1 }}]
+  }}
+}}"#
+        )
+    };
+
+    // Valid holdout manifest for --extra-seeds and --seeds override tests.
+    let valid_dir = dir.path("holdout-valid");
+    dir.write_file(
+        "holdout-valid/syn.json",
+        &make_holdout_manifest(r#""seeds": [90000],"#),
+    );
+
+    // 1. `--extra-seeds` overlapping PR smoke (1000) and Full ADR (10000) is rejected.
+    let extra_overlap = run_cli(&[
+        "holdout",
+        "--scenarios-dir",
+        valid_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+        "--extra-seeds",
+        "1000,10000",
+    ]);
+    assert!(!extra_overlap.status.success());
+    let stderr = String::from_utf8_lossy(&extra_overlap.stderr);
+    assert!(
+        stderr.contains("PR smoke tuning range") && stderr.contains("Full ADR tuning range"),
+        "expected both reserved ranges in error, got:\n{stderr}"
+    );
+
+    // 2. `--seeds` override overlapping PR smoke or Full ADR is rejected.
+    for bad_seed in ["1004", "1099", "10019", "10999"] {
+        let res = run_cli(&[
+            "holdout",
+            "--scenarios-dir",
+            valid_dir.to_str().unwrap(),
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+            "--seeds",
+            bad_seed,
+        ]);
+        assert!(
+            !res.status.success(),
+            "holdout --seeds {bad_seed} must be rejected"
+        );
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("disjoint from ADR 0008 tuning"),
+            "unexpected stderr for --seeds {bad_seed}: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    // 3. Manifest-declared seeds overlapping PR smoke or Full ADR are rejected.
+    for (label, seeds_json) in [
+        ("manifest-smoke", r#""seeds": [1000, 1001],"#),
+        ("manifest-full", r#""seeds": [10000, 10001],"#),
+    ] {
+        let mdir = dir.path(label);
+        dir.write_file(
+            &format!("{label}/syn.json"),
+            &make_holdout_manifest(seeds_json),
+        );
+        let res = run_cli(&[
+            "holdout",
+            "--scenarios-dir",
+            mdir.to_str().unwrap(),
+            "--profiles-dir",
+            profiles_dir.to_str().unwrap(),
+        ]);
+        assert!(
+            !res.status.success(),
+            "holdout manifest ({label}) overlapping tuning seeds must be rejected"
+        );
+        assert!(
+            String::from_utf8_lossy(&res.stderr).contains("disjoint from ADR 0008 tuning"),
+            "unexpected stderr for {label}: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+    }
+
+    // 4. Genuinely unseen CI seeds outside reserved ranges succeed cleanly.
+    let ok_out = dir.path("holdout-unseen.json");
+    let ok_res = run_cli(&[
+        "holdout",
+        "--scenarios-dir",
+        valid_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+        "--extra-seeds",
+        "123456,95000",
+        "--output",
+        ok_out.to_str().unwrap(),
+    ]);
+    assert!(
+        ok_res.status.success(),
+        "genuinely unseen holdout extra seeds must succeed:\nstderr={}",
+        String::from_utf8_lossy(&ok_res.stderr)
+    );
+    let parsed = parse_json(&ok_out);
+    let seeds: Vec<u64> = parsed.as_object().unwrap()["provenance"]
+        .as_object()
+        .unwrap()["seeds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(seeds, vec![90000, 123456, 95000]);
+}
+
+#[test]
+fn multi_event_retirement_tracks_outstanding_orphans_without_double_counting_or_stale_bytes() {
+    let dir = TempTestDir::new("multi-event-retirement");
+    let profiles_dir = write_fast_profiles(&dir);
+    let direct_path = profiles_dir.join("direct.json");
+
+    let make_manifest = |name: &str, retirements_json: &str| {
+        format!(
+            r#"{{
+  "schema_version": 1,
+  "name": "{name}",
+  "windows": {{
+    "warmup_ms": 2500,
+    "measurement_ms": 15500,
+    "read_timeout_ms": 2000
+  }},
+  "hosts": {{
+    "count": 3,
+    "storage_budget_bytes": 65536,
+    "reader_initial_cache": "empty"
+  }},
+  "dag": {{
+    "depth": 2,
+    "fan_out": 4,
+    "leaf_count": 8,
+    "leaf_bytes": 2048,
+    "publish_mode": "keyed",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  }},
+  "replication": {{
+    "k_target": 3,
+    "reconcile_interval_ms": 600,
+    "initial_jitter_max_ms": 100,
+    "wake_jitter_max_ms": 50,
+    "discover_roots_from_peers": true,
+    "accept_announced_roots": true,
+    "volunteer_all_tracked_roots": true,
+    "warmup_convergence_ms": 2500
+  }},
+  "edits": [
+    {{
+      "at_ms": 3500,
+      "convergence_deadline_ms": 4000,
+      "editor_host": 0,
+      "subtree_prefix": [0],
+      "mutation": "in_place",
+      "pin_new_root": true
+    }}
+  ],
+  "edition_retirements": [
+    {retirements_json}
+  ]
+}}"#
+        )
+    };
+
+    // Baseline single unpin_only event for reference exact orphan byte total X.
+    let single_unpin = dir.write_file(
+        "single-unpin.json",
+        &make_manifest(
+            "single-unpin",
+            r#"{ "at_ms": 9000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 1000, "remove_from_u_corpus": true }"#,
+        ),
+    );
+    // Repeated unpin_only for the same edition and hosts must report X (not 2*X).
+    let repeated_unpin = dir.write_file(
+        "repeated-unpin.json",
+        &make_manifest(
+            "repeated-unpin",
+            r#"{ "at_ms": 9000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 1000, "remove_from_u_corpus": true },
+    { "at_ms": 11000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 1000, "remove_from_u_corpus": false }"#,
+        ),
+    );
+    // unpin_only followed by collect_unreferenced on all hosts must report 0 remaining orphans
+    // while preserving event 0's raw snapshot X and event 1's reclaimed bytes X.
+    let unpin_then_collect = dir.write_file(
+        "unpin-then-collect.json",
+        &make_manifest(
+            "unpin-then-collect",
+            r#"{ "at_ms": 9000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 1000, "remove_from_u_corpus": true },
+    { "at_ms": 11000, "edition": 0, "mode": "collect_unreferenced", "grace_period_ms": 1000, "remove_from_u_corpus": false }"#,
+        ),
+    );
+    // unpin_only on all 3 hosts followed by collect_unreferenced on hosts [0, 1] only
+    // must leave exactly host 2's orphan bytes (X / 3) outstanding.
+    let unpin_then_partial_collect = dir.write_file(
+        "unpin-then-partial.json",
+        &make_manifest(
+            "unpin-then-partial",
+            r#"{ "at_ms": 9000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 1000, "remove_from_u_corpus": true },
+    { "at_ms": 11000, "edition": 0, "hosts": [0, 1], "mode": "collect_unreferenced", "grace_period_ms": 1000, "remove_from_u_corpus": false }"#,
+        ),
+    );
+
+    let run_one = |manifest: &Path, out_name: &str, scen_name: &str| {
+        let out = dir.path(out_name);
+        let res = run_cli(&[
+            "run",
+            "--scenario",
+            manifest.to_str().unwrap(),
+            "--profile",
+            direct_path.to_str().unwrap(),
+            "--seeds",
+            "7601",
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        assert!(
+            res.status.success(),
+            "{scen_name} failed:\nstderr={}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let val = parse_json(&out);
+        val.as_object().unwrap()["scenarios"].as_object().unwrap()[scen_name]
+            .as_object()
+            .unwrap()["direct"]
+            .as_object()
+            .unwrap()["dimensions"]
+            .as_object()
+            .unwrap()["hosting_cost"]
+            .as_object()
+            .unwrap()["diagnostics"]
+            .as_object()
+            .unwrap()["edition_retirements"]
+            .clone()
+    };
+
+    let single = run_one(&single_unpin, "single.json", "single-unpin");
+    let repeated = run_one(&repeated_unpin, "repeated.json", "repeated-unpin");
+    let collected = run_one(&unpin_then_collect, "collected.json", "unpin-then-collect");
+    let partial = run_one(
+        &unpin_then_partial_collect,
+        "partial.json",
+        "unpin-then-partial",
+    );
+
+    let expected_orphan_bytes = single.as_object().unwrap()["total_remaining_orphaned_bytes"]
+        .as_object()
+        .unwrap()["median"]
+        .as_u64()
+        .unwrap();
+    assert!(expected_orphan_bytes > 0);
+    assert_eq!(expected_orphan_bytes % 3, 0);
+
+    // Repeated unpin_only: aggregate is 1x (not 2x), while both raw per-event snapshots equal 1x.
+    let rep_obj = repeated.as_object().unwrap();
+    assert_eq!(
+        rep_obj["total_remaining_orphaned_bytes"]
+            .as_object()
+            .unwrap()["median"]
+            .as_u64(),
+        Some(expected_orphan_bytes)
+    );
+    assert_eq!(
+        rep_obj["total_bytes_reclaimed"].as_object().unwrap()["median"].as_u64(),
+        Some(0)
+    );
+    let rep_events = rep_obj["per_seed_events"].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    assert_eq!(rep_events.len(), 2);
+    assert_eq!(
+        rep_events[0].as_object().unwrap()["total_remaining_orphaned_bytes"].as_u64(),
+        Some(expected_orphan_bytes)
+    );
+    assert_eq!(
+        rep_events[1].as_object().unwrap()["total_remaining_orphaned_bytes"].as_u64(),
+        Some(expected_orphan_bytes)
+    );
+
+    // unpin_only followed by collect_unreferenced: aggregate remaining drops to 0, reclaimed == X,
+    // while event 0 raw snapshot preserves X and event 1 raw snapshot shows 0 remaining + X reclaimed.
+    let col_obj = collected.as_object().unwrap();
+    assert_eq!(
+        col_obj["total_remaining_orphaned_bytes"]
+            .as_object()
+            .unwrap()["median"]
+            .as_u64(),
+        Some(0)
+    );
+    assert_eq!(
+        col_obj["total_bytes_reclaimed"].as_object().unwrap()["median"].as_u64(),
+        Some(expected_orphan_bytes)
+    );
+    let col_events = col_obj["per_seed_events"].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    assert_eq!(col_events.len(), 2);
+    assert_eq!(
+        col_events[0].as_object().unwrap()["total_remaining_orphaned_bytes"].as_u64(),
+        Some(expected_orphan_bytes)
+    );
+    assert_eq!(
+        col_events[1].as_object().unwrap()["total_remaining_orphaned_bytes"].as_u64(),
+        Some(0)
+    );
+    assert_eq!(
+        col_events[1].as_object().unwrap()["total_bytes_reclaimed"].as_u64(),
+        Some(expected_orphan_bytes)
+    );
+
+    // Partial collect on 2 of 3 hosts: 2/3 reclaimed, 1/3 still outstanding.
+    let part_obj = partial.as_object().unwrap();
+    assert_eq!(
+        part_obj["total_bytes_reclaimed"].as_object().unwrap()["median"].as_u64(),
+        Some((expected_orphan_bytes / 3) * 2)
+    );
+    assert_eq!(
+        part_obj["total_remaining_orphaned_bytes"]
+            .as_object()
+            .unwrap()["median"]
+            .as_u64(),
+        Some(expected_orphan_bytes / 3)
+    );
+}

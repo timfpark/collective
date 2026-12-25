@@ -467,6 +467,39 @@ pub struct EditionRetirementTelemetry {
     pub total_objects_deleted: u64,
     pub total_bytes_reclaimed: u64,
     pub total_remaining_orphaned_bytes: u64,
+    /// Per-`(host_id, cid)` unreferenced local objects remaining after this
+    /// event, mapped to exact raw stored byte length.
+    pub remaining_orphaned_objects: BTreeMap<(u64, Cid), u64>,
+    /// Per-`(host_id, cid)` unreferenced local objects deleted by this event.
+    pub deleted_objects: BTreeSet<(u64, Cid)>,
+    /// Per-`(host_id, cid)` retired-edition objects confirmed still referenced
+    /// by surviving retained roots on each host during this event.
+    pub shared_retained_objects: BTreeSet<(u64, Cid)>,
+}
+
+/// Fold per-event retirement object dispositions chronologically by
+/// `(t_retire_ns, retirement_index)` into the deduplicated set of outstanding
+/// `(host_id, cid) -> raw_bytes` orphan objects, removing any objects
+/// reclaimed or confirmed retained by later retirement events.
+#[must_use]
+pub fn fold_outstanding_orphaned_objects(
+    events: &[EditionRetirementTelemetry],
+) -> BTreeMap<(u64, Cid), u64> {
+    let mut ordered: Vec<&EditionRetirementTelemetry> = events.iter().collect();
+    ordered.sort_by_key(|ev| (ev.t_retire_ns, ev.retirement_index));
+    let mut outstanding: BTreeMap<(u64, Cid), u64> = BTreeMap::new();
+    for ev in ordered {
+        for key in &ev.deleted_objects {
+            outstanding.remove(key);
+        }
+        for key in &ev.shared_retained_objects {
+            outstanding.remove(key);
+        }
+        for (key, &bytes) in &ev.remaining_orphaned_objects {
+            outstanding.insert(key.clone(), bytes);
+        }
+    }
+    outstanding
 }
 
 impl EditionRetirementTelemetry {
@@ -520,6 +553,11 @@ pub struct SeedStage2Telemetry {
     pub departures: Vec<DepartureRepairTelemetry>,
     pub edits: Vec<EditWindowTelemetry>,
     pub edition_retirements: Vec<EditionRetirementTelemetry>,
+    /// Outstanding uncollected physical orphan bytes remaining across
+    /// surviving honest hosts at `t_end` after deduplicating `(host_id, cid)`
+    /// across retirement events and reconciling against final durable storage
+    /// (`None` when no retirement events ran).
+    pub final_remaining_orphaned_bytes: Option<u64>,
     pub sleep_outages: SleepOutageTelemetry,
 }
 
@@ -1825,6 +1863,12 @@ impl Stage2Observer {
 
         let mut edition_retirements = state.retirements.clone();
         edition_retirements.sort_by_key(|r| r.retirement_index);
+        let final_remaining_orphaned_bytes = if edition_retirements.is_empty() {
+            None
+        } else {
+            let folded = fold_outstanding_orphaned_objects(&edition_retirements);
+            Some(reconcile_outstanding_orphaned_bytes(&state, &folded))
+        };
 
         let mut repair_window_wire = WireByteSplit::default();
         for seg in &state.repair_union_segments {
@@ -1857,9 +1901,84 @@ impl Stage2Observer {
             departures,
             edits,
             edition_retirements,
+            final_remaining_orphaned_bytes,
             sleep_outages: state.sleep_outages.clone(),
         })
     }
+}
+
+/// Reconcile chronologically folded retirement orphan objects against surviving
+/// honest hosts' final durable storage at `t_end`, excluding permanently
+/// departed hosts, deleted objects, and any CID re-referenced by a surviving
+/// pinned or active edition root.
+fn reconcile_outstanding_orphaned_bytes(
+    state: &Stage2ObserverState,
+    folded: &BTreeMap<(u64, Cid), u64>,
+) -> u64 {
+    if folded.is_empty() {
+        return 0;
+    }
+    let mut by_host: BTreeMap<u64, BTreeSet<Cid>> = BTreeMap::new();
+    for (host_id, cid) in folded.keys() {
+        by_host.entry(*host_id).or_default().insert(cid.clone());
+    }
+
+    let mut total = 0u64;
+    for (host_u64, candidate_cids) in by_host {
+        let host_id = HostId::new(host_u64);
+        if state.departed_hosts.contains(&host_id) {
+            continue;
+        }
+        let Some(store) = state.honest_stores.get(&host_id) else {
+            continue;
+        };
+        let mut retained_roots: BTreeSet<Cid> = store.durable_pinned_cids();
+        for ed in &state.editions {
+            if !ed.retired {
+                for root in ed.all_root_cids() {
+                    if store.contains_durable_object(&root) {
+                        retained_roots.insert(root);
+                    }
+                }
+            }
+        }
+        let retained_cids = collect_local_reachable_cids(store, &retained_roots);
+        for cid in candidate_cids {
+            if !retained_cids.contains(&cid)
+                && let Some(raw) = store.get_durable_object(&cid)
+            {
+                total = total.saturating_add(raw.len() as u64);
+            }
+        }
+    }
+    total
+}
+
+fn collect_local_reachable_cids(store: &SimLocalStore, roots: &BTreeSet<Cid>) -> BTreeSet<Cid> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for root in roots {
+        if visited.insert(root.clone()) {
+            queue.push_back(root.clone());
+        }
+    }
+    while let Some(cid) = queue.pop_front() {
+        if let Some(raw) = store.get_durable_object(&cid)
+            && let Ok(env) = verify_and_decode_envelope(
+                &cid,
+                &raw,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+        {
+            for link in env.links() {
+                if visited.insert(link.clone()) {
+                    queue.push_back(link.clone());
+                }
+            }
+        }
+    }
+    visited
 }
 
 /// Return `Some(raw)` iff `store` holds a flushed durable copy of `cid` whose

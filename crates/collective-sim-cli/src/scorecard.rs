@@ -15,7 +15,7 @@ use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
 use crate::stage2::{
     DepartureRepairTelemetry, EditWindowTelemetry, EditionRetirementTelemetry, SeedStage2Telemetry,
-    WireByteSplit,
+    WireByteSplit, fold_outstanding_orphaned_objects,
 };
 
 /// Scorecard schema version (ADR 0008).
@@ -525,8 +525,10 @@ pub struct SeedEditionRetirementDiagnostics {
     pub total_objects_deleted: u64,
     /// Total physical bytes reclaimed across retirement events in this seed.
     pub total_bytes_reclaimed: u64,
-    /// Total uncollected physical orphan bytes remaining across retirement
-    /// events in this seed.
+    /// Outstanding uncollected physical orphan bytes still held across
+    /// surviving honest hosts at the end of this seed (deduplicated by
+    /// `(host_id, cid)` across retirement events and reconciled against final
+    /// durable storage, removing any bytes reclaimed by later events).
     pub total_remaining_orphaned_bytes: u64,
     /// Start of the post-grace measurement sub-window
     /// (`max(grace_boundary_ns).max(t_warm_ns)`).
@@ -553,16 +555,21 @@ impl SeedEditionRetirementDiagnostics {
         let tl = &stage2.storage_timeline;
         let mut total_objects_deleted = 0u64;
         let mut total_bytes_reclaimed = 0u64;
-        let mut total_remaining_orphaned_bytes = 0u64;
         let mut max_grace_boundary_ns = 0u64;
 
         for ret in &stage2.edition_retirements {
             total_objects_deleted = total_objects_deleted.saturating_add(ret.total_objects_deleted);
             total_bytes_reclaimed = total_bytes_reclaimed.saturating_add(ret.total_bytes_reclaimed);
-            total_remaining_orphaned_bytes =
-                total_remaining_orphaned_bytes.saturating_add(ret.total_remaining_orphaned_bytes);
             max_grace_boundary_ns = max_grace_boundary_ns.max(ret.grace_boundary_ns());
         }
+
+        let total_remaining_orphaned_bytes =
+            stage2.final_remaining_orphaned_bytes.unwrap_or_else(|| {
+                fold_outstanding_orphaned_objects(&stage2.edition_retirements)
+                    .values()
+                    .copied()
+                    .fold(0u64, u64::saturating_add)
+            });
 
         let post_grace_start_ns = max_grace_boundary_ns.max(tl.t_warm_ns);
         let post_grace_duration_ns = tl.t_end_ns.saturating_sub(post_grace_start_ns);
@@ -5088,6 +5095,7 @@ mod tests {
         use crate::compare::ParsedScorecardReport;
         use crate::stage2::{DurableStorageSample, DurableStorageTimeline};
         use collective_host::RetireMode;
+        use std::collections::BTreeSet;
 
         let make_stage2 = |retirements: Vec<EditionRetirementTelemetry>, post_durable: u64| {
             let samples = vec![
@@ -5151,6 +5159,14 @@ mod tests {
 
         // 2. Matched collect_unreferenced vs unpin_only expose reclaimed bytes,
         //    remaining orphan bytes, and post-grace storage ratio after 12s grace boundary.
+        let cid_a = collective_object::Cid::from_draft_sha256(b"retired-orphan-a");
+        let mut unpin_orphans = BTreeMap::new();
+        let mut collect_deleted = BTreeSet::new();
+        for host_id in 0u64..3 {
+            unpin_orphans.insert((host_id, cid_a.clone()), 10_000);
+            collect_deleted.insert((host_id, cid_a.clone()));
+        }
+
         let s2_collect = make_stage2(
             vec![EditionRetirementTelemetry {
                 retirement_index: 0,
@@ -5166,6 +5182,9 @@ mod tests {
                 total_objects_deleted: 9,
                 total_bytes_reclaimed: 30_000,
                 total_remaining_orphaned_bytes: 0,
+                remaining_orphaned_objects: BTreeMap::new(),
+                deleted_objects: collect_deleted.clone(),
+                shared_retained_objects: BTreeSet::new(),
             }],
             120_000,
         );
@@ -5184,6 +5203,9 @@ mod tests {
                 total_objects_deleted: 0,
                 total_bytes_reclaimed: 0,
                 total_remaining_orphaned_bytes: 30_000,
+                remaining_orphaned_objects: unpin_orphans.clone(),
+                deleted_objects: BTreeSet::new(),
+                shared_retained_objects: BTreeSet::new(),
             }],
             150_000,
         );
@@ -5309,6 +5331,9 @@ mod tests {
                 total_objects_deleted: 1,
                 total_bytes_reclaimed: 1000,
                 total_remaining_orphaned_bytes: 0,
+                remaining_orphaned_objects: BTreeMap::new(),
+                deleted_objects: BTreeSet::new(),
+                shared_retained_objects: BTreeSet::new(),
             }],
             120_000,
         );
@@ -5318,5 +5343,156 @@ mod tests {
         assert_eq!(late_ret.post_grace_duration_ns_per_seed, vec![0]);
         assert!(late_ret.post_grace_storage_gb_per_useful_gb.unmeasurable);
         assert_eq!(late_ret.post_grace_storage_gb_per_useful_gb.median, None);
+
+        // 4. Multi-event orphan folding:
+        //    (a) Repeated unpin_only deduplicates (host_id, cid) rather than double-counting.
+        let s2_double_unpin = make_stage2(
+            vec![
+                EditionRetirementTelemetry {
+                    retirement_index: 0,
+                    edition_index: 0,
+                    t_retire_ns: 8_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(10_000_000_000),
+                    mode: RetireMode::UnpinOnly,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 3,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 0,
+                    total_bytes_reclaimed: 0,
+                    total_remaining_orphaned_bytes: 30_000,
+                    remaining_orphaned_objects: unpin_orphans.clone(),
+                    deleted_objects: BTreeSet::new(),
+                    shared_retained_objects: BTreeSet::new(),
+                },
+                EditionRetirementTelemetry {
+                    retirement_index: 1,
+                    edition_index: 0,
+                    t_retire_ns: 10_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(12_000_000_000),
+                    mode: RetireMode::UnpinOnly,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 3,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 0,
+                    total_bytes_reclaimed: 0,
+                    total_remaining_orphaned_bytes: 30_000,
+                    remaining_orphaned_objects: unpin_orphans.clone(),
+                    deleted_objects: BTreeSet::new(),
+                    shared_retained_objects: BTreeSet::new(),
+                },
+            ],
+            150_000,
+        );
+        let hc_double = SeedHostingCost::from_stage2(&s2_double_unpin).expect("double unpin hc");
+        let ret_double = hc_double.edition_retirements.as_ref().unwrap();
+        assert_eq!(ret_double.total_remaining_orphaned_bytes, 30_000);
+        assert_eq!(ret_double.events.len(), 2);
+        assert_eq!(ret_double.events[0].total_remaining_orphaned_bytes, 30_000);
+        assert_eq!(ret_double.events[1].total_remaining_orphaned_bytes, 30_000);
+
+        //    (b) unpin_only followed by collect_unreferenced removes reclaimed orphans
+        //        while preserving the raw per-event snapshots.
+        let s2_unpin_then_collect = make_stage2(
+            vec![
+                EditionRetirementTelemetry {
+                    retirement_index: 0,
+                    edition_index: 0,
+                    t_retire_ns: 8_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(10_000_000_000),
+                    mode: RetireMode::UnpinOnly,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 3,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 0,
+                    total_bytes_reclaimed: 0,
+                    total_remaining_orphaned_bytes: 30_000,
+                    remaining_orphaned_objects: unpin_orphans.clone(),
+                    deleted_objects: BTreeSet::new(),
+                    shared_retained_objects: BTreeSet::new(),
+                },
+                EditionRetirementTelemetry {
+                    retirement_index: 1,
+                    edition_index: 0,
+                    t_retire_ns: 10_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(12_000_000_000),
+                    mode: RetireMode::CollectUnreferenced,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 3,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 3,
+                    total_bytes_reclaimed: 30_000,
+                    total_remaining_orphaned_bytes: 0,
+                    remaining_orphaned_objects: BTreeMap::new(),
+                    deleted_objects: collect_deleted,
+                    shared_retained_objects: BTreeSet::new(),
+                },
+            ],
+            120_000,
+        );
+        let hc_utc = SeedHostingCost::from_stage2(&s2_unpin_then_collect).expect("utc hc");
+        let ret_utc = hc_utc.edition_retirements.as_ref().unwrap();
+        assert_eq!(ret_utc.total_bytes_reclaimed, 30_000);
+        assert_eq!(ret_utc.total_remaining_orphaned_bytes, 0);
+        assert_eq!(ret_utc.events[0].total_remaining_orphaned_bytes, 30_000);
+        assert_eq!(ret_utc.events[1].total_remaining_orphaned_bytes, 0);
+        assert_eq!(ret_utc.events[1].total_bytes_reclaimed, 30_000);
+
+        //    (c) Partial collection on hosts [0, 1] leaves only host 2's orphan bytes.
+        let mut partial_deleted = BTreeSet::new();
+        partial_deleted.insert((0u64, cid_a.clone()));
+        partial_deleted.insert((1u64, cid_a));
+        let s2_partial_collect = make_stage2(
+            vec![
+                EditionRetirementTelemetry {
+                    retirement_index: 0,
+                    edition_index: 0,
+                    t_retire_ns: 8_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(10_000_000_000),
+                    mode: RetireMode::UnpinOnly,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 3,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 0,
+                    total_bytes_reclaimed: 0,
+                    total_remaining_orphaned_bytes: 30_000,
+                    remaining_orphaned_objects: unpin_orphans,
+                    deleted_objects: BTreeSet::new(),
+                    shared_retained_objects: BTreeSet::new(),
+                },
+                EditionRetirementTelemetry {
+                    retirement_index: 1,
+                    edition_index: 0,
+                    t_retire_ns: 10_000_000_000,
+                    grace_period_ns: 2_000_000_000,
+                    u_corpus_drop_at_ns: Some(12_000_000_000),
+                    mode: RetireMode::CollectUnreferenced,
+                    retired_roots: Vec::new(),
+                    hosts_retired: 2,
+                    hosts_skipped_offline: 0,
+                    hosts_deferred_incomplete: 0,
+                    total_objects_deleted: 2,
+                    total_bytes_reclaimed: 20_000,
+                    total_remaining_orphaned_bytes: 0,
+                    remaining_orphaned_objects: BTreeMap::new(),
+                    deleted_objects: partial_deleted,
+                    shared_retained_objects: BTreeSet::new(),
+                },
+            ],
+            130_000,
+        );
+        let hc_part = SeedHostingCost::from_stage2(&s2_partial_collect).expect("partial hc");
+        let ret_part = hc_part.edition_retirements.as_ref().unwrap();
+        assert_eq!(ret_part.total_bytes_reclaimed, 20_000);
+        assert_eq!(ret_part.total_remaining_orphaned_bytes, 10_000);
     }
 }

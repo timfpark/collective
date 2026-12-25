@@ -93,13 +93,14 @@ collective-sim-cli smoke \
 ```
 
 Discovers `*.json` manifests under `--scenarios-dir` (strictly scoped to smoke
-scenarios and refusing holdout directories or `"suite": "holdout"` manifests),
-optionally filters to one or more repeatable `--scenario <name>` manifest names
-(failing cleanly if any requested name is absent), executes each across
-`direct.json` and `tor.json` from `--profiles-dir` on paired seeds (defaulting
-to manifest `seeds` or `1000..=1004`, `suite = "pr_smoke"`), verifies
-duplicate-seed trace repeatability on every declared seed, and emits one
-canonical sorted-key JSON report bit-identical across `--jobs 1` and
+scenarios and refusing holdout directories, symlinked directory/file aliases
+resolving to holdout paths before opening manifests, or `"suite": "holdout"`
+manifests), optionally filters to one or more repeatable `--scenario <name>`
+manifest names (failing cleanly if any requested name is absent), executes each
+across `direct.json` and `tor.json` from `--profiles-dir` on paired seeds
+(defaulting to manifest `seeds` or `1000..=1004`, `suite = "pr_smoke"`),
+verifies duplicate-seed trace repeatability on every declared seed, and emits
+one canonical sorted-key JSON report bit-identical across `--jobs 1` and
 `--jobs > 1`.
 
 ### Run the Full ADR suite
@@ -116,11 +117,13 @@ collective-sim-cli full \
 ```
 
 Discovers `*.json` manifests under `--scenarios-dir` (default `scenarios/full`,
-refusing holdout manifests), supports repeatable `--scenario <name>` filtering
-and `--jobs <n>` worker-thread parallelism, and executes each selected scenario
-separately across `direct.json`, `tor.json`, and `dual.json` with default seeds
-`10000..=10019`, `suite = "full_adr"`, `seed_set_id = "full-adr-v1"`, and full
-per-seed `duplicate_seed_trace_check` coverage compatible with `compare`.
+refusing holdout directories, symlinked holdout aliases before opening
+manifests, and `"suite": "holdout"` manifests), supports repeatable
+`--scenario <name>` filtering and `--jobs <n>` worker-thread parallelism, and
+executes each selected scenario separately across `direct.json`, `tor.json`,
+and `dual.json` with default seeds `10000..=10019`, `suite = "full_adr"`,
+`seed_set_id = "full-adr-v1"`, and full per-seed `duplicate_seed_trace_check`
+coverage compatible with `compare`.
 
 ### Run the Holdout suite
 
@@ -143,7 +146,10 @@ Discovers `*.json` manifests under `--scenarios-dir` (default
 `suite = "holdout"`, `seed_set_id = "holdout-v1"`, and full per-seed
 `duplicate_seed_trace_check` coverage. Passing `--extra-seeds <list>` validates
 and appends CI-injected unseen seeds (deduplicated against base seeds) without
-mutating committed manifests.
+mutating committed manifests. All resolved holdout seeds (from manifests,
+`--seeds`, and `--extra-seeds`) are validated to stay strictly disjoint from
+ADR 0008's reserved PR smoke (`1000..=1099`) and Full ADR (`10000..=10999`)
+tuning ranges.
 
 ### Compare a candidate scorecard against a baseline
 
@@ -326,7 +332,11 @@ when the median is undefined.
       stay unchanged): logical-vs.-physical retirement summaries across seeds
       exposing `total_bytes_reclaimed` (`per_seed_bytes`),
       `total_objects_deleted` (`per_seed_counts`),
-      `total_remaining_orphaned_bytes` (`per_seed_bytes`),
+      `total_remaining_orphaned_bytes` (`per_seed_bytes`, reporting outstanding
+      uncollected physical orphan bytes across surviving honest hosts at
+      `t_end`, deduplicated by `(host_id, cid)` across retirement events and
+      reconciled against final durable storage so repeated `unpin_only` never
+      double-counts and later `collect_unreferenced` clears reclaimed bytes),
       `post_grace_storage_gb_per_useful_gb` (exact piecewise-constant
       `per_seed_byte_ns` storage ratio over `[post_grace_start_ns, t_end]`),
       `post_grace_start_ns_per_seed`, `post_grace_duration_ns_per_seed`, and
