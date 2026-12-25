@@ -163,30 +163,40 @@ pub struct DurableStorageTimeline {
     pub u_corpus_at_end_bytes: u64,
 }
 
+fn integrate_storage_samples(
+    samples: &[DurableStorageSample],
+    start_ns: u64,
+    end_ns: u64,
+) -> (u128, u128) {
+    let mut durable_byte_ns: u128 = 0;
+    let mut u_corpus_byte_ns: u128 = 0;
+
+    if !samples.is_empty() && end_ns > start_ns {
+        for idx in 0..samples.len() {
+            let s = &samples[idx];
+            let next_at = samples.get(idx + 1).map_or(end_ns, |n| n.at_ns);
+            let seg_start = s.at_ns.max(start_ns);
+            let seg_end = next_at.min(end_ns);
+            if seg_end > seg_start {
+                let dt = u128::from(seg_end - seg_start);
+                durable_byte_ns = durable_byte_ns
+                    .saturating_add(u128::from(s.total_honest_durable_bytes).saturating_mul(dt));
+                u_corpus_byte_ns = u_corpus_byte_ns
+                    .saturating_add(u128::from(s.u_corpus_bytes).saturating_mul(dt));
+            }
+        }
+    }
+
+    (durable_byte_ns, u_corpus_byte_ns)
+}
+
 impl DurableStorageTimeline {
     /// Compute exact piecewise-constant `[t_warm, t_end]` integrals from
     /// sorted `samples`.
     #[must_use]
     pub fn from_samples(t_warm_ns: u64, t_end_ns: u64, samples: Vec<DurableStorageSample>) -> Self {
-        let mut durable_byte_ns: u128 = 0;
-        let mut u_corpus_byte_ns: u128 = 0;
-
-        if !samples.is_empty() && t_end_ns > t_warm_ns {
-            for idx in 0..samples.len() {
-                let s = &samples[idx];
-                let next_at = samples.get(idx + 1).map_or(t_end_ns, |n| n.at_ns);
-                let seg_start = s.at_ns.max(t_warm_ns);
-                let seg_end = next_at.min(t_end_ns);
-                if seg_end > seg_start {
-                    let dt = u128::from(seg_end - seg_start);
-                    durable_byte_ns = durable_byte_ns.saturating_add(
-                        u128::from(s.total_honest_durable_bytes).saturating_mul(dt),
-                    );
-                    u_corpus_byte_ns = u_corpus_byte_ns
-                        .saturating_add(u128::from(s.u_corpus_bytes).saturating_mul(dt));
-                }
-            }
-        }
+        let (durable_byte_ns, u_corpus_byte_ns) =
+            integrate_storage_samples(&samples, t_warm_ns, t_end_ns);
 
         let u_corpus_at_warm_bytes = samples
             .iter()
@@ -210,6 +220,15 @@ impl DurableStorageTimeline {
             u_corpus_at_warm_bytes,
             u_corpus_at_end_bytes,
         }
+    }
+
+    /// Compute exact piecewise-constant `(durable_byte_ns, u_corpus_byte_ns)`
+    /// integrals over any sub-window `[start_ns, end_ns]`.
+    ///
+    /// Returns `(0, 0)` when `end_ns <= start_ns` or no samples exist.
+    #[must_use]
+    pub fn integrate_range(&self, start_ns: u64, end_ns: u64) -> (u128, u128) {
+        integrate_storage_samples(&self.samples, start_ns, end_ns)
     }
 
     /// Return `true` if any positive-duration segment within `[t_warm, t_end]`
@@ -448,6 +467,28 @@ pub struct EditionRetirementTelemetry {
     pub total_objects_deleted: u64,
     pub total_bytes_reclaimed: u64,
     pub total_remaining_orphaned_bytes: u64,
+}
+
+impl EditionRetirementTelemetry {
+    /// Return the exact virtual nanosecond at which this retirement's
+    /// reclamation grace period expires (`u_corpus_drop_at_ns` when removing
+    /// from `U_corpus`, otherwise `t_retire_ns + grace_period_ns`).
+    #[must_use]
+    pub const fn grace_boundary_ns(&self) -> u64 {
+        match self.u_corpus_drop_at_ns {
+            Some(drop_ns) => drop_ns,
+            None => self.t_retire_ns.saturating_add(self.grace_period_ns),
+        }
+    }
+
+    /// Return the canonical string identifier for this retirement's [`RetireMode`].
+    #[must_use]
+    pub const fn mode_str(&self) -> &'static str {
+        match self.mode {
+            RetireMode::UnpinOnly => "unpin_only",
+            RetireMode::CollectUnreferenced => "collect_unreferenced",
+        }
+    }
 }
 
 /// Summary of scheduled temporary sleep / wake outage cycles across honest
@@ -3241,5 +3282,50 @@ mod tests {
                 node_budget: MAX_PLACEMENT_SEARCH_NODES,
             })
         );
+    }
+
+    #[test]
+    fn durable_storage_timeline_integrate_range_clips_post_grace_subwindows_exactly() {
+        let samples = vec![
+            DurableStorageSample {
+                at_ns: 0,
+                total_honest_durable_bytes: 100,
+                total_honest_durable_object_bytes: 100,
+                total_honest_durable_metadata_bytes: 0,
+                surviving_honest_hosts: 2,
+                u_corpus_bytes: 50,
+            },
+            DurableStorageSample {
+                at_ns: 1_000,
+                total_honest_durable_bytes: 150,
+                total_honest_durable_object_bytes: 150,
+                total_honest_durable_metadata_bytes: 0,
+                surviving_honest_hosts: 2,
+                u_corpus_bytes: 75,
+            },
+            DurableStorageSample {
+                at_ns: 3_000,
+                total_honest_durable_bytes: 120,
+                total_honest_durable_object_bytes: 120,
+                total_honest_durable_metadata_bytes: 0,
+                surviving_honest_hosts: 2,
+                u_corpus_bytes: 50,
+            },
+        ];
+        let tl = DurableStorageTimeline::from_samples(500, 5_000, samples);
+        assert_eq!(
+            tl.integrate_range(500, 5_000),
+            (tl.window_durable_byte_ns, tl.window_u_corpus_byte_ns)
+        );
+        // Exact post-grace window [3_000, 5_000] (2_000 ns at 120 B durable / 50 B corpus).
+        assert_eq!(tl.integrate_range(3_000, 5_000), (240_000, 100_000));
+        // Sub-window starting inside a piecewise-constant segment [2_000, 4_000].
+        assert_eq!(
+            tl.integrate_range(2_000, 4_000),
+            (150 * 1_000 + 120 * 1_000, 75 * 1_000 + 50 * 1_000)
+        );
+        // Empty / past-end ranges return (0, 0).
+        assert_eq!(tl.integrate_range(5_000, 5_000), (0, 0));
+        assert_eq!(tl.integrate_range(6_000, 5_000), (0, 0));
     }
 }

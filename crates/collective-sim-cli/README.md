@@ -30,9 +30,11 @@ scenario manifests and network link profiles (`direct`, `tor`, and mixed
 `sleep_outages`, `edits`, `edition_retirements`) with zero-timer continuous
 durable-storage sampling, per-occurrence Merkle-path survival verification, and
 per-`OperationId` control-vs.-payload wire telemetry (`src/stage2.rs`), runs
-deterministic multi-seed evaluations, computes ADR 0008 Dimension 1 (Opening
-Speed), Dimension 2 (Durability), Dimension 3 (Hosting Cost), and Dimension 4
-(Edit Cost) scorecard metrics, enforces zero-tolerance safety invariants,
+deterministic multi-seed evaluations and multi-profile ADR 0008 suite tiers
+(`smoke`, `full`, and `holdout` with bounded `--jobs` parallelism in
+`src/suite.rs`), computes ADR 0008 Dimension 1 (Opening Speed), Dimension 2
+(Durability), Dimension 3 (Hosting Cost), and Dimension 4 (Edit Cost) scorecard
+metrics, enforces zero-tolerance safety invariants,
 compares Dimensions 1–4 with deterministic paired bootstrap CIs and Full ADR
 Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
@@ -50,42 +52,98 @@ collective-sim-cli run \
   --scenario <scenario.json> \
   --profile <profile.json> \
   --seeds <seed1,seed2,...> \
+  [--jobs <n>] \
   [--output <scorecard.json>] \
   [--seed-set-id <id>]
 ```
 
 - `--scenario <path>` — path to a versioned (`schema_version: 1`) scenario
-  manifest JSON file declaring honest host count and cohorts, collection
-  fixture parameters, reader workload schedules, hostile peer behaviors,
-  read timeout deadline (`T_read_max`), and warmup/measurement windows.
+  manifest JSON file declaring honest host count and cohorts (with optional
+  per-cohort access-link overrides `max_jitter_{ms,ns}`, `drop_rate_{bps,ppm}`,
+  and `mid_stream_drop_rate_{bps,ppm}` applied on top of the resolved link
+  profile without mutating locked files under `scenarios/profiles/`), dataset
+  parameters (`collection` or `dag`), reader workload schedules, Stage 2
+  lifecycles, hostile peer behaviors, read timeout deadline (`T_read_max`),
+  and warmup/measurement windows.
 - `--profile <path>` — path to a versioned (`schema_version: 1`) link profile
   JSON file configuring `direct`, `tor`, or `dual` access-link and 6-hop Tor
   circuit parameters per cohort.
 - `--seeds <list>` — comma-separated list of unique unsigned 64-bit integer
   seeds (supporting inclusive ranges such as `1000..=1004`).
+- `--jobs <n>` — optional bounded worker-thread count (`1..=256`, default `1`)
+  executing independent seeds in parallel while reassembling canonical sorted
+  output bit-for-bit identically to `--jobs 1`.
 - `--output <json>` — optional output path for ADR 0008 canonical sorted-key
   UTF-8 JSON containing provenance SHA-256 hashes, per-seed trace fingerprints,
   raw integer counters, across-seed `median`/`p25`/`p75`/`worst` summaries, and
   safety-invariant results.
 - `--seed-set-id <id>` — optional provenance label identifying the seed set.
 
-### Run the Stage 1 PR smoke suite
+### Run the PR smoke suite
 
 ```sh
 collective-sim-cli smoke \
   [--scenarios-dir scenarios/smoke] \
   [--profiles-dir scenarios/profiles] \
+  [--scenario <name>]... \
   [--seeds <list>] \
   [--seed-set-id <id>] \
+  [--jobs <n>] \
   [--output <candidate.json>]
 ```
 
-Discovers all `*.json` manifests under `--scenarios-dir`, executes each across
-both `direct.json` and `tor.json` from `--profiles-dir` on paired seeds
-(defaulting to the manifest's declared `seeds` or `1000..=1004`), verifies
+Discovers `*.json` manifests under `--scenarios-dir` (strictly scoped to smoke
+scenarios and refusing holdout directories or `"suite": "holdout"` manifests),
+optionally filters to one or more repeatable `--scenario <name>` manifest names
+(failing cleanly if any requested name is absent), executes each across
+`direct.json` and `tor.json` from `--profiles-dir` on paired seeds (defaulting
+to manifest `seeds` or `1000..=1004`, `suite = "pr_smoke"`), verifies
 duplicate-seed trace repeatability on every declared seed, and emits one
-canonical sorted-key JSON report with Stage 2–4 dimensions tagged
-`status: "not_yet_active"`.
+canonical sorted-key JSON report bit-identical across `--jobs 1` and
+`--jobs > 1`.
+
+### Run the Full ADR suite
+
+```sh
+collective-sim-cli full \
+  [--scenarios-dir scenarios/full] \
+  [--profiles-dir scenarios/profiles] \
+  [--scenario <name>]... \
+  [--seeds <list>] \
+  [--seed-set-id <id>] \
+  [--jobs <n>] \
+  [--output <candidate.json>]
+```
+
+Discovers `*.json` manifests under `--scenarios-dir` (default `scenarios/full`,
+refusing holdout manifests), supports repeatable `--scenario <name>` filtering
+and `--jobs <n>` worker-thread parallelism, and executes each selected scenario
+separately across `direct.json`, `tor.json`, and `dual.json` with default seeds
+`10000..=10019`, `suite = "full_adr"`, `seed_set_id = "full-adr-v1"`, and full
+per-seed `duplicate_seed_trace_check` coverage compatible with `compare`.
+
+### Run the Holdout suite
+
+```sh
+collective-sim-cli holdout \
+  [--scenarios-dir scenarios/holdout] \
+  [--profiles-dir scenarios/profiles] \
+  [--scenario <name>]... \
+  [--seeds <list>] \
+  [--extra-seeds <list>] \
+  [--seed-set-id <id>] \
+  [--jobs <n>] \
+  [--output <candidate.json>]
+```
+
+Discovers `*.json` manifests under `--scenarios-dir` (default
+`scenarios/holdout`), supports repeatable `--scenario <name>` filtering and
+`--jobs <n>` parallelism, and executes each selected scenario separately across
+`direct.json`, `tor.json`, and `dual.json` with default seeds `90000..=90019`,
+`suite = "holdout"`, `seed_set_id = "holdout-v1"`, and full per-seed
+`duplicate_seed_trace_check` coverage. Passing `--extra-seeds <list>` validates
+and appends CI-injected unseen seeds (deduplicated against base seeds) without
+mutating committed manifests.
 
 ### Compare a candidate scorecard against a baseline
 
@@ -263,6 +321,17 @@ when the median is undefined.
       `per_seed_payload_bytes`), conserving
       `repair_window_traffic + steady_state_traffic == traffic_gb_per_useful_gb`
       exactly on `total`, `egress`, `ingress`, `control`, and `payload` bytes.
+    - `diagnostics.edition_retirements` (present only when retirement events
+      are scheduled, omitted otherwise so non-retirement and Stage 1 outputs
+      stay unchanged): logical-vs.-physical retirement summaries across seeds
+      exposing `total_bytes_reclaimed` (`per_seed_bytes`),
+      `total_objects_deleted` (`per_seed_counts`),
+      `total_remaining_orphaned_bytes` (`per_seed_bytes`),
+      `post_grace_storage_gb_per_useful_gb` (exact piecewise-constant
+      `per_seed_byte_ns` storage ratio over `[post_grace_start_ns, t_end]`),
+      `post_grace_start_ns_per_seed`, `post_grace_duration_ns_per_seed`, and
+      `per_seed_events` preserving each retirement event's raw counts, mode,
+      and grace boundary.
   - Additional `diagnostics`: `control_traffic_fraction` (`per_seed_bytes:
     [[control_bytes, total_wire_bytes], ...]`), `state_bytes_per_host` and
     `index_entries_per_host` (`per_seed_counts: [[total, surviving_honest_hosts],

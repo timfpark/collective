@@ -14,7 +14,8 @@ use std::fmt::{self, Write as _};
 use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
 use crate::stage2::{
-    DepartureRepairTelemetry, EditWindowTelemetry, SeedStage2Telemetry, WireByteSplit,
+    DepartureRepairTelemetry, EditWindowTelemetry, EditionRetirementTelemetry, SeedStage2Telemetry,
+    WireByteSplit,
 };
 
 /// Scorecard schema version (ADR 0008).
@@ -514,6 +515,84 @@ impl SeedDurability {
     }
 }
 
+/// Per-seed logical-vs.-physical edition-retirement diagnostics (ADR 0008
+/// Dimension 3 Hosting Cost).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedEditionRetirementDiagnostics {
+    /// Number of scheduled edition-retirement events executed in this seed.
+    pub retirement_count: u64,
+    /// Total physical objects deleted across retirement events in this seed.
+    pub total_objects_deleted: u64,
+    /// Total physical bytes reclaimed across retirement events in this seed.
+    pub total_bytes_reclaimed: u64,
+    /// Total uncollected physical orphan bytes remaining across retirement
+    /// events in this seed.
+    pub total_remaining_orphaned_bytes: u64,
+    /// Start of the post-grace measurement sub-window
+    /// (`max(grace_boundary_ns).max(t_warm_ns)`).
+    pub post_grace_start_ns: u64,
+    /// Duration of `[post_grace_start_ns, t_end_ns]` in exact nanoseconds
+    /// (`0` when the grace boundary falls at or after `t_end_ns`).
+    pub post_grace_duration_ns: u64,
+    /// Exact piecewise-constant durable-byte integral over `[post_grace_start_ns, t_end_ns]`.
+    pub post_grace_durable_byte_ns: u128,
+    /// Exact piecewise-constant `U_corpus` integral over `[post_grace_start_ns, t_end_ns]`.
+    pub post_grace_u_corpus_byte_ns: u128,
+    /// Per-event raw retirement telemetry records in canonical index order.
+    pub events: Vec<EditionRetirementTelemetry>,
+}
+
+impl SeedEditionRetirementDiagnostics {
+    /// Build per-seed retirement diagnostics from finalized Stage 2 telemetry.
+    /// Returns `None` when no retirement events were scheduled.
+    #[must_use]
+    pub fn from_stage2(stage2: &SeedStage2Telemetry) -> Option<Self> {
+        if stage2.edition_retirements.is_empty() {
+            return None;
+        }
+        let tl = &stage2.storage_timeline;
+        let mut total_objects_deleted = 0u64;
+        let mut total_bytes_reclaimed = 0u64;
+        let mut total_remaining_orphaned_bytes = 0u64;
+        let mut max_grace_boundary_ns = 0u64;
+
+        for ret in &stage2.edition_retirements {
+            total_objects_deleted = total_objects_deleted.saturating_add(ret.total_objects_deleted);
+            total_bytes_reclaimed = total_bytes_reclaimed.saturating_add(ret.total_bytes_reclaimed);
+            total_remaining_orphaned_bytes =
+                total_remaining_orphaned_bytes.saturating_add(ret.total_remaining_orphaned_bytes);
+            max_grace_boundary_ns = max_grace_boundary_ns.max(ret.grace_boundary_ns());
+        }
+
+        let post_grace_start_ns = max_grace_boundary_ns.max(tl.t_warm_ns);
+        let post_grace_duration_ns = tl.t_end_ns.saturating_sub(post_grace_start_ns);
+        let (post_grace_durable_byte_ns, post_grace_u_corpus_byte_ns) =
+            tl.integrate_range(post_grace_start_ns, tl.t_end_ns);
+
+        Some(Self {
+            retirement_count: stage2.edition_retirements.len() as u64,
+            total_objects_deleted,
+            total_bytes_reclaimed,
+            total_remaining_orphaned_bytes,
+            post_grace_start_ns,
+            post_grace_duration_ns,
+            post_grace_durable_byte_ns,
+            post_grace_u_corpus_byte_ns,
+            events: stage2.edition_retirements.clone(),
+        })
+    }
+
+    /// Exact integer ratio for post-grace time-weighted storage cost
+    /// (`post_grace_durable_byte_ns / post_grace_u_corpus_byte_ns`).
+    #[must_use]
+    pub const fn post_grace_storage_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            self.post_grace_durable_byte_ns,
+            self.post_grace_u_corpus_byte_ns,
+        )
+    }
+}
+
 /// Exact integer ADR 0008 Dimension 3 (Hosting Cost) measurements for one seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeedHostingCost {
@@ -591,6 +670,9 @@ pub struct SeedHostingCost {
     pub index_entries_p50: Option<u64>,
     /// Maximum protocol index entries across surviving honest hosts.
     pub index_entries_max: u64,
+    /// Optional logical-vs.-physical edition-retirement diagnostics (`None`
+    /// when no retirement events are scheduled).
+    pub edition_retirements: Option<SeedEditionRetirementDiagnostics>,
 }
 
 impl SeedHostingCost {
@@ -689,6 +771,7 @@ impl SeedHostingCost {
             total_index_entries,
             index_entries_p50,
             index_entries_max,
+            edition_retirements: SeedEditionRetirementDiagnostics::from_stage2(stage2),
         })
     }
 
@@ -2427,6 +2510,232 @@ impl ProtocolStateMetricSummary {
     }
 }
 
+/// Aggregated multi-seed logical-vs.-physical edition-retirement diagnostics
+/// surfaced under `hosting_cost.diagnostics.edition_retirements` (ADR 0008
+/// Dimension 3 Hosting Cost).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditionRetirementDiagnosticsReport {
+    pub total_objects_deleted: ScalarU64MetricSummary,
+    pub total_bytes_reclaimed: ScalarU64MetricSummary,
+    pub total_remaining_orphaned_bytes: ScalarU64MetricSummary,
+    pub post_grace_storage_gb_per_useful_gb: WideRatioMetricSummary,
+    pub post_grace_start_ns_per_seed: Vec<u64>,
+    pub post_grace_duration_ns_per_seed: Vec<u64>,
+    pub per_seed_events: Vec<Vec<EditionRetirementTelemetry>>,
+}
+
+impl EditionRetirementDiagnosticsReport {
+    /// Aggregate per-seed retirement diagnostics across seeds. Returns `None`
+    /// when no seed executed any edition-retirement event.
+    #[must_use]
+    pub fn from_per_seed(seeds: &[&SeedHostingCost]) -> Option<Self> {
+        if seeds.iter().all(|s| s.edition_retirements.is_none()) {
+            return None;
+        }
+        let total_objects_deleted = ScalarU64MetricSummary::higher_is_better(
+            seeds
+                .iter()
+                .map(|s| {
+                    Some(
+                        s.edition_retirements
+                            .as_ref()
+                            .map_or(0, |r| r.total_objects_deleted),
+                    )
+                })
+                .collect(),
+        );
+        let total_bytes_reclaimed = ScalarU64MetricSummary::higher_is_better(
+            seeds
+                .iter()
+                .map(|s| {
+                    Some(
+                        s.edition_retirements
+                            .as_ref()
+                            .map_or(0, |r| r.total_bytes_reclaimed),
+                    )
+                })
+                .collect(),
+        );
+        let total_remaining_orphaned_bytes = ScalarU64MetricSummary::from_per_seed(
+            seeds
+                .iter()
+                .map(|s| {
+                    Some(
+                        s.edition_retirements
+                            .as_ref()
+                            .map_or(0, |r| r.total_remaining_orphaned_bytes),
+                    )
+                })
+                .collect(),
+        );
+        let post_grace_storage_gb_per_useful_gb = WideRatioMetricSummary::lower_is_better(
+            seeds
+                .iter()
+                .map(|s| {
+                    s.edition_retirements.as_ref().map_or(
+                        RatioPairU128::new(0, 0),
+                        SeedEditionRetirementDiagnostics::post_grace_storage_ratio_pair,
+                    )
+                })
+                .collect(),
+        );
+        let post_grace_start_ns_per_seed = seeds
+            .iter()
+            .map(|s| {
+                s.edition_retirements
+                    .as_ref()
+                    .map_or(0, |r| r.post_grace_start_ns)
+            })
+            .collect();
+        let post_grace_duration_ns_per_seed = seeds
+            .iter()
+            .map(|s| {
+                s.edition_retirements
+                    .as_ref()
+                    .map_or(0, |r| r.post_grace_duration_ns)
+            })
+            .collect();
+        let per_seed_events = seeds
+            .iter()
+            .map(|s| {
+                s.edition_retirements
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.events.clone())
+            })
+            .collect();
+
+        Some(Self {
+            total_objects_deleted,
+            total_bytes_reclaimed,
+            total_remaining_orphaned_bytes,
+            post_grace_storage_gb_per_useful_gb,
+            post_grace_start_ns_per_seed,
+            post_grace_duration_ns_per_seed,
+            per_seed_events,
+        })
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = BTreeMap::new();
+        obj.insert(
+            "per_seed_events".to_owned(),
+            JsonValue::Array(
+                self.per_seed_events
+                    .iter()
+                    .map(|events| {
+                        JsonValue::Array(
+                            events
+                                .iter()
+                                .map(|ev| {
+                                    let mut m = BTreeMap::new();
+                                    m.insert(
+                                        "edition_index".to_owned(),
+                                        JsonValue::uint(ev.edition_index as u64),
+                                    );
+                                    m.insert(
+                                        "grace_boundary_ns".to_owned(),
+                                        JsonValue::uint(ev.grace_boundary_ns()),
+                                    );
+                                    m.insert(
+                                        "grace_period_ns".to_owned(),
+                                        JsonValue::uint(ev.grace_period_ns),
+                                    );
+                                    m.insert(
+                                        "hosts_deferred_incomplete".to_owned(),
+                                        JsonValue::uint(ev.hosts_deferred_incomplete),
+                                    );
+                                    m.insert(
+                                        "hosts_retired".to_owned(),
+                                        JsonValue::uint(ev.hosts_retired),
+                                    );
+                                    m.insert(
+                                        "hosts_skipped_offline".to_owned(),
+                                        JsonValue::uint(ev.hosts_skipped_offline),
+                                    );
+                                    m.insert("mode".to_owned(), JsonValue::string(ev.mode_str()));
+                                    m.insert(
+                                        "retirement_index".to_owned(),
+                                        JsonValue::uint(ev.retirement_index as u64),
+                                    );
+                                    m.insert(
+                                        "t_retire_ns".to_owned(),
+                                        JsonValue::uint(ev.t_retire_ns),
+                                    );
+                                    m.insert(
+                                        "total_bytes_reclaimed".to_owned(),
+                                        JsonValue::uint(ev.total_bytes_reclaimed),
+                                    );
+                                    m.insert(
+                                        "total_objects_deleted".to_owned(),
+                                        JsonValue::uint(ev.total_objects_deleted),
+                                    );
+                                    m.insert(
+                                        "total_remaining_orphaned_bytes".to_owned(),
+                                        JsonValue::uint(ev.total_remaining_orphaned_bytes),
+                                    );
+                                    m.insert(
+                                        "u_corpus_drop_at_ns".to_owned(),
+                                        JsonValue::opt_uint(ev.u_corpus_drop_at_ns),
+                                    );
+                                    JsonValue::Object(m)
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "post_grace_duration_ns_per_seed".to_owned(),
+            JsonValue::Array(
+                self.post_grace_duration_ns_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "post_grace_start_ns_per_seed".to_owned(),
+            JsonValue::Array(
+                self.post_grace_start_ns_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "post_grace_storage_gb_per_useful_gb".to_owned(),
+            self.post_grace_storage_gb_per_useful_gb
+                .to_json("per_seed_byte_ns"),
+        );
+        obj.insert(
+            "total_bytes_reclaimed".to_owned(),
+            JsonValue::Object(
+                self.total_bytes_reclaimed
+                    .to_json_map("per_seed_bytes", "bytes"),
+            ),
+        );
+        obj.insert(
+            "total_objects_deleted".to_owned(),
+            JsonValue::Object(
+                self.total_objects_deleted
+                    .to_json_map("per_seed_counts", "count"),
+            ),
+        );
+        obj.insert(
+            "total_remaining_orphaned_bytes".to_owned(),
+            JsonValue::Object(
+                self.total_remaining_orphaned_bytes
+                    .to_json_map("per_seed_bytes", "bytes"),
+            ),
+        );
+        JsonValue::Object(obj)
+    }
+}
+
 /// Aggregated multi-seed ADR 0008 Dimension 3 (Hosting Cost) report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostingCostReport {
@@ -2440,6 +2749,7 @@ pub struct HostingCostReport {
     pub control_traffic_fraction: RatioMetricSummary,
     pub state_bytes_per_host: ProtocolStateMetricSummary,
     pub index_entries_per_host: ProtocolStateMetricSummary,
+    pub edition_retirements: Option<EditionRetirementDiagnosticsReport>,
     pub u_corpus_at_warm_bytes_per_seed: Vec<u64>,
     pub u_corpus_at_end_bytes_per_seed: Vec<u64>,
     pub u_corpus_mean_gb_per_seed: Vec<f64>,
@@ -2624,6 +2934,8 @@ impl HostingCostReport {
             per_seed_max: seeds.iter().map(|s| s.index_entries_max).collect(),
         };
 
+        let edition_retirements = EditionRetirementDiagnosticsReport::from_per_seed(seeds);
+
         Self {
             window_duration_ns,
             steady_state_daily_rate_applicable,
@@ -2635,6 +2947,7 @@ impl HostingCostReport {
             control_traffic_fraction,
             state_bytes_per_host,
             index_entries_per_host,
+            edition_retirements,
             u_corpus_at_warm_bytes_per_seed: seeds
                 .iter()
                 .map(|s| s.u_corpus_at_warm_bytes)
@@ -2686,6 +2999,9 @@ impl HostingCostReport {
                     .collect(),
             ),
         );
+        if let Some(ret) = &self.edition_retirements {
+            diagnostics.insert("edition_retirements".to_owned(), ret.to_json());
+        }
         diagnostics.insert(
             "index_entries_per_host".to_owned(),
             self.index_entries_per_host.to_json(),
@@ -2858,6 +3174,40 @@ impl ScalarU64MetricSummary {
                 sorted[nearest_rank_index(n, 50)],
                 sorted[nearest_rank_index(n, 75)],
                 sorted[n - 1],
+            )
+        };
+
+        Self {
+            median,
+            p25,
+            p75,
+            worst,
+            unmeasurable: median.is_none(),
+            per_seed,
+        }
+    }
+
+    /// Summarize higher-is-better per-seed `u64` values (`None` sorts as
+    /// `-infinity` so the lowest/missing seed always surfaces in `worst`).
+    #[must_use]
+    pub fn higher_is_better(per_seed: Vec<Option<u64>>) -> Self {
+        let mut sorted = per_seed.clone();
+        sorted.sort_by(|a, b| match (a, b) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+            (Some(x), Some(y)) => x.cmp(y),
+        });
+
+        let (p25, median, p75, worst) = if sorted.is_empty() {
+            (None, None, None, None)
+        } else {
+            let n = sorted.len();
+            (
+                sorted[nearest_rank_index(n, 25)],
+                sorted[nearest_rank_index(n, 50)],
+                sorted[nearest_rank_index(n, 75)],
+                sorted[0],
             )
         };
 
@@ -3594,6 +3944,28 @@ impl ScorecardReport {
                 fmt_opt_scalar(hc.index_entries_per_host.summary.median, ""),
                 fmt_opt_scalar(hc.index_entries_per_host.summary.worst, ""),
             );
+            if let Some(ret) = &hc.edition_retirements {
+                let _ = writeln!(
+                    out,
+                    "  retirement_bytes_reclaimed:   median={} worst={}",
+                    fmt_opt_u64(ret.total_bytes_reclaimed.median, "B"),
+                    fmt_opt_u64(ret.total_bytes_reclaimed.worst, "B"),
+                );
+                let _ = writeln!(
+                    out,
+                    "  retirement_orphaned_bytes:    median={} worst={}",
+                    fmt_opt_u64(ret.total_remaining_orphaned_bytes.median, "B"),
+                    fmt_opt_u64(ret.total_remaining_orphaned_bytes.worst, "B"),
+                );
+                let _ = writeln!(
+                    out,
+                    "  post_grace_storage_gb/useful: median={} p25={} p75={} worst={}",
+                    fmt_opt_gb_ratio(ret.post_grace_storage_gb_per_useful_gb.median),
+                    fmt_opt_gb_ratio(ret.post_grace_storage_gb_per_useful_gb.p25),
+                    fmt_opt_gb_ratio(ret.post_grace_storage_gb_per_useful_gb.p75),
+                    fmt_opt_gb_ratio(ret.post_grace_storage_gb_per_useful_gb.worst),
+                );
+            }
         }
 
         if let Some(ec) = &self.edit_cost {
@@ -3752,6 +4124,19 @@ impl ScorecardReport {
                         edit.bytes_sent_per_edit,
                         fmt_opt_ms(edit.propagation_duration_ns),
                         edit.converged,
+                    );
+                }
+                for ret in &s2.edition_retirements {
+                    let _ = writeln!(
+                        out,
+                        "    retirement[{}]: edition={} mode={} reclaimed={}B orphaned={}B deleted={} hosts_retired={}",
+                        ret.retirement_index,
+                        ret.edition_index,
+                        ret.mode_str(),
+                        ret.total_bytes_reclaimed,
+                        ret.total_remaining_orphaned_bytes,
+                        ret.total_objects_deleted,
+                        ret.hosts_retired,
                     );
                 }
             }
@@ -4696,5 +5081,242 @@ mod tests {
         assert_eq!(ec_dim.metrics["bytes_sent_per_edit_p50"].worst, None);
         assert_eq!(ec_dim.metrics["edit_propagation_time_p50_s"].worst, None);
         assert!(report.render_summary().contains("Dimension 4 (Edit Cost"));
+    }
+
+    #[test]
+    fn hosting_cost_surfaces_edition_retirement_diagnostics_and_omits_when_absent() {
+        use crate::compare::ParsedScorecardReport;
+        use crate::stage2::{DurableStorageSample, DurableStorageTimeline};
+        use collective_host::RetireMode;
+
+        let make_stage2 = |retirements: Vec<EditionRetirementTelemetry>, post_durable: u64| {
+            let samples = vec![
+                DurableStorageSample {
+                    at_ns: 0,
+                    total_honest_durable_bytes: 120_000,
+                    total_honest_durable_object_bytes: 120_000,
+                    total_honest_durable_metadata_bytes: 0,
+                    surviving_honest_hosts: 3,
+                    u_corpus_bytes: 40_000,
+                },
+                DurableStorageSample {
+                    at_ns: 4_000_000_000,
+                    total_honest_durable_bytes: 150_000,
+                    total_honest_durable_object_bytes: 150_000,
+                    total_honest_durable_metadata_bytes: 0,
+                    surviving_honest_hosts: 3,
+                    u_corpus_bytes: 50_000,
+                },
+                DurableStorageSample {
+                    at_ns: 8_000_000_000,
+                    total_honest_durable_bytes: post_durable,
+                    total_honest_durable_object_bytes: post_durable,
+                    total_honest_durable_metadata_bytes: 0,
+                    surviving_honest_hosts: 3,
+                    u_corpus_bytes: 50_000,
+                },
+                DurableStorageSample {
+                    at_ns: 12_000_000_000,
+                    total_honest_durable_bytes: post_durable,
+                    total_honest_durable_object_bytes: post_durable,
+                    total_honest_durable_metadata_bytes: 0,
+                    surviving_honest_hosts: 3,
+                    u_corpus_bytes: 40_000,
+                },
+            ];
+            SeedStage2Telemetry {
+                storage_timeline: DurableStorageTimeline::from_samples(
+                    2_000_000_000,
+                    22_000_000_000,
+                    samples,
+                ),
+                edition_retirements: retirements,
+                ..SeedStage2Telemetry::default()
+            }
+        };
+
+        // 1. Without retirements, diagnostics.edition_retirements is omitted.
+        let s2_none = make_stage2(Vec::new(), 150_000);
+        let hc_none = SeedHostingCost::from_stage2(&s2_none).expect("hosting cost");
+        assert!(hc_none.edition_retirements.is_none());
+        let rep_none = HostingCostReport::from_per_seed(&[&hc_none]);
+        assert!(rep_none.edition_retirements.is_none());
+        let json_none = rep_none.to_json();
+        assert!(
+            !json_none.as_object().unwrap()["diagnostics"]
+                .as_object()
+                .unwrap()
+                .contains_key("edition_retirements")
+        );
+
+        // 2. Matched collect_unreferenced vs unpin_only expose reclaimed bytes,
+        //    remaining orphan bytes, and post-grace storage ratio after 12s grace boundary.
+        let s2_collect = make_stage2(
+            vec![EditionRetirementTelemetry {
+                retirement_index: 0,
+                edition_index: 0,
+                t_retire_ns: 8_000_000_000,
+                grace_period_ns: 4_000_000_000,
+                u_corpus_drop_at_ns: Some(12_000_000_000),
+                mode: RetireMode::CollectUnreferenced,
+                retired_roots: Vec::new(),
+                hosts_retired: 3,
+                hosts_skipped_offline: 0,
+                hosts_deferred_incomplete: 0,
+                total_objects_deleted: 9,
+                total_bytes_reclaimed: 30_000,
+                total_remaining_orphaned_bytes: 0,
+            }],
+            120_000,
+        );
+        let s2_unpin = make_stage2(
+            vec![EditionRetirementTelemetry {
+                retirement_index: 0,
+                edition_index: 0,
+                t_retire_ns: 8_000_000_000,
+                grace_period_ns: 4_000_000_000,
+                u_corpus_drop_at_ns: Some(12_000_000_000),
+                mode: RetireMode::UnpinOnly,
+                retired_roots: Vec::new(),
+                hosts_retired: 3,
+                hosts_skipped_offline: 0,
+                hosts_deferred_incomplete: 0,
+                total_objects_deleted: 0,
+                total_bytes_reclaimed: 0,
+                total_remaining_orphaned_bytes: 30_000,
+            }],
+            150_000,
+        );
+
+        let hc_collect = SeedHostingCost::from_stage2(&s2_collect).expect("collect hc");
+        let hc_unpin = SeedHostingCost::from_stage2(&s2_unpin).expect("unpin hc");
+
+        let ret_collect = hc_collect.edition_retirements.as_ref().expect("ret diags");
+        let ret_unpin = hc_unpin.edition_retirements.as_ref().expect("ret diags");
+        assert_eq!(ret_collect.total_bytes_reclaimed, 30_000);
+        assert_eq!(ret_collect.total_remaining_orphaned_bytes, 0);
+        assert_eq!(ret_collect.post_grace_start_ns, 12_000_000_000);
+        assert_eq!(ret_collect.post_grace_duration_ns, 10_000_000_000);
+        assert_eq!(
+            ret_collect.post_grace_storage_ratio_pair(),
+            RatioPairU128::new(120_000u128 * 10_000_000_000, 40_000u128 * 10_000_000_000)
+        );
+        assert_eq!(ret_unpin.total_bytes_reclaimed, 0);
+        assert_eq!(ret_unpin.total_remaining_orphaned_bytes, 30_000);
+        assert_eq!(
+            ret_unpin.post_grace_storage_ratio_pair(),
+            RatioPairU128::new(150_000u128 * 10_000_000_000, 40_000u128 * 10_000_000_000)
+        );
+
+        let make_report = |hc: SeedHostingCost, s2: SeedStage2Telemetry| {
+            ScorecardReport::from_seed_results(
+                ScorecardProvenance {
+                    simulator_version: SIMULATOR_VERSION.to_owned(),
+                    suite: "test".to_owned(),
+                    scenario_name: "retire-diags".to_owned(),
+                    profile_name: "direct".to_owned(),
+                    scenario_manifest_sha256: "a".repeat(64),
+                    link_profile_sha256: "b".repeat(64),
+                    seed_set_id: "ret-test".to_owned(),
+                    seeds: vec![1],
+                },
+                vec![SeedRunResult {
+                    seed: 1,
+                    trace_fingerprint: "c".repeat(64),
+                    trace_events: 10,
+                    opening_speed_scheduled: false,
+                    opening_speed: SeedOpeningSpeed::from_raw(0, 0, 0, 0, 0, 0, 0, vec![], 0, 0, 0),
+                    durability: None,
+                    hosting_cost: Some(hc),
+                    edit_cost: None,
+                    safety: SeedSafetyInvariants {
+                        corrupt_accepted_count: 0,
+                        storage_budget_violations: 0,
+                        pinned_eviction_count: 0,
+                        max_honest_durable_bytes: 0,
+                        honest_host_checks: Vec::new(),
+                    },
+                    total_honest_tx_bytes: 0,
+                    total_honest_rx_bytes: 0,
+                    total_honest_requests_sent: 0,
+                    stage2: s2,
+                }],
+            )
+        };
+
+        let r_collect = make_report(hc_collect, s2_collect);
+        let r_unpin = make_report(hc_unpin, s2_unpin);
+        let canonical_collect = r_collect.to_canonical_json().expect("canonical json");
+        let canonical_unpin = r_unpin.to_canonical_json().expect("canonical json");
+
+        // Compare parser stays completely compatible with retirement diagnostics.
+        assert!(ParsedScorecardReport::parse_str(&canonical_collect).is_ok());
+        assert!(ParsedScorecardReport::parse_str(&canonical_unpin).is_ok());
+
+        let parsed_collect = JsonValue::parse(&canonical_collect).unwrap();
+        let ret_json = parsed_collect.as_object().unwrap()["scenarios"]
+            .as_object()
+            .unwrap()["retire-diags"]
+            .as_object()
+            .unwrap()["direct"]
+            .as_object()
+            .unwrap()["dimensions"]
+            .as_object()
+            .unwrap()["hosting_cost"]
+            .as_object()
+            .unwrap()["diagnostics"]
+            .as_object()
+            .unwrap()["edition_retirements"]
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            ret_json["total_bytes_reclaimed"].as_object().unwrap()["median"].as_u64(),
+            Some(30_000)
+        );
+        assert_eq!(
+            ret_json["total_remaining_orphaned_bytes"]
+                .as_object()
+                .unwrap()["median"]
+                .as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            ret_json["post_grace_storage_gb_per_useful_gb"]
+                .as_object()
+                .unwrap()["median"]
+                .as_f64(),
+            Some(3.0)
+        );
+        let summary_collect = r_collect.render_summary();
+        assert!(summary_collect.contains("retirement_bytes_reclaimed:"));
+        assert!(summary_collect.contains("retirement_orphaned_bytes:"));
+        assert!(summary_collect.contains("post_grace_storage_gb/useful:"));
+        assert!(summary_collect.contains("retirement[0]:"));
+
+        // 3. Grace boundary at or past t_end leaves post-grace ratio null/unmeasurable.
+        let s2_late = make_stage2(
+            vec![EditionRetirementTelemetry {
+                retirement_index: 0,
+                edition_index: 0,
+                t_retire_ns: 20_000_000_000,
+                grace_period_ns: 5_000_000_000,
+                u_corpus_drop_at_ns: Some(25_000_000_000),
+                mode: RetireMode::CollectUnreferenced,
+                retired_roots: Vec::new(),
+                hosts_retired: 3,
+                hosts_skipped_offline: 0,
+                hosts_deferred_incomplete: 0,
+                total_objects_deleted: 1,
+                total_bytes_reclaimed: 1000,
+                total_remaining_orphaned_bytes: 0,
+            }],
+            120_000,
+        );
+        let hc_late = SeedHostingCost::from_stage2(&s2_late).expect("late hc");
+        let rep_late = HostingCostReport::from_per_seed(&[&hc_late]);
+        let late_ret = rep_late.edition_retirements.as_ref().unwrap();
+        assert_eq!(late_ret.post_grace_duration_ns_per_seed, vec![0]);
+        assert!(late_ret.post_grace_storage_gb_per_useful_gb.unmeasurable);
+        assert_eq!(late_ret.post_grace_storage_gb_per_useful_gb.median, None);
     }
 }

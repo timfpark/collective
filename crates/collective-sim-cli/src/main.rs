@@ -9,7 +9,8 @@
 //!
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
-//!   output for the `run`, `smoke`, and `compare` subcommands.
+//!   output for the `run`, `smoke`, `full`, `holdout`, and `compare`
+//!   subcommands.
 //! - `compare`: ADR 0008 Dimensions 1–4 scorecard comparison, provenance and
 //!   unit/formula enforcement, suite-wide partial-dimension coverage,
 //!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
@@ -17,8 +18,9 @@
 //!   diagnostic sign tests, separate `direct`/`tor`/`dual` floor evaluation,
 //!   and Markdown diff reporting.
 //! - `config`: versioned (`schema_version: 1`) JSON scenario manifest (including
-//!   opt-in bounded `dag.sharing` configurations) and network link profile
-//!   loader with SHA-256 provenance hashing.
+//!   opt-in bounded `dag.sharing` configurations and optional per-cohort link
+//!   overrides) and network link profile loader with SHA-256 provenance
+//!   hashing.
 //! - `dag_workload`: generic Stage 2 synthetic `DagNode` (`0x85`) Merkle DAG
 //!   generator supporting unshared trees and acyclic intra-edition shared-leaf
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
@@ -31,17 +33,21 @@
 //!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit
 //!   integer counters.
 //! - `runner`: composition root wiring `collective-host::Host` instances into
-//!   `collective-sim::Simulator` capabilities, executing single scenarios and
-//!   the paired `direct`/`tor` PR smoke suite with duplicate-seed trace
-//!   repeatability checks and runner-boundary no-op edit rejection.
+//!   `collective-sim::Simulator` capabilities, executing single scenarios with
+//!   runner-boundary no-op edit rejection.
 //! - `scorecard`: ADR 0008 Dimension 1 (Opening Speed), Dimension 2
-//!   (Durability), Dimension 3 (Hosting Cost), Dimension 4 (Edit Cost), and
-//!   zero-tolerance safety-invariant scorer using exact integer arithmetic
-//!   (`u64`/`u128`) and canonical sorted-key JSON output.
+//!   (Durability), Dimension 3 (Hosting Cost, including edition-retirement
+//!   diagnostics), Dimension 4 (Edit Cost), and zero-tolerance
+//!   safety-invariant scorer using exact integer arithmetic (`u64`/`u128`) and
+//!   canonical sorted-key JSON output.
 //! - `stage2`: zero-timer continuous durable-storage sampling, logical
 //!   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path
 //!   survival verification, control-vs.-payload wire telemetry, and Stage 2
 //!   lifecycle timelines.
+//! - `suite`: ADR 0008 `smoke`, `full`, and `holdout` suite orchestration with
+//!   repeatable `--scenario` filtering, `--extra-seeds` holdout injection,
+//!   duplicate-seed trace repeatability checks, and bounded `--jobs` parallel
+//!   execution reassembled in canonical sorted order.
 
 mod cli;
 mod compare;
@@ -54,15 +60,20 @@ mod json;
 mod runner;
 mod scorecard;
 mod stage2;
+mod suite;
 
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 
-use crate::cli::{CliCommand, CompareArgs, RunArgs, SmokeArgs, parse_cli_args, usage_text};
+use crate::cli::{
+    CliCommand, CompareArgs, FullArgs, HoldoutArgs, RunArgs, SmokeArgs, parse_cli_args, usage_text,
+};
 use crate::compare::{CompareOptions, ParsedScorecardReport, ThresholdsConfig, compare_scorecards};
 use crate::config::{LoadedLinkProfile, LoadedScenario};
-use crate::runner::{run_scenario, run_smoke_suite};
+use crate::runner::run_scenario_with_jobs;
+use crate::suite::{SuiteRunOptions, run_full_suite, run_holdout_suite, run_smoke_suite};
 
 fn main() -> ExitCode {
     match parse_cli_args(env::args().skip(1)) {
@@ -76,6 +87,8 @@ fn main() -> ExitCode {
         }
         Ok(CliCommand::Run(args)) => execute_run(&args),
         Ok(CliCommand::Smoke(args)) => execute_smoke(&args),
+        Ok(CliCommand::Full(args)) => execute_full(&args),
+        Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Err(err) => {
             eprintln!("error: {err}");
@@ -101,11 +114,12 @@ fn execute_run(args: &RunArgs) -> ExitCode {
         }
     };
 
-    let report = match run_scenario(
+    let report = match run_scenario_with_jobs(
         &scenario,
         &profile,
         &args.seeds,
         args.seed_set_id.as_deref(),
+        args.jobs,
     ) {
         Ok(report) => report,
         Err(err) => {
@@ -142,13 +156,11 @@ fn execute_run(args: &RunArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn execute_smoke(args: &SmokeArgs) -> ExitCode {
-    let report = match run_smoke_suite(
-        &args.scenarios_dir,
-        &args.profiles_dir,
-        args.seeds.as_deref(),
-        args.seed_set_id.as_deref(),
-    ) {
+fn finish_suite_report(
+    report: Result<crate::scorecard::SuiteScorecardReport, crate::runner::RunError>,
+    output: Option<&Path>,
+) -> ExitCode {
+    let report = match report {
         Ok(report) => report,
         Err(err) => {
             eprintln!("error: {err}");
@@ -156,7 +168,7 @@ fn execute_smoke(args: &SmokeArgs) -> ExitCode {
         }
     };
 
-    if let Some(output_path) = &args.output {
+    if let Some(output_path) = output {
         match report.to_canonical_json() {
             Ok(canonical) => {
                 if let Err(err) = fs::write(output_path, canonical.as_bytes()) {
@@ -184,6 +196,45 @@ fn execute_smoke(args: &SmokeArgs) -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+fn execute_smoke(args: &SmokeArgs) -> ExitCode {
+    let options = SuiteRunOptions {
+        scenarios_dir: &args.scenarios_dir,
+        profiles_dir: &args.profiles_dir,
+        scenario_filter: &args.scenarios,
+        seeds_override: args.seeds.as_deref(),
+        extra_seeds: None,
+        seed_set_id_override: args.seed_set_id.as_deref(),
+        jobs: args.jobs,
+    };
+    finish_suite_report(run_smoke_suite(&options), args.output.as_deref())
+}
+
+fn execute_full(args: &FullArgs) -> ExitCode {
+    let options = SuiteRunOptions {
+        scenarios_dir: &args.scenarios_dir,
+        profiles_dir: &args.profiles_dir,
+        scenario_filter: &args.scenarios,
+        seeds_override: args.seeds.as_deref(),
+        extra_seeds: None,
+        seed_set_id_override: args.seed_set_id.as_deref(),
+        jobs: args.jobs,
+    };
+    finish_suite_report(run_full_suite(&options), args.output.as_deref())
+}
+
+fn execute_holdout(args: &HoldoutArgs) -> ExitCode {
+    let options = SuiteRunOptions {
+        scenarios_dir: &args.scenarios_dir,
+        profiles_dir: &args.profiles_dir,
+        scenario_filter: &args.scenarios,
+        seeds_override: args.seeds.as_deref(),
+        extra_seeds: args.extra_seeds.as_deref(),
+        seed_set_id_override: args.seed_set_id.as_deref(),
+        jobs: args.jobs,
+    };
+    finish_suite_report(run_holdout_suite(&options), args.output.as_deref())
 }
 
 fn execute_compare(args: &CompareArgs) -> ExitCode {
