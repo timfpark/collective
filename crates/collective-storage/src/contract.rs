@@ -80,6 +80,16 @@ pub trait LocalStore: Send + Sync {
     /// this host.
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>>;
 
+    /// List all bare object [`Cid`]s currently present in the store's live view
+    /// (including unflushed writes and excluding unflushed deletions) in
+    /// deterministic canonical unsigned-byte lexicographic order with no
+    /// duplicates (ADRs 0005, 0006, 0013).
+    ///
+    /// Includes locally corrupted stored entries so callers (such as
+    /// mark-and-sweep garbage collection) can account for every stored object
+    /// while integrity verification remains enforced by [`Self::get_object`].
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>>;
+
     /// Read a mutable local metadata entry from `namespace` under `key`.
     ///
     /// Returns `Ok(None)` if no entry exists for `(namespace, key)`.
@@ -194,6 +204,10 @@ impl<S: LocalStore + ?Sized> LocalStore for &S {
         (**self).object_size(cid)
     }
 
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        (**self).list_object_cids()
+    }
+
     fn get_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,
@@ -283,6 +297,10 @@ impl<S: LocalStore + ?Sized> LocalStore for Box<S> {
         (**self).object_size(cid)
     }
 
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        (**self).list_object_cids()
+    }
+
     fn get_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,
@@ -370,6 +388,10 @@ impl<S: LocalStore + ?Sized> LocalStore for Arc<S> {
 
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         (**self).object_size(cid)
+    }
+
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        (**self).list_object_cids()
     }
 
     fn get_metadata<'a>(

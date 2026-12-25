@@ -177,6 +177,9 @@ impl LocalStore for FaultInjectStore {
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         self.inner.object_size(cid)
     }
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        self.inner.list_object_cids()
+    }
     fn get_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,
@@ -2397,6 +2400,9 @@ impl LocalStore for CountingGetStore {
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         self.inner.object_size(cid)
     }
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        self.inner.list_object_cids()
+    }
     fn get_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,
@@ -2759,6 +2765,9 @@ impl LocalStore for SuspendedFlushStore {
     }
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         self.inner.object_size(cid)
+    }
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        self.inner.list_object_cids()
     }
     fn get_metadata<'a>(
         &'a self,

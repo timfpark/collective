@@ -1,20 +1,29 @@
-//! Edition retirement, root unpinning, and safe blind visible-link garbage
-//! collection over [`collective_storage::LocalStore`] (ADRs 0001, 0002, 0003,
-//! 0008, 0009, 0010, and 0013).
+//! Edition retirement, root unpinning, opt-in history pins, active read-cache
+//! reservations, and deterministic blind mark-and-sweep garbage collection over
+//! [`collective_storage::LocalStore`] (ADRs 0001, 0002, 0003, 0008, 0009, 0010,
+//! 0013, and 0014).
 //!
-//! Retirement operates strictly on bare [`Cid`] values and host-visible
-//! [`collective_object::ObjectEnvelope::links`] — zero decryption keys and
-//! zero application entity schemas.
+//! Retirement and garbage collection operate strictly on bare [`Cid`] values
+//! and host-visible [`collective_object::ObjectEnvelope::links`] — zero
+//! decryption keys, zero payload-only commit parent traversal, and zero
+//! application entity schemas.
 //!
 //! Two explicit garbage-collection modes support ADR 0008 Stage 2 Hosting Cost
-//! measurement:
-//! - [`RetireMode::UnpinOnly`]: removes the root pin, flushes, and leaves newly
+//! measurement while sharing a single unified [`collective_storage::GcSweepPlanner`]:
+//! - [`RetireMode::UnpinOnly`]: removes the root pin, flushes, and leaves
 //!   orphaned objects intact while reporting exact `remaining_orphaned_cids`
-//!   and `remaining_orphaned_bytes`.
-//! - [`RetireMode::CollectUnreferenced`]: unpins the retired root(s), deletes
-//!   every locally held object reachable from them that is not reachable from
-//!   any surviving pinned CID or explicit `retained_roots`, and flushes
-//!   atomically with rollback on failure.
+//!   and `remaining_orphaned_bytes` (or `uncertain_cids` / `uncertain_bytes`
+//!   when retained reachability is incomplete).
+//! - [`RetireMode::CollectUnreferenced`]: unpins the retired root(s), marks
+//!   every surviving pin, pending local commit tip (`collection.local_commits`),
+//!   opt-in archived history pin (`collection.history_pins`), active
+//!   [`CacheReservation`], surviving in-flight replication write, explicit
+//!   retained root, bounded partial-replica retention (with per-retention stop
+//!   boundaries), and exact verified retained CID set, fails closed if any
+//!   retained traversal cannot be established (including `UnknownChildren`),
+//!   sweeps unreferenced local objects (full-store via
+//!   [`collective_storage::LocalStore::list_object_cids`] by default), and
+//!   flushes atomically with rollback on failure.
 //!
 //! Deliberate local retirement ([`Host::retire_root`] / [`Host::retire_roots`]
 //! with default [`RetireOptions::untrack_roots`] = `true`) is distinct from
@@ -27,34 +36,63 @@
 //! resurrect them until an explicit local opt-in (`Host::track_root`,
 //! `Host::volunteer_root`, `Host::announce_root`, or auto-tracked publication).
 
+mod retention;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
 
-use collective_object::{Cid, EnvelopeVersion, ObjectError, verify_and_decode_envelope};
+use collective_object::{
+    Cid, EnvelopeVersion, ObjectError, ShardDescriptor, verify_and_decode_envelope,
+};
 use collective_runtime::{Either, select_biased};
-use collective_storage::LocalStoreError;
+use collective_storage::{
+    GcPlanError, GcReachabilityBlocker, GcSweepPlanner, LocalStoreError, ShardInventoryReport,
+    ShardStructuralReport,
+};
+
+pub use collective_storage::GcRetention;
+pub use retention::{CacheReservation, HISTORY_PINS_NAMESPACE};
 
 use crate::host::{Host, dedup_cids};
 use crate::peer::validate_cid_verifiable;
 
-/// Garbage-collection strategy used by [`Host::retire_root`] and
-/// [`Host::retire_roots`] (ADR 0003, ADR 0008, ADR 0010).
+/// Candidate scope evaluated during retirement or garbage collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepScope {
+    /// Enumerate all stored objects via
+    /// [`collective_storage::LocalStore::list_object_cids`] so full-store
+    /// sweeps reclaim orphaned objects even outside a single retired-root
+    /// walk (default for [`RetireMode::CollectUnreferenced`] and
+    /// [`Host::collect_garbage`]).
+    FullStore,
+    /// Evaluate only locally stored objects reachable from `retired_roots`
+    /// (plus coordinated in-flight writes for those retired roots; default for
+    /// [`RetireMode::UnpinOnly`]).
+    RetiredSubgraph,
+}
+
+/// Garbage-collection strategy used by [`Host::retire_root`],
+/// [`Host::retire_roots`], and [`Host::collect_garbage`] (ADR 0003, ADR 0008,
+/// ADR 0010, ADR 0013, ADR 0014).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RetireMode {
     /// Unpin the retired root(s) and flush while leaving newly orphaned local
     /// objects stored so unreclaimed byte overhead remains directly visible in
     /// [`collective_storage::StorageUsage`] (ADR 0008 Stage 2 Hosting Cost).
     UnpinOnly,
-    /// Unpin the retired root(s), delete every locally stored object reachable
-    /// from them that is not reachable from any surviving pinned CID or
-    /// caller-supplied `retained_roots`, and flush (default).
+    /// Unpin the retired root(s), delete every unreferenced locally stored
+    /// object not protected by any surviving pin, pending local tip, opt-in
+    /// history pin, active cache reservation, or caller-supplied retention,
+    /// and flush (default).
     #[default]
     CollectUnreferenced,
 }
 
-/// Options controlling [`Host::retire_root`] and [`Host::retire_roots`].
+/// Options controlling [`Host::retire_root`], [`Host::retire_roots`], and
+/// [`Host::collect_garbage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetireOptions {
     /// Whether to keep orphaned objects (`UnpinOnly`) or reclaim unreferenced
@@ -62,8 +100,18 @@ pub struct RetireOptions {
     pub mode: RetireMode,
     /// Additional root CIDs whose locally reachable subgraphs must be
     /// preserved even if they are not currently pinned in `LocalStore` (for
-    /// example, when [`crate::HostConfig::pin_published_roots`] is `false`).
+    /// example, unpinned editions, policy chain heads, archived history/index
+    /// roots, or retained subtrees).
     pub retained_roots: Vec<Cid>,
+    /// Additional blind [`GcRetention`] specs protecting full subgraphs,
+    /// partial replicas with per-retention stop boundaries, or exact verified
+    /// retained CID sets (for example, ADR 0014 shard cuts or `M(S)` sets).
+    pub retentions: Vec<GcRetention>,
+    /// Optional explicit override for candidate sweep scope. When `None`
+    /// (default), resolves to [`SweepScope::FullStore`] under
+    /// [`RetireMode::CollectUnreferenced`] and [`SweepScope::RetiredSubgraph`]
+    /// under [`RetireMode::UnpinOnly`].
+    pub sweep_scope: Option<SweepScope>,
     /// When `true` (default for deliberate local retirement), clearing storage
     /// and flushing also removes the retired root(s) from `tracked_roots` and
     /// `volunteered_roots`, releases their tracked-root slots, aborts stale
@@ -86,12 +134,16 @@ impl Default for RetireOptions {
 
 impl RetireOptions {
     /// Construct default [`RetireOptions`] ([`RetireMode::CollectUnreferenced`],
-    /// `untrack_roots = true`, protecting all remaining pinned roots).
+    /// `untrack_roots = true`, full-store sweep protecting all remaining
+    /// pins, pending local tips, opt-in history pins, and active cache
+    /// reservations).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             mode: RetireMode::CollectUnreferenced,
             retained_roots: Vec::new(),
+            retentions: Vec::new(),
+            sweep_scope: None,
             untrack_roots: true,
         }
     }
@@ -104,6 +156,8 @@ impl RetireOptions {
         Self {
             mode: RetireMode::UnpinOnly,
             retained_roots: Vec::new(),
+            retentions: Vec::new(),
+            sweep_scope: None,
             untrack_roots: true,
         }
     }
@@ -116,10 +170,30 @@ impl RetireOptions {
         Self::new()
     }
 
+    /// Return the effective [`SweepScope`] for this option set.
+    #[must_use]
+    pub const fn effective_sweep_scope(&self) -> SweepScope {
+        match self.sweep_scope {
+            Some(scope) => scope,
+            None => match self.mode {
+                RetireMode::CollectUnreferenced => SweepScope::FullStore,
+                RetireMode::UnpinOnly => SweepScope::RetiredSubgraph,
+            },
+        }
+    }
+
     /// Set the retirement garbage-collection mode.
     #[must_use]
     pub const fn with_mode(mut self, mode: RetireMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Override the candidate [`SweepScope`] (`FullStore` vs.
+    /// `RetiredSubgraph`).
+    #[must_use]
+    pub const fn with_sweep_scope(mut self, scope: SweepScope) -> Self {
+        self.sweep_scope = Some(scope);
         self
     }
 
@@ -139,11 +213,83 @@ impl RetireOptions {
         self.retained_roots.extend(roots);
         self
     }
+
+    /// Add blind [`GcRetention`] entries (full roots, bounded partial-replica
+    /// cuts with per-retention stop boundaries, or exact verified CID sets).
+    #[must_use]
+    pub fn with_retentions(mut self, retentions: impl IntoIterator<Item = GcRetention>) -> Self {
+        self.retentions.extend(retentions);
+        self
+    }
+
+    /// Protect the visible-link subgraph rooted at `root` stopping at
+    /// per-retention `stop_boundaries` without requiring external stop targets
+    /// to exist locally (ADR 0003, ADR 0014).
+    #[must_use]
+    pub fn with_bounded_retained_root(
+        mut self,
+        root: Cid,
+        stop_boundaries: impl IntoIterator<Item = Cid>,
+    ) -> Self {
+        self.retentions
+            .push(GcRetention::bounded_root(root, stop_boundaries));
+        self
+    }
+
+    /// Protect the visible-link subgraph rooted at `entry_roots` stopping at
+    /// per-retention `stop_boundaries` without requiring external stop targets
+    /// to exist locally (ADR 0014 multi-root shard cut).
+    #[must_use]
+    pub fn with_bounded_retained_graph(
+        mut self,
+        entry_roots: impl IntoIterator<Item = Cid>,
+        stop_boundaries: impl IntoIterator<Item = Cid>,
+    ) -> Self {
+        self.retentions
+            .push(GcRetention::bounded_graph(entry_roots, stop_boundaries));
+        self
+    }
+
+    /// Protect an exact set of verified bare [`Cid`]s without traversing their
+    /// outgoing links (for example, shard `M(S)` owned objects, manifest
+    /// pages, or external cache reservations).
+    #[must_use]
+    pub fn with_retained_cids(mut self, cids: impl IntoIterator<Item = Cid>) -> Self {
+        self.retentions.push(GcRetention::exact_cids(cids));
+        self
+    }
+
+    /// Protect the graph cut declared by an ADR 0014 [`ShardDescriptor`]
+    /// (`entry_roots` stopping at `stop_boundaries`).
+    #[must_use]
+    pub fn with_retained_shard_descriptor(mut self, descriptor: &ShardDescriptor) -> Self {
+        self.retentions
+            .push(GcRetention::from_shard_descriptor(descriptor));
+        self
+    }
+
+    /// Protect all locally verified owned objects in an ADR 0014
+    /// [`ShardInventoryReport`].
+    #[must_use]
+    pub fn with_retained_shard_inventory(mut self, report: &ShardInventoryReport) -> Self {
+        self.retentions
+            .push(GcRetention::from_shard_inventory(report));
+        self
+    }
+
+    /// Protect all verified owned objects in an ADR 0014
+    /// [`ShardStructuralReport`].
+    #[must_use]
+    pub fn with_retained_shard_structural(mut self, report: &ShardStructuralReport) -> Self {
+        self.retentions
+            .push(GcRetention::from_shard_structural(report));
+        self
+    }
 }
 
 /// Durable outcome returned by [`Host::unpin_root`], [`Host::retire_root`],
-/// and [`Host::retire_roots`] after [`collective_storage::LocalStore::flush`]
-/// succeeds.
+/// [`Host::retire_roots`], and [`Host::collect_garbage`] after
+/// [`collective_storage::LocalStore::flush`] succeeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetiredEdition {
     /// Deduplicated retired root CIDs processed by this call.
@@ -156,8 +302,9 @@ pub struct RetiredEdition {
     /// on [`Host::unpin_root`]).
     pub untracked_roots: Vec<Cid>,
     /// Canonically sorted locally held object CIDs reachable from
-    /// `retired_roots` that remain referenced by surviving pinned roots or
-    /// `retained_roots` and were preserved untouched.
+    /// `retired_roots` that remain referenced by surviving pins, pending local
+    /// commit tips, opt-in history pins, active cache reservations, or
+    /// caller-supplied retentions and were preserved untouched.
     pub shared_retained_cids: Vec<Cid>,
     /// Canonically sorted unreferenced local object CIDs deleted during this
     /// call (always empty under [`RetireMode::UnpinOnly`]).
@@ -165,8 +312,8 @@ pub struct RetiredEdition {
     /// Exact total raw stored object bytes deleted by `deleted_cids` (`0`
     /// under [`RetireMode::UnpinOnly`]).
     pub reclaimed_bytes: u64,
-    /// Canonically sorted unreferenced local object CIDs reachable from
-    /// `retired_roots` that remain in `LocalStore` after this call (populated
+    /// Canonically sorted unreferenced local object CIDs in the active
+    /// [`SweepScope`] that remain in `LocalStore` after this call (populated
     /// under [`RetireMode::UnpinOnly`] only when surviving retained-root
     /// reachability was completely established; empty under
     /// [`RetireMode::CollectUnreferenced`] or when retained reachability was
@@ -177,12 +324,12 @@ pub struct RetiredEdition {
     /// [`RetireMode::CollectUnreferenced`] or when retained reachability was
     /// incomplete).
     pub remaining_orphaned_bytes: u64,
-    /// Canonically sorted locally held object CIDs reachable from
-    /// `retired_roots` whose orphan status could not be proven because a
-    /// surviving retained root (or one of its reachable descendants) was
-    /// unavailable locally, carried an unverifiable CID, or used an unfamiliar
-    /// envelope version (populated only under [`RetireMode::UnpinOnly`];
-    /// [`RetireMode::CollectUnreferenced`] fails closed instead).
+    /// Canonically sorted locally held object CIDs in the active
+    /// [`SweepScope`] whose orphan status could not be proven because a
+    /// surviving retained traversal was incomplete (unavailable object,
+    /// unverifiable CID, or unfamiliar envelope version; populated only under
+    /// [`RetireMode::UnpinOnly`]; [`RetireMode::CollectUnreferenced`] fails
+    /// closed instead).
     pub uncertain_cids: Vec<Cid>,
     /// Exact total raw stored object bytes of `uncertain_cids` still held in
     /// `LocalStore` after this call.
@@ -367,6 +514,25 @@ impl std::error::Error for RetireError {
     }
 }
 
+enum DeletedObjectBackup {
+    Intact(Arc<[u8]>),
+    UnrestorableCorrupt(String),
+}
+
+fn retire_error_from_blocker(blocker: GcReachabilityBlocker) -> RetireError {
+    match blocker {
+        GcReachabilityBlocker::UnavailableObject { at } => {
+            RetireError::UnavailableRetainedObject { at }
+        }
+        GcReachabilityBlocker::UnknownChildren { at, version } => {
+            RetireError::UnknownRetainedChildren { at, version }
+        }
+        GcReachabilityBlocker::UnverifiableCid { at, source } => {
+            RetireError::UnverifiableRetainedCid { at, source }
+        }
+    }
+}
+
 impl Host {
     /// Local-first mere unpinning: removes pin protection from `root_cid` and
     /// flushes `LocalStore` while leaving newly orphaned objects intact and
@@ -393,26 +559,62 @@ impl Host {
         .await
     }
 
+    /// Run a deterministic full-store mark-and-sweep garbage-collection pass
+    /// without unpinning any additional roots, delegating directly to
+    /// [`Self::retire_roots`] so all retirement and GC operations share a
+    /// single unified collector (ADRs 0003, 0008, 0013, 0014).
+    ///
+    /// Enumerates stored CIDs via [`collective_storage::LocalStore::list_object_cids`],
+    /// marks every remaining pin, pending local commit tip, opt-in history
+    /// pin, active [`CacheReservation`], surviving in-flight replication
+    /// write, and caller-supplied retention, fails closed under
+    /// [`RetireMode::CollectUnreferenced`] if any retained traversal cannot be
+    /// established, and flushes atomically with rollback on failure.
+    ///
+    /// Under [`RetireMode::UnpinOnly`], performs a zero-mutation full-store
+    /// dry-run inspection reporting `remaining_orphaned_cids` /
+    /// `remaining_orphaned_bytes` (or `uncertain_cids` / `uncertain_bytes`
+    /// when retained reachability is incomplete).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`RetireError`] variants as [`Self::retire_roots`].
+    pub async fn collect_garbage(
+        &self,
+        options: &RetireOptions,
+    ) -> Result<RetiredEdition, RetireError> {
+        let mut sweep_opts = options.clone();
+        if sweep_opts.sweep_scope.is_none() {
+            sweep_opts.sweep_scope = Some(SweepScope::FullStore);
+        }
+        self.retire_roots(&[], &sweep_opts).await
+    }
+
     /// Local-first deliberate edition retirement for one obsolete root
-    /// `root_cid` (ADR 0002, ADR 0003, ADR 0008, ADR 0010, ADR 0013).
+    /// `root_cid` (ADR 0002, ADR 0003, ADR 0008, ADR 0010, ADR 0013,
+    /// ADR 0014).
     ///
     /// Serializes with concurrent local publishes, edits, commits, replication
     /// writes/flushes, and cache writes via the host's storage write gate,
     /// operates strictly offline on bare [`Cid`] visible links without
-    /// decryption keys, never disturbs objects still reachable from remaining
-    /// pinned roots or `options.retained_roots`, rolls back volatile mutations
-    /// if `LocalStore` fails (preserving prior tracking, volunteering,
-    /// suppression, and publication state on any failure), and — when
-    /// `options.untrack_roots` is `true` (the default) — clears tracking and
-    /// volunteering, releases the tracked-root slot, aborts stale in-flight
-    /// reconciliation work, and locally suppresses automatic re-admission from
-    /// peer lists and inbound announcements until an explicit local opt-in.
+    /// decryption keys or payload-only commit parent walks, protects all
+    /// surviving pins, pending local tips, opt-in history pins, active cache
+    /// reservations, surviving in-flight replication writes, and
+    /// caller-supplied retentions (including per-retention stop boundaries and
+    /// exact verified CID sets), rolls back volatile mutations if `LocalStore`
+    /// fails (preserving prior tracking, volunteering, suppression, and
+    /// publication state on any failure), and — when `options.untrack_roots`
+    /// is `true` (the default) — clears tracking and volunteering, releases
+    /// the tracked-root slot, aborts stale in-flight reconciliation work, and
+    /// locally suppresses automatic re-admission from peer lists and inbound
+    /// announcements until an explicit local opt-in.
     ///
     /// # Errors
     ///
-    /// Returns [`RetireError`] on shutdown, unknown envelope version on a
-    /// surviving retained root (under [`RetireMode::CollectUnreferenced`]),
-    /// corrupt local objects, or storage failure.
+    /// Returns [`RetireError`] on shutdown, incomplete retained reachability
+    /// (unavailable object, unverifiable CID, or unknown envelope version
+    /// under [`RetireMode::CollectUnreferenced`]), corrupt local objects, or
+    /// storage failure.
     pub async fn retire_root(
         &self,
         root_cid: &Cid,
@@ -424,16 +626,19 @@ impl Host {
 
     /// Atomically retire one or more related obsolete root CIDs (for example,
     /// an edition root `R1` together with its `AccessEnvelope` `E1` and/or
-    /// `Commit` `C1`) in a single serialized `LocalStore` transaction and
-    /// flush.
+    /// `Commit` `C1`) — or sweep unreferenced objects when `root_cids` is
+    /// empty under [`SweepScope::FullStore`] — in a single serialized
+    /// `LocalStore` transaction and flush.
     ///
     /// Retiring `[E1, C1, R1]` together ensures `E1`/`C1` no longer keep `R1`
     /// pinned during reachability evaluation while preserving every object
-    /// still reachable from surviving pinned roots (such as `E2`, `C2`, `R2`)
-    /// or `options.retained_roots`. When `options.untrack_roots` is `true`,
-    /// tracking/volunteering clearance and bounded local re-admission
-    /// suppression are applied strictly after `LocalStore::flush()` succeeds
-    /// (and never on rollback or validation failure).
+    /// still reachable from surviving pins, pending local commit tips, opt-in
+    /// history pins, active cache reservations, surviving in-flight
+    /// replication writes, `options.retained_roots`, or `options.retentions`.
+    /// When `options.untrack_roots` is `true`, tracking/volunteering clearance
+    /// and bounded local re-admission suppression are applied strictly after
+    /// `LocalStore::flush()` succeeds (and never on rollback or validation
+    /// failure).
     ///
     /// # Errors
     ///
@@ -448,7 +653,8 @@ impl Host {
         }
 
         let retired_roots = dedup_cids(root_cids.iter().cloned());
-        if retired_roots.is_empty() {
+        let sweep_scope = options.effective_sweep_scope();
+        if retired_roots.is_empty() && sweep_scope == SweepScope::RetiredSubgraph {
             return Ok(RetiredEdition {
                 retired_roots: Vec::new(),
                 unpinned_roots: Vec::new(),
@@ -475,7 +681,7 @@ impl Host {
         // 0. Preflight local retirement-suppression capacity before reading or
         //    mutating LocalStore so an insufficient budget fails atomically
         //    without losing existing suppression guarantees or altering storage.
-        if options.untrack_roots {
+        if options.untrack_roots && !retired_roots.is_empty() {
             self.control_state.preflight_retire_roots(&retired_roots)?;
         }
 
@@ -496,37 +702,157 @@ impl Host {
             .cloned()
             .collect();
 
-        let mut surviving_retained_roots: BTreeSet<Cid> = current_pins
+        let surviving_pins: BTreeSet<Cid> = current_pins
             .iter()
             .filter(|cid| !retired_set.contains(*cid))
             .cloned()
             .collect();
-        for extra in &options.retained_roots {
-            surviving_retained_roots.insert(extra.clone());
+
+        // 1. Gather every automatic and caller-supplied retention source:
+        //    - pending offline local commit tips (`collection.local_commits`)
+        //    - opt-in archived history / HistoryIndex pins (`collection.history_pins`)
+        //    - active in-memory read-cache reservations (`CacheReservation`)
+        //    - active in-flight replication pass writes for surviving roots
+        //    - caller-supplied `options.retained_roots` and `options.retentions`
+        //      (including per-retention stop boundaries and exact verified sets).
+        let pending_tips = self
+            .load_pending_local_commit_tips_locked(&host_cancel)
+            .await?;
+        let history_pins = self.load_history_pins_locked(&host_cancel).await?;
+
+        let mut retentions = Vec::with_capacity(
+            pending_tips.len().saturating_mul(2)
+                + history_pins.len()
+                + options.retained_roots.len()
+                + options.retentions.len()
+                + 2,
+        );
+        for tip in pending_tips {
+            retentions.push(GcRetention::root(tip.commit_cid));
+            if let Some(env_cid) = tip.envelope_cid {
+                retentions.push(GcRetention::root(env_cid));
+            }
+        }
+        for (_, hist_cid) in history_pins {
+            retentions.push(GcRetention::root(hist_cid));
         }
 
-        // 1. Collect all CIDs reachable from surviving pinned / retained roots
-        //    strictly via local host-visible links (zero keys, zero peer I/O).
-        //    Fail closed under CollectUnreferenced if retained reachability is
-        //    incomplete (unavailable object, unverifiable CID, or unfamiliar
-        //    envelope version) so shared descendants can never be deleted.
-        let (retained_cids, retained_reachability_complete) = self
-            .collect_local_retained_cids(
-                &surviving_retained_roots,
-                options.mode == RetireMode::CollectUnreferenced,
-                &host_cancel,
-            )
-            .await?;
+        let reserved_cache = self.reserved_cache_cids();
+        if !reserved_cache.is_empty() {
+            retentions.push(GcRetention::ExactCids(reserved_cache));
+        }
 
-        // 2. Collect all locally stored objects reachable from the retired roots
-        //    plus any uncommitted volatile objects written by in-flight
-        //    reconciliation passes for those roots (for example under
-        //    InspectLinksOnly where the retired root itself is absent locally).
-        //    Coordinating their disposition here ensures both retained
-        //    reachability (surviving pinned roots + explicit retained_roots)
-        //    and the selected RetireMode (UnpinOnly vs CollectUnreferenced) are
-        //    honored atomically under the same storage write permit and flush.
-        let retirement_walk_roots = if options.untrack_roots {
+        let excluded_in_flight: &[Cid] = if options.untrack_roots {
+            &retired_roots
+        } else {
+            &[]
+        };
+        let surviving_in_flight = self
+            .control_state
+            .in_flight_pass_writes_outside_roots(excluded_in_flight);
+        if !surviving_in_flight.is_empty() {
+            retentions.push(GcRetention::ExactCids(surviving_in_flight));
+        }
+
+        // Protect locally present objects belonging to surviving (non-retired)
+        // actively tracked replication roots (unpinned volunteer replicas).
+        // Unlike pins or explicit retained roots, a tracked root not yet pulled
+        // from peers does not block GC; however, an unfamiliar envelope version
+        // or corrupt local object on a surviving tracked root still fails
+        // closed under CollectUnreferenced.
+        let surviving_tracked_roots: Vec<Cid> = self
+            .tracked_roots()
+            .into_iter()
+            .filter(|cid| !retired_set.contains(cid) && !surviving_pins.contains(cid))
+            .collect();
+        let mut tracked_reachability_blocker: Option<GcReachabilityBlocker> = None;
+        if !surviving_tracked_roots.is_empty() {
+            let (tracked_present, tracked_blocker) = self
+                .collect_local_surviving_tracked_cids(
+                    &surviving_tracked_roots,
+                    options.mode == RetireMode::CollectUnreferenced,
+                    &host_cancel,
+                )
+                .await?;
+            if !tracked_present.is_empty() {
+                retentions.push(GcRetention::ExactCids(tracked_present));
+            }
+            tracked_reachability_blocker = tracked_blocker;
+        }
+
+        for extra in &options.retained_roots {
+            retentions.push(GcRetention::root(extra.clone()));
+        }
+        retentions.extend(options.retentions.iter().cloned());
+
+        // 2. Execute the pure deterministic mark phase via `GcSweepPlanner`
+        //    strictly over bare CIDs and host-visible `ObjectEnvelope::links`
+        //    (zero keys, zero peer I/O, zero payload-only commit parent walks).
+        //    Fail closed under CollectUnreferenced on any blocker (unavailable
+        //    retained object, unverifiable CID, or UnknownChildren).
+        let fail_closed = options.mode == RetireMode::CollectUnreferenced;
+        let mut planner = GcSweepPlanner::new(
+            &surviving_pins,
+            &retentions,
+            self.config.bounds,
+            self.config.policy,
+        );
+
+        while let Some(cid) = planner.next_lookup() {
+            if fail_closed && let Some(blocker) = planner.first_blocker() {
+                return Err(retire_error_from_blocker(blocker.clone()));
+            }
+            let outcome = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.get_object(&cid)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(RetireError::ShutDown),
+                Either::Second(Ok(raw_bytes)) => match verify_and_decode_envelope(
+                    &cid,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                ) {
+                    Ok(envelope) => Ok(Some(Cow::Owned(envelope))),
+                    Err(ObjectError::CidMismatch { expected, actual }) => {
+                        return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                            format!(
+                                "local object CID mismatch: expected {expected}, actual {actual}"
+                            ),
+                        )));
+                    }
+                    Err(err) => Err(err),
+                },
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => Ok(None),
+                Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+            };
+
+            planner
+                .record_envelope(&cid, outcome)
+                .map_err(|GcPlanError { at, error }| RetireError::Object {
+                    cid: at,
+                    source: error,
+                })?;
+
+            if fail_closed && let Some(blocker) = planner.first_blocker() {
+                return Err(retire_error_from_blocker(blocker.clone()));
+            }
+        }
+        if fail_closed && let Some(blocker) = planner.first_blocker() {
+            return Err(retire_error_from_blocker(blocker.clone()));
+        }
+
+        // 3. Collect locally stored objects reachable from `retired_roots`
+        //    (plus coordinated in-flight writes for those retired roots) to
+        //    report `shared_retained_cids` and (under RetiredSubgraph) define
+        //    the candidate set. Under FullStore + CollectUnreferenced, locally
+        //    corrupted unreferenced retired objects do not block reclamation
+        //    (any corrupt *retained* object already failed closed in step 2).
+        let retirement_walk_roots = if retired_roots.is_empty() {
+            Vec::new()
+        } else if options.untrack_roots {
             let in_flight_writes = self
                 .control_state
                 .in_flight_pass_writes_for_roots(&retired_roots);
@@ -538,29 +864,56 @@ impl Host {
         } else {
             retired_roots.clone()
         };
-        let retired_local_objects = self
-            .collect_local_retired_objects(&retirement_walk_roots, &host_cancel)
-            .await?;
 
-        // 3. Partition retired local objects into shared-retained vs unreferenced
-        //    in deterministic canonical CID order.
-        let mut shared_retained_cids = Vec::new();
-        let mut unreferenced_objects: Vec<(Cid, Arc<[u8]>)> = Vec::new();
-        for (cid, raw_bytes) in retired_local_objects {
-            if retained_cids.contains(&cid) {
-                shared_retained_cids.push(cid);
-            } else {
-                unreferenced_objects.push((cid, raw_bytes));
-            }
+        let skip_corrupt_retired =
+            sweep_scope == SweepScope::FullStore && options.mode == RetireMode::CollectUnreferenced;
+        let retired_local_objects = if retirement_walk_roots.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.collect_local_retired_objects(
+                &retirement_walk_roots,
+                skip_corrupt_retired,
+                &host_cancel,
+            )
+            .await?
+        };
+
+        // 4. Finalize the deterministic sweep plan against either all stored
+        //    CIDs (`LocalStore::list_object_cids`) or the retired subgraph.
+        let candidate_cids: Vec<Cid> = match sweep_scope {
+            SweepScope::FullStore => match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.list_object_cids()),
+            )
+            .await
+            {
+                Either::First(()) => return Err(RetireError::ShutDown),
+                Either::Second(res) => res?,
+            },
+            SweepScope::RetiredSubgraph => retired_local_objects.keys().cloned().collect(),
+        };
+
+        let plan = planner.finish(&candidate_cids);
+        let plan_can_sweep = plan.can_sweep();
+        let effective_blocker = plan.first_blocker.or(tracked_reachability_blocker);
+        if fail_closed && let Some(blocker) = effective_blocker {
+            return Err(retire_error_from_blocker(blocker));
         }
+        let reachability_complete = effective_blocker.is_none();
+
+        let shared_retained_cids: Vec<Cid> = retired_local_objects
+            .keys()
+            .filter(|cid| plan.live_cids.contains(*cid))
+            .cloned()
+            .collect();
 
         if self.is_shut_down() {
             return Err(RetireError::ShutDown);
         }
 
-        // 4. Execute transactional unpin (+ optional delete) + flush with rollback.
+        // 5. Execute transactional unpin (+ optional delete) + flush with rollback.
         let mut newly_unpinned: Vec<Cid> = Vec::new();
-        let mut deleted_backups: Vec<(Cid, Arc<[u8]>)> = Vec::new();
+        let mut deleted_backups: Vec<(Cid, DeletedObjectBackup)> = Vec::new();
 
         for cid in &roots_to_unpin {
             if let Err(err) = self.store.unpin_object(cid).await {
@@ -580,34 +933,91 @@ impl Host {
             uncertain_bytes,
         ) = match options.mode {
             RetireMode::UnpinOnly => {
-                let mut cids = Vec::with_capacity(unreferenced_objects.len());
-                let mut bytes: u64 = 0;
-                for (cid, raw) in unreferenced_objects {
-                    bytes = bytes.saturating_add(raw.len() as u64);
-                    cids.push(cid);
-                }
-                if retained_reachability_complete {
-                    (Vec::new(), 0, cids, bytes, Vec::new(), 0)
+                let candidate_orphans = if plan_can_sweep {
+                    plan.sweep_cids
                 } else {
-                    (Vec::new(), 0, Vec::new(), 0, cids, bytes)
+                    plan.uncertain_cids
+                };
+                let mut bytes: u64 = 0;
+                for cid in &candidate_orphans {
+                    let size = match self
+                        .lookup_candidate_size(cid, &retired_local_objects)
+                        .await
+                    {
+                        Ok(sz) => sz,
+                        Err(err) => {
+                            return Err(self
+                                .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                                .await);
+                        }
+                    };
+                    bytes = bytes.saturating_add(size);
+                }
+                if reachability_complete {
+                    (Vec::new(), 0, candidate_orphans, bytes, Vec::new(), 0)
+                } else {
+                    (Vec::new(), 0, Vec::new(), 0, candidate_orphans, bytes)
                 }
             }
             RetireMode::CollectUnreferenced => {
                 debug_assert!(
-                    retained_reachability_complete,
+                    plan_can_sweep && reachability_complete,
                     "CollectUnreferenced must fail closed when retained reachability is incomplete"
                 );
-                let mut del_cids = Vec::with_capacity(unreferenced_objects.len());
+                let mut del_cids = Vec::with_capacity(plan.sweep_cids.len());
                 let mut del_bytes: u64 = 0;
-                for (cid, raw) in unreferenced_objects {
+                for cid in plan.sweep_cids {
+                    debug_assert!(
+                        !surviving_pins.contains(&cid),
+                        "GC sweep plan must never select a surviving pinned CID"
+                    );
+                    let (backup, size) = if let Some(raw) = retired_local_objects.get(&cid) {
+                        (
+                            DeletedObjectBackup::Intact(Arc::clone(raw)),
+                            raw.len() as u64,
+                        )
+                    } else {
+                        match self.store.get_object(&cid).await {
+                            Ok(raw) => {
+                                let len = raw.len() as u64;
+                                (DeletedObjectBackup::Intact(raw), len)
+                            }
+                            Err(LocalStoreError::CorruptLocalData(msg)) => {
+                                let len = match self.store.object_size(&cid).await {
+                                    Ok(sz) => sz,
+                                    Err(err) => {
+                                        return Err(self
+                                            .fail_retire_with_rollback(
+                                                err,
+                                                &newly_unpinned,
+                                                &deleted_backups,
+                                            )
+                                            .await);
+                                    }
+                                };
+                                (DeletedObjectBackup::UnrestorableCorrupt(msg), len)
+                            }
+                            Err(LocalStoreError::UnavailableLocally) => continue,
+                            Err(err) => {
+                                return Err(self
+                                    .fail_retire_with_rollback(
+                                        err,
+                                        &newly_unpinned,
+                                        &deleted_backups,
+                                    )
+                                    .await);
+                            }
+                        }
+                    };
+
                     if let Err(err) = self.store.delete_object(&cid).await {
                         return Err(self
                             .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
                             .await);
                     }
-                    del_bytes = del_bytes.saturating_add(raw.len() as u64);
+                    del_bytes = del_bytes.saturating_add(size);
                     del_cids.push(cid.clone());
-                    deleted_backups.push((cid, raw));
+                    deleted_backups.push((cid, backup));
                 }
                 (del_cids, del_bytes, Vec::new(), 0, Vec::new(), 0)
             }
@@ -626,7 +1036,7 @@ impl Host {
             self.remove_reachability_cids(&deleted_cids);
         }
 
-        let untracked_roots = if options.untrack_roots {
+        let untracked_roots = if options.untrack_roots && !retired_roots.is_empty() {
             self.control_state.retire_roots(&retired_roots)
         } else {
             Vec::new()
@@ -646,27 +1056,48 @@ impl Host {
         })
     }
 
-    async fn collect_local_retained_cids(
+    async fn lookup_candidate_size(
         &self,
-        roots: &BTreeSet<Cid>,
-        fail_closed_on_incomplete: bool,
+        cid: &Cid,
+        cached_objects: &BTreeMap<Cid, Arc<[u8]>>,
+    ) -> Result<u64, LocalStoreError> {
+        if let Some(raw) = cached_objects.get(cid) {
+            return Ok(raw.len() as u64);
+        }
+        match self.store.object_size(cid).await {
+            Ok(size) => Ok(size),
+            Err(LocalStoreError::UnavailableLocally) => Ok(0),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn collect_local_surviving_tracked_cids(
+        &self,
+        roots: &[Cid],
+        fail_closed_on_unknown: bool,
         host_cancel: &collective_runtime::CancellationToken,
-    ) -> Result<(BTreeSet<Cid>, bool), RetireError> {
-        let mut retained: BTreeSet<Cid> = BTreeSet::new();
+    ) -> Result<(BTreeSet<Cid>, Option<GcReachabilityBlocker>), RetireError> {
+        let mut visited: BTreeSet<Cid> = BTreeSet::new();
         let mut queue: VecDeque<Cid> = VecDeque::new();
-        let mut complete = true;
+        let mut present: BTreeSet<Cid> = BTreeSet::new();
+        let mut first_blocker: Option<GcReachabilityBlocker> = None;
+
         for root in roots {
-            if retained.insert(root.clone()) {
+            if visited.insert(root.clone()) {
                 queue.push_back(root.clone());
             }
         }
 
         while let Some(cid) = queue.pop_front() {
             if let Err(source) = validate_cid_verifiable(&cid, self.config.policy) {
-                if fail_closed_on_incomplete {
-                    return Err(RetireError::UnverifiableRetainedCid { at: cid, source });
+                present.insert(cid.clone());
+                let blocker = GcReachabilityBlocker::UnverifiableCid { at: cid, source };
+                if fail_closed_on_unknown {
+                    return Err(retire_error_from_blocker(blocker));
                 }
-                complete = false;
+                if first_blocker.is_none() {
+                    first_blocker = Some(blocker);
+                }
                 continue;
             }
             let raw_bytes = match select_biased(
@@ -677,13 +1108,10 @@ impl Host {
             {
                 Either::First(()) => return Err(RetireError::ShutDown),
                 Either::Second(Ok(bytes)) => bytes,
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnavailableRetainedObject { at: cid.clone() });
-                    }
-                    complete = false;
-                    continue;
-                }
+                // An unpinned background-tracked root (or its child) may not
+                // yet have been pulled from peers; never block GC on absent
+                // unpinned replication targets.
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
                 Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
             };
 
@@ -695,16 +1123,21 @@ impl Host {
             ) {
                 Ok(envelope) => {
                     for link in envelope.links() {
-                        if retained.insert(link.clone()) {
+                        if visited.insert(link.clone()) {
                             queue.push_back(link.clone());
                         }
                     }
+                    present.insert(cid);
                 }
                 Err(ObjectError::UnknownEnvelopeVersion { version }) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnknownRetainedChildren { at: cid, version });
+                    present.insert(cid.clone());
+                    let blocker = GcReachabilityBlocker::UnknownChildren { at: cid, version };
+                    if fail_closed_on_unknown {
+                        return Err(retire_error_from_blocker(blocker));
                     }
-                    complete = false;
+                    if first_blocker.is_none() {
+                        first_blocker = Some(blocker);
+                    }
                 }
                 Err(ObjectError::CidMismatch { expected, actual }) => {
                     return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
@@ -715,12 +1148,13 @@ impl Host {
             }
         }
 
-        Ok((retained, complete))
+        Ok((present, first_blocker))
     }
 
     async fn collect_local_retired_objects(
         &self,
         roots: &[Cid],
+        skip_corrupt: bool,
         host_cancel: &collective_runtime::CancellationToken,
     ) -> Result<BTreeMap<Cid, Arc<[u8]>>, RetireError> {
         let mut visited: BTreeSet<Cid> = BTreeSet::new();
@@ -746,6 +1180,9 @@ impl Host {
                 Either::First(()) => return Err(RetireError::ShutDown),
                 Either::Second(Ok(bytes)) => bytes,
                 Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
+                Either::Second(Err(LocalStoreError::CorruptLocalData(_))) if skip_corrupt => {
+                    continue;
+                }
                 Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
             };
 
@@ -768,11 +1205,13 @@ impl Host {
                     // itself without assuming anything about its children.
                     local_objects.insert(cid, raw_bytes);
                 }
+                Err(ObjectError::CidMismatch { .. }) if skip_corrupt => continue,
                 Err(ObjectError::CidMismatch { expected, actual }) => {
                     return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
                         format!("local object CID mismatch: expected {expected}, actual {actual}"),
                     )));
                 }
+                Err(_) if skip_corrupt => continue,
                 Err(source) => return Err(RetireError::Object { cid, source }),
             }
         }
@@ -784,16 +1223,27 @@ impl Host {
         &self,
         source: LocalStoreError,
         newly_unpinned: &[Cid],
-        deleted_backups: &[(Cid, Arc<[u8]>)],
+        deleted_backups: &[(Cid, DeletedObjectBackup)],
     ) -> RetireError {
         let mut cleanup_errors = Vec::new();
-        for (cid, raw_bytes) in deleted_backups.iter().rev() {
-            if let Err(error) = self.store.put_object(cid, Arc::clone(raw_bytes)).await {
-                cleanup_errors.push(RetireRollbackFailure {
-                    cid: cid.clone(),
-                    operation: RetireRollbackOperation::RestoreObject,
-                    error,
-                });
+        for (cid, backup) in deleted_backups.iter().rev() {
+            match backup {
+                DeletedObjectBackup::Intact(raw_bytes) => {
+                    if let Err(error) = self.store.put_object(cid, Arc::clone(raw_bytes)).await {
+                        cleanup_errors.push(RetireRollbackFailure {
+                            cid: cid.clone(),
+                            operation: RetireRollbackOperation::RestoreObject,
+                            error,
+                        });
+                    }
+                }
+                DeletedObjectBackup::UnrestorableCorrupt(msg) => {
+                    cleanup_errors.push(RetireRollbackFailure {
+                        cid: cid.clone(),
+                        operation: RetireRollbackOperation::RestoreObject,
+                        error: LocalStoreError::CorruptLocalData(msg.clone()),
+                    });
+                }
             }
         }
         for cid in newly_unpinned.iter().rev() {

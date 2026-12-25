@@ -39,9 +39,12 @@
 //!   history-withholding reader enrollment guard
 //!   (`Host::enroll_commit_readers`,
 //!   `Host::enroll_commit_readers_via_envelope`).
-//! - [`retire`]: local-first edition unpinning and blind visible-link garbage
+//! - [`retire`]: local-first edition unpinning, opt-in history pins, active
+//!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
-//!   [`Host::retire_roots`], [`RetireMode`], [`RetiredEdition`]).
+//!   [`Host::retire_roots`], [`Host::collect_garbage`], [`Host::pin_history_root`],
+//!   [`Host::unpin_history_root`], [`Host::reserve_cache_cids`], [`RetireMode`],
+//!   [`SweepScope`], [`GcRetention`], [`RetiredEdition`]).
 //! - [`wire`]: canonical Stage 1/2 peer wire codecs for `GetObject(Cid)`
 //!   (data plane; responses carry raw unverified object bytes directly without
 //!   redundant outer framing) and distinct Stage 2 control-plane operations
@@ -106,8 +109,8 @@ pub use replication::{
     ReplicationError, ReplicationStats, RootReconciliationReport,
 };
 pub use retire::{
-    RetireError, RetireMode, RetireOptions, RetireRollbackFailure, RetireRollbackOperation,
-    RetiredEdition,
+    CacheReservation, GcRetention, HISTORY_PINS_NAMESPACE, RetireError, RetireMode, RetireOptions,
+    RetireRollbackFailure, RetireRollbackOperation, RetiredEdition, SweepScope,
 };
 pub use wire::{
     ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, GetObjectRequest,

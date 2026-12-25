@@ -1013,6 +1013,24 @@ impl HostControlState {
         cids
     }
 
+    /// Return all uncommitted volatile writes belonging to active in-flight
+    /// reconciliation passes whose root is **not** in `excluded_roots`, so a
+    /// full-store GC sweep never deletes objects mid-pull for a surviving
+    /// root.
+    pub(crate) fn in_flight_pass_writes_outside_roots(
+        &self,
+        excluded_roots: &[Cid],
+    ) -> BTreeSet<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        let mut cids = BTreeSet::new();
+        for ((pass_root, _), writes) in &inner.in_flight_pass_writes {
+            if !excluded_roots.contains(pass_root) {
+                cids.extend(writes.iter().cloned());
+            }
+        }
+        cids
+    }
+
     pub(crate) fn clear_in_flight_pass_writes(&self, root_cid: &Cid, track_gen: u64) {
         let mut inner = self.inner.lock().expect("host control state lock poisoned");
         inner

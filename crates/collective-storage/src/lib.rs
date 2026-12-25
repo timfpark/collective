@@ -13,6 +13,7 @@ pub mod budget;
 pub mod completeness;
 pub mod contract;
 pub mod error;
+pub mod gc;
 pub mod memory;
 pub mod metadata;
 pub mod shard;
@@ -28,6 +29,11 @@ pub use completeness::{
 };
 pub use contract::LocalStore;
 pub use error::LocalStoreError;
+pub use gc::{
+    GcPlanError, GcReachabilityBlocker, GcRetention, GcStorePlanError, GcSweepPlan, GcSweepPlanner,
+    plan_gc_sweep, plan_gc_sweep_in_store, plan_gc_sweep_in_store_with_policy,
+    plan_gc_sweep_with_policy,
+};
 pub use memory::MemoryLocalStore;
 pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
 pub use shard::{

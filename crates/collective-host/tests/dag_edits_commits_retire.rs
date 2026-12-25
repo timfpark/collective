@@ -1842,6 +1842,9 @@ fn edit_and_retire_roll_back_cleanly_on_storage_failure() {
         fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
             self.inner.object_size(cid)
         }
+        fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+            self.inner.list_object_cids()
+        }
         fn get_metadata<'a>(
             &'a self,
             namespace: &'a collective_storage::MetadataNamespace,
@@ -2614,6 +2617,9 @@ impl LocalStore for RecordingLocalStore {
     }
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         self.inner.object_size(cid)
+    }
+    fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+        self.inner.list_object_cids()
     }
     fn get_metadata<'a>(
         &'a self,

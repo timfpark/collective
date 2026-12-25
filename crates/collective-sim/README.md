@@ -56,10 +56,11 @@ simulator and host code compile independently and are wired together inside
   `SimPeerTransport::unscoped_per_operation_telemetry`).
 - **Crash-consistent simulated storage (`store`):** `SimLocalStore`
   implementing `collective_storage::LocalStore` with separate volatile
-  (unflushed) and crash-durable (flushed) snapshots, exact `CapacityBudget`
-  accounting across objects, namespaced metadata, and pin records, pinned-CID
-  non-eviction protection, raw-byte `Cid` verification, fault/corruption hooks,
-  and permanent destruction on host departure.
+  (unflushed) and crash-durable (flushed) snapshots, deterministic canonical
+  `list_object_cids` enumeration, exact `CapacityBudget` accounting across
+  objects, namespaced metadata, and pin records, pinned-CID non-eviction
+  protection, raw-byte `Cid` verification, fault/corruption hooks, and
+  permanent destruction on host departure.
 - **Ordered trace log and fingerprinting (`trace`):** Structured `TraceEvent`
   entries `(sim_time_ns, host_id, event_kind, detail)`, `TraceEventKind`,
   `TraceMode` (`Full` or low-memory `FingerprintOnly`), `TraceLog`, and

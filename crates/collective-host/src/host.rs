@@ -1117,6 +1117,7 @@ pub(crate) struct ReadState {
     pub(crate) last_taint_error: Option<PeerClientError>,
     pub(crate) telemetry: ReadTelemetry,
     pub(crate) cached_any: bool,
+    pub(crate) cache_reservations: Vec<crate::retire::CacheReservation>,
 }
 
 #[derive(Clone)]
@@ -1364,6 +1365,7 @@ pub struct Host {
     pub(crate) storage_write_gate: Arc<Semaphore>,
     reconcile_gate: Arc<Semaphore>,
     pub(crate) reachability: Mutex<ReachabilityIndex>,
+    pub(crate) cache_reservations: Arc<Mutex<BTreeMap<Cid, usize>>>,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
     known_peers: Arc<Mutex<Vec<PeerId>>>,
@@ -1475,6 +1477,7 @@ impl Host {
             storage_write_gate,
             reconcile_gate,
             reachability: Mutex::new(ReachabilityIndex::default()),
+            cache_reservations: Arc::new(Mutex::new(BTreeMap::new())),
             peer_client,
             peer_handler,
             known_peers,
@@ -3453,6 +3456,9 @@ impl Host {
         match put_result {
             Ok(()) => {
                 state.cached_any = true;
+                state
+                    .cache_reservations
+                    .push(self.reserve_cache_cids([cid.clone()]));
                 Ok(())
             }
             Err(LocalStoreError::CapacityExceeded { .. }) => {

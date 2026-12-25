@@ -23,8 +23,9 @@ dispatch over `LocalStore`, as specified in
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md),
 [ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md),
-[ADR 0012](../../docs/adrs/0012-threat-model-and-privacy-goals.md), and
-[ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md).
+[ADR 0012](../../docs/adrs/0012-threat-model-and-privacy-goals.md),
+[ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md),
+and [ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md).
 
 Per ADR 0003, `collective-host` is strictly schema-agnostic and embeds no
 application entity schemas: all public APIs operate strictly on generic Merkle
@@ -172,26 +173,40 @@ identically inside the deterministic simulator and production binaries.
     closed on unretained or uninspected ancestors), otherwise either authoring
     a fresh encrypted commit `C_{k+1}` over unchanged `R_k` with
     `parents = [Bare(C_k)]` and fresh `K_{C_{k+1}}` or rejecting enrollment.
-- **Edition retirement & blind visible-link garbage collection (`retire`):**
+- **Edition retirement & deterministic blind mark-and-sweep GC (`retire`):**
   - `Host::unpin_root`, `Host::retire_root`, `Host::retire_roots`,
+    `Host::collect_garbage`, `Host::pin_history_root`,
+    `Host::unpin_history_root`, `Host::history_pin`, `Host::history_pins`,
+    `Host::reserve_cache_cids`, `Host::reserved_cache_cids`,
+    `HISTORY_PINS_NAMESPACE` (`collection.history_pins`), `CacheReservation`,
+    `SweepScope` (`FullStore`, `RetiredSubgraph`), `GcRetention`,
     `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`
-    (including `untrack_roots`, default `true` for deliberate retirement and
-    `false` for mere unpinning via `Host::unpin_root` or explicit keep-tracking
-    requests), `RetiredEdition` (including `untracked_roots`), `RetireError`,
-    `RetireRollbackOperation`, `RetireRollbackFailure`: unpins obsolete root(s)
-    and optionally reclaims locally held objects no longer reachable from any
-    remaining pinned CID or explicit `retained_roots` (operating strictly on
-    bare `Cid` visible links with zero decryption keys, failing closed under
-    `CollectUnreferenced` whenever retained reachability is incomplete due to
-    unavailable objects, unverifiable CIDs, or unfamiliar envelope versions per
-    ADR 0003/0009, reporting uncertain objects separately from definitive
-    orphans under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, rolling back
-    atomically on storage failure while preserving prior tracking, volunteering,
-    suppression, and publication state, and on successful deliberate retirement
-    clearing tracking/volunteering, releasing tracked-root slots, aborting stale
-    in-flight reconciliation work, and recording bounded local re-admission
-    suppression against peer `OP_LIST_ROOTS` and inbound `OP_ANNOUNCE_ROOT`
-    until explicit local opt-in).
+    (including `retentions`, `sweep_scope`, and `untrack_roots`, default `true`
+    for deliberate retirement and `false` for mere unpinning via
+    `Host::unpin_root` or explicit keep-tracking requests), `RetiredEdition`
+    (including `untracked_roots`), `RetireError`, `RetireRollbackOperation`,
+    `RetireRollbackFailure`: unpins obsolete root(s) and runs the unified
+    `collective-storage` `GcSweepPlanner` strictly over bare `Cid` visible
+    links (zero decryption keys, zero payload-only commit parent walks, zero
+    peer I/O), enumerating stored objects via `LocalStore::list_object_cids`
+    under `SweepScope::FullStore` (default for `CollectUnreferenced` and
+    `Host::collect_garbage`) to reclaim orphans even outside a single
+    retired-root walk while protecting every surviving pin, pending local
+    commit tip (`collection.local_commits`), opt-in history pin
+    (`collection.history_pins`), active `CacheReservation` (including in-flight
+    read caches), surviving in-flight replication write, surviving tracked
+    root, policy chain, retained subtree, per-retention bounded partial
+    replica, and exact verified retained CID set. Fails closed under
+    `CollectUnreferenced` whenever retained reachability is incomplete
+    (unavailable object, unverifiable CID, or unfamiliar envelope version per
+    ADR 0003/0009), reports uncertain objects separately from definitive
+    orphans under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, rolls back
+    atomically on storage/flush failure while preserving prior tracking,
+    volunteering, suppression, and publication state, and on successful
+    deliberate retirement clears tracking/volunteering, releases tracked-root
+    slots, aborts stale in-flight reconciliation work, and records bounded
+    local re-admission suppression against peer `OP_LIST_ROOTS` and inbound
+    `OP_ANNOUNCE_ROOT` until explicit local opt-in.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw
