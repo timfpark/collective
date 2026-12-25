@@ -1,0 +1,1209 @@
+{
+  "format": "draft-collection-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-collection-v0.md",
+  "fixture_signature_conventions": {
+    "governance": "SHA-256(\"fixture-gov-sig-v1\\0\" || public_key || transcript)",
+    "publisher": "SHA-256(\"fixture-pub-sig-v1\\0\" || public_key || transcript)"
+  },
+  "valid": [
+    {
+      "id": "collection-id-sha256",
+      "file": "valid/collection-id-sha256.bin",
+      "raw_hex": "818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "kind": "collection_id",
+      "version": 129,
+      "hash_algorithm": 129,
+      "text": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "genesis_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "description": "Self-certifying draft SHA-256 CollectionId derived from P0 with `col-` prefix and digest distinct from Cid(P0)."
+    },
+    {
+      "id": "collection-id-sha512",
+      "file": "valid/collection-id-sha512.bin",
+      "raw_hex": "818440b456df44508b39f422be197b3b0f4195464f2bb5a6e7cdbc23ac3ab3dc06a905a67a28f646f4aadae1ace8ad6195cb3ced788c661609f15e96bc7f64a7e2d5a8",
+      "kind": "collection_id",
+      "version": 129,
+      "hash_algorithm": 132,
+      "text": "col-818440b456df44508b39f422be197b3b0f4195464f2bb5a6e7cdbc23ac3ab3dc06a905a67a28f646f4aadae1ace8ad6195cb3ced788c661609f15e96bc7f64a7e2d5a8",
+      "genesis_file": "boundary/policy-genesis-min-1of1-object.bin",
+      "genesis_cid": "81844095d40034827090b02245a5924c58742872f07acc7bf98627016bbc0f3441c6e0d3844a48611d85ba1e11b7a8b0845e886bef27732edbd64ca070c4dfb5676e10",
+      "description": "Self-certifying draft SHA-512 (0x84, 64B) CollectionId with `col-` text prefix."
+    },
+    {
+      "id": "policy-format-spec-sha256",
+      "file": "valid/policy-format-spec-sha256.bin",
+      "raw_hex": "818181818181",
+      "kind": "policy_format_spec",
+      "cid_version": 129,
+      "hash_algorithm": 129,
+      "envelope_version": 129,
+      "payload_codec_version": 129,
+      "serialization_codec": 129,
+      "policy_version": 129,
+      "description": "Canonical 6-byte PolicyFormatSpec for draft-v1 SHA-256."
+    },
+    {
+      "id": "policy-format-spec-sha512",
+      "file": "valid/policy-format-spec-sha512.bin",
+      "raw_hex": "818481818181",
+      "kind": "policy_format_spec",
+      "cid_version": 129,
+      "hash_algorithm": 132,
+      "envelope_version": 129,
+      "payload_codec_version": 129,
+      "serialization_codec": 129,
+      "policy_version": 129,
+      "description": "Canonical 6-byte PolicyFormatSpec for draft-v1 SHA-512 (0x84)."
+    },
+    {
+      "id": "policy-genesis-v0-payload",
+      "file": "valid/policy-genesis-v0-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_record_payload",
+      "policy_seq": 0,
+      "governance_threshold": 2,
+      "governance_key_count": 3,
+      "publisher_threshold": 1,
+      "publisher_key_count": 2,
+      "min_head_seq": 1,
+      "description": "Signature-free canonical GenesisPolicy (policy_seq = 0) entity payload."
+    },
+    {
+      "id": "policy-genesis-v0-object",
+      "file": "valid/policy-genesis-v0-object.bin",
+      "raw_hex": "81008181000089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_genesis_object",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "policy_seq": 0,
+      "epoch_hash_algorithm": 129,
+      "description": "GenesisPolicy stored object (links=[], compression=none, encryption=none)."
+    },
+    {
+      "id": "policy-successor-v1-object",
+      "file": "valid/policy-successor-v1-object.bin",
+      "raw_hex": "8101818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac481810000898101818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4818481818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "kind": "policy_successor_object",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "policy_seq": 1,
+      "prev_policy_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin",
+      "description": "Successor PolicyRecord(1) under H1 (SHA-256) rotating keys and scheduling H2 (SHA-512) in next_policy_format."
+    },
+    {
+      "id": "policy-endorsement-v1-quorum-ab",
+      "file": "valid/policy-endorsement-v1-quorum-ab.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f200c035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d",
+      "kind": "policy_endorsement",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 1,
+      "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "signer_count": 2,
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e763100818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00000000000000018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "PolicyEndorsement for P1 signed by steward quorum G1+G2 (2-of-3)."
+    },
+    {
+      "id": "policy-endorsement-v1-quorum-ac",
+      "file": "valid/policy-endorsement-v1-quorum-ac.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20fdc25897ef564d885c072cc2760029139c535c96ee2436ab431073984e720738",
+      "kind": "policy_endorsement",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 1,
+      "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "signer_count": 2,
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e763100818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00000000000000018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "Alternate PolicyEndorsement for P1 signed by steward quorum G1+G3 over identical policy_cid."
+    },
+    {
+      "id": "policy-migration-v2-sha512-object",
+      "file": "valid/policy-migration-v2-sha512-object.bin",
+      "raw_hex": "81018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c81810000898102818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c818481818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "kind": "policy_migration_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_cid": "8184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace",
+      "policy_seq": 2,
+      "epoch_hash_algorithm": 132,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        },
+        {
+          "policy_file": "valid/policy-migration-v2-sha512-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v2-sha512.bin"
+        }
+      ],
+      "description": "Two-epoch H1->H2 migrated PolicyRecord(2) hashed under SHA-512 linking SHA-256 prev_policy_cid (mixed-hash ADR 0009)."
+    },
+    {
+      "id": "policy-endorsement-v2-sha512",
+      "file": "valid/policy-endorsement-v2-sha512.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b028184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f209fbe38ba1444b15b4f1375cef41c63c818d177367d7183566e440120d945967520404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f20ddb4348450edaa74628a646d9437cd62189b4b578b67806b85e4cf0accbe3546",
+      "kind": "policy_endorsement",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 2,
+      "policy_cid": "8184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace",
+      "signer_count": 2,
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e763100818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00000000000000028184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace",
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "PolicyEndorsement for H2-migrated P2 signed by rotated P1 governance quorum G1+G4."
+    },
+    {
+      "id": "signed-head-epoch0-seq1",
+      "file": "valid/signed-head-epoch0-seq1.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b13",
+      "kind": "signed_head",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 0,
+      "policy_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "seq": "1",
+      "target_cid": "8181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e80",
+      "expected_head_hash_hex": "8120dfd8cf49e586c474abb3090b30e7aeb3cc1e10ed594e96a23050d4b0a705ee77",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "freshness_checks": [
+        {
+          "now": "1766620800",
+          "status": "fresh",
+          "delta": "0"
+        },
+        {
+          "now": "1766620801",
+          "status": "stale",
+          "delta": "1"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "SignedHead (0, 1) with bare target_cid and soft valid_until; passes clock-free verify past valid_until while evaluate_head_freshness emits STALE HEAD WARNING."
+    },
+    {
+      "id": "signed-head-epoch0-seq2-chained",
+      "file": "valid/signed-head-epoch0-seq2-chained.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac402818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b018120dfd8cf49e586c474abb3090b30e7aeb3cc1e10ed594e96a23050d4b0a705ee77018181200ddca51aea617f0a856e16d7ef5787bb2690fdb240162f7064b99bf33a61f2350100000000694c7e80000120b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf208290dcfeeafb3a9f98d357dabde2cb3041b3756935dbca530229b38dd285db9b",
+      "kind": "signed_head",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 0,
+      "policy_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "seq": "2",
+      "target_cid": "818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac402818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b018120dfd8cf49e586c474abb3090b30e7aeb3cc1e10ed594e96a23050d4b0a705ee77018181200ddca51aea617f0a856e16d7ef5787bb2690fdb240162f7064b99bf33a61f2350100000000694c7e8000",
+      "expected_head_hash_hex": "812008693b2d12d3a0c54c2bf75d0969043af39221f5430728f5e89dc24b7020808f",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "local_head_pos": {
+        "policy_seq": 0,
+        "seq": "1"
+      },
+      "expected_ordering": "advances",
+      "freshness_checks": [
+        {
+          "now": "9999999999",
+          "status": "unbounded"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "SignedHead (0, 2) chaining epoch-pinned SHA-256 prev_head_hash and bare HistoryIndex CID."
+    },
+    {
+      "id": "signed-head-epoch2-sha512",
+      "file": "valid/signed-head-epoch2-sha512.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b028184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace018181204cabc05848e9ce05f4010fc40a06aee1191a8b1f9c3a81df69a4bfb91396e6ec01844011ca8552bc29e5c310c8c5da49ace2fde7e1d6d7c74fb48e89a913900672c1378e4543910b00e12a9828abedf40475753265a89041b3ffe91fb9cc1dc5df1c230000000120c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf2042176d198f3fabe390c890ece60f8a8b711892408639fdd11f220e8af71cd972",
+      "kind": "signed_head",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 2,
+      "policy_cid": "8184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace",
+      "seq": "1",
+      "target_cid": "8181204cabc05848e9ce05f4010fc40a06aee1191a8b1f9c3a81df69a4bfb91396e6ec",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b028184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace018181204cabc05848e9ce05f4010fc40a06aee1191a8b1f9c3a81df69a4bfb91396e6ec01844011ca8552bc29e5c310c8c5da49ace2fde7e1d6d7c74fb48e89a913900672c1378e4543910b00e12a9828abedf40475753265a89041b3ffe91fb9cc1dc5df1c23000000",
+      "expected_head_hash_hex": "84407ff611050e6143b11b0fa0bc8958d0d3a910b0d4ce0ef55ada0bca364960954c93c769bc119742b33484879fc9b68b02591f7e0b026637749518956e38abae97",
+      "epoch_hash_algorithm": 132,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        },
+        {
+          "policy_file": "valid/policy-migration-v2-sha512-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v2-sha512.bin"
+        }
+      ],
+      "local_head_pos": {
+        "policy_seq": 0,
+        "seq": "2"
+      },
+      "expected_ordering": "advances",
+      "freshness_checks": [
+        {
+          "now": "1800000000",
+          "status": "unbounded"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "SignedHead (2, 1) under H2-migrated PolicyRecord(2) carrying 64-byte SHA-512 prev_head_hash and head_hash."
+    }
+  ],
+  "boundary": [
+    {
+      "id": "policy-genesis-min-1of1-object",
+      "file": "boundary/policy-genesis-min-1of1-object.bin",
+      "raw_hex": "81008181000089810001010101010101010101010101010101010101010101010101010101010101018184818481818181010101070101010901",
+      "kind": "policy_genesis_object",
+      "collection_id": "col-818440b456df44508b39f422be197b3b0f4195464f2bb5a6e7cdbc23ac3ab3dc06a905a67a28f646f4aadae1ace8ad6195cb3ced788c661609f15e96bc7f64a7e2d5a8",
+      "policy_cid": "81844095d40034827090b02245a5924c58742872f07acc7bf98627016bbc0f3441c6e0d3844a48611d85ba1e11b7a8b0845e886bef27732edbd64ca070c4dfb5676e10",
+      "policy_seq": 0,
+      "epoch_hash_algorithm": 132,
+      "description": "Minimum 1-of-1 governance/publisher GenesisPolicy with 1-byte keys and SHA-512 genesis format."
+    },
+    {
+      "id": "policy-genesis-schedules-future-object",
+      "file": "boundary/policy-genesis-schedules-future-object.bin",
+      "raw_hex": "81008181000089810077777777777777777777777777777777777777777777777777777777777777778181818281818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf01",
+      "kind": "policy_genesis_object",
+      "collection_id": "col-81812007a1a50da55138e92dc8fac1a28c3ba7339adfe116426a4d5a3a2c59513f02ed",
+      "policy_cid": "818120bda4dd65a32e09dc1a39130ded08826e03040c8f50c5afdd68b6e3b18a65026d",
+      "policy_seq": 0,
+      "epoch_hash_algorithm": 129,
+      "description": "GenesisPolicy scheduling unrecognized future hash 0x82 in next_policy_format; epoch 0 itself remains valid on un-upgraded hosts."
+    },
+    {
+      "id": "policy-high-min-head-seq-object",
+      "file": "boundary/policy-high-min-head-seq-object.bin",
+      "raw_hex": "81008181000089810099999999999999999999999999999999999999999999999999999999999999998181818181818181010120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f020220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfe807",
+      "kind": "policy_genesis_object",
+      "collection_id": "col-818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e",
+      "policy_cid": "8181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2",
+      "policy_seq": 0,
+      "epoch_hash_algorithm": 129,
+      "description": "GenesisPolicy with min_head_seq = 1000 and 2-of-2 publisher threshold."
+    },
+    {
+      "id": "signed-head-at-min-head-seq",
+      "file": "boundary/signed-head-at-min-head-seq.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e008181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2e8078181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694b2d000220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2035694824aef59ea18bd7fb5eb77af20b2e1a8b3e0047493de0dd9c164b70349c20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20d765c63ea50dd9d2aff352283437e3f0db85964320cdb9c08b39599a2597228e",
+      "kind": "signed_head",
+      "collection_id": "col-818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e",
+      "policy_seq": 0,
+      "policy_cid": "8181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2",
+      "seq": "1000",
+      "target_cid": "8181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e008181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2e8078181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694b2d00",
+      "expected_head_hash_hex": "8120a0b6b54af875ba15b7c23e14c13f3600cc55884b09fcbe1f6eb82fb277fbb9b7",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "boundary/policy-high-min-head-seq-object.bin",
+      "steps": [],
+      "freshness_checks": [
+        {
+          "now": "1766534400",
+          "status": "fresh",
+          "delta": "0"
+        },
+        {
+          "now": "1766534401",
+          "status": "stale",
+          "delta": "1"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "SignedHead at exact seq == min_head_seq (1000), valid_until == issued_at, and 2-of-2 publisher quorum."
+    },
+    {
+      "id": "signed-head-epoch0-u64-max",
+      "file": "boundary/signed-head-epoch0-u64-max.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4ffffffffffffffffff018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000000000640100000000000000c80120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20c839b47bba05df5d6198cf24f0a92583a0a10c4fee2b3ef433c52e39dae5b2d8",
+      "kind": "signed_head",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 0,
+      "policy_cid": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4",
+      "seq": "18446744073709551615",
+      "target_cid": "8181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4ffffffffffffffffff018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000000000640100000000000000c8",
+      "expected_head_hash_hex": "8120ef643dc49857e240c09c226fe5dd0db08839bf62dc969838a4fb3580b9aba5e3",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "freshness_checks": [
+        {
+          "now": "201",
+          "status": "stale",
+          "delta": "1"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "Sequence-exhaustion boundary SignedHead at (0, u64::MAX) with 10-byte canonical uvarint."
+    },
+    {
+      "id": "signed-head-epoch1-seq1-recovery",
+      "file": "boundary/signed-head-epoch1-seq1-recovery.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c01818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b018120ef643dc49857e240c09c226fe5dd0db08839bf62dc969838a4fb3580b9aba5e30000000120c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf200d41bb5e6e6e9c555471acf6b278be456953b7bb238261a3dce623397ee21fcb",
+      "kind": "signed_head",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 1,
+      "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "seq": "1",
+      "target_cid": "818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b",
+      "expected_transcript_hex": "636f6c6c6563746976652e686561642e76310081818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c01818120e518f70a121556a08e17b7fecbb18fa30a229115a50a20ca17677bd4c053c81b018120ef643dc49857e240c09c226fe5dd0db08839bf62dc969838a4fb3580b9aba5e3000000",
+      "expected_head_hash_hex": "8120c51b2b2a9b55bda89212ca1e121b8106e2b2c81b6183404fcb9c41b42281567d",
+      "epoch_hash_algorithm": 129,
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ac.bin"
+        }
+      ],
+      "local_head_pos": {
+        "policy_seq": 0,
+        "seq": "18446744073709551615"
+      },
+      "expected_ordering": "advances",
+      "freshness_checks": [
+        {
+          "now": "1800000000",
+          "status": "unbounded"
+        }
+      ],
+      "fixture_sig_convention": "sha256_role_pk_transcript",
+      "description": "Recovery SignedHead (1, 1) strictly superseding exhausted local_head_pos = (0, u64::MAX)."
+    },
+    {
+      "id": "policy-endorsement-max-key-sig",
+      "file": "boundary/policy-endorsement-max-key-sig.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0180021112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f10800422232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021",
+      "kind": "policy_endorsement",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "policy_seq": 1,
+      "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "signer_count": 1,
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e763100818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00000000000000018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c",
+      "fixture_sig_convention": "opaque_boundary",
+      "description": "PolicyEndorsement hitting exact max_public_key_bytes (256) and max_signature_bytes (512)."
+    }
+  ],
+  "malformed": [
+    {
+      "id": "collection-id-truncated-header",
+      "file": "malformed/collection-id-truncated-header.bin",
+      "raw_hex": "8181",
+      "kind": "collection_id",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "CollectionId truncated before 3-byte header."
+    },
+    {
+      "id": "collection-id-wrong-sha256-digest-len",
+      "file": "malformed/collection-id-wrong-sha256-digest-len.bin",
+      "raw_hex": "81811faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "collection_id",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "CollectionId declaring 31-byte digest for draft-sha256 (canonical length is 32)."
+    },
+    {
+      "id": "collection-id-trailing-bytes",
+      "file": "malformed/collection-id-trailing-bytes.bin",
+      "raw_hex": "818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00",
+      "kind": "collection_id",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "CollectionId with one trailing byte."
+    },
+    {
+      "id": "collection-id-reserved-version",
+      "file": "malformed/collection-id-reserved-version.bin",
+      "raw_hex": "008120bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "kind": "collection_id",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "CollectionId with reserved version 0x00."
+    },
+    {
+      "id": "collection-id-text-missing-prefix",
+      "file": "malformed/collection-id-text-missing-prefix.bin",
+      "raw_hex": "38313831323061363430626131373739353563323864326137333134306464646534633463396434333263303831336339313731323936383532653933343731343361616334",
+      "kind": "collection_id_text",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "Bare hexadecimal Cid text rejected by CollectionId::from_text (missing `col-` prefix)."
+    },
+    {
+      "id": "collection-id-text-uppercase",
+      "file": "malformed/collection-id-text-uppercase.bin",
+      "raw_hex": "636f6c2d38313831323043454430384542413334303235373431414431453142464637343141433830433634424642414436454434453533344237433844303243314342364343453742",
+      "kind": "collection_id_text",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "CollectionId text with uppercase hex digits rejected."
+    },
+    {
+      "id": "collection-id-durable-policy",
+      "file": "malformed/collection-id-durable-policy.bin",
+      "raw_hex": "818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "kind": "collection_id_verify_policy",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "CollectionIdVersion",
+        "id": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Draft CollectionId rejected under FormatPolicy::DurableOnly."
+    },
+    {
+      "id": "policy-format-spec-reserved-zero",
+      "file": "malformed/policy-format-spec-reserved-zero.bin",
+      "raw_hex": "008181818181",
+      "kind": "policy_format_spec",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyFormatSpec containing reserved sentinel 0x00."
+    },
+    {
+      "id": "policy-format-spec-reserved-ff",
+      "file": "malformed/policy-format-spec-reserved-ff.bin",
+      "raw_hex": "8181818181ff",
+      "kind": "policy_format_spec",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyFormatSpec containing reserved sentinel 0xFF."
+    },
+    {
+      "id": "policy-format-spec-truncated",
+      "file": "malformed/policy-format-spec-truncated.bin",
+      "raw_hex": "8181818181",
+      "kind": "policy_format_spec",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyFormatSpec truncated to 5 bytes."
+    },
+    {
+      "id": "policy-format-spec-durable-policy",
+      "file": "malformed/policy-format-spec-durable-policy.bin",
+      "raw_hex": "818181818181",
+      "kind": "policy_format_spec",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "CidVersion",
+        "id": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Draft PolicyFormatSpec rejected under FormatPolicy::DurableOnly."
+    },
+    {
+      "id": "policy-genesis-compressed-object",
+      "file": "malformed/policy-genesis-compressed-object.bin",
+      "raw_hex": "81008181810089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120e0e48cf4355a15f5fac07c57028a6d91270ffbbf5f240b5bcf9047b222a3d59b",
+      "steps": [],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "CompressionCodec",
+        "expected": 0,
+        "actual": 129
+      },
+      "expected_fault": "protocol",
+      "description": "GenesisPolicy declaring compression = 0x81 violates PolicyRecord compression = none rule (NonCanonicalFormat)."
+    },
+    {
+      "id": "policy-genesis-encrypted-object",
+      "file": "malformed/policy-genesis-encrypted-object.bin",
+      "raw_hex": "81008181008189810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_chain",
+      "collection_id": "col-8181205b2e38635fb70ef7d2929b9ab72605f35658bbc6920bd5fb6b436fa437de1dfe",
+      "steps": [],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "EncryptionCodec",
+        "expected": 0,
+        "actual": 129
+      },
+      "expected_fault": "protocol",
+      "description": "GenesisPolicy declaring encryption = 0x81 violates PolicyRecord encryption = none rule (NonCanonicalFormat)."
+    },
+    {
+      "id": "policy-genesis-nonempty-links-object",
+      "file": "malformed/policy-genesis-nonempty-links-object.bin",
+      "raw_hex": "81018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e9173458181000089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120a67629ebfb6cac9a5a0b3d93f86524a8843c9f5987e41fbf92671e2edbf63f80",
+      "steps": [],
+      "expected_error": {
+        "variant": "LinkMismatch"
+      },
+      "expected_fault": "protocol",
+      "description": "GenesisPolicy with non-empty ObjectEnvelope.links rejected with LinkMismatch."
+    },
+    {
+      "id": "policy-genesis-cid-hash-mismatch-object",
+      "file": "malformed/policy-genesis-cid-hash-mismatch-object.bin",
+      "raw_hex": "81008181000089810042424242424242424242424242424242424242424242424242424242424242428184818181818181010120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f010120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf01",
+      "kind": "policy_chain",
+      "collection_id": "col-8181205d7870e5385ab2aee87c4d700ce56328e17378513ddc23d1c2dcc7da031145a0",
+      "steps": [],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "HashAlgorithm",
+        "expected": 129,
+        "actual": 132
+      },
+      "expected_fault": "protocol",
+      "description": "GenesisPolicy whose genesis_cid_format.hash_algorithm (0x84) disagrees with CollectionId.hash_algorithm (0x81)."
+    },
+    {
+      "id": "policy-genesis-bitflip-object",
+      "file": "malformed/policy-genesis-bitflip-object.bin",
+      "raw_hex": "81008181000089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf00",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "steps": [],
+      "expected_error": {
+        "variant": "GenesisBindingMismatch"
+      },
+      "expected_fault": "peer",
+      "description": "1-bit flip in GenesisPolicy raw bytes fails CollectionId binding as a Peer fault."
+    },
+    {
+      "id": "policy-unsorted-governance-keys-payload",
+      "file": "malformed/policy-unsorted-governance-keys-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181010220202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f010120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf01",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateKeys",
+        "field": "GovernanceKeys",
+        "index": 1,
+        "order_kind": "Unsorted"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with unsorted governance_keys."
+    },
+    {
+      "id": "policy-duplicate-publisher-keys-payload",
+      "file": "malformed/policy-duplicate-publisher-keys-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181010120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf01",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateKeys",
+        "field": "PublisherKeys",
+        "index": 1,
+        "order_kind": "Duplicate"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with duplicate publisher_keys."
+    },
+    {
+      "id": "policy-zero-governance-threshold-payload",
+      "file": "malformed/policy-zero-governance-threshold-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181000120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f010120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf01",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "InvalidThreshold",
+        "role": "Governance"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with governance_threshold == 0."
+    },
+    {
+      "id": "policy-threshold-exceeds-keys-payload",
+      "file": "malformed/policy-threshold-exceeds-keys-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181010120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f030220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "InvalidThreshold",
+        "role": "Publisher"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with publisher_threshold (3) > publisher_keys.len() (2)."
+    },
+    {
+      "id": "policy-zero-min-head-seq-payload",
+      "file": "malformed/policy-zero-min-head-seq-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181010120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f010120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf00",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with min_head_seq == 0 (must be >= 1)."
+    },
+    {
+      "id": "policy-noncanonical-uvarint-payload",
+      "file": "malformed/policy-noncanonical-uvarint-payload.bin",
+      "raw_hex": "8981800042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with non-canonical overlong uvarint [0x80, 0x00] for policy_seq = 0."
+    },
+    {
+      "id": "policy-trailing-bytes-payload",
+      "file": "malformed/policy-trailing-bytes-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01aa",
+      "kind": "policy_record_payload",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyRecord payload with trailing byte."
+    },
+    {
+      "id": "policy-durable-policy-payload",
+      "file": "malformed/policy-durable-policy-payload.bin",
+      "raw_hex": "89810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_record_payload",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "PolicyVersion",
+        "id": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Draft PolicyRecord payload rejected under FormatPolicy::DurableOnly."
+    },
+    {
+      "id": "endorsement-seq-zero",
+      "file": "malformed/endorsement-seq-zero.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac40120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e3",
+      "kind": "policy_endorsement",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement declaring policy_seq == 0 rejected."
+    },
+    {
+      "id": "endorsement-wrong-record-kind",
+      "file": "malformed/endorsement-wrong-record-kind.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b13",
+      "kind": "policy_endorsement",
+      "expected_error": {
+        "variant": "UnexpectedRecordKind",
+        "expected": "PolicyEndorsement",
+        "actual": "SignedHead"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead bytes passed to decode_policy_endorsement rejected with UnexpectedRecordKind."
+    },
+    {
+      "id": "endorsement-unsorted-signers",
+      "file": "malformed/endorsement-unsorted-signers.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f200c035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d20101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e3",
+      "kind": "policy_endorsement",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateKeys",
+        "field": "GovernanceSignatures",
+        "index": 1,
+        "order_kind": "Unsorted"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement with unsorted governance_signatures."
+    },
+    {
+      "id": "endorsement-duplicate-signer",
+      "file": "malformed/endorsement-duplicate-signer.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e3",
+      "kind": "policy_endorsement",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateKeys",
+        "field": "GovernanceSignatures",
+        "index": 1,
+        "order_kind": "Duplicate"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement with duplicate governance signer key."
+    },
+    {
+      "id": "endorsement-bad-signature",
+      "file": "malformed/endorsement-bad-signature.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20f3035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d",
+      "kind": "policy_chain_step",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "policy_file": "valid/policy-successor-v1-object.bin",
+      "expected_error": {
+        "variant": "InvalidSignature",
+        "role": "Governance",
+        "index": 1
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement with tampered governance signature rejected by deterministic verifier."
+    },
+    {
+      "id": "endorsement-unauthorized-signer",
+      "file": "malformed/endorsement-unauthorized-signer.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e32055565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737420279faa4ce2324db8f89b612359ec6b16f43a6efd07e30d73cb13e3fb4fe61ab8",
+      "kind": "policy_chain_step",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "policy_file": "valid/policy-successor-v1-object.bin",
+      "expected_error": {
+        "variant": "UnauthorizedSigner",
+        "role": "Governance",
+        "index": 1
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement signed by a key outside P0.governance_keys."
+    },
+    {
+      "id": "endorsement-insufficient-quorum",
+      "file": "malformed/endorsement-insufficient-quorum.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e3",
+      "kind": "policy_chain_step",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "policy_file": "valid/policy-successor-v1-object.bin",
+      "expected_error": {
+        "variant": "InsufficientQuorum",
+        "role": "Governance",
+        "verified": 1,
+        "required": 2
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement with 1 valid signature when governance_threshold == 2."
+    },
+    {
+      "id": "policy-skipped-seq2-object",
+      "file": "malformed/policy-skipped-seq2-object.bin",
+      "raw_hex": "8101818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac481810000898102818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "malformed/policy-skipped-seq2-object.bin",
+          "endorsement_file": "malformed/endorsement-skipped-policy-seq.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "PolicySequenceMismatch",
+        "expected": 1,
+        "actual": 2
+      },
+      "expected_fault": "protocol",
+      "description": "Skipped policy_seq (0 -> 2) rejected as PolicySequenceMismatch."
+    },
+    {
+      "id": "endorsement-skipped-policy-seq",
+      "file": "malformed/endorsement-skipped-policy-seq.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b02818120f5aa3f92df425a01c8152f10394c56abfed907dce0ba3cddef20485758d8170f0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f204c0b7d57a5ff5dc430fdf1878f449c25266b757a22c9e57fe248f22a14b731c920202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20c5f879de92911038dda1fcd62ba29d7f22aabc9a96a86c6a931b7050cb99fcb5",
+      "kind": "policy_chain_step",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "policy_file": "malformed/policy-skipped-seq2-object.bin",
+      "expected_error": {
+        "variant": "PolicySequenceMismatch",
+        "expected": 1,
+        "actual": 2
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement skipping from policy_seq 0 directly to policy_seq 2."
+    },
+    {
+      "id": "endorsement-noncanonical-hash-v2",
+      "file": "malformed/endorsement-noncanonical-hash-v2.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b02818120435f47a753457c47a95dbf0b8a28a7ba9f32a43e5032c50e9fdf7b9ac6fc134a0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20fe6fa49553ed97c5aeea1ea1bb04ce512b8b3f08ce6b09880d3a77626114a2f520404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f20c06e15df29a7c8d2459d6cb4de11aa973bc6badb5fbab4059cf2793b801cbe46",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        },
+        {
+          "policy_file": "valid/policy-migration-v2-sha512-object.bin",
+          "endorsement_file": "malformed/endorsement-noncanonical-hash-v2.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "HashAlgorithm",
+        "expected": 132,
+        "actual": 129
+      },
+      "expected_fault": "protocol",
+      "description": "P2 endorsed with SHA-256 (0x81) CID when P1.next_policy_format mandated SHA-512 (0x84) -> NonCanonicalFormat."
+    },
+    {
+      "id": "endorsement-unsupported-scheduled-hash-v1",
+      "file": "malformed/endorsement-unsupported-scheduled-hash-v1.bin",
+      "raw_hex": "00434f4c434f4c4c818181812007a1a50da55138e92dc8fac1a28c3ba7339adfe116426a4d5a3a2c59513f02ed01818120bda4dd65a32e09dc1a39130ded08826e03040c8f50c5afdd68b6e3b18a65026d0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20c00fb1df31cffc037735316b1aea4b39b2abee325393c3190c47cae59fa28c3520202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2007e5119d50dee180f26954dcffae768469c3326f11e040d5f0b2fe0efdd9c574",
+      "kind": "policy_chain",
+      "collection_id": "col-81812007a1a50da55138e92dc8fac1a28c3ba7339adfe116426a4d5a3a2c59513f02ed",
+      "genesis_file": "boundary/policy-genesis-schedules-future-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "malformed/endorsement-unsupported-scheduled-hash-v1.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "HashAlgorithm",
+        "id": 130,
+        "reason": "Unknown"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Un-upgraded host verifying P1 when P0.next_policy_format scheduled unrecognized hash 0x82 returns UnsupportedFormat (PolicyGap), not NonCanonicalFormat."
+    },
+    {
+      "id": "policy-successor-noncanonical-version-object",
+      "file": "malformed/policy-successor-noncanonical-version-object.bin",
+      "raw_hex": "8101818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac481810000898201818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4818481818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "malformed/policy-successor-noncanonical-version-object.bin",
+          "endorsement_file": "malformed/endorsement-noncanonical-version-v1.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "PolicyVersion",
+        "expected": 129,
+        "actual": 130
+      },
+      "expected_fault": "protocol",
+      "description": "CID-valid P1 declaring policy_version 0x82 when P0.next_policy_format mandated 0x81 -> NonCanonicalFormat."
+    },
+    {
+      "id": "endorsement-noncanonical-version-v1",
+      "file": "malformed/endorsement-noncanonical-version-v1.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b01818120a53cb99a688ed9505011a3f4ba6df87bd82545895bc0aeeb00ccbaf0f95ce35f0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20bcab3fa30d8b2579a0fef5b9e9a8cae048edda78803f34dfd347c7277736fc7320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2047f74e66ccc2fd6b588e8bb8297e3b050a275e7d1a24a7fc03a45d7298bc4c08",
+      "kind": "policy_chain_step",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "policy_file": "malformed/policy-successor-noncanonical-version-object.bin",
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "PolicyVersion",
+        "expected": 129,
+        "actual": 130
+      },
+      "expected_fault": "protocol",
+      "description": "Endorsement paired with non-canonical policy_version P1 object."
+    },
+    {
+      "id": "policy-successor-cid-bitflip-object",
+      "file": "malformed/policy-successor-cid-bitflip-object.bin",
+      "raw_hex": "8001818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac481810000898101818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4818481818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "malformed/policy-successor-cid-bitflip-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "CidMismatch"
+      },
+      "expected_fault": "peer",
+      "description": "Bitflip in byte 0 of P1 raw bytes caught at Step 1 as CidMismatch (Peer fault) before outer format parsing."
+    },
+    {
+      "id": "endorsement-durable-policy",
+      "file": "malformed/endorsement-durable-policy.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f200c035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d",
+      "kind": "policy_endorsement",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "EndorsementVersion",
+        "id": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Draft PolicyEndorsement rejected under FormatPolicy::DurableOnly."
+    },
+    {
+      "id": "policy-chain-rollback-anchor",
+      "file": "malformed/policy-chain-rollback-anchor.bin",
+      "raw_hex": "81008181000089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "kind": "policy_chain",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "steps": [],
+      "anchor": {
+        "policy_seq": 1,
+        "policy_cid": "8181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c"
+      },
+      "expected_error": {
+        "variant": "PolicyRollback",
+        "incoming_policy_seq": 0,
+        "accepted_policy_seq": 1
+      },
+      "expected_fault": "protocol",
+      "description": "Valid genesis-only chain rejected as PolicyRollback against local anchor at policy_seq = 1."
+    },
+    {
+      "id": "signed-head-seq-zero",
+      "file": "malformed/signed-head-seq-zero.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4008181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345000000000120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20d5a922a762deab1a61eccb785b534013b8d992fd042c0291d693f9f360cf9223",
+      "kind": "signed_head_decode",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with seq == 0 rejected (epoch-local seq must be >= 1)."
+    },
+    {
+      "id": "signed-head-valid-until-without-issued-at",
+      "file": "malformed/signed-head-valid-until-without-issued-at.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e9173450000000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20c2c7bcb48ed18a09e642f3b38b78b5611ebb779ee522b67a50e19f35f123addd",
+      "kind": "signed_head_decode",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead declaring valid_until without issued_at rejected."
+    },
+    {
+      "id": "signed-head-valid-until-before-issued-at",
+      "file": "malformed/signed-head-valid-until-before-issued-at.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000000007d00100000000000007cf0120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20946e6bf5b51d3829196dcd753d5378a9102472f32d5f50a98eb1f31183183b42",
+      "kind": "signed_head_decode",
+      "expected_error": {
+        "variant": "MalformedEncoding"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with valid_until < issued_at rejected."
+    },
+    {
+      "id": "signed-head-wrong-record-kind",
+      "file": "malformed/signed-head-wrong-record-kind.bin",
+      "raw_hex": "00434f4c434f4c4c8181818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b018181207770afbed10771f19a6b771133150b8bc9ae656f35bfe7179d4b7666b254bf7c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f200c035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d",
+      "kind": "signed_head_decode",
+      "expected_error": {
+        "variant": "UnexpectedRecordKind",
+        "expected": "SignedHead",
+        "actual": "PolicyEndorsement"
+      },
+      "expected_fault": "protocol",
+      "description": "PolicyEndorsement bytes passed to decode_signed_head rejected with UnexpectedRecordKind."
+    },
+    {
+      "id": "signed-head-unsorted-signers",
+      "file": "malformed/signed-head-unsorted-signers.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20e8e2d98b8da742929260423610aa56ee76dfa9a73285f1e26f240fd59255056c20a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b13",
+      "kind": "signed_head_decode",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateKeys",
+        "field": "PublisherSignatures",
+        "index": 1,
+        "order_kind": "Unsorted"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with unsorted publisher_signatures."
+    },
+    {
+      "id": "signed-head-bad-signature",
+      "file": "malformed/signed-head-bad-signature.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b93",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "expected_error": {
+        "variant": "InvalidSignature",
+        "role": "Publisher",
+        "index": 0
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with tampered publisher signature rejected by deterministic verifier."
+    },
+    {
+      "id": "signed-head-unauthorized-signer",
+      "file": "malformed/signed-head-unauthorized-signer.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20d4266fc3b3f394359fbf6833e881a47f39e4f8094ab3732ffcdc8f1fe85fc6ef",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "expected_error": {
+        "variant": "UnauthorizedSigner",
+        "role": "Publisher",
+        "index": 0
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead signed by governance key G1 (not in publisher_keys) rejected as UnauthorizedSigner."
+    },
+    {
+      "id": "signed-head-insufficient-quorum",
+      "file": "malformed/signed-head-insufficient-quorum.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e008181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2e8078181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694b2d000120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2035694824aef59ea18bd7fb5eb77af20b2e1a8b3e0047493de0dd9c164b70349c",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e",
+      "genesis_file": "boundary/policy-high-min-head-seq-object.bin",
+      "steps": [],
+      "expected_error": {
+        "variant": "InsufficientQuorum",
+        "role": "Publisher",
+        "verified": 1,
+        "required": 2
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with 1 valid publisher signature when publisher_threshold == 2."
+    },
+    {
+      "id": "signed-head-below-min-head-seq",
+      "file": "malformed/signed-head-below-min-head-seq.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e008181204a497a991c9a1848f7fd7f832fbc82578f213657947c909a69a68da5e5fdf1b2e7078181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345000000000220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf202523abe8a5373069e3ed5355d0be1b55179a2aefd8122d23156cdac5e3a1cfeb20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf2095d257bf1ce207ad456cbcef47f2054d54b19f0fe699771a1a66a73d3ac12ac3",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120f86cbdce754a808218b3679efb24b1f70ab336ad8d60c31d21bb1e01083ee34e",
+      "genesis_file": "boundary/policy-high-min-head-seq-object.bin",
+      "steps": [],
+      "expected_error": {
+        "variant": "HeadSeqBelowPolicyMin",
+        "seq": "999",
+        "min_head_seq": "1000"
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead with seq = 999 below active policy min_head_seq = 1000."
+    },
+    {
+      "id": "signed-head-noncanonical-policy-cid-hash",
+      "file": "malformed/signed-head-noncanonical-policy-cid-hash.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818440be6275a186a0b836f8b90e56d1d279865c860613179a5bf3e758df2453137b291e0f4c1377d377bb52daf52e770c66ad5ae8c468ba6ad73655fa1bcd95a79577018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e917345000000000120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20d446f81a429c91e47bb0d0b1010120dbb90b296bf55674d0826f52380e03e19a",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "HashAlgorithm",
+        "expected": 129,
+        "actual": 132
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead carrying SHA-512 policy_cid in a SHA-256 epoch -> NonCanonicalFormat."
+    },
+    {
+      "id": "signed-head-wrong-prev-head-hash-alg",
+      "file": "malformed/signed-head-wrong-prev-head-hash-alg.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b028184405730e3a3fe838b559a209209a91374acaf179d064b94497b1925534409d761cc066c569fbf223b0633b2df297183bc8a8eaf53cdc9f6ce59f538c2d2ef6c3ace018181204cabc05848e9ce05f4010fc40a06aee1191a8b1f9c3a81df69a4bfb91396e6ec01812008693b2d12d3a0c54c2bf75d0969043af39221f5430728f5e89dc24b7020808f0000000120c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf207f0a913bd50bc6c1eaba5db1b62cb28dab45aab021c0492b38801ac798f42b95",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        },
+        {
+          "policy_file": "valid/policy-migration-v2-sha512-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v2-sha512.bin"
+        }
+      ],
+      "expected_error": {
+        "variant": "NonCanonicalFormat",
+        "field": "PrevHeadHashAlgorithm",
+        "expected": 132,
+        "actual": 129
+      },
+      "expected_fault": "protocol",
+      "description": "SignedHead in SHA-512 epoch 2 carrying a SHA-256 prev_head_hash -> NonCanonicalFormat."
+    },
+    {
+      "id": "signed-head-rollback-same-epoch",
+      "file": "malformed/signed-head-rollback-same-epoch.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b13",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [],
+      "local_head_pos": {
+        "policy_seq": 0,
+        "seq": "2"
+      },
+      "expected_error": {
+        "variant": "HeadRollback",
+        "incoming_policy_seq": 0,
+        "incoming_seq": "1",
+        "floor_policy_seq": 0,
+        "floor_seq": "2"
+      },
+      "expected_fault": "protocol",
+      "description": "Valid SignedHead (0, 1) rejected as HeadRollback against local_head_pos (0, 2)."
+    },
+    {
+      "id": "signed-head-rollback-old-epoch",
+      "file": "malformed/signed-head-rollback-old-epoch.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4ffffffffffffffffff018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000000000640100000000000000c80120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20c839b47bba05df5d6198cf24f0a92583a0a10c4fee2b3ef433c52e39dae5b2d8",
+      "kind": "signed_head_verify",
+      "collection_id": "col-818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b",
+      "genesis_file": "valid/policy-genesis-v0-object.bin",
+      "steps": [
+        {
+          "policy_file": "valid/policy-successor-v1-object.bin",
+          "endorsement_file": "valid/policy-endorsement-v1-quorum-ab.bin"
+        }
+      ],
+      "local_head_pos": {
+        "policy_seq": 0,
+        "seq": "18446744073709551615"
+      },
+      "expected_error": {
+        "variant": "HeadRollback",
+        "incoming_policy_seq": 0,
+        "incoming_seq": "18446744073709551615",
+        "floor_policy_seq": 1,
+        "floor_seq": "1"
+      },
+      "expected_fault": "protocol",
+      "description": "Revoked-epoch SignedHead (0, u64::MAX) rejected as HeadRollback once PolicyRecord(1) is active."
+    },
+    {
+      "id": "signed-head-durable-policy",
+      "file": "malformed/signed-head-durable-policy.bin",
+      "raw_hex": "00434f4c434f4c4c8281818120ced08eba34025741ad1e1bff741ac80c64bfbad6ed4e534b7c8d02c1cb6cce7b00818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4018181205aca9b9cf63460806bf1af0c9101338d551cffb313ee2fb0914779733e91734500000100000000694b2d000100000000694c7e800120a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20377e3756b03ff2356e78c75d5a31b430c2a7d13f5d1f7c588e3d5fd9ad8c7b13",
+      "kind": "signed_head_decode",
+      "policy": "durable_only",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "field": "HeadVersion",
+        "id": 129,
+        "reason": "DraftNotAllowed"
+      },
+      "expected_fault": "policy_gap",
+      "description": "Draft SignedHead rejected under FormatPolicy::DurableOnly."
+    }
+  ]
+}
