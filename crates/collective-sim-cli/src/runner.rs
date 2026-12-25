@@ -58,7 +58,7 @@ use crate::scorecard::{
 };
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, SamplingLocalStore,
-    Stage2Observer, WeakStage2Observer,
+    Stage2Observer, WeakStage2Observer, verified_durable_object,
 };
 
 /// Error returned while constructing or running a deterministic simulation.
@@ -1742,8 +1742,16 @@ fn run_single_seed_inner(
             })?;
 
             let obs_end = observer.clone();
+            let fatal_dep_end = Arc::clone(&fatal_error);
             sim.schedule_action_at(InstantNs::from_nanos(deadline_ns), move |_sim| {
-                obs_end.finalize_departure_wave(dep_idx, deadline_ns);
+                if let Err(err) = obs_end.finalize_departure_wave(dep_idx, deadline_ns) {
+                    record_fatal(
+                        &fatal_dep_end,
+                        RunError::new(format!(
+                            "finalize departure wave {dep_idx} at {deadline_ns} ns: {err}"
+                        )),
+                    );
+                }
             })?;
         }
     }
@@ -2505,12 +2513,14 @@ fn run_single_seed_inner(
     }
 
     // Finalize Stage 2 timelines and wire splits at exact t_end before host shutdown.
-    let stage2 = observer.finish(
-        t_warm_ns,
-        t_end_ns,
-        per_host_protocol_state,
-        per_host_replication_stats,
-    );
+    let stage2 = observer
+        .finish(
+            t_warm_ns,
+            t_end_ns,
+            per_host_protocol_state,
+            per_host_replication_stats,
+        )
+        .map_err(|err| RunError::new(format!("stage2 finalize failed: {err}")))?;
 
     // Aggregate total honest network telemetry across all honest hosts
     // (including traffic incurred before any host departed).
@@ -2869,8 +2879,7 @@ fn resolve_dag_leaf_path(
     for (depth, key) in path.iter().enumerate() {
         let cur_cid = current_ref.cid().clone();
         if !branch_cache.contains_key(&cur_cid) {
-            let raw_opt = primary_store
-                .get_durable_object(&cur_cid)
+            let raw_opt = verified_durable_object(primary_store, &cur_cid)
                 .or_else(|| observer.and_then(|o| o.lookup_durable_object_any_honest(&cur_cid)));
             let Some(raw) = raw_opt else {
                 // An unchanged interior branch may already have been lost in an
@@ -4485,7 +4494,7 @@ mod tests {
         })
         .unwrap();
         observer.on_host_flushed(HostId::new(0), 3_000);
-        observer.finalize_departure_wave(0, 4_000);
+        observer.finalize_departure_wave(0, 4_000).unwrap();
 
         // Now perform a genuine non-departure deletion on host 1 at t = 5_000
         // (dropping replica count from 2 -> 1 < 2): Wave 1's k2 and k_target
@@ -4498,9 +4507,11 @@ mod tests {
         })
         .unwrap();
         observer.on_host_flushed(HostId::new(1), 5_000);
-        observer.finalize_departure_wave(1, 6_000);
+        observer.finalize_departure_wave(1, 6_000).unwrap();
 
-        let telemetry = observer.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+        let telemetry = observer
+            .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+            .unwrap();
         let w0 = &telemetry.departures[0];
         assert!(
             w0.recovery_completed,
@@ -5346,7 +5357,9 @@ mod tests {
             }
             other => panic!("expected PlacementSearch error, got {other:?}"),
         }
-        let finished_err = exhausted_obs.finish(0, 2_000, BTreeMap::new(), BTreeMap::new());
+        let finished_err = exhausted_obs
+            .finish(0, 2_000, BTreeMap::new(), BTreeMap::new())
+            .unwrap();
         assert!(
             finished_err.departures.is_empty(),
             "exhausted departure wave must not record a downgraded recovery tracker"
@@ -5359,8 +5372,10 @@ mod tests {
         exact_obs
             .begin_departure_wave(0, 1_000, 10_000, 2, &[HostId::new(4)], false)
             .expect("exact search determines k_target=2");
-        exact_obs.finalize_departure_wave(0, 2_000);
-        let finished_ok = exact_obs.finish(0, 2_000, BTreeMap::new(), BTreeMap::new());
+        exact_obs.finalize_departure_wave(0, 2_000).unwrap();
+        let finished_ok = exact_obs
+            .finish(0, 2_000, BTreeMap::new(), BTreeMap::new())
+            .unwrap();
         assert_eq!(finished_ok.departures.len(), 1);
         assert_eq!(finished_ok.departures[0].k_target, 2);
         assert!(!finished_ok.departures[0].recovery_completed);
@@ -5515,8 +5530,10 @@ mod tests {
         observer
             .begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
             .expect("departure wave begins");
-        observer.finalize_departure_wave(0, 6_000);
-        let telemetry = observer.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+        observer.finalize_departure_wave(0, 6_000).unwrap();
+        let telemetry = observer
+            .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+            .unwrap();
 
         // Confirm L0 and L1 truly survive durably on Host 1's LocalStore while B0 is gone.
         let h1_durable = stores[&HostId::new(1)].durable_object_cids();
@@ -5666,8 +5683,10 @@ mod tests {
             sim.depart_host(HostId::new(0)).unwrap();
             obs.begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
                 .expect("departure begins");
-            obs.finalize_departure_wave(0, 6_000);
-            let tel = obs.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+            obs.finalize_departure_wave(0, 6_000).unwrap();
+            let tel = obs
+                .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
             let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
 
             assert_eq!(dur.pre_depart_bytes, 2048);
@@ -5743,8 +5762,10 @@ mod tests {
 
             // Finalize at t=11_000 while Host 3's copy is STILL volatile/unflushed:
             // k=2 recovered at 3_000, k_target=3 remains UNRECOVERED!
-            obs.finalize_departure_wave(0, 11_000);
-            let tel = obs.finish(0, 11_000, BTreeMap::new(), BTreeMap::new());
+            obs.finalize_departure_wave(0, 11_000).unwrap();
+            let tel = obs
+                .finish(0, 11_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
             let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
 
             assert_eq!(dur.data_loss_fraction(), 0.0);
@@ -5930,8 +5951,10 @@ mod tests {
         sim.depart_host(HostId::new(3)).unwrap();
         obs.begin_departure_wave(0, 1_000, 5_000, 3, &[HostId::new(3)], false)
             .expect("departure begins");
-        obs.finalize_departure_wave(0, 6_000);
-        let tel = obs.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+        obs.finalize_departure_wave(0, 6_000).unwrap();
+        let tel = obs
+            .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+            .unwrap();
         let dur_frac = SeedDurability::from_departures(&tel.departures).expect("durability");
         assert!(!dur_frac.recovery_completed);
         assert_eq!(dur_frac.recovery_time_ns, None);
@@ -6158,5 +6181,1181 @@ mod tests {
         assert!(hc_early.total_state_bytes > 0);
         assert!(hc_early.total_index_entries > 0);
         assert_eq!(hc_early.surviving_honest_hosts, 3);
+    }
+
+    #[test]
+    fn corrupt_durable_copy_never_satisfies_warmup_repair_or_edit_convergence_in_either_host_order()
+    {
+        use crate::stage2::WireByteSplit;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        let encode = |links: &[Cid], payload: &[u8]| {
+            let mut sorted = links.to_vec();
+            sorted.sort();
+            let enc = encode_object(
+                &sorted,
+                payload,
+                CompressionCodec::NONE,
+                WriteEncryption::None,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("encode");
+            (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+        };
+
+        let (leaf_v0_cid, leaf_v0_raw) = encode(&[], &vec![b'a'; 2048]);
+        let (root_v0_cid, root_v0_raw) = encode(std::slice::from_ref(&leaf_v0_cid), b"root-v0");
+        let (leaf_v1_cid, leaf_v1_raw) = encode(&[], &vec![b'b'; 2048]);
+        let (root_v1_cid, root_v1_raw) = encode(std::slice::from_ref(&leaf_v1_cid), b"root-v1");
+
+        let mut surviving_bytes_by_order = Vec::new();
+        let mut durable_integrals_by_order = Vec::new();
+
+        for (corrupt_idx, healthy_idx) in [(0u64, 1u64), (1u64, 0u64)] {
+            // Sub-case A: One corrupt copy + one healthy copy blocks warmup,
+            // edit convergence, and departure repair; an unflushed repair leaves
+            // them blocked; flushing the repair unblocks all three at exact t_flush.
+            let mut sim = Simulator::new(SimConfig::new(6200 + corrupt_idx));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..3u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+
+            // Seed hosts 0 and 1 with flushed v0 and v1 objects, then corrupt
+            // both leaf copies on `corrupt_idx`.
+            for idx in [0u64, 1u64] {
+                let s = stores[&HostId::new(idx)].clone();
+                let objs = vec![
+                    (root_v0_cid.clone(), Arc::clone(&root_v0_raw)),
+                    (leaf_v0_cid.clone(), Arc::clone(&leaf_v0_raw)),
+                    (root_v1_cid.clone(), Arc::clone(&root_v1_raw)),
+                    (leaf_v1_cid.clone(), Arc::clone(&leaf_v1_raw)),
+                ];
+                sim.block_on(async move {
+                    for (c, r) in objs {
+                        s.put_object(&c, r).await.unwrap();
+                    }
+                    s.flush().await.unwrap();
+                })
+                .unwrap();
+            }
+
+            let corrupt_host = HostId::new(corrupt_idx);
+            let healthy_host = HostId::new(healthy_idx);
+            let durable_before_corrupt = stores[&corrupt_host].usage_snapshot().durable_bytes();
+            assert!(stores[&corrupt_host].corrupt_stored_object(&leaf_v0_cid));
+            assert!(stores[&corrupt_host].corrupt_stored_object(&leaf_v1_cid));
+            // Corrupt physical bytes stay in LocalStore durable accounting until repaired.
+            assert_eq!(
+                stores[&corrupt_host].usage_snapshot().durable_bytes(),
+                durable_before_corrupt,
+                "corrupt physical bytes must remain in storage accounting"
+            );
+
+            let obs = Stage2Observer::new(stores.clone(), transports, true, 2, 10_000);
+            obs.register_initial_edition(
+                ActiveEdition {
+                    edition_index: 0,
+                    root_ref: ObjectRef::public(root_v0_cid.clone()),
+                    envelope_cid: None,
+                    leaf_entries: vec![LogicalLeafEntry {
+                        cid: leaf_v0_cid.clone(),
+                        leaf_position: 0,
+                        revision: 0,
+                        logical_bytes: 2048,
+                        path_cids: vec![root_v0_cid.clone(), leaf_v0_cid.clone()],
+                    }],
+                    leaf_paths: vec![],
+                    leaf_payloads: vec![],
+                    member_cids: BTreeSet::from([root_v0_cid.clone(), leaf_v0_cid.clone()]),
+                    retired: false,
+                    in_u_corpus: true,
+                },
+                0,
+            );
+            obs.on_host_flushed(healthy_host, 500);
+
+            // Commit edit v1 at t = 1_000 (k_target = 2, deadline = 8_000).
+            let edit_sig = CancellationToken::new();
+            obs.register_scheduled_edit(0, 1_000, false, healthy_host, 2, vec![0]);
+            obs.commit_edit_edition(
+                0,
+                1_000,
+                8_000,
+                root_v0_cid.clone(),
+                ActiveEdition {
+                    edition_index: 1,
+                    root_ref: ObjectRef::public(root_v1_cid.clone()),
+                    envelope_cid: None,
+                    leaf_entries: vec![LogicalLeafEntry {
+                        cid: leaf_v1_cid.clone(),
+                        leaf_position: 0,
+                        revision: 1,
+                        logical_bytes: 2048,
+                        path_cids: vec![root_v1_cid.clone(), leaf_v1_cid.clone()],
+                    }],
+                    leaf_paths: vec![],
+                    leaf_payloads: vec![],
+                    member_cids: BTreeSet::from([root_v1_cid.clone(), leaf_v1_cid.clone()]),
+                    retired: false,
+                    in_u_corpus: true,
+                },
+                vec![root_v1_cid.clone(), leaf_v1_cid.clone()],
+                (root_v1_raw.len() + leaf_v1_raw.len()) as u64,
+                WireByteSplit::default(),
+                edit_sig.clone(),
+            );
+            assert!(
+                !edit_sig.is_cancelled(),
+                "corrupt flushed copy must not satisfy edit convergence (corrupt_idx={corrupt_idx})"
+            );
+
+            // Depart Host 2 at t = 2_000 (leaves Host 0 and Host 1: 1 healthy + 1 corrupt).
+            sim.depart_host(HostId::new(2)).unwrap();
+            obs.begin_departure_wave(0, 2_000, 6_000, 2, &[HostId::new(2)], false)
+                .expect("departure begins");
+
+            // Unflushed repair on corrupt_host at t = 3_000 must NOT satisfy warmup,
+            // edit convergence, or departure repair!
+            let s_corrupt = stores[&corrupt_host].clone();
+            let (l0c, l0r, l1c, l1r) = (
+                leaf_v0_cid.clone(),
+                Arc::clone(&leaf_v0_raw),
+                leaf_v1_cid.clone(),
+                Arc::clone(&leaf_v1_raw),
+            );
+            sim.block_on(async move {
+                s_corrupt.put_object(&l0c, l0r).await.unwrap();
+                s_corrupt.put_object(&l1c, l1r).await.unwrap();
+                // Deliberately NO flush() yet!
+            })
+            .unwrap();
+            obs.on_host_flushed(healthy_host, 3_000);
+            assert!(
+                !edit_sig.is_cancelled(),
+                "unflushed repair must not satisfy edit convergence"
+            );
+
+            // Flush the repair at t = 4_000 -> warmup, edit, and repair ALL converge at 4_000!
+            let s_flush = stores[&corrupt_host].clone();
+            sim.block_on(async move { s_flush.flush().await.unwrap() })
+                .unwrap();
+            obs.on_host_flushed(corrupt_host, 4_000);
+            assert!(
+                edit_sig.is_cancelled(),
+                "flushed repair must unblock edit convergence"
+            );
+
+            obs.finalize_departure_wave(0, 8_000).unwrap();
+            let tel = obs
+                .finish(0, 8_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
+            assert!(tel.replication.initial_converged);
+            assert_eq!(tel.replication.t_initial_converged_ns, Some(4_000));
+            assert_eq!(tel.edits[0].t_propagated_ns, Some(4_000));
+            assert!(tel.edits[0].converged);
+
+            let dep = &tel.departures[0];
+            assert_eq!(dep.pre_depart_bytes, 4096);
+            assert_eq!(dep.verifiable_surviving_bytes, 4096);
+            assert_eq!(dep.t_safe_k2_ns, Some(4_000));
+            assert_eq!(dep.t_restored_ns, Some(4_000));
+            assert_eq!(dep.recovery_time_ns, Some(2_000));
+            assert_eq!(dep.time_below_k2_ns, Some(2_000));
+            assert!(dep.recovery_completed);
+            // At t = 2_000 (before flush), both leaves had only 1 valid replica!
+            assert_eq!(dep.replica_timeline[0].min_recoverable_replicas, 1);
+            assert_eq!(dep.replica_timeline[0].objects_below_k2, 2);
+
+            // Sub-case B: Unrepaired corrupt copy yields exact 1 valid replica,
+            // unrecovered k=2, identical surviving bytes, and retains corrupt physical
+            // bytes in storage accounting in BOTH host orders.
+            let mut sim_b = Simulator::new(SimConfig::new(6210 + corrupt_idx));
+            let mut stores_b = BTreeMap::new();
+            let mut transports_b = BTreeMap::new();
+            for idx in 0..3u64 {
+                let ctx = sim_b
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores_b.insert(ctx.host_id(), ctx.store().clone());
+                transports_b.insert(ctx.host_id(), ctx.transport().clone());
+            }
+            for idx in [0u64, 1u64] {
+                let s = stores_b[&HostId::new(idx)].clone();
+                let (rc, rr, lc, lr) = (
+                    root_v0_cid.clone(),
+                    Arc::clone(&root_v0_raw),
+                    leaf_v0_cid.clone(),
+                    Arc::clone(&leaf_v0_raw),
+                );
+                sim_b
+                    .block_on(async move {
+                        s.put_object(&rc, rr).await.unwrap();
+                        s.put_object(&lc, lr).await.unwrap();
+                        s.flush().await.unwrap();
+                    })
+                    .unwrap();
+            }
+            assert!(stores_b[&HostId::new(corrupt_idx)].corrupt_stored_object(&leaf_v0_cid));
+            let obs_b = Stage2Observer::new(stores_b, transports_b, true, 2, 5_000);
+            obs_b.register_initial_edition(
+                ActiveEdition {
+                    edition_index: 0,
+                    root_ref: ObjectRef::public(root_v0_cid.clone()),
+                    envelope_cid: None,
+                    leaf_entries: vec![LogicalLeafEntry {
+                        cid: leaf_v0_cid.clone(),
+                        leaf_position: 0,
+                        revision: 0,
+                        logical_bytes: 2048,
+                        path_cids: vec![root_v0_cid.clone(), leaf_v0_cid.clone()],
+                    }],
+                    leaf_paths: vec![],
+                    leaf_payloads: vec![],
+                    member_cids: BTreeSet::from([root_v0_cid.clone(), leaf_v0_cid.clone()]),
+                    retired: false,
+                    in_u_corpus: true,
+                },
+                0,
+            );
+            sim_b.depart_host(HostId::new(2)).unwrap();
+            obs_b
+                .begin_departure_wave(0, 1_000, 4_000, 2, &[HostId::new(2)], false)
+                .expect("departure begins");
+            obs_b.finalize_departure_wave(0, 5_000).unwrap();
+            let tel_b = obs_b
+                .finish(0, 5_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
+            assert!(!tel_b.replication.initial_converged);
+            let dur_b = SeedDurability::from_departures(&tel_b.departures).expect("durability");
+            assert_eq!(dur_b.verifiable_surviving_bytes, 2048);
+            assert_eq!(dur_b.data_loss_fraction(), 0.0);
+            assert!(!dur_b.recovery_completed);
+            assert_eq!(dur_b.recovery_time_ns, None);
+            assert_eq!(dur_b.time_below_k2_ns, None);
+            assert_eq!(dur_b.unrestored_objects_at_deadline, 1);
+            assert_eq!(dur_b.recoverable_objects, 2);
+
+            let hc_b = SeedHostingCost::from_stage2(&tel_b).expect("hosting cost");
+            let expected_two_host_bytes = 2 * (root_v0_raw.len() + leaf_v0_raw.len()) as u128;
+            assert_eq!(
+                hc_b.window_durable_byte_ns,
+                expected_two_host_bytes * 5_000,
+                "corrupt physical copy must remain counted in durable storage integral"
+            );
+            surviving_bytes_by_order.push(dur_b.verifiable_surviving_bytes);
+            durable_integrals_by_order.push(hc_b.window_durable_byte_ns);
+        }
+
+        assert_eq!(surviving_bytes_by_order[0], surviving_bytes_by_order[1]);
+        assert_eq!(durable_integrals_by_order[0], durable_integrals_by_order[1]);
+    }
+
+    #[test]
+    fn corrupt_primary_or_first_host_copy_falls_back_to_intact_copy_for_path_resolution_and_member_collection()
+     {
+        use collective_host::encode_dag_node_object;
+        use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
+
+        let bounds = ObjectBounds::DRAFT_DEFAULT;
+        let policy = FormatPolicy::AllowDraft;
+
+        let leaf_enc = encode_dag_node_object(
+            &DagNode::Leaf(vec![b'p'; 1024]),
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        )
+        .expect("encode leaf");
+        let branch_key = b"c0000".to_vec();
+        let leaf_key = b"c0000".to_vec();
+        let branch_enc = encode_dag_node_object(
+            &DagNode::Branch(BTreeMap::from([(
+                leaf_key.clone(),
+                ObjectRef::public(leaf_enc.cid().clone()),
+            )])),
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        )
+        .expect("encode branch");
+        let root_enc = encode_dag_node_object(
+            &DagNode::Branch(BTreeMap::from([(
+                branch_key.clone(),
+                ObjectRef::public(branch_enc.cid().clone()),
+            )])),
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy,
+        )
+        .expect("encode root");
+
+        let root_cid = root_enc.cid().clone();
+        let branch_cid = branch_enc.cid().clone();
+        let leaf_cid = leaf_enc.cid().clone();
+        let root_raw: Arc<[u8]> = Arc::from(root_enc.raw_bytes());
+        let branch_raw: Arc<[u8]> = Arc::from(branch_enc.raw_bytes());
+        let leaf_raw: Arc<[u8]> = Arc::from(leaf_enc.raw_bytes());
+
+        for (corrupt_idx, healthy_idx) in [(0u64, 1u64), (1u64, 0u64)] {
+            let mut sim = Simulator::new(SimConfig::new(6220 + corrupt_idx));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..2u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                let s = ctx.store().clone();
+                let objs = vec![
+                    (root_cid.clone(), Arc::clone(&root_raw)),
+                    (branch_cid.clone(), Arc::clone(&branch_raw)),
+                    (leaf_cid.clone(), Arc::clone(&leaf_raw)),
+                ];
+                sim.block_on(async move {
+                    for (c, r) in objs {
+                        s.put_object(&c, r).await.unwrap();
+                    }
+                    s.flush().await.unwrap();
+                })
+                .unwrap();
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+
+            assert!(stores[&HostId::new(corrupt_idx)].corrupt_stored_object(&branch_cid));
+            let observer = Stage2Observer::new(stores.clone(), transports, false, 2, 1_000);
+
+            // 1. Path resolution starting from the CORRUPT primary store must skip
+            //    the corrupt local copy and fall back to the intact copy on the other host.
+            let mut cache = BTreeMap::new();
+            let (resolved_ref, resolved_path) = resolve_dag_leaf_path(
+                &stores[&HostId::new(corrupt_idx)],
+                Some(&observer),
+                &ObjectRef::public(root_cid.clone()),
+                &[branch_key.clone(), leaf_key.clone()],
+                None,
+                &mut cache,
+            )
+            .expect("path resolution must skip corrupt primary/earlier copy");
+            assert_eq!(resolved_ref.cid(), &leaf_cid);
+            assert_eq!(
+                resolved_path,
+                vec![root_cid.clone(), branch_cid.clone(), leaf_cid.clone()]
+            );
+
+            // 2. Also verify starting from the healthy primary store succeeds identically.
+            let mut cache_healthy = BTreeMap::new();
+            let (resolved_ref_h, resolved_path_h) = resolve_dag_leaf_path(
+                &stores[&HostId::new(healthy_idx)],
+                Some(&observer),
+                &ObjectRef::public(root_cid.clone()),
+                &[branch_key.clone(), leaf_key.clone()],
+                None,
+                &mut cache_healthy,
+            )
+            .expect("path resolution from healthy store succeeds");
+            assert_eq!(resolved_ref_h.cid(), &leaf_cid);
+            assert_eq!(resolved_path_h, resolved_path);
+
+            // 3. Visible member collection via observer must skip corrupt copy on
+            //    Host 0 or Host 1 and never truncate descendants beneath `branch_cid`.
+            let members = collect_visible_member_cids_from_observer(&observer, &root_cid);
+            assert_eq!(
+                members,
+                BTreeSet::from([root_cid.clone(), branch_cid.clone(), leaf_cid.clone()]),
+                "corrupt interior copy on host {corrupt_idx} must not truncate member collection"
+            );
+        }
+    }
+
+    #[test]
+    fn durability_volatile_interior_node_flushed_during_repair_is_tracked_in_horizon_recovery() {
+        use crate::scorecard::RecoveryScope;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        let encode = |links: &[Cid], payload: &[u8]| {
+            let mut sorted = links.to_vec();
+            sorted.sort();
+            let enc = encode_object(
+                &sorted,
+                payload,
+                CompressionCodec::NONE,
+                WriteEncryption::None,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("encode");
+            (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+        };
+
+        let (l0_cid, l0_raw) = encode(&[], &vec![b'0'; 1024]);
+        let (l1_cid, l1_raw) = encode(&[], &vec![b'1'; 1024]);
+        let (l2_cid, l2_raw) = encode(&[], &vec![b'2'; 1024]);
+        let (l3_cid, l3_raw) = encode(&[], &vec![b'3'; 1024]);
+        let (b0_cid, b0_raw) = encode(&[l0_cid.clone(), l1_cid.clone()], b"b0");
+        let (b1_cid, b1_raw) = encode(&[l2_cid.clone(), l3_cid.clone()], b"b1");
+        let (r_cid, r_raw) = encode(&[b0_cid.clone(), b1_cid.clone()], b"root");
+
+        let make_edition = || ActiveEdition {
+            edition_index: 0,
+            root_ref: ObjectRef::public(r_cid.clone()),
+            envelope_cid: None,
+            leaf_entries: vec![
+                LogicalLeafEntry {
+                    cid: l0_cid.clone(),
+                    leaf_position: 0,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b0_cid.clone(), l0_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l1_cid.clone(),
+                    leaf_position: 1,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b0_cid.clone(), l1_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l2_cid.clone(),
+                    leaf_position: 2,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b1_cid.clone(), l2_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l3_cid.clone(),
+                    leaf_position: 3,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b1_cid.clone(), l3_cid.clone()],
+                },
+            ],
+            leaf_paths: vec![],
+            leaf_payloads: vec![],
+            member_cids: BTreeSet::from([
+                r_cid.clone(),
+                b0_cid.clone(),
+                b1_cid.clone(),
+                l0_cid.clone(),
+                l1_cid.clone(),
+                l2_cid.clone(),
+                l3_cid.clone(),
+            ]),
+            retired: false,
+            in_u_corpus: true,
+        };
+
+        let all_objs = vec![
+            (r_cid.clone(), Arc::clone(&r_raw)),
+            (b0_cid.clone(), Arc::clone(&b0_raw)),
+            (b1_cid.clone(), Arc::clone(&b1_raw)),
+            (l0_cid.clone(), Arc::clone(&l0_raw)),
+            (l1_cid.clone(), Arc::clone(&l1_raw)),
+            (l2_cid.clone(), Arc::clone(&l2_raw)),
+            (l3_cid.clone(), Arc::clone(&l3_raw)),
+        ];
+        let without_b0: Vec<_> = all_objs
+            .iter()
+            .filter(|(c, _)| c != &b0_cid)
+            .cloned()
+            .collect();
+
+        // Case 1: Interior node B0 is volatile on Host 1 at departure, flushed at
+        // t = 3_000, and remains at only 1 durable copy at deadline t = 6_000.
+        // Horizon union has zero data loss AND MUST track B0 in recoverable_objects
+        // as under-replicated (never falsely reporting recovery_completed = true!).
+        {
+            let mut sim = Simulator::new(SimConfig::new(6230));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..3u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+            let s0 = stores[&HostId::new(0)].clone();
+            let s1 = stores[&HostId::new(1)].clone();
+            let s2 = stores[&HostId::new(2)].clone();
+            let (all0, wb1, wb2, b0c, b0r) = (
+                all_objs.clone(),
+                without_b0.clone(),
+                without_b0.clone(),
+                b0_cid.clone(),
+                Arc::clone(&b0_raw),
+            );
+            sim.block_on(async move {
+                for (c, r) in all0 {
+                    s0.put_object(&c, r).await.unwrap();
+                }
+                s0.flush().await.unwrap();
+
+                for (c, r) in wb1 {
+                    s1.put_object(&c, r).await.unwrap();
+                }
+                s1.flush().await.unwrap();
+                // Put B0 VOLATILE (unflushed) on Host 1 before departure!
+                s1.put_object(&b0c, b0r).await.unwrap();
+
+                for (c, r) in wb2 {
+                    s2.put_object(&c, r).await.unwrap();
+                }
+                s2.flush().await.unwrap();
+            })
+            .unwrap();
+
+            let obs = Stage2Observer::new(stores.clone(), transports, false, 2, 1_000);
+            obs.register_initial_edition(make_edition(), 0);
+            sim.depart_host(HostId::new(0)).unwrap();
+            obs.begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
+                .expect("departure begins");
+
+            // Host 1 flushes B0 during the repair window at t = 3_000 (1 durable copy only).
+            let s1_flush = stores[&HostId::new(1)].clone();
+            sim.block_on(async move { s1_flush.flush().await.unwrap() })
+                .unwrap();
+            obs.on_host_flushed(HostId::new(1), 3_000);
+
+            obs.finalize_departure_wave(0, 6_000).unwrap();
+            let tel = obs
+                .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
+            let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
+
+            assert_eq!(dur.pre_depart_bytes, 4096);
+            assert_eq!(dur.verifiable_surviving_bytes, 4096);
+            assert_eq!(dur.data_loss_fraction(), 0.0);
+            assert_eq!(dur.recovery_scope, RecoveryScope::Full);
+            assert_eq!(dur.permanently_lost_objects, 0);
+            assert_eq!(dur.recoverable_objects, 7);
+            assert_eq!(dur.unrestored_objects_at_deadline, 1);
+            assert!((dur.unrestored_object_fraction().unwrap() - (1.0 / 7.0)).abs() < 1e-12);
+            assert!(!dur.recovery_completed);
+            assert_eq!(dur.recovery_time_ns, None);
+            assert_eq!(dur.time_below_k2_ns, None);
+        }
+
+        // Case 2: Host 1 flushes B0 at t = 3_000 and Host 2 replicates & flushes B0
+        // at t = 4_500 -> exact recovery_time_ns = 3_500 and time_below_k2_ns = 3_500.
+        {
+            let mut sim = Simulator::new(SimConfig::new(6231));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..3u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+            let s0 = stores[&HostId::new(0)].clone();
+            let s1 = stores[&HostId::new(1)].clone();
+            let s2 = stores[&HostId::new(2)].clone();
+            let (all0, wb1, wb2, b0c, b0r) = (
+                all_objs,
+                without_b0.clone(),
+                without_b0,
+                b0_cid.clone(),
+                Arc::clone(&b0_raw),
+            );
+            sim.block_on(async move {
+                for (c, r) in all0 {
+                    s0.put_object(&c, r).await.unwrap();
+                }
+                s0.flush().await.unwrap();
+
+                for (c, r) in wb1 {
+                    s1.put_object(&c, r).await.unwrap();
+                }
+                s1.flush().await.unwrap();
+                s1.put_object(&b0c, b0r).await.unwrap();
+
+                for (c, r) in wb2 {
+                    s2.put_object(&c, r).await.unwrap();
+                }
+                s2.flush().await.unwrap();
+            })
+            .unwrap();
+
+            let obs = Stage2Observer::new(stores.clone(), transports, false, 2, 1_000);
+            obs.register_initial_edition(make_edition(), 0);
+            sim.depart_host(HostId::new(0)).unwrap();
+            obs.begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
+                .expect("departure begins");
+
+            let s1_flush = stores[&HostId::new(1)].clone();
+            sim.block_on(async move { s1_flush.flush().await.unwrap() })
+                .unwrap();
+            obs.on_host_flushed(HostId::new(1), 3_000);
+
+            let s2_rep = stores[&HostId::new(2)].clone();
+            let (b0c2, b0r2) = (b0_cid.clone(), Arc::clone(&b0_raw));
+            sim.block_on(async move {
+                s2_rep.put_object(&b0c2, b0r2).await.unwrap();
+                s2_rep.flush().await.unwrap();
+            })
+            .unwrap();
+            obs.on_host_flushed(HostId::new(2), 4_500);
+
+            obs.finalize_departure_wave(0, 6_000).unwrap();
+            let tel = obs
+                .finish(0, 6_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
+            let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
+
+            assert_eq!(dur.data_loss_fraction(), 0.0);
+            assert_eq!(dur.permanently_lost_objects, 0);
+            assert_eq!(dur.recoverable_objects, 7);
+            assert!(dur.recovery_completed);
+            assert_eq!(dur.recovery_time_ns, Some(3_500));
+            assert_eq!(dur.time_below_k2_ns, Some(3_500));
+            assert_eq!(dur.unrestored_objects_at_deadline, 0);
+        }
+    }
+
+    #[test]
+    fn hosting_cost_isolates_repair_window_wire_bytes_with_overlapping_waves_and_exact_conservation()
+     {
+        use crate::json::JsonValue;
+
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // Scenario with steady-state traffic BEFORE departures ([3s, 6s]),
+        // TWO OVERLAPPING departure repair waves:
+        //   Wave 0: [6s, 11s] (host 0 departs)
+        //   Wave 1: [8s, 13s] (host 1 departs -> overlaps Wave 0 on [8s, 11s]!)
+        // and steady-state traffic AFTER repair ([13s, 18s]).
+        let manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "repair-wire-isolation-overlap",
+                "windows": { "warmup_ms": 3000, "measurement_ms": 15000 },
+                "hosts": {
+                    "count": 6,
+                    "storage_budget_bytes": 10485760,
+                    "reader_initial_cache": "empty"
+                },
+                "dag": {
+                    "depth": 2,
+                    "fan_out": 2,
+                    "leaf_count": 4,
+                    "leaf_bytes": 2048,
+                    "publish_mode": "public",
+                    "pin_published_roots": true,
+                    "publisher_hosts": [0]
+                },
+                "replication": {
+                    "k_target": 3,
+                    "reconcile_interval_ms": 500,
+                    "initial_jitter_max_ms": 100,
+                    "wake_jitter_max_ms": 50,
+                    "volunteer_all_tracked_roots": true,
+                    "warmup_convergence_ms": 3000
+                },
+                "departures": [
+                    { "at_ms": 6000, "repair_horizon_ms": 5000, "hosts": [0] },
+                    { "at_ms": 8000, "repair_horizon_ms": 5000, "hosts": [1] }
+                ],
+                "workload": {
+                    "requests": [
+                        { "at_ms": 4000, "reader_host": 5, "leaf_index": 0 },
+                        { "at_ms": 7000, "reader_host": 5, "leaf_index": 1 },
+                        { "at_ms": 9500, "reader_host": 5, "leaf_index": 2 },
+                        { "at_ms": 12000, "reader_host": 5, "leaf_index": 3 },
+                        { "at_ms": 15000, "reader_host": 4, "leaf_index": 0 }
+                    ]
+                }
+            }"#,
+        )
+        .expect("valid overlapping-departure manifest");
+
+        let res = run_single_seed(&manifest, &profile, 6240).expect("run succeeds");
+        let hc = res.hosting_cost.as_ref().expect("hosting_cost active");
+
+        // Traffic occurred both inside repair windows AND outside repair windows.
+        assert!(
+            hc.repair_window_total_wire_bytes > 0,
+            "repair windows must capture nonzero honest wire traffic"
+        );
+        assert!(
+            hc.steady_state_total_wire_bytes > 0,
+            "pre- and post-repair periods must capture nonzero steady-state wire traffic"
+        );
+        assert_eq!(hc.per_wave_repair_wire.len(), 2);
+        let sum_individual_waves = hc.per_wave_repair_wire[0].total_wire_bytes()
+            + hc.per_wave_repair_wire[1].total_wire_bytes();
+        assert!(
+            sum_individual_waves > hc.repair_window_total_wire_bytes,
+            "overlapping waves ({sum_individual_waves} raw sum) must be unioned ({}) so overlap bytes are never charged twice",
+            hc.repair_window_total_wire_bytes
+        );
+
+        // Exact conservation across every byte counter.
+        assert_eq!(
+            hc.repair_window_total_wire_bytes + hc.steady_state_total_wire_bytes,
+            hc.window_total_wire_bytes
+        );
+        assert_eq!(
+            hc.repair_window_egress_bytes + hc.steady_state_egress_bytes,
+            hc.window_egress_bytes
+        );
+        assert_eq!(
+            hc.repair_window_ingress_bytes + hc.steady_state_ingress_bytes,
+            hc.window_ingress_bytes
+        );
+        assert_eq!(
+            hc.repair_window_control_bytes + hc.steady_state_control_bytes,
+            hc.window_control_bytes
+        );
+        assert_eq!(
+            hc.repair_window_payload_bytes + hc.steady_state_payload_bytes,
+            hc.window_payload_bytes
+        );
+
+        // Verify canonical JSON exposes both repair_window_traffic (with per_seed_waves)
+        // and steady_state_traffic with exact conservation.
+        let report = ScorecardReport::from_seed_results(
+            ScorecardProvenance {
+                simulator_version: SIMULATOR_VERSION.to_owned(),
+                suite: "test".to_owned(),
+                scenario_name: manifest.name.clone(),
+                profile_name: profile.name.clone(),
+                scenario_manifest_sha256: "a".repeat(64),
+                link_profile_sha256: "b".repeat(64),
+                seed_set_id: "overlap-test".to_owned(),
+                seeds: vec![6240],
+            },
+            vec![res],
+        );
+        let canonical = report.to_canonical_json().expect("canonical json");
+        let parsed = JsonValue::parse(&canonical).expect("parse canonical json");
+        let hc_dim = parsed
+            .as_object()
+            .unwrap()
+            .get("scenarios")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get(&manifest.name)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get(&profile.name)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("dimensions")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("hosting_cost")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let diags = hc_dim.get("diagnostics").unwrap().as_object().unwrap();
+        let rw_json = diags
+            .get("repair_window_traffic")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let ss_json = diags
+            .get("steady_state_traffic")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let total_json = hc_dim
+            .get("metrics")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("traffic_gb_per_useful_gb")
+            .unwrap()
+            .as_object()
+            .unwrap();
+
+        let rw_wire = rw_json["per_seed_wire_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let ss_wire = ss_json["per_seed_wire_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let tot_wire = total_json["per_seed_wire_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rw_wire + ss_wire, tot_wire);
+        let rw_egress = rw_json["egress"].as_object().unwrap()["per_seed_bytes"]
+            .as_array()
+            .unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let ss_egress = ss_json["egress"].as_object().unwrap()["per_seed_bytes"]
+            .as_array()
+            .unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let tot_egress = diags["window_egress_bytes_per_seed"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rw_egress + ss_egress, tot_egress);
+        let rw_ctrl = rw_json["per_seed_control_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let ss_ctrl = ss_json["per_seed_control_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let tot_ctrl = diags["window_control_bytes_per_seed"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rw_ctrl + ss_ctrl, tot_ctrl);
+        let rw_pay = rw_json["per_seed_payload_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let ss_pay = ss_json["per_seed_payload_bytes"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        let tot_pay = diags["window_payload_bytes_per_seed"].as_array().unwrap()[0]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rw_pay + ss_pay, tot_pay);
+        assert_eq!(
+            rw_json["per_seed_waves"].as_array().unwrap()[0]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn two_edition_shared_leaf_durability_vs_u_corpus_and_nonzero_grace_boundary() {
+        use crate::scorecard::RecoveryScope;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        // Part A: Two retained editions R1 (edition 0) and R2 (edition 1) share an
+        // unchanged logical leaf L_shared (2048 B) plus a per-edition leaf (1024 B).
+        // Losing ONLY R1's interior branch B1 breaks R1's citation while R2 stays
+        // intact. Both editions MUST contribute to pre_depart_bytes (6144 B), only
+        // R2's citation to L_shared survives (4096 B surviving, 2048 B lost), and
+        // L_shared MUST contribute ONLY ONCE to U_corpus (4096 B, not 6144 B)!
+        {
+            let encode = |links: &[Cid], payload: &[u8]| {
+                let mut sorted = links.to_vec();
+                sorted.sort();
+                let enc = encode_object(
+                    &sorted,
+                    payload,
+                    CompressionCodec::NONE,
+                    WriteEncryption::None,
+                    &ObjectBounds::DRAFT_DEFAULT,
+                    FormatPolicy::AllowDraft,
+                )
+                .expect("encode");
+                (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+            };
+
+            let (l_shared_cid, l_shared_raw) = encode(&[], &vec![b's'; 2048]);
+            let (l_v0_cid, l_v0_raw) = encode(&[], &vec![b'0'; 1024]);
+            let (l_v1_cid, l_v1_raw) = encode(&[], &vec![b'1'; 1024]);
+            let (b1_cid, b1_raw) = encode(std::slice::from_ref(&l_shared_cid), b"r1-branch");
+            let (b2_cid, b2_raw) = encode(std::slice::from_ref(&l_shared_cid), b"r2-branch");
+            let (r1_cid, r1_raw) = encode(&[b1_cid.clone(), l_v0_cid.clone()], b"root-r1");
+            let (r2_cid, r2_raw) = encode(&[b2_cid.clone(), l_v1_cid.clone()], b"root-r2");
+
+            let mut sim = Simulator::new(SimConfig::new(6250));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..3u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+
+            // Host 0 holds B1 (sole holder); Hosts 1 & 2 hold all other objects.
+            let surviving_objs = vec![
+                (r1_cid.clone(), Arc::clone(&r1_raw)),
+                (l_v0_cid.clone(), Arc::clone(&l_v0_raw)),
+                (r2_cid.clone(), Arc::clone(&r2_raw)),
+                (b2_cid.clone(), Arc::clone(&b2_raw)),
+                (l_v1_cid.clone(), Arc::clone(&l_v1_raw)),
+                (l_shared_cid.clone(), Arc::clone(&l_shared_raw)),
+            ];
+            let s0 = stores[&HostId::new(0)].clone();
+            let b1_pair = (b1_cid.clone(), Arc::clone(&b1_raw));
+            let all0 = surviving_objs.clone();
+            sim.block_on(async move {
+                for (c, r) in all0 {
+                    s0.put_object(&c, r).await.unwrap();
+                }
+                s0.put_object(&b1_pair.0, b1_pair.1).await.unwrap();
+                s0.flush().await.unwrap();
+            })
+            .unwrap();
+            for idx in [1u64, 2u64] {
+                let s = stores[&HostId::new(idx)].clone();
+                let objs = surviving_objs.clone();
+                sim.block_on(async move {
+                    for (c, r) in objs {
+                        s.put_object(&c, r).await.unwrap();
+                    }
+                    s.flush().await.unwrap();
+                })
+                .unwrap();
+            }
+
+            let obs = Stage2Observer::new(stores, transports, false, 2, 1_000);
+            obs.register_initial_edition(
+                ActiveEdition {
+                    edition_index: 0,
+                    root_ref: ObjectRef::public(r1_cid.clone()),
+                    envelope_cid: None,
+                    leaf_entries: vec![
+                        LogicalLeafEntry {
+                            cid: l_shared_cid.clone(),
+                            leaf_position: 0,
+                            revision: 0,
+                            logical_bytes: 2048,
+                            path_cids: vec![r1_cid.clone(), b1_cid.clone(), l_shared_cid.clone()],
+                        },
+                        LogicalLeafEntry {
+                            cid: l_v0_cid.clone(),
+                            leaf_position: 1,
+                            revision: 0,
+                            logical_bytes: 1024,
+                            path_cids: vec![r1_cid.clone(), l_v0_cid.clone()],
+                        },
+                    ],
+                    leaf_paths: vec![],
+                    leaf_payloads: vec![],
+                    member_cids: BTreeSet::from([
+                        r1_cid.clone(),
+                        b1_cid.clone(),
+                        l_shared_cid.clone(),
+                        l_v0_cid.clone(),
+                    ]),
+                    retired: false,
+                    in_u_corpus: true,
+                },
+                0,
+            );
+
+            // Commit R2 as second retained edition sharing L_shared at (pos=0, rev=0).
+            obs.register_scheduled_edit(0, 500, true, HostId::new(1), 2, vec![1]);
+            obs.commit_edit_edition(
+                0,
+                500,
+                1_000,
+                r1_cid.clone(),
+                ActiveEdition {
+                    edition_index: 1,
+                    root_ref: ObjectRef::public(r2_cid.clone()),
+                    envelope_cid: None,
+                    leaf_entries: vec![
+                        LogicalLeafEntry {
+                            cid: l_shared_cid.clone(),
+                            leaf_position: 0,
+                            revision: 0,
+                            logical_bytes: 2048,
+                            path_cids: vec![r2_cid.clone(), b2_cid.clone(), l_shared_cid.clone()],
+                        },
+                        LogicalLeafEntry {
+                            cid: l_v1_cid.clone(),
+                            leaf_position: 1,
+                            revision: 1,
+                            logical_bytes: 1024,
+                            path_cids: vec![r2_cid.clone(), l_v1_cid.clone()],
+                        },
+                    ],
+                    leaf_paths: vec![],
+                    leaf_payloads: vec![],
+                    member_cids: BTreeSet::from([
+                        r2_cid.clone(),
+                        b2_cid.clone(),
+                        l_shared_cid.clone(),
+                        l_v1_cid.clone(),
+                    ]),
+                    retired: false,
+                    in_u_corpus: true,
+                },
+                vec![r2_cid, b2_cid, l_v1_cid],
+                0,
+                crate::stage2::WireByteSplit::default(),
+                CancellationToken::new(),
+            );
+            obs.snapshot_at_warm(1_000);
+
+            sim.depart_host(HostId::new(0)).unwrap();
+            obs.begin_departure_wave(0, 2_000, 4_000, 2, &[HostId::new(0)], true)
+                .expect("departure begins");
+            obs.finalize_departure_wave(0, 6_000).unwrap();
+            let tel = obs
+                .finish(1_000, 6_000, BTreeMap::new(), BTreeMap::new())
+                .unwrap();
+
+            let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
+            assert_eq!(
+                dur.pre_depart_bytes, 6144,
+                "both retained editions R1 (3072) and R2 (3072) must contribute to pre_depart_bytes"
+            );
+            assert_eq!(
+                dur.verifiable_surviving_bytes, 4096,
+                "R1's broken citation to L_shared (2048 B) must count as lost even while R2's citation survives"
+            );
+            assert_eq!(dur.lost_bytes, 2048);
+            assert!((dur.data_loss_fraction() - (2048.0 / 6144.0)).abs() < 1e-12);
+            assert_eq!(dur.recovery_scope, RecoveryScope::PartialAfterLoss);
+
+            let hc = SeedHostingCost::from_stage2(&tel).expect("hosting cost");
+            assert_eq!(
+                hc.u_corpus_at_warm_bytes, 4096,
+                "shared logical leaf must contribute only once to U_corpus (2048 + 1024 + 1024)"
+            );
+            assert_eq!(hc.u_corpus_at_end_bytes, 4096);
+            assert_eq!(hc.window_u_corpus_byte_ns, 4096u128 * 5_000u128);
+        }
+
+        // Part B: Exact nonzero grace boundary + unpin_only vs collect_unreferenced.
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        let build = |mode: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "grace-boundary-{mode}",
+                    "windows": {{ "warmup_ms": 3000, "measurement_ms": 20000 }},
+                    "hosts": {{ "count": 3, "storage_budget_bytes": 10485760 }},
+                    "dag": {{
+                        "depth": 2,
+                        "fan_out": 4,
+                        "leaf_count": 8,
+                        "leaf_bytes": 4096,
+                        "publish_mode": "keyed",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 3,
+                        "reconcile_interval_ms": 1000,
+                        "initial_jitter_max_ms": 200,
+                        "wake_jitter_max_ms": 100,
+                        "volunteer_all_tracked_roots": true,
+                        "warmup_convergence_ms": 3000
+                    }},
+                    "edits": [{{
+                        "at_ms": 4000,
+                        "convergence_deadline_ms": 3500,
+                        "editor_host": 0,
+                        "leaf_index": 2,
+                        "mutation": "in_place",
+                        "pin_new_root": true
+                    }}],
+                    "edition_retirements": [{{
+                        "at_ms": 8000,
+                        "edition": 0,
+                        "mode": "{mode}",
+                        "grace_period_ms": 4000
+                    }}]
+                }}"#
+            ))
+            .expect("valid grace-boundary manifest")
+        };
+
+        let collected =
+            run_single_seed(&build("collect_unreferenced"), &profile, 6251).expect("collect run");
+        let unpinned = run_single_seed(&build("unpin_only"), &profile, 6251).expect("unpin run");
+
+        let hc_collect = collected.hosting_cost.as_ref().expect("hosting_cost");
+        let hc_unpin = unpinned.hosting_cost.as_ref().expect("hosting_cost");
+
+        // Exact nonzero grace boundary:
+        // - [3s, 4s): edition 0 only -> U_corpus = 32_768 B (1s)
+        // - [4s, 8s): editions 0 & 1 retained -> U_corpus = 36_864 B (4s)
+        // - [8s, 12s): edition 0 retired, STILL inside 4s grace period -> U_corpus = 36_864 B (4s)
+        // - [12s, 23s]: grace period elapsed at exact 12_000 ms -> U_corpus = 32_768 B (11s)
+        let ns_per_s = 1_000_000_000u128;
+        let expected_u_corpus_byte_ns =
+            32_768u128 * ns_per_s + 36_864u128 * (8 * ns_per_s) + 32_768u128 * (11 * ns_per_s);
+        assert_eq!(
+            hc_collect.window_u_corpus_byte_ns,
+            expected_u_corpus_byte_ns
+        );
+        assert_eq!(hc_unpin.window_u_corpus_byte_ns, expected_u_corpus_byte_ns);
+
+        // Verify sample right at retirement (8s) STILL holds 36_864 B and sample at
+        // exact grace expiry (12s) drops to 32_768 B.
+        let samples = &collected.stage2.storage_timeline.samples;
+        let u_at_retire = samples
+            .iter()
+            .rev()
+            .find(|s| s.at_ns <= 8_000_000_000)
+            .expect("sample at 8s")
+            .u_corpus_bytes;
+        assert_eq!(
+            u_at_retire, 36_864,
+            "retired-only bytes must remain in U_corpus during nonzero grace period"
+        );
+        let u_before_grace_end = samples
+            .iter()
+            .rev()
+            .find(|s| s.at_ns < 12_000_000_000)
+            .expect("sample before 12s")
+            .u_corpus_bytes;
+        assert_eq!(u_before_grace_end, 36_864);
+        let u_at_grace_end = samples
+            .iter()
+            .find(|s| s.at_ns == 12_000_000_000)
+            .expect("exact sample at grace expiry 12s")
+            .u_corpus_bytes;
+        assert_eq!(
+            u_at_grace_end, 32_768,
+            "retired-only bytes must drop from U_corpus at exact t_retire + grace_period"
+        );
+
+        // Compare unpin_only vs collect_unreferenced.
+        let ret_collect = &collected.stage2.edition_retirements[0];
+        let ret_unpin = &unpinned.stage2.edition_retirements[0];
+        assert_eq!(ret_collect.u_corpus_drop_at_ns, Some(12_000_000_000));
+        assert_eq!(ret_unpin.u_corpus_drop_at_ns, Some(12_000_000_000));
+        assert!(ret_collect.total_objects_deleted > 0);
+        assert!(ret_collect.total_bytes_reclaimed > 0);
+        assert_eq!(ret_collect.total_remaining_orphaned_bytes, 0);
+        assert_eq!(ret_unpin.total_objects_deleted, 0);
+        assert_eq!(ret_unpin.total_bytes_reclaimed, 0);
+        assert!(ret_unpin.total_remaining_orphaned_bytes > 0);
+        assert!(hc_unpin.window_durable_byte_ns > hc_collect.window_durable_byte_ns);
+        assert!(hc_unpin.storage_gb_per_useful_gb() > hc_collect.storage_gb_per_useful_gb());
     }
 }

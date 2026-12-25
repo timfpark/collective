@@ -12,7 +12,7 @@ use std::fmt::{self, Write as _};
 
 use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
-use crate::stage2::{DepartureRepairTelemetry, SeedStage2Telemetry};
+use crate::stage2::{DepartureRepairTelemetry, SeedStage2Telemetry, WireByteSplit};
 
 /// Scorecard schema version (ADR 0008).
 pub const SCORECARD_SCHEMA_VERSION: u64 = 1;
@@ -534,6 +534,40 @@ pub struct SeedHostingCost {
     pub window_control_bytes: u64,
     /// Object-payload wire bytes (`tx + rx`) over `[t_warm, t_end]`.
     pub window_payload_bytes: u64,
+    /// Exact deduplicated union of honest-host egress (`tx`) wire bytes accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_egress_bytes: u64,
+    /// Exact deduplicated union of honest-host ingress (`rx`) wire bytes accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_ingress_bytes: u64,
+    /// Exact deduplicated union of honest-host wire bytes (`tx + rx`) accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_total_wire_bytes: u64,
+    /// Exact deduplicated union of control-plane wire bytes (`tx + rx`) during
+    /// active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_control_bytes: u64,
+    /// Exact deduplicated union of object-payload wire bytes (`tx + rx`) during
+    /// active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_payload_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host egress (`tx`) wire bytes
+    /// within `[t_warm, t_end]` (`window_egress_bytes - repair_window_egress_bytes`).
+    pub steady_state_egress_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host ingress (`rx`) wire bytes
+    /// within `[t_warm, t_end]` (`window_ingress_bytes - repair_window_ingress_bytes`).
+    pub steady_state_ingress_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]` (`window_total_wire_bytes - repair_window_total_wire_bytes`).
+    pub steady_state_total_wire_bytes: u64,
+    /// Exact non-repair (steady-state) control-plane wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]`.
+    pub steady_state_control_bytes: u64,
+    /// Exact non-repair (steady-state) object-payload wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]`.
+    pub steady_state_payload_bytes: u64,
+    /// Per-wave raw repair-window wire byte splits (`[t_depart, min(deadline, t_end)]`).
+    /// Overlapping waves may share bytes here; `repair_window_*` holds the
+    /// deduplicated union so bytes are never charged twice.
+    pub per_wave_repair_wire: Vec<WireByteSplit>,
     /// Number of surviving honest hosts at `t_end` sampled for protocol state.
     pub surviving_honest_hosts: u64,
     /// Sum of canonical protocol state bytes across surviving honest hosts at `t_end`.
@@ -571,6 +605,30 @@ impl SeedHostingCost {
 
         let steady_state_daily_rate_applicable = window_duration_ns >= MIN_STEADY_STATE_WINDOW_NS;
         let w = stage2.community_window_wire;
+        let rw = WireByteSplit {
+            control_tx_bytes: stage2
+                .repair_window_wire
+                .control_tx_bytes
+                .min(w.control_tx_bytes),
+            control_rx_bytes: stage2
+                .repair_window_wire
+                .control_rx_bytes
+                .min(w.control_rx_bytes),
+            payload_tx_bytes: stage2
+                .repair_window_wire
+                .payload_tx_bytes
+                .min(w.payload_tx_bytes),
+            payload_rx_bytes: stage2
+                .repair_window_wire
+                .payload_rx_bytes
+                .min(w.payload_rx_bytes),
+        };
+        let ss = w.saturating_sub(rw);
+        let per_wave_repair_wire: Vec<WireByteSplit> = stage2
+            .departures
+            .iter()
+            .map(|d| d.repair_window_wire)
+            .collect();
 
         let states = &stage2.replication.per_host_protocol_state;
         let surviving_honest_hosts = states.len() as u64;
@@ -604,6 +662,17 @@ impl SeedHostingCost {
             window_total_wire_bytes: w.total_wire_bytes(),
             window_control_bytes: w.control_total_bytes(),
             window_payload_bytes: w.payload_total_bytes(),
+            repair_window_egress_bytes: rw.total_tx_bytes(),
+            repair_window_ingress_bytes: rw.total_rx_bytes(),
+            repair_window_total_wire_bytes: rw.total_wire_bytes(),
+            repair_window_control_bytes: rw.control_total_bytes(),
+            repair_window_payload_bytes: rw.payload_total_bytes(),
+            steady_state_egress_bytes: ss.total_tx_bytes(),
+            steady_state_ingress_bytes: ss.total_rx_bytes(),
+            steady_state_total_wire_bytes: ss.total_wire_bytes(),
+            steady_state_control_bytes: ss.control_total_bytes(),
+            steady_state_payload_bytes: ss.payload_total_bytes(),
+            per_wave_repair_wire,
             surviving_honest_hosts,
             total_state_bytes,
             state_bytes_p50,
@@ -643,6 +712,60 @@ impl SeedHostingCost {
     pub const fn ingress_ratio_pair(&self) -> RatioPairU128 {
         RatioPairU128::new(
             (self.window_ingress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window wire traffic (`(tx + rx) / U_corpus`).
+    #[must_use]
+    pub const fn repair_traffic_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_total_wire_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window egress (`tx / U_corpus`).
+    #[must_use]
+    pub const fn repair_egress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_egress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window ingress (`rx / U_corpus`).
+    #[must_use]
+    pub const fn repair_ingress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_ingress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state wire traffic (`(tx + rx) / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_traffic_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_total_wire_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state egress (`tx / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_egress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_egress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state ingress (`rx / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_ingress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_ingress_bytes as u128) * (self.window_duration_ns as u128),
             self.window_u_corpus_byte_ns,
         )
     }
@@ -1834,7 +1957,7 @@ pub struct TrafficMetricSummary {
 
 impl TrafficMetricSummary {
     #[must_use]
-    pub fn to_json(&self) -> JsonValue {
+    pub fn to_json_map(&self) -> BTreeMap<String, JsonValue> {
         let mut egress_map = self.egress.to_json_map("per_seed_byte_ns");
         egress_map.insert(
             "per_seed_bytes".to_owned(),
@@ -1872,6 +1995,99 @@ impl TrafficMetricSummary {
                     .collect(),
             ),
         );
+        obj
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(self.to_json_map())
+    }
+}
+
+/// Across-seed wire breakdown for an isolated sub-window (`repair_window_traffic`
+/// or `steady_state_traffic`), pairing exact `TrafficMetricSummary` ratios with
+/// control-vs.-payload byte totals and optional per-wave raw deltas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrafficWindowBreakdown {
+    pub traffic: TrafficMetricSummary,
+    pub per_seed_control_bytes: Vec<u64>,
+    pub per_seed_payload_bytes: Vec<u64>,
+    pub per_seed_waves: Option<Vec<Vec<WireByteSplit>>>,
+}
+
+impl TrafficWindowBreakdown {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = self.traffic.to_json_map();
+        obj.insert(
+            "per_seed_control_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_control_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "per_seed_payload_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_payload_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        if let Some(waves_per_seed) = &self.per_seed_waves {
+            obj.insert(
+                "per_seed_waves".to_owned(),
+                JsonValue::Array(
+                    waves_per_seed
+                        .iter()
+                        .map(|waves| {
+                            JsonValue::Array(
+                                waves
+                                    .iter()
+                                    .map(|w| {
+                                        let mut m = BTreeMap::new();
+                                        m.insert(
+                                            "control_rx_bytes".to_owned(),
+                                            JsonValue::uint(w.control_rx_bytes),
+                                        );
+                                        m.insert(
+                                            "control_tx_bytes".to_owned(),
+                                            JsonValue::uint(w.control_tx_bytes),
+                                        );
+                                        m.insert(
+                                            "egress_bytes".to_owned(),
+                                            JsonValue::uint(w.total_tx_bytes()),
+                                        );
+                                        m.insert(
+                                            "ingress_bytes".to_owned(),
+                                            JsonValue::uint(w.total_rx_bytes()),
+                                        );
+                                        m.insert(
+                                            "payload_rx_bytes".to_owned(),
+                                            JsonValue::uint(w.payload_rx_bytes),
+                                        );
+                                        m.insert(
+                                            "payload_tx_bytes".to_owned(),
+                                            JsonValue::uint(w.payload_tx_bytes),
+                                        );
+                                        m.insert(
+                                            "total_wire_bytes".to_owned(),
+                                            JsonValue::uint(w.total_wire_bytes()),
+                                        );
+                                        JsonValue::Object(m)
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                ),
+            );
+        }
         JsonValue::Object(obj)
     }
 }
@@ -1921,6 +2137,8 @@ pub struct HostingCostReport {
     pub storage_gb_per_useful_gb: WideRatioMetricSummary,
     pub traffic_gb_per_useful_gb: TrafficMetricSummary,
     pub traffic_gb_per_useful_gb_per_day: Option<TrafficMetricSummary>,
+    pub repair_window_traffic: TrafficWindowBreakdown,
+    pub steady_state_traffic: TrafficWindowBreakdown,
     pub control_traffic_fraction: RatioMetricSummary,
     pub state_bytes_per_host: ProtocolStateMetricSummary,
     pub index_entries_per_host: ProtocolStateMetricSummary,
@@ -2004,6 +2222,84 @@ impl HostingCostReport {
             None
         };
 
+        let repair_window_traffic = TrafficWindowBreakdown {
+            traffic: TrafficMetricSummary {
+                total: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.repair_traffic_ratio_pair())
+                        .collect(),
+                ),
+                egress: WideRatioMetricSummary::lower_is_better(
+                    seeds.iter().map(|s| s.repair_egress_ratio_pair()).collect(),
+                ),
+                ingress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.repair_ingress_ratio_pair())
+                        .collect(),
+                ),
+                per_seed_wire_bytes: seeds
+                    .iter()
+                    .map(|s| s.repair_window_total_wire_bytes)
+                    .collect(),
+                per_seed_egress_bytes: seeds.iter().map(|s| s.repair_window_egress_bytes).collect(),
+                per_seed_ingress_bytes: seeds
+                    .iter()
+                    .map(|s| s.repair_window_ingress_bytes)
+                    .collect(),
+            },
+            per_seed_control_bytes: seeds
+                .iter()
+                .map(|s| s.repair_window_control_bytes)
+                .collect(),
+            per_seed_payload_bytes: seeds
+                .iter()
+                .map(|s| s.repair_window_payload_bytes)
+                .collect(),
+            per_seed_waves: Some(
+                seeds
+                    .iter()
+                    .map(|s| s.per_wave_repair_wire.clone())
+                    .collect(),
+            ),
+        };
+
+        let steady_state_traffic = TrafficWindowBreakdown {
+            traffic: TrafficMetricSummary {
+                total: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_traffic_ratio_pair())
+                        .collect(),
+                ),
+                egress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_egress_ratio_pair())
+                        .collect(),
+                ),
+                ingress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_ingress_ratio_pair())
+                        .collect(),
+                ),
+                per_seed_wire_bytes: seeds
+                    .iter()
+                    .map(|s| s.steady_state_total_wire_bytes)
+                    .collect(),
+                per_seed_egress_bytes: seeds.iter().map(|s| s.steady_state_egress_bytes).collect(),
+                per_seed_ingress_bytes: seeds
+                    .iter()
+                    .map(|s| s.steady_state_ingress_bytes)
+                    .collect(),
+            },
+            per_seed_control_bytes: seeds.iter().map(|s| s.steady_state_control_bytes).collect(),
+            per_seed_payload_bytes: seeds.iter().map(|s| s.steady_state_payload_bytes).collect(),
+            per_seed_waves: None,
+        };
+
         let control_traffic_fraction = RatioMetricSummary::lower_is_better(
             seeds.iter().map(|s| s.control_traffic_pair()).collect(),
         );
@@ -2036,6 +2332,8 @@ impl HostingCostReport {
             storage_gb_per_useful_gb,
             traffic_gb_per_useful_gb,
             traffic_gb_per_useful_gb_per_day,
+            repair_window_traffic,
+            steady_state_traffic,
             control_traffic_fraction,
             state_bytes_per_host,
             index_entries_per_host,
@@ -2105,12 +2403,20 @@ impl HostingCostReport {
             ),
         );
         diagnostics.insert(
+            "repair_window_traffic".to_owned(),
+            self.repair_window_traffic.to_json(),
+        );
+        diagnostics.insert(
             "state_bytes_per_host".to_owned(),
             self.state_bytes_per_host.to_json(),
         );
         diagnostics.insert(
             "steady_state_daily_rate_applicable".to_owned(),
             JsonValue::Bool(self.steady_state_daily_rate_applicable),
+        );
+        diagnostics.insert(
+            "steady_state_traffic".to_owned(),
+            self.steady_state_traffic.to_json(),
         );
         diagnostics.insert(
             "u_corpus_at_end_bytes_per_seed".to_owned(),
@@ -3064,6 +3370,7 @@ mod tests {
             t_restored_ns: None,
             recovery_time_ns: None,
             recovery_completed: false,
+            repair_window_wire: WireByteSplit::default(),
             replica_timeline: Vec::new(),
         };
         assert!(SeedDurability::from_departures(&[]).is_err());
@@ -3089,6 +3396,7 @@ mod tests {
             t_restored_ns: None,
             recovery_time_ns: None,
             recovery_completed: false,
+            repair_window_wire: WireByteSplit::default(),
             replica_timeline: Vec::new(),
         };
         let scored =
@@ -3254,6 +3562,7 @@ mod tests {
             t_restored_ns: Some(t_warm + 14 * NANOS_PER_SEC),
             recovery_time_ns: Some(4 * NANOS_PER_SEC),
             recovery_completed: true,
+            repair_window_wire: WireByteSplit::default(),
             replica_timeline: Vec::new(),
         };
         let dur = SeedDurability::from_departures(&[dep_ok]).expect("valid durability");

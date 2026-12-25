@@ -319,6 +319,9 @@ pub struct DepartureRepairTelemetry {
     pub t_restored_ns: Option<u64>,
     pub recovery_time_ns: Option<u64>,
     pub recovery_completed: bool,
+    /// Exact honest-host wire byte delta accrued during this wave's repair
+    /// window `[t_depart, min(deadline, t_end)]`.
+    pub repair_window_wire: WireByteSplit,
     pub replica_timeline: Vec<ReplicaTimelinePoint>,
 }
 
@@ -397,6 +400,13 @@ pub struct SeedStage2Telemetry {
     pub storage_timeline: DurableStorageTimeline,
     pub per_host_window_wire: BTreeMap<u64, HostWindowWireTelemetry>,
     pub community_window_wire: WireByteSplit,
+    /// Exact deduplicated union of honest-host wire bytes accrued during
+    /// active departure repair windows within `[t_warm, t_end]` (overlapping
+    /// waves are unioned so bytes are never charged twice).
+    pub repair_window_wire: WireByteSplit,
+    /// Exact non-repair (steady-state) honest-host wire bytes within
+    /// `[t_warm, t_end]` (`community_window_wire - repair_window_wire`).
+    pub steady_state_window_wire: WireByteSplit,
     pub community_total_wire: WireByteSplit,
     pub replication: ReplicationConvergenceTelemetry,
     pub departures: Vec<DepartureRepairTelemetry>,
@@ -476,6 +486,27 @@ impl ActiveEdition {
     }
 }
 
+#[derive(Clone, Debug)]
+struct TrackedReplicaSample {
+    at_ns: u64,
+    is_departure_event: bool,
+    surviving_honest_hosts: u64,
+    counts: BTreeMap<Cid, usize>,
+}
+
+#[derive(Clone, Debug)]
+struct HostDepartureCapacitySnapshot {
+    free_capacity: u64,
+    mandatory_cids: BTreeMap<Cid, u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RepairWireSegment {
+    start_ns: u64,
+    after_warm: bool,
+    wire: WireByteSplit,
+}
+
 struct ActiveDepartureTracker {
     departure_index: usize,
     t_depart_ns: u64,
@@ -487,13 +518,11 @@ struct ActiveDepartureTracker {
     departed_original_publisher: bool,
     pre_depart_bytes: u64,
     active_editions_snapshot: Vec<ActiveEdition>,
-    total_tracked_objects: u64,
-    recoverable_cids: BTreeSet<Cid>,
-    permanently_lost_objects: u64,
-    last_replica_counts: BTreeMap<Cid, usize>,
-    t_safe_k2_ns: Option<u64>,
-    t_restored_ns: Option<u64>,
-    replica_timeline: Vec<ReplicaTimelinePoint>,
+    tracked_cids: BTreeSet<Cid>,
+    initial_recoverable_cids: BTreeSet<Cid>,
+    host_capacity_snapshots: Vec<HostDepartureCapacitySnapshot>,
+    wire_at_depart: WireByteSplit,
+    replica_history: Vec<TrackedReplicaSample>,
     finalized: Option<DepartureRepairTelemetry>,
 }
 
@@ -543,6 +572,11 @@ struct Stage2ObserverState {
     sleep_outages: SleepOutageTelemetry,
     // Measurement window wire snapshot taken at t_warm
     wire_at_warm: BTreeMap<HostId, HostNetworkTelemetry>,
+    warm_snapshot_taken: bool,
+    // Deduplicated union repair-window wire tracking (overlapping waves never double-counted)
+    open_repair_waves: usize,
+    active_repair_segment: Option<(u64, WireByteSplit)>,
+    repair_union_segments: Vec<RepairWireSegment>,
     // Expected pinned CIDs per honest host (updated on new edits & intentional retirements)
     expected_pinned_cids: BTreeMap<HostId, BTreeSet<Cid>>,
     expected_pinned_objects: BTreeMap<HostId, BTreeSet<Cid>>,
@@ -623,7 +657,7 @@ impl Stage2ObserverState {
                 continue;
             }
             for (cid, count) in &mut counts {
-                if store.contains_durable_object(cid) {
+                if verified_durable_object(store, cid).is_some() {
                     *count = count.saturating_add(1);
                 }
             }
@@ -678,20 +712,8 @@ impl Stage2ObserverState {
         signals
     }
 
-    fn compute_effective_departure_k_target_locked(
-        &self,
-        configured_k_target: usize,
-        recoverable_cids: &BTreeSet<Cid>,
-    ) -> Result<usize, PlacementSearchError> {
-        let recoverable_list: Vec<Cid> = recoverable_cids.iter().cloned().collect();
-        let cid_to_idx: BTreeMap<&Cid, usize> = recoverable_list
-            .iter()
-            .enumerate()
-            .map(|(idx, cid)| (cid, idx))
-            .collect();
-        let mut object_sizes: Vec<Option<u64>> = vec![None; recoverable_list.len()];
-        let mut surviving_hosts: Vec<SurvivingHostPlacement> = Vec::new();
-
+    fn snapshot_host_capacities_locked(&self) -> Vec<HostDepartureCapacitySnapshot> {
+        let mut snapshots = Vec::new();
         for (&host_id, store) in &self.honest_stores {
             if self.departed_hosts.contains(&host_id) {
                 continue;
@@ -701,31 +723,53 @@ impl Stage2ObserverState {
             // reachable from a pinned root via host-visible links must stay on
             // this host without violating `pinned_eviction_count == 0` or
             // pinned-root reachability. Deduplicate shared objects once per host.
-            let mandatory = collect_durable_mandatory_cids(store);
-            let mandatory_bytes: u64 = mandatory.values().copied().fold(0u64, u64::saturating_add);
+            let mandatory_cids = collect_durable_mandatory_cids(store);
+            let mandatory_bytes: u64 = mandatory_cids
+                .values()
+                .copied()
+                .fold(0u64, u64::saturating_add);
             let free_capacity = usage
                 .budget_bytes
                 .saturating_sub(usage.durable_metadata_bytes)
                 .saturating_sub(mandatory_bytes);
+            snapshots.push(HostDepartureCapacitySnapshot {
+                free_capacity,
+                mandatory_cids,
+            });
+        }
+        snapshots
+    }
 
+    fn compute_effective_departure_k_target_from_snapshots(
+        configured_k_target: usize,
+        recoverable_cids: &BTreeSet<Cid>,
+        host_snapshots: &[HostDepartureCapacitySnapshot],
+        durable_union: &BTreeMap<Cid, Arc<[u8]>>,
+        node_budget: usize,
+    ) -> Result<usize, PlacementSearchError> {
+        let recoverable_list: Vec<Cid> = recoverable_cids.iter().cloned().collect();
+        let cid_to_idx: BTreeMap<&Cid, usize> = recoverable_list
+            .iter()
+            .enumerate()
+            .map(|(idx, cid)| (cid, idx))
+            .collect();
+        let mut object_sizes: Vec<Option<u64>> = recoverable_list
+            .iter()
+            .map(|cid| durable_union.get(cid).map(|raw| raw.len() as u64))
+            .collect();
+        let mut surviving_hosts: Vec<SurvivingHostPlacement> =
+            Vec::with_capacity(host_snapshots.len());
+
+        for snap in host_snapshots {
             let mut mandatory_objects = BTreeSet::new();
-            for (cid, &size) in &mandatory {
+            for (cid, &size) in &snap.mandatory_cids {
                 if let Some(&idx) = cid_to_idx.get(cid) {
                     mandatory_objects.insert(idx);
                     object_sizes[idx].get_or_insert(size);
                 }
             }
-
-            for (idx, cid) in recoverable_list.iter().enumerate() {
-                if object_sizes[idx].is_none()
-                    && let Some(raw) = store.get_durable_object(cid)
-                {
-                    object_sizes[idx] = Some(raw.len() as u64);
-                }
-            }
-
             surviving_hosts.push(SurvivingHostPlacement {
-                free_capacity,
+                free_capacity: snap.free_capacity,
                 mandatory_objects,
             });
         }
@@ -735,7 +779,7 @@ impl Stage2ObserverState {
             configured_k_target,
             &sizes,
             &surviving_hosts,
-            self.placement_search_node_budget,
+            node_budget,
         )
     }
 
@@ -761,85 +805,20 @@ impl Stage2ObserverState {
             .collect();
 
         for idx in active_indices {
-            let recoverable = self.departures[idx].recoverable_cids.clone();
-            let k_target = self.departures[idx].k_target;
-            let counts = self.count_durable_replicas_locked(&recoverable);
-
-            let mut below_k2 = 0u64;
-            let mut below_k_target = 0u64;
-            let mut min_replicas = u64::MAX;
-            let mut non_departure_drop_below_k2 = false;
-            let mut non_departure_drop_below_k_target = false;
-
-            {
-                let prev_counts = &self.departures[idx].last_replica_counts;
-                for (cid, &count) in &counts {
-                    if count < 2 {
-                        below_k2 = below_k2.saturating_add(1);
-                    }
-                    if count < k_target {
-                        below_k_target = below_k_target.saturating_add(1);
-                    }
-                    min_replicas = min_replicas.min(count as u64);
-
-                    if !is_departure_event
-                        && let Some(&prev) = prev_counts.get(cid)
-                        && count < prev
-                    {
-                        if count < 2 {
-                            non_departure_drop_below_k2 = true;
-                        }
-                        if count < k_target {
-                            non_departure_drop_below_k_target = true;
-                        }
-                    }
-                }
-            }
-            if recoverable.is_empty() {
-                min_replicas = 0;
-            }
+            let tracked = self.departures[idx].tracked_cids.clone();
+            let counts = self.count_durable_replicas_locked(&tracked);
 
             let dep = &mut self.departures[idx];
-            if !recoverable.is_empty() {
-                if non_departure_drop_below_k2 {
-                    dep.t_safe_k2_ns = None;
-                } else if below_k2 == 0 && dep.t_safe_k2_ns.is_none() {
-                    dep.t_safe_k2_ns = Some(at_ns);
-                }
-
-                if non_departure_drop_below_k_target {
-                    dep.t_restored_ns = None;
-                } else if below_k_target == 0 && dep.t_restored_ns.is_none() {
-                    dep.t_restored_ns = Some(at_ns);
-                }
-            }
-            dep.last_replica_counts = counts;
-
-            let point = ReplicaTimelinePoint {
-                at_ns,
-                surviving_honest_hosts: surviving,
-                total_tracked_objects: dep.total_tracked_objects,
-                recoverable_objects: recoverable.len() as u64,
-                lost_objects: dep.permanently_lost_objects,
-                objects_below_k2: below_k2,
-                objects_below_k_target: below_k_target,
-                min_recoverable_replicas: min_replicas,
-            };
-
-            let changed = dep.replica_timeline.last().is_none_or(|prev| {
-                prev.surviving_honest_hosts != point.surviving_honest_hosts
-                    || prev.objects_below_k2 != point.objects_below_k2
-                    || prev.objects_below_k_target != point.objects_below_k_target
-                    || prev.min_recoverable_replicas != point.min_recoverable_replicas
+            let changed = dep.replica_history.last().is_none_or(|prev| {
+                prev.surviving_honest_hosts != surviving || prev.counts != counts
             });
             if force_append || changed {
-                if let Some(last) = dep.replica_timeline.last_mut()
-                    && last.at_ns == at_ns
-                {
-                    *last = point;
-                } else {
-                    dep.replica_timeline.push(point);
-                }
+                dep.replica_history.push(TrackedReplicaSample {
+                    at_ns,
+                    is_departure_event,
+                    surviving_honest_hosts: surviving,
+                    counts,
+                });
             }
         }
     }
@@ -894,6 +873,10 @@ impl Stage2Observer {
                 sleep_started_at: BTreeMap::new(),
                 sleep_outages: SleepOutageTelemetry::default(),
                 wire_at_warm: BTreeMap::new(),
+                warm_snapshot_taken: false,
+                open_repair_waves: 0,
+                active_repair_segment: None,
+                repair_union_segments: Vec::new(),
                 expected_pinned_cids: BTreeMap::new(),
                 expected_pinned_objects: BTreeMap::new(),
                 departed_corrupt_accepted: 0,
@@ -1045,7 +1028,7 @@ impl Stage2Observer {
             if state.departed_hosts.contains(&host_id) {
                 continue;
             }
-            if let Some(raw) = store.get_durable_object(cid) {
+            if let Some(raw) = verified_durable_object(store, cid) {
                 return Some(raw);
             }
         }
@@ -1060,10 +1043,25 @@ impl Stage2Observer {
     pub(crate) fn snapshot_at_warm(&self, t_warm_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         let mut snap = BTreeMap::new();
+        let mut now_wire = WireByteSplit::default();
         for (&host_id, transport) in &state.honest_transports {
-            snap.insert(host_id, transport.telemetry());
+            let tel = transport.telemetry();
+            now_wire =
+                now_wire.saturating_add(WireByteSplit::from_per_operation(&tel.per_operation));
+            snap.insert(host_id, tel);
         }
         state.wire_at_warm = snap;
+        // Split any repair segment straddling t_warm so pre-warm repair bytes
+        // are never included in the [t_warm, t_end] repair wire breakdown.
+        if let Some((seg_start_ns, seg_start_wire)) = state.active_repair_segment.take() {
+            state.repair_union_segments.push(RepairWireSegment {
+                start_ns: seg_start_ns,
+                after_warm: false,
+                wire: now_wire.saturating_sub(seg_start_wire),
+            });
+            state.active_repair_segment = Some((t_warm_ns, now_wire));
+        }
+        state.warm_snapshot_taken = true;
         state.record_storage_sample_locked(t_warm_ns);
     }
 
@@ -1211,37 +1209,25 @@ impl Stage2Observer {
             tracked_cids.extend(ed.all_object_cids());
         }
         let durable_union = collect_verified_durable_union(&state);
-        let mut present_cids = BTreeSet::new();
-        let mut missing_any = false;
-        for cid in &tracked_cids {
-            if durable_union.contains_key(cid) {
-                present_cids.insert(cid.clone());
-            } else {
-                missing_any = true;
-            }
-        }
+        let initial_recoverable_cids =
+            compute_recoverable_cids(&active_editions_snapshot, &tracked_cids, &durable_union);
+        let host_capacity_snapshots = state.snapshot_host_capacities_locked();
 
-        // When any tracked object was permanently lost at departure, restrict
-        // the surviving recoverable subset to objects reachable from active
-        // edition roots through intact CID-verified visible links so orphaned
-        // descendants beneath a lost interior node count as permanently lost
-        // (ADR 0002, ADR 0008).
-        let recoverable_cids = if missing_any {
-            let verified_links = decode_verified_visible_links(&durable_union);
-            collect_reachable_recoverable_cids(
-                &active_editions_snapshot,
-                &present_cids,
-                &verified_links,
+        let effective_k_target =
+            Stage2ObserverState::compute_effective_departure_k_target_from_snapshots(
+                configured_k_target,
+                &initial_recoverable_cids,
+                &host_capacity_snapshots,
+                &durable_union,
+                state.placement_search_node_budget,
             )
-        } else {
-            present_cids
-        };
-        let permanently_lost_objects =
-            tracked_cids.len().saturating_sub(recoverable_cids.len()) as u64;
-
-        let effective_k_target = state
-            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids)
             .map_err(DepartureWaveError::PlacementSearch)?;
+
+        let wire_at_depart = state.snapshot_community_wire_locked();
+        if state.open_repair_waves == 0 {
+            state.active_repair_segment = Some((t_depart_ns, wire_at_depart));
+        }
+        state.open_repair_waves = state.open_repair_waves.saturating_add(1);
 
         let tracker = ActiveDepartureTracker {
             departure_index,
@@ -1254,13 +1240,11 @@ impl Stage2Observer {
             departed_original_publisher,
             pre_depart_bytes,
             active_editions_snapshot,
-            total_tracked_objects: tracked_cids.len() as u64,
-            recoverable_cids,
-            permanently_lost_objects,
-            last_replica_counts: BTreeMap::new(),
-            t_safe_k2_ns: None,
-            t_restored_ns: None,
-            replica_timeline: Vec::new(),
+            tracked_cids,
+            initial_recoverable_cids,
+            host_capacity_snapshots,
+            wire_at_depart,
+            replica_history: Vec::new(),
             finalized: None,
         };
         state.departures.push(tracker);
@@ -1268,36 +1252,95 @@ impl Stage2Observer {
         Ok(())
     }
 
-    pub(crate) fn finalize_departure_wave(&self, departure_index: usize, at_ns: u64) {
+    pub(crate) fn finalize_departure_wave(
+        &self,
+        departure_index: usize,
+        at_ns: u64,
+    ) -> Result<(), PlacementSearchError> {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        let Some(pos) = state
+            .departures
+            .iter()
+            .position(|d| d.departure_index == departure_index)
+        else {
+            return Ok(());
+        };
+        if state.departures[pos].finalized.is_some() {
+            return Ok(());
+        }
+
         state.update_active_departures_locked(at_ns, false, true);
 
         // Build exact union of CID-verified flushed durable objects across
-        // surviving honest hosts for ADR 0008 Merkle-path survivability.
+        // surviving honest hosts at the repair horizon for ADR 0008
+        // Merkle-path survivability and horizon-consistent recovery tracking.
         let durable_union = collect_verified_durable_union(&state);
+        let now_wire = state.snapshot_community_wire_locked();
+        let node_budget = state.placement_search_node_budget;
 
-        let Some(dep) = state
-            .departures
-            .iter_mut()
-            .find(|d| d.departure_index == departure_index)
-        else {
-            return;
+        let (horizon_recoverable_cids, effective_k_target) = {
+            let dep = &state.departures[pos];
+            let horizon_recoverable = compute_recoverable_cids(
+                &dep.active_editions_snapshot,
+                &dep.tracked_cids,
+                &durable_union,
+            );
+            let k_target = if horizon_recoverable == dep.initial_recoverable_cids {
+                dep.k_target
+            } else {
+                Stage2ObserverState::compute_effective_departure_k_target_from_snapshots(
+                    dep.configured_k_target,
+                    &horizon_recoverable,
+                    &dep.host_capacity_snapshots,
+                    &durable_union,
+                    node_budget,
+                )?
+            };
+            (horizon_recoverable, k_target)
         };
-        if dep.finalized.is_some() {
-            return;
+
+        // Close this wave's wire tracking and close the deduplicated union
+        // segment only when the last overlapping repair wave finishes.
+        state.open_repair_waves = state.open_repair_waves.saturating_sub(1);
+        if state.open_repair_waves == 0
+            && let Some((seg_start_ns, seg_start_wire)) = state.active_repair_segment.take()
+        {
+            let after_warm = state.warm_snapshot_taken;
+            state.repair_union_segments.push(RepairWireSegment {
+                start_ns: seg_start_ns,
+                after_warm,
+                wire: now_wire.saturating_sub(seg_start_wire),
+            });
         }
+
+        let dep = &mut state.departures[pos];
+        dep.k_target = effective_k_target;
 
         let verifiable_surviving_bytes =
             compute_verifiable_surviving_bytes(&dep.active_editions_snapshot, &durable_union);
-        let unrestored = dep
-            .replica_timeline
+        let total_tracked_objects = dep.tracked_cids.len() as u64;
+        let permanently_lost_objects =
+            dep.tracked_cids
+                .len()
+                .saturating_sub(horizon_recoverable_cids.len()) as u64;
+
+        let (t_safe_k2_ns, t_restored_ns, replica_timeline) = evaluate_departure_recovery_history(
+            &dep.replica_history,
+            &horizon_recoverable_cids,
+            total_tracked_objects,
+            permanently_lost_objects,
+            effective_k_target,
+        );
+
+        let unrestored = replica_timeline
             .last()
-            .map_or(dep.recoverable_cids.len() as u64, |p| {
+            .map_or(horizon_recoverable_cids.len() as u64, |p| {
                 p.objects_below_k_target
             });
 
-        let time_below_k2_ns = dep.t_safe_k2_ns.map(|t| t.saturating_sub(dep.t_depart_ns));
-        let recovery_time_ns = dep.t_restored_ns.map(|t| t.saturating_sub(dep.t_depart_ns));
+        let time_below_k2_ns = t_safe_k2_ns.map(|t| t.saturating_sub(dep.t_depart_ns));
+        let recovery_time_ns = t_restored_ns.map(|t| t.saturating_sub(dep.t_depart_ns));
+        let repair_window_wire = now_wire.saturating_sub(dep.wire_at_depart);
 
         dep.finalized = Some(DepartureRepairTelemetry {
             departure_index: dep.departure_index,
@@ -1305,21 +1348,23 @@ impl Stage2Observer {
             repair_horizon_ns: dep.repair_horizon_ns,
             deadline_ns: dep.deadline_ns,
             configured_k_target: dep.configured_k_target,
-            k_target: dep.k_target,
+            k_target: effective_k_target,
             departed_hosts: dep.departed_hosts.clone(),
             departed_original_publisher: dep.departed_original_publisher,
             pre_depart_bytes: dep.pre_depart_bytes,
             verifiable_surviving_bytes,
-            permanently_lost_objects: dep.permanently_lost_objects,
-            recoverable_objects: dep.recoverable_cids.len() as u64,
+            permanently_lost_objects,
+            recoverable_objects: horizon_recoverable_cids.len() as u64,
             unrestored_objects_at_deadline: unrestored,
-            t_safe_k2_ns: dep.t_safe_k2_ns,
+            t_safe_k2_ns,
             time_below_k2_ns,
-            t_restored_ns: dep.t_restored_ns,
+            t_restored_ns,
             recovery_time_ns,
-            recovery_completed: dep.t_restored_ns.is_some(),
-            replica_timeline: dep.replica_timeline.clone(),
+            recovery_completed: t_restored_ns.is_some(),
+            repair_window_wire,
+            replica_timeline,
         });
+        Ok(())
     }
 
     pub(crate) fn register_scheduled_edit(
@@ -1454,7 +1499,7 @@ impl Stage2Observer {
         t_end_ns: u64,
         per_host_protocol_state: BTreeMap<u64, HostProtocolStateDiagnostics>,
         per_host_replication_stats: BTreeMap<u64, ReplicationStats>,
-    ) -> SeedStage2Telemetry {
+    ) -> Result<SeedStage2Telemetry, PlacementSearchError> {
         let pending_dep_indices: Vec<usize> = {
             let state = self.inner.lock().expect("stage2 observer lock poisoned");
             state
@@ -1465,7 +1510,7 @@ impl Stage2Observer {
                 .collect()
         };
         for dep_idx in pending_dep_indices {
-            self.finalize_departure_wave(dep_idx, t_end_ns);
+            self.finalize_departure_wave(dep_idx, t_end_ns)?;
         }
 
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
@@ -1606,26 +1651,53 @@ impl Stage2Observer {
         let mut edition_retirements = state.retirements.clone();
         edition_retirements.sort_by_key(|r| r.retirement_index);
 
-        SeedStage2Telemetry {
+        let mut repair_window_wire = WireByteSplit::default();
+        for seg in &state.repair_union_segments {
+            let in_window = if state.warm_snapshot_taken {
+                seg.after_warm
+            } else {
+                seg.start_ns >= t_warm_ns
+            };
+            if in_window {
+                repair_window_wire = repair_window_wire.saturating_add(seg.wire);
+            }
+        }
+        let steady_state_window_wire = community_window_wire.saturating_sub(repair_window_wire);
+
+        Ok(SeedStage2Telemetry {
             storage_timeline,
             per_host_window_wire,
             community_window_wire,
+            repair_window_wire,
+            steady_state_window_wire,
             community_total_wire,
             replication,
             departures,
             edits,
             edition_retirements,
             sleep_outages: state.sleep_outages.clone(),
-        }
+        })
     }
+}
+
+/// Return `Some(raw)` iff `store` holds a flushed durable copy of `cid` whose
+/// exact raw bytes verify against `cid` and decode a valid object envelope.
+pub(crate) fn verified_durable_object(store: &SimLocalStore, cid: &Cid) -> Option<Arc<[u8]>> {
+    let raw = store.get_durable_object(cid)?;
+    verify_and_decode_envelope(
+        cid,
+        &raw,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .ok()?;
+    Some(raw)
 }
 
 /// Collect the union of CID-verified **flushed durable** objects across all
 /// surviving honest hosts (ignoring departed hosts, volatile unflushed writes,
 /// and any locally corrupted copy).
 fn collect_verified_durable_union(state: &Stage2ObserverState) -> BTreeMap<Cid, Arc<[u8]>> {
-    let bounds = ObjectBounds::DRAFT_DEFAULT;
-    let policy = FormatPolicy::AllowDraft;
     let mut durable_union: BTreeMap<Cid, Arc<[u8]>> = BTreeMap::new();
     for (&host_id, store) in &state.honest_stores {
         if state.departed_hosts.contains(&host_id) {
@@ -1633,14 +1705,139 @@ fn collect_verified_durable_union(state: &Stage2ObserverState) -> BTreeMap<Cid, 
         }
         for cid in store.durable_object_cids() {
             if !durable_union.contains_key(&cid)
-                && let Some(raw) = store.get_durable_object(&cid)
-                && verify_and_decode_envelope(&cid, &raw, &bounds, policy).is_ok()
+                && let Some(raw) = verified_durable_object(store, &cid)
             {
                 durable_union.insert(cid, raw);
             }
         }
     }
     durable_union
+}
+
+/// Compute the surviving verifiable subset of `tracked_cids` from
+/// `durable_union`. When any tracked object is missing, restricts the subset
+/// to objects reachable from active edition roots through intact CID-verified
+/// visible links so orphaned descendants beneath a lost interior node count as
+/// lost (ADR 0002, ADR 0008).
+fn compute_recoverable_cids(
+    editions: &[ActiveEdition],
+    tracked_cids: &BTreeSet<Cid>,
+    durable_union: &BTreeMap<Cid, Arc<[u8]>>,
+) -> BTreeSet<Cid> {
+    let mut present_cids = BTreeSet::new();
+    let mut missing_any = false;
+    for cid in tracked_cids {
+        if durable_union.contains_key(cid) {
+            present_cids.insert(cid.clone());
+        } else {
+            missing_any = true;
+        }
+    }
+    if missing_any {
+        let verified_links = decode_verified_visible_links(durable_union);
+        collect_reachable_recoverable_cids(editions, &present_cids, &verified_links)
+    } else {
+        present_cids
+    }
+}
+
+/// Replay per-object verified durable replica history over the horizon's
+/// surviving verifiable subset `recoverable_cids` to determine exact
+/// `t_safe_k2_ns`, `t_restored_ns`, and compressed `ReplicaTimelinePoint`s.
+fn evaluate_departure_recovery_history(
+    replica_history: &[TrackedReplicaSample],
+    recoverable_cids: &BTreeSet<Cid>,
+    total_tracked_objects: u64,
+    permanently_lost_objects: u64,
+    k_target: usize,
+) -> (Option<u64>, Option<u64>, Vec<ReplicaTimelinePoint>) {
+    let mut t_safe_k2_ns: Option<u64> = None;
+    let mut t_restored_ns: Option<u64> = None;
+    let mut prev_counts: BTreeMap<Cid, usize> = BTreeMap::new();
+    let mut replica_timeline: Vec<ReplicaTimelinePoint> = Vec::new();
+
+    for (sample_idx, sample) in replica_history.iter().enumerate() {
+        let mut below_k2 = 0u64;
+        let mut below_k_target = 0u64;
+        let mut min_replicas = u64::MAX;
+        let mut non_departure_drop_below_k2 = false;
+        let mut non_departure_drop_below_k_target = false;
+
+        for cid in recoverable_cids {
+            let count = sample.counts.get(cid).copied().unwrap_or(0);
+            if count < 2 {
+                below_k2 = below_k2.saturating_add(1);
+            }
+            if count < k_target {
+                below_k_target = below_k_target.saturating_add(1);
+            }
+            min_replicas = min_replicas.min(count as u64);
+
+            if !sample.is_departure_event
+                && let Some(&prev) = prev_counts.get(cid)
+                && count < prev
+            {
+                if count < 2 {
+                    non_departure_drop_below_k2 = true;
+                }
+                if count < k_target {
+                    non_departure_drop_below_k_target = true;
+                }
+            }
+        }
+        if recoverable_cids.is_empty() {
+            min_replicas = 0;
+        }
+
+        if !recoverable_cids.is_empty() {
+            if non_departure_drop_below_k2 {
+                t_safe_k2_ns = None;
+            } else if below_k2 == 0 && t_safe_k2_ns.is_none() {
+                t_safe_k2_ns = Some(sample.at_ns);
+            }
+
+            if non_departure_drop_below_k_target {
+                t_restored_ns = None;
+            } else if below_k_target == 0 && t_restored_ns.is_none() {
+                t_restored_ns = Some(sample.at_ns);
+            }
+        }
+
+        prev_counts = recoverable_cids
+            .iter()
+            .map(|cid| (cid.clone(), sample.counts.get(cid).copied().unwrap_or(0)))
+            .collect();
+
+        let point = ReplicaTimelinePoint {
+            at_ns: sample.at_ns,
+            surviving_honest_hosts: sample.surviving_honest_hosts,
+            total_tracked_objects,
+            recoverable_objects: recoverable_cids.len() as u64,
+            lost_objects: permanently_lost_objects,
+            objects_below_k2: below_k2,
+            objects_below_k_target: below_k_target,
+            min_recoverable_replicas: min_replicas,
+        };
+
+        let is_boundary = sample_idx == 0 || sample_idx + 1 == replica_history.len();
+        let changed = replica_timeline.last().is_none_or(|prev| {
+            prev.surviving_honest_hosts != point.surviving_honest_hosts
+                || prev.objects_below_k2 != point.objects_below_k2
+                || prev.objects_below_k_target != point.objects_below_k_target
+                || prev.min_recoverable_replicas != point.min_recoverable_replicas
+        });
+        if is_boundary || changed {
+            if let Some(last) = replica_timeline.last_mut()
+                && last.at_ns == sample.at_ns
+            {
+                *last = point;
+            } else {
+                replica_timeline.push(point);
+            }
+        }
+    }
+
+    (t_safe_k2_ns, t_restored_ns, replica_timeline)
 }
 
 /// Verify raw bytes and decode host-visible `links` for every valid object in
