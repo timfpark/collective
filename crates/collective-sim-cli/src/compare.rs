@@ -794,11 +794,13 @@ impl DecimalBound {
             })?,
             None => 0,
         };
+        let frac_len = i64::try_from(frac_part.len())
+            .map_err(|_| CompareError::invalid(format!("{ctx}: exponent overflow in '{raw}'")))?;
         let total_exp = explicit_exp
-            .checked_sub(frac_part.len() as i64)
+            .checked_sub(frac_len)
             .and_then(|v| v.checked_add(trailing_zeros))
             .ok_or_else(|| CompareError::invalid(format!("{ctx}: exponent overflow in '{raw}'")))?;
-        if total_exp.abs() > Self::MAX_ABS_EXP10 {
+        if !(-Self::MAX_ABS_EXP10..=Self::MAX_ABS_EXP10).contains(&total_exp) {
             return Err(CompareError::invalid(format!(
                 "{ctx}: decimal exponent {total_exp} in '{raw}' exceeds supported range [-{}, {}]",
                 Self::MAX_ABS_EXP10,
@@ -811,13 +813,11 @@ impl DecimalBound {
             mantissa = mantissa.mul_u64(10);
             mantissa.add_u64(u64::from(b - b'0'));
         }
+        let exp_mag = total_exp.unsigned_abs() as u32;
         let exact = if total_exp >= 0 {
-            ExactNonNegRational::new(
-                mantissa.mul(&BigUint::pow10(total_exp as u32)),
-                BigUint::from_u64(1),
-            )
+            ExactNonNegRational::new(mantissa.mul(&BigUint::pow10(exp_mag)), BigUint::from_u64(1))
         } else {
-            ExactNonNegRational::new(mantissa, BigUint::pow10((-total_exp) as u32))
+            ExactNonNegRational::new(mantissa, BigUint::pow10(exp_mag))
         };
 
         Ok(Self {
@@ -8847,5 +8847,61 @@ mod tests {
         );
         let big_p = exact_two_sided_binomial_tail_f64(1000, 450);
         assert!(big_p.is_finite() && big_p > 0.0 && big_p < 1.0);
+    }
+
+    #[test]
+    fn rejects_decimal_bound_minimum_signed_exponent_without_overflow() {
+        let base = stage2_focused_thresholds_json();
+
+        // Direct i64::MIN exponent (`total_exp == i64::MIN`).
+        let min_exp_abs = base.replacen(
+            r#""min_practical_effect_abs": 5.0,"#,
+            r#""min_practical_effect_abs": 1e-9223372036854775808,"#,
+            1,
+        );
+        assert_ne!(min_exp_abs, base);
+        let err = ThresholdsConfig::parse_str(&min_exp_abs)
+            .expect_err("i64::MIN decimal exponent must be rejected");
+        assert!(
+            err.to_string().contains("exceeds supported range"),
+            "unexpected error for i64::MIN exponent: {err}"
+        );
+
+        // Fractional literal whose adjusted exponent reaches i64::MIN.
+        let min_exp_rel = base.replacen(
+            r#""min_practical_effect_rel": 0.02,"#,
+            r#""min_practical_effect_rel": 0.1e-9223372036854775807,"#,
+            1,
+        );
+        assert_ne!(min_exp_rel, base);
+        let err_rel = ThresholdsConfig::parse_str(&min_exp_rel)
+            .expect_err("adjusted i64::MIN decimal exponent must be rejected");
+        assert!(
+            err_rel.to_string().contains("exceeds supported range"),
+            "unexpected error for adjusted i64::MIN exponent: {err_rel}"
+        );
+
+        // Exact inclusive boundary (-1024 accepted, -1025 rejected).
+        let boundary_ok = base.replacen(
+            r#""min_practical_effect_abs": 5.0,"#,
+            r#""min_practical_effect_abs": 1e-1024,"#,
+            1,
+        );
+        assert_ne!(boundary_ok, base);
+        ThresholdsConfig::parse_str(&boundary_ok)
+            .expect("exponent -1024 should be accepted at inclusive bound");
+
+        let boundary_bad = base.replacen(
+            r#""min_practical_effect_abs": 5.0,"#,
+            r#""min_practical_effect_abs": 1e-1025,"#,
+            1,
+        );
+        assert_ne!(boundary_bad, base);
+        let err_bad = ThresholdsConfig::parse_str(&boundary_bad)
+            .expect_err("exponent -1025 must be rejected");
+        assert!(
+            err_bad.to_string().contains("exceeds supported range"),
+            "unexpected error for -1025 exponent: {err_bad}"
+        );
     }
 }
