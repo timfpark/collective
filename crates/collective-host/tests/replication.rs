@@ -26,8 +26,9 @@ use collective_storage::{
     StorageUsage,
 };
 use collective_transport::{
-    BoxChunkStream, Bytes, CallOptions, FaultAction, LoopbackPeerTransport, OperationId, PeerId,
-    PeerTransport, StreamOptions, TransportError,
+    BoxChunkStream, Bytes, CallOptions, EndpointDescriptor, FaultAction, LoopbackPeerTransport,
+    OperationId, PeerId, PeerTransport, PeerTransportBackend, ReachabilityMode, RoutingPolicy,
+    StreamOptions, TransportError, TransportKind, TransportRouter,
 };
 
 // ---------------------------------------------------------------------------
@@ -2878,9 +2879,15 @@ fn dropped_reconciliation_future_preserves_completed_work_accounting() {
 // local retirement suppression (ADR 0013)
 // ---------------------------------------------------------------------------
 
+enum GateMode {
+    AfterDispatch,
+    BeforeDispatch,
+    Fail(TransportError),
+}
+
 struct GatedOpTransport {
     inner: Arc<dyn PeerTransport>,
-    gates: Mutex<VecDeque<(OperationId, ManualGate, Option<TransportError>)>>,
+    gates: Mutex<VecDeque<(OperationId, ManualGate, GateMode)>>,
     calls: Mutex<Vec<(PeerId, OperationId, Bytes)>>,
 }
 
@@ -2898,7 +2905,16 @@ impl GatedOpTransport {
         self.gates
             .lock()
             .unwrap()
-            .push_back((op, gate.clone(), None));
+            .push_back((op, gate.clone(), GateMode::AfterDispatch));
+        gate
+    }
+
+    fn gate_next_op_before_dispatch(&self, op: OperationId) -> ManualGate {
+        let gate = ManualGate::new();
+        self.gates
+            .lock()
+            .unwrap()
+            .push_back((op, gate.clone(), GateMode::BeforeDispatch));
         gate
     }
 
@@ -2907,7 +2923,7 @@ impl GatedOpTransport {
         self.gates
             .lock()
             .unwrap()
-            .push_back((op, gate.clone(), Some(err)));
+            .push_back((op, gate.clone(), GateMode::Fail(err)));
         gate
     }
 
@@ -2938,20 +2954,27 @@ impl PeerTransport for GatedOpTransport {
                 .iter()
                 .position(|(g_op, _, _)| *g_op == op)
                 .map(|pos| {
-                    let (_, gate, err) = gates.remove(pos).unwrap();
-                    (gate, err)
+                    let (_, gate, mode) = gates.remove(pos).unwrap();
+                    (gate, mode)
                 })
         };
         Box::pin(async move {
-            if let Some((gate, Some(forced_err))) = maybe_gate {
-                let _ = gate.wait().await;
-                return Err(forced_err);
+            match maybe_gate {
+                Some((gate, GateMode::Fail(forced_err))) => {
+                    let _ = gate.wait().await;
+                    Err(forced_err)
+                }
+                Some((gate, GateMode::BeforeDispatch)) => {
+                    let _ = gate.wait().await;
+                    self.inner.request(peer, op, payload, opts).await
+                }
+                Some((gate, GateMode::AfterDispatch)) => {
+                    let resp = self.inner.request(peer, op, payload, opts).await;
+                    let _ = gate.wait().await;
+                    resp
+                }
+                None => self.inner.request(peer, op, payload, opts).await,
             }
-            let resp = self.inner.request(peer, op, payload, opts).await;
-            if let Some((gate, None)) = maybe_gate {
-                let _ = gate.wait().await;
-            }
-            resp
         })
     }
 
@@ -5109,6 +5132,226 @@ fn outbound_announce_root_stops_immediately_when_root_is_retired_mid_broadcast()
     assert_eq!(outcome2.peers_failed, 1);
     assert_eq!(gated_transport.recorded_calls().len(), 1);
     assert!(!peer2.tracked_roots().contains(&r2_cid));
+
+    // Case 3: Gate delivery BEFORE dispatch to peer1, retire R3 while pending,
+    //         then release the gate — root cancellation wins the biased select
+    //         so neither peer1 nor peer2 receives the retired announcement.
+    let (r3_enc, r3_ref) = publisher
+        .encode_object(
+            &[],
+            b"announce-race-root-3",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r3_cid = r3_ref.cid().clone();
+    block_on_ready(publisher.publish_dag(
+        [r3_enc],
+        r3_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    gated_transport.clear_recorded_calls();
+    let ann_gate3 = gated_transport.gate_next_op_before_dispatch(OP_ANNOUNCE_ROOT);
+    let mut ann_fut3 = pin!(publisher.announce_root(&r3_cid));
+    assert!(ann_fut3.as_mut().poll(&mut cx).is_pending());
+    assert!(ann_gate3.is_entered());
+    assert!(!peer1.tracked_roots().contains(&r3_cid));
+
+    block_on_ready(publisher.retire_root(&r3_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    ann_gate3.release_ok();
+    let outcome3 = match ann_fut3.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(o)) => o,
+        other => panic!("expected root-cancelled announce_root Ok, got {other:?}"),
+    };
+    assert_eq!(outcome3.peers_contacted, 1);
+    assert_eq!(outcome3.peers_accepted, 0);
+    assert_eq!(outcome3.peers_failed, 1);
+    assert_eq!(gated_transport.recorded_calls().len(), 1);
+    assert!(!peer1.tracked_roots().contains(&r3_cid));
+    assert!(!peer2.tracked_roots().contains(&r3_cid));
+}
+
+#[test]
+fn outbound_announce_root_does_not_fallback_to_second_router_endpoint_after_retire() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let direct_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+    let tor_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let router = Arc::new(TransportRouter::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ReachabilityMode::TorEnabled,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    ));
+    router
+        .register_backend(Arc::new(PeerTransportBackend::new(
+            TransportKind::DirectTcp,
+            Arc::clone(&direct_transport) as Arc<dyn PeerTransport>,
+        )))
+        .unwrap();
+    router
+        .register_backend(Arc::new(PeerTransportBackend::new(
+            TransportKind::Tor,
+            Arc::clone(&tor_transport) as Arc<dyn PeerTransport>,
+        )))
+        .unwrap();
+
+    let pub_id = PeerId::from_static(b"ann-router-publisher");
+    let peer1_id = PeerId::from_static(b"ann-router-peer-1");
+    let peer2_id = PeerId::from_static(b"ann-router-peer-2");
+
+    for peer_id in [&peer1_id, &peer2_id] {
+        router.set_peer_endpoints(
+            peer_id.clone(),
+            vec![
+                EndpointDescriptor::new(TransportKind::DirectTcp, peer_id.as_bytes().to_vec()),
+                EndpointDescriptor::new(TransportKind::Tor, peer_id.as_bytes().to_vec()),
+            ],
+        );
+    }
+
+    let peer1 = Host::new(
+        HostConfig::new(peer1_id.clone())
+            .with_replication(ReplicationConfig::new().with_accept_announced_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2810)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let peer2 = Host::new(
+        HostConfig::new(peer2_id.clone())
+            .with_replication(ReplicationConfig::new().with_accept_announced_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2811)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(peer2_id.clone(), peer2.peer_handler());
+
+    let publisher = Host::new(
+        HostConfig::new(pub_id.clone())
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(ReplicationConfig::new().with_auto_track_published_roots(true)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2812)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&router) as Arc<dyn PeerTransport>,
+            Arc::new(MemoryLocalStore::unlimited()),
+        ),
+    );
+    loopback.register_peer(pub_id, publisher.peer_handler());
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // Control: when not retired, an Unreachable first endpoint falls back to
+    // the second endpoint via TransportRouter and delivers the announcement.
+    let (ctrl_enc, ctrl_ref) = publisher
+        .encode_object(
+            &[],
+            b"announce-router-control-root",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let ctrl_cid = ctrl_ref.cid().clone();
+    block_on_ready(publisher.publish_dag(
+        [ctrl_enc],
+        ctrl_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    direct_transport.clear_recorded_calls();
+    tor_transport.clear_recorded_calls();
+    let ctrl_gate =
+        direct_transport.gate_next_op_failing(OP_ANNOUNCE_ROOT, TransportError::Unreachable);
+    let mut ctrl_fut = pin!(publisher.announce_root(&ctrl_cid));
+    assert!(ctrl_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(ctrl_gate.is_entered());
+    assert!(tor_transport.recorded_calls().is_empty());
+
+    ctrl_gate.release_ok();
+    let ctrl_outcome = match ctrl_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(o)) => o,
+        other => panic!("expected control announce_root Ok, got {other:?}"),
+    };
+    assert_eq!(ctrl_outcome.peers_contacted, 2);
+    assert_eq!(ctrl_outcome.peers_accepted, 2);
+    assert_eq!(ctrl_outcome.peers_failed, 0);
+    assert_eq!(tor_transport.recorded_calls().len(), 1);
+    assert_eq!(tor_transport.recorded_calls()[0].0, peer1_id);
+    assert!(peer1.tracked_roots().contains(&ctrl_cid));
+    assert!(peer2.tracked_roots().contains(&ctrl_cid));
+
+    // Regression: gate the first endpoint to return Unreachable, retire the
+    // root while pending, then release the gate before polling again.
+    // root_cancel must win the biased select so TransportRouter never polls
+    // the Unreachable result or dispatches to the Tor fallback endpoint.
+    let (ret_enc, ret_ref) = publisher
+        .encode_object(
+            &[],
+            b"announce-router-retired-root",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let ret_cid = ret_ref.cid().clone();
+    block_on_ready(publisher.publish_dag(
+        [ret_enc],
+        ret_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    direct_transport.clear_recorded_calls();
+    tor_transport.clear_recorded_calls();
+    let ret_gate =
+        direct_transport.gate_next_op_failing(OP_ANNOUNCE_ROOT, TransportError::Unreachable);
+    let mut ret_fut = pin!(publisher.announce_root(&ret_cid));
+    assert!(ret_fut.as_mut().poll(&mut cx).is_pending());
+    assert!(ret_gate.is_entered());
+    assert_eq!(direct_transport.recorded_calls().len(), 1);
+    assert!(tor_transport.recorded_calls().is_empty());
+
+    block_on_ready(publisher.retire_root(&ret_cid, &RetireOptions::collect_unreferenced()))
+        .unwrap();
+    assert!(!publisher.tracked_roots().contains(&ret_cid));
+
+    ret_gate.release_ok();
+    let ret_outcome = match ret_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(o)) => o,
+        other => panic!("expected retired announce_root Ok without fallback, got {other:?}"),
+    };
+    assert_eq!(ret_outcome.peers_contacted, 1);
+    assert_eq!(ret_outcome.peers_accepted, 0);
+    assert_eq!(ret_outcome.peers_failed, 1);
+    assert_eq!(direct_transport.recorded_calls().len(), 1);
+    assert!(
+        tor_transport.recorded_calls().is_empty(),
+        "TransportRouter must not fall back to second endpoint after root retirement"
+    );
+    assert!(!peer1.tracked_roots().contains(&ret_cid));
+    assert!(!peer2.tracked_roots().contains(&ret_cid));
 }
 
 #[test]

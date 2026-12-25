@@ -1750,27 +1750,27 @@ impl ReplicationEngine {
             match select_biased(
                 pin!(cancel.cancelled()),
                 pin!(select_biased(
-                    pin!(timeout(&*self.clock, self.request_timeout, fut)),
                     pin!(root_cancel.cancelled()),
+                    pin!(timeout(&*self.clock, self.request_timeout, fut)),
                 )),
             )
             .await
             {
                 Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Either::First(Ok(Ok(true)))) => {
+                Either::Second(Either::First(())) => {
+                    peers_failed = peers_failed.saturating_add(1);
+                    break;
+                }
+                Either::Second(Either::Second(Ok(Ok(true)))) => {
                     peers_accepted = peers_accepted.saturating_add(1);
                 }
-                Either::Second(Either::First(Ok(Err(PeerClientError::Transport(
+                Either::Second(Either::Second(Ok(Err(PeerClientError::Transport(
                     TransportError::Cancelled,
                 ))))) => {
                     return Err(ReplicationError::Cancelled);
                 }
-                Either::Second(Either::First(Ok(Ok(false)) | Ok(Err(_)) | Err(_))) => {
+                Either::Second(Either::Second(Ok(Ok(false)) | Ok(Err(_)) | Err(_))) => {
                     peers_failed = peers_failed.saturating_add(1);
-                }
-                Either::Second(Either::Second(())) => {
-                    peers_failed = peers_failed.saturating_add(1);
-                    break;
                 }
             }
         }
