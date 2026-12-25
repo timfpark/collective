@@ -29,6 +29,7 @@
 - `malformed/` — negative fixtures covering unknown tags, empty/oversize keys,
   trailing bytes, wrong entity type or schema version, non-canonical
   `uvarint`s, duplicate parents (both `Bare`/`Bare` and mixed `Bare`/`Keyed`),
+  a parent CID aliasing `data_root.cid()`,
   parent/message/label/pubkey/signature/entry bound overflows, invalid UTF-8,
   bad presence flags, truncation, smuggled parent CIDs in `Commit` visible
   `links`, missing `data_root` links, hard key-in-plaintext rejection for both

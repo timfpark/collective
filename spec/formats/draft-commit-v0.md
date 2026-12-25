@@ -198,9 +198,13 @@ Normative rules:
    (`max_commit_parents >= 2`); values exceeding `max_commit_parents` fail with
    `BoundsExceeded(CommitParents)`.
 5. `parents` preserves exact **writer order** (supporting first-parent mainline
-   semantics on merges) and must contain **strictly distinct parent CIDs**
+   semantics on merges), must contain **strictly distinct parent CIDs**
    (duplicate parent CIDs — even across mixed `Bare` and `Keyed` tags — are
-   rejected as `MalformedEncoding`).
+   rejected as `MalformedEncoding`), and **must be disjoint from `data_root`**
+   (any parent whose CID equals `data_root.cid()`, regardless of `Public`/
+   `Keyed` or `Bare`/`Keyed` variant, is rejected as `MalformedEncoding` so a
+   historical parent can never appear in host-visible `links ==
+   [data_root.cid()]`).
 6. `committed_at_opt` must start with `0x00` (`None`) or `0x01` followed by an
    8-byte big-endian unsigned integer (`Some(u64)`). `committed_at` is strictly
    advisory; validators never read host wall-clock time or use `committed_at`

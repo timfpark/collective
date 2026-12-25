@@ -341,7 +341,7 @@ pub enum AuthorVerificationStatus {
 /// arbitrary metadata bag):
 /// - `data_root: ObjectRef`
 /// - `parents: Vec<CommitParentRef>` (`0..=max_commit_parents`, writer-ordered,
-///   distinct CIDs)
+///   distinct CIDs, and strictly disjoint from `data_root.cid()`)
 /// - `committed_at: Option<u64>` (strictly advisory; zero wall-clock reads)
 /// - `message: String` (bounded UTF-8; may be empty)
 /// - `author: Option<CommitAuthor>`
@@ -361,13 +361,16 @@ impl Commit {
     /// Constructs and validates a [`Commit`] against `bounds`.
     ///
     /// Preserves the writer's exact `parents` order while rejecting duplicate
-    /// parent CIDs (even across mixed `Bare`/`Keyed` variants).
+    /// parent CIDs (even across mixed `Bare`/`Keyed` variants) and rejecting
+    /// any parent whose CID equals `data_root.cid()` (regardless of reference
+    /// variant) so no historical parent can ever appear in visible `links`.
     ///
     /// # Errors
     ///
     /// Returns [`ObjectError::MalformedEncoding`] on invalid bounds, duplicate
-    /// parent CIDs, or empty author fields, or [`ObjectError::BoundsExceeded`]
-    /// if any normative bound is exceeded.
+    /// parent CIDs, a parent CID aliasing `data_root.cid()`, or empty author
+    /// fields, or [`ObjectError::BoundsExceeded`] if any normative bound is
+    /// exceeded.
     pub fn new(
         data_root: ObjectRef,
         parents: Vec<CommitParentRef>,
@@ -461,6 +464,11 @@ impl Commit {
         }
         let mut seen_parents = BTreeSet::new();
         for parent in &self.parents {
+            if parent.cid() == self.data_root.cid() {
+                return Err(ObjectError::MalformedEncoding {
+                    detail: "commit parent CID must not equal data_root CID",
+                });
+            }
             if !seen_parents.insert(parent.cid()) {
                 return Err(ObjectError::MalformedEncoding {
                     detail: "commit parents must have distinct CIDs",

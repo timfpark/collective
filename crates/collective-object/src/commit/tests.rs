@@ -493,6 +493,160 @@ fn commit_preserves_writer_parent_order_and_rejects_duplicate_parents() {
 }
 
 #[test]
+fn commit_rejects_parent_cid_aliasing_data_root_across_all_variants() {
+    let aliased = cid_for(b"aliased-c1");
+    let other_parent = cid_for(b"other-parent-c0");
+    let root_key = test_key(0x11);
+    let parent_key = test_key(0x22);
+
+    // Reject construction across every (ObjectRef, CommitParentRef) variant combination,
+    // including when the aliasing parent is not the first parent.
+    let cases = [
+        (
+            ObjectRef::public(aliased.clone()),
+            vec![CommitParentRef::bare(aliased.clone())],
+        ),
+        (
+            ObjectRef::public(aliased.clone()),
+            vec![CommitParentRef::keyed(aliased.clone(), parent_key.clone())],
+        ),
+        (
+            ObjectRef::keyed(aliased.clone(), root_key.clone()),
+            vec![CommitParentRef::bare(aliased.clone())],
+        ),
+        (
+            ObjectRef::keyed(aliased.clone(), root_key.clone()),
+            vec![CommitParentRef::keyed(aliased.clone(), parent_key.clone())],
+        ),
+        (
+            ObjectRef::keyed(aliased.clone(), root_key.clone()),
+            vec![CommitParentRef::keyed(aliased.clone(), root_key.clone())],
+        ),
+        (
+            ObjectRef::public(aliased.clone()),
+            vec![
+                CommitParentRef::bare(other_parent),
+                CommitParentRef::bare(aliased.clone()),
+            ],
+        ),
+    ];
+
+    for (data_root, parents) in cases {
+        let err = Commit::new(
+            data_root,
+            parents,
+            None,
+            "alias",
+            None,
+            &CommitBounds::DRAFT_DEFAULT,
+        )
+        .expect_err("parent aliasing data_root must be rejected");
+        assert!(matches!(err, ObjectError::MalformedEncoding { .. }));
+        assert_eq!(err.fault_attribution(), FaultAttribution::PostCid);
+    }
+
+    // Craft raw unencrypted commit payload & object (links = [aliased], data_root = Public(aliased),
+    // parents = [Bare(aliased)]) bypassing Commit::new to verify decode_commit and decode_commit_object.
+    let mut plain_payload = vec![DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1];
+    crate::encode_object_ref_into(&ObjectRef::public(aliased.clone()), &mut plain_payload);
+    plain_payload.push(1); // parent_count = 1
+    crate::encode_commit_parent_ref_into(
+        &CommitParentRef::bare(aliased.clone()),
+        &mut plain_payload,
+    );
+    plain_payload.push(0); // committed_at = None
+    plain_payload.push(0); // empty message
+    plain_payload.push(0); // author = None
+
+    let payload_err = decode_commit(
+        &plain_payload,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &CommitBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect_err("decode_commit must reject parent aliasing data_root");
+    assert!(matches!(payload_err, ObjectError::MalformedEncoding { .. }));
+    assert_eq!(payload_err.fault_attribution(), FaultAttribution::PostCid);
+
+    let plain_obj = encode_object(
+        core::slice::from_ref(&aliased),
+        &plain_payload,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("raw object encode");
+    let obj_err = decode_commit_object(
+        plain_obj.cid(),
+        plain_obj.raw_bytes(),
+        None,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &CommitBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect_err("decode_commit_object must reject unencrypted parent aliasing data_root");
+    assert!(matches!(obj_err, ObjectError::MalformedEncoding { .. }));
+    assert_eq!(obj_err.fault_attribution(), FaultAttribution::PostCid);
+
+    // Craft encrypted commit payload & object (links = [aliased], data_root = Keyed(aliased, root_key),
+    // parents = [Keyed(aliased, parent_key)]) to verify Step 6 rejection after AEAD decryption.
+    let mut keyed_payload = vec![DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1];
+    crate::encode_object_ref_into(
+        &ObjectRef::keyed(aliased.clone(), root_key),
+        &mut keyed_payload,
+    );
+    keyed_payload.push(1); // parent_count = 1
+    crate::encode_commit_parent_ref_into(
+        &CommitParentRef::keyed(aliased.clone(), parent_key),
+        &mut keyed_payload,
+    );
+    keyed_payload.push(0); // committed_at = None
+    keyed_payload.push(0); // empty message
+    keyed_payload.push(0); // author = None
+
+    let keyed_payload_err = decode_commit(
+        &keyed_payload,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &CommitBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect_err("decode_commit must reject keyed parent aliasing keyed data_root");
+    assert!(matches!(
+        keyed_payload_err,
+        ObjectError::MalformedEncoding { .. }
+    ));
+    assert_eq!(
+        keyed_payload_err.fault_attribution(),
+        FaultAttribution::PostCid
+    );
+
+    let commit_key = test_key(0x66);
+    let enc_obj = encode_object(
+        core::slice::from_ref(&aliased),
+        &keyed_payload,
+        CompressionCodec::NONE,
+        WriteEncryption::DraftAeadV1 {
+            key: &commit_key,
+            nonce: test_nonce(0x88),
+        },
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("raw encrypted object encode");
+    let enc_obj_err = decode_commit_object_for_ref(
+        &ObjectRef::keyed(enc_obj.cid().clone(), commit_key),
+        enc_obj.raw_bytes(),
+        &ObjectBounds::DRAFT_DEFAULT,
+        &CommitBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect_err("decode_commit_object_for_ref must reject encrypted parent aliasing data_root");
+    assert!(matches!(enc_obj_err, ObjectError::MalformedEncoding { .. }));
+    assert_eq!(enc_obj_err.fault_attribution(), FaultAttribution::PostCid);
+}
+
+#[test]
 fn commit_author_signing_transcript_binds_every_payload_field() {
     let pk = vec![0xAA; 32];
     let r1 = cid_for(b"root-1");

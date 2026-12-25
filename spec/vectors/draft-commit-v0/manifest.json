@@ -1114,6 +1114,18 @@
       "description": "Commit stored object smuggling parent C1 into visible links (violates exact links == [data_root.cid()])."
     },
     {
+      "id": "commit-parent-aliases-data-root",
+      "file": "malformed/commit-parent-aliases-data-root.bin",
+      "raw_hex": "8101818120e30060adf9feb5f28fbbb1591d3778a5307655002c2ea8a37e7be733a4acd93781810000878100818120e30060adf9feb5f28fbbb1591d3778a5307655002c2ea8a37e7be733a4acd9370100818120e30060adf9feb5f28fbbb1591d3778a5307655002c2ea8a37e7be733a4acd937000c616c69617320706172656e7400",
+      "target": "commit_object",
+      "expected_cid": "81812017a583930b5fbc1bef0c97e3a986591771ff65e7a1a55f349351d8944cbe3cf1",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "description": "Commit stored object whose parent CID equals data_root.cid(), which would smuggle a historical parent into visible links."
+    },
+    {
       "id": "commit-links-empty",
       "file": "malformed/commit-links-empty.bin",
       "raw_hex": "81008181000087810081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000100000000694b2d000f496e697469616c2065646974696f6e00",

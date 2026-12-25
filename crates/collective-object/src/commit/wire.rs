@@ -261,8 +261,8 @@ pub fn encode_commit(commit: &Commit) -> Vec<u8> {
 
 /// Decodes and validates a [`Commit`] from its canonical `draft-commit-v0`
 /// serialized entity payload bytes, enforcing `object_bounds`, `commit_bounds`,
-/// `policy`, distinct parent CIDs (preserving writer order), valid UTF-8, and
-/// zero trailing bytes.
+/// `policy`, distinct parent CIDs disjoint from `data_root.cid()` (preserving
+/// writer order), valid UTF-8, and zero trailing bytes.
 ///
 /// # Errors
 ///
@@ -270,8 +270,9 @@ pub fn encode_commit(commit: &Commit) -> Vec<u8> {
 ///   message, key, or author field bound violations.
 /// - [`ObjectError::MalformedEncoding`] on invalid bounds, draft rejection
 ///   under [`FormatPolicy::DurableOnly`], wrong entity type or schema version,
-///   non-canonical `uvarint`, duplicate parent CIDs, invalid UTF-8, bad flags
-///   or tags, truncation, or trailing bytes.
+///   non-canonical `uvarint`, duplicate parent CIDs, a parent CID aliasing
+///   `data_root.cid()`, invalid UTF-8, bad flags or tags, truncation, or
+///   trailing bytes.
 pub fn decode_commit(
     bytes: &[u8],
     object_bounds: &ObjectBounds,
