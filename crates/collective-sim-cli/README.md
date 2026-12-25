@@ -154,8 +154,43 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
   - `src/scorecard/render.rs` — Human-readable terminal summary rendering and
     formatting helpers.
   - `src/scorecard/tests.rs` — Extracted unit tests for `src/scorecard/`.
-- `src/compare.rs` — Dimensions 1–4 scorecard comparison, provenance/unit/floor
-  enforcement, paired bootstrap CIs, Wilcoxon/sign tests, and Markdown diffing.
+- `src/compare/` — ADR 0008 Dimensions 1–4 scorecard comparison, provenance/unit/
+  floor enforcement, paired bootstrap CIs, Wilcoxon/sign tests, and Markdown
+  diffing:
+  - `src/compare/mod.rs` — Public constants (`DEFAULT_BOOTSTRAP_*`,
+    `ALL_DIMENSIONS`, `ALLOWED_PROFILES`, `ALLOWED_SUITES`,
+    `REQUIRED_*_METRICS`), core enums/types (`CompareError`, `MetricDirection`,
+    `MetricUnit`, `RawMetricKind`, `DimensionStatus`, `DimensionRolloutSpec`,
+    `SafetyInvariantThresholds`, `MetricStatus`), canonical ordering helpers,
+    and facade re-exports.
+  - `src/compare/exact.rs` — Exact arbitrary-precision integer/rational
+    arithmetic (`BigUint`, `ExactNonNegRational`, `DecimalBound`,
+    `ExactPairedDelta`, `u256`/`u512` helpers, `build_exact_paired_deltas`, and
+    `exact_baseline_median`).
+  - `src/compare/thresholds.rs` — Shared `THRESHOLD_ROOT_ALLOWED_KEYS` /
+    `METRIC_THRESHOLD_ALLOWED_KEYS`, canonical metric specs
+    (`known_metric_spec`), `MetricThreshold`, `ThresholdsConfig`, and
+    per-suite/per-profile coverage validation.
+  - `src/compare/report_parser.rs` — Canonical scorecard report data models
+    (`ParsedProvenance`, `ParsedSafetyInvariants`, `ParsedMetricData`,
+    `ParsedScorecardReport`) and raw per-seed metric parsing.
+  - `src/compare/report_validators.rs` — Per-dimension consistency validators
+    (`validate_durability_flags`, `validate_hosting_cost_consistency`,
+    `validate_edit_cost_flags`, `validate_traffic_subfields`).
+  - `src/compare/json_helpers.rs` — Shared strict JSON extraction, schema-key,
+    and per-seed array/pair validation helpers.
+  - `src/compare/stats.rs` — `PairedDeltaSummary`, `StatisticalClassification`,
+    `WilcoxonTestResult`, `SignTestResult`, `PairedStatisticalChecks`, exact
+    Wilcoxon/sign tests, and deterministic ChaCha20 95% bootstrap CIs.
+  - `src/compare/engine.rs` — `CompareOptions`, `ComparisonReport` data types,
+    `compare_scorecards`, scenario/profile coverage enforcement, provenance
+    mismatch detection, and zero-tolerance safety-invariant evaluation.
+  - `src/compare/render.rs` — `ComparisonReport::render_markdown`,
+    `collect_failure_messages`, `to_json`, `to_canonical_json`, and display /
+    breach formatting helpers.
+  - `src/compare/tests/` — Extracted comparison unit tests split by domain
+    (`fixtures.rs`, `stage1_invariants.rs`, `stage2_coverage.rs`,
+    `statistics_and_exact.rs`, `multi_suite.rs`).
 - `src/json.rs` — RFC 8259 JSON parser and deterministic sorted-key canonical
   UTF-8 serializer preserving exact `u64`/`u128` counters.
 - `tests/sim_cli_e2e/` — Multi-file `sim_cli_e2e` integration test binary:

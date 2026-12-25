@@ -212,7 +212,7 @@ impl MilestoneUnit {
     }
 
     /// Compute the display-scale delta from `previous` to `current` matching
-    /// `compare.rs` (`pp` for `rate`, native unit delta otherwise).
+    /// `compare` (`pp` for `rate`, native unit delta otherwise).
     #[must_use]
     pub fn compute_delta(&self, previous: f64, current: f64) -> f64 {
         let diff = match self {
