@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use collective_object::{Cid, FormatPolicy, ObjectError, ShardError, ShardFaultAttribution};
+use collective_object::{
+    Cid, FormatPolicy, ObjectError, ShardDescriptor, ShardError, ShardFaultAttribution,
+};
 
 use crate::error::LocalStoreError;
 
@@ -34,9 +36,9 @@ pub enum ShardVerificationFault {
     /// quarantines `ShardId`.
     PolicyGap,
     /// Shard publisher / writer fault: CID-verified descriptor, manifest page,
-    /// `raw_byte_length`, `ObjectEnvelope`, graph boundary, acyclicity, or
-    /// edition coverage invariant was violated. Permanently quarantine
-    /// `ShardId` without penalizing honest serving peers.
+    /// `raw_byte_length`, `ObjectEnvelope`, graph boundary, or acyclicity
+    /// invariant was violated. Permanently quarantine `ShardId` without
+    /// penalizing honest serving peers.
     Publisher,
 }
 
@@ -112,6 +114,15 @@ pub enum ShardVerificationError {
     Shard(ShardError),
     /// Local storage I/O (or unexpected store-contract) error (`Local`).
     LocalStore(LocalStoreError),
+    /// Local caller/state mismatch: the supplied [`crate::ShardInventoryReport`]
+    /// was verified against a different [`ShardDescriptor`] than the one being
+    /// audited (`Local`; never blames serving peers or quarantines `ShardId`).
+    InventoryDescriptorMismatch {
+        /// Audited descriptor passed to link-graph verification.
+        expected: Box<ShardDescriptor>,
+        /// Descriptor bound to the supplied inventory report.
+        actual: Box<ShardDescriptor>,
+    },
     /// Publisher fault: CID-verified owned object bytes failed canonical
     /// host-visible [`collective_object::ObjectEnvelope`] parsing (malformed
     /// framing, unsorted/duplicate links, or exceeded `ObjectBounds`).
@@ -170,7 +181,9 @@ impl ShardVerificationError {
                 ShardFaultAttribution::PolicyGap => ShardVerificationFault::PolicyGap,
                 ShardFaultAttribution::Publisher => ShardVerificationFault::Publisher,
             },
-            Self::LocalStore(_) => ShardVerificationFault::Local,
+            Self::LocalStore(_) | Self::InventoryDescriptorMismatch { .. } => {
+                ShardVerificationFault::Local
+            }
             Self::MalformedObjectEnvelope { .. }
             | Self::InternalCycle { .. }
             | Self::RedundantEntryRoot { .. }
@@ -229,6 +242,22 @@ impl fmt::Display for ShardVerificationError {
         match self {
             Self::Shard(err) => write!(f, "shard verification error: {err}"),
             Self::LocalStore(err) => write!(f, "local storage error during shard check: {err}"),
+            Self::InventoryDescriptorMismatch { expected, actual } => {
+                if expected.manifest_root() != actual.manifest_root() {
+                    write!(
+                        f,
+                        "inventory report manifest_root {} does not match audited descriptor manifest_root {}",
+                        actual.manifest_root(),
+                        expected.manifest_root()
+                    )
+                } else {
+                    write!(
+                        f,
+                        "inventory report descriptor does not match audited descriptor (same manifest_root {})",
+                        expected.manifest_root()
+                    )
+                }
+            }
             Self::MalformedObjectEnvelope { object_cid, error } => {
                 write!(f, "malformed object envelope at {object_cid}: {error}")
             }
@@ -265,7 +294,8 @@ impl std::error::Error for ShardVerificationError {
             Self::Shard(err) => Some(err),
             Self::LocalStore(err) => Some(err),
             Self::MalformedObjectEnvelope { error, .. } => Some(error),
-            Self::InternalCycle { .. }
+            Self::InventoryDescriptorMismatch { .. }
+            | Self::InternalCycle { .. }
             | Self::RedundantEntryRoot { .. }
             | Self::OmittedChild { .. }
             | Self::UnreachableManifestMembers { .. }
@@ -274,42 +304,132 @@ impl std::error::Error for ShardVerificationError {
     }
 }
 
+/// Three-way fault classification for header-only edition coverage
+/// verification (ADR 0014 claim 3).
+///
+/// Explicitly separates **covering-level** rejections (an incomplete,
+/// extraneous, unreachable, or cyclic combination of otherwise valid shards)
+/// from **individual shard** publisher faults (an invalid [`ShardDescriptor`])
+/// and host [`FormatPolicy`] gaps so covering-only errors can never directly
+/// or indirectly recommend quarantining a valid `ShardId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EditionCoverageFault {
+    /// Host software or [`FormatPolicy`] gap: `edition_root` or a constituent
+    /// descriptor uses an unsupported version or hash algorithm under active
+    /// policy. Never quarantines any shard.
+    PolicyGap,
+    /// Covering-set rejection: all constituent descriptors validated
+    /// individually, yet the proposed covering set `C` fails edition coverage
+    /// for `edition_root` (missing root, missing boundary handoff, extraneous
+    /// entry root, unreachable shard, or cyclic shard-handoff graph). Reject
+    /// the covering **without** quarantining any constituent `ShardId` — valid
+    /// constituent shards remain eligible for reuse.
+    CoveringRejected,
+    /// Individual shard publisher fault: a constituent [`ShardDescriptor`]
+    /// itself failed validation under active bounds/policy. Only that invalid
+    /// shard warrants quarantine; other valid constituent shards remain
+    /// unaffected.
+    InvalidShard,
+}
+
+impl EditionCoverageFault {
+    /// Returns `true` if this rejection reflects a host software or policy gap.
+    #[must_use]
+    pub const fn is_policy_gap(self) -> bool {
+        matches!(self, Self::PolicyGap)
+    }
+
+    /// Returns `true` if the proposed covering set is invalid while all
+    /// constituent descriptors individually passed validation.
+    #[must_use]
+    pub const fn is_covering_rejected(self) -> bool {
+        matches!(self, Self::CoveringRejected)
+    }
+
+    /// Returns `true` if an individual constituent [`ShardDescriptor`] failed
+    /// validation with a publisher fault.
+    #[must_use]
+    pub const fn is_invalid_shard(self) -> bool {
+        matches!(self, Self::InvalidShard)
+    }
+
+    /// Returns `true` if an independently established individual shard fault
+    /// warrants quarantining that shard (strictly [`Self::InvalidShard`],
+    /// never [`Self::CoveringRejected`] or [`Self::PolicyGap`]).
+    #[must_use]
+    pub const fn should_quarantine_shard(self) -> bool {
+        matches!(self, Self::InvalidShard)
+    }
+}
+
+impl fmt::Display for EditionCoverageFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PolicyGap => f.write_str("policy_gap"),
+            Self::CoveringRejected => f.write_str("covering_rejected"),
+            Self::InvalidShard => f.write_str("invalid_shard"),
+        }
+    }
+}
+
 /// Hard rejection returned by header-only edition coverage verification
 /// (ADR 0014).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditionCoverageError {
-    /// Either `edition_root` is unverifiable under active [`FormatPolicy`] or
-    /// a descriptor in the covering failed `validate_with_policy`
-    /// (`PolicyGap` or `Publisher`).
-    Shard(ShardError),
-    /// Publisher fault: `edition_root` does not appear in any descriptor's
-    /// `entry_roots` (including an empty covering set).
+    /// `edition_root` is unverifiable under active [`FormatPolicy`]
+    /// (`PolicyGap`).
+    UnverifiableEditionRoot {
+        /// Edition root CID rejected by policy.
+        edition_root: Cid,
+        /// Underlying [`ShardError`] describing the policy gap.
+        error: ShardError,
+    },
+    /// Constituent descriptor at `index` in the input sequence failed
+    /// `validate_with_policy` (`PolicyGap` or `InvalidShard`).
+    InvalidDescriptor {
+        /// Zero-based position of the rejected descriptor in the input
+        /// sequence.
+        index: usize,
+        /// `manifest_root` declared by the rejected descriptor.
+        manifest_root: Cid,
+        /// Underlying [`ShardError`] from `validate_with_policy`.
+        error: ShardError,
+    },
+    /// Covering-level rejection (`CoveringRejected`): `edition_root` does not
+    /// appear in any descriptor's `entry_roots` (including an empty covering
+    /// set). Does **not** implicate or quarantine any valid constituent shard.
     MissingEditionRoot {
         /// Edition root CID that no shard in the covering entered.
         edition_root: Cid,
     },
-    /// Publisher fault: one or more `stop_boundaries` across the covering had
-    /// no receiving shard declaring them in `entry_roots`.
+    /// Covering-level rejection (`CoveringRejected`): one or more
+    /// `stop_boundaries` across the covering had no receiving shard declaring
+    /// them in `entry_roots`. Does **not** implicate or quarantine any valid
+    /// constituent shard.
     MissingBoundaryHandoffs {
         /// Canonically sorted unhanded-off boundary CIDs.
         missing: Vec<Cid>,
     },
-    /// Publisher fault: one or more `entry_roots` across the covering belonged
-    /// to neither `{edition_root}` nor any shard's `stop_boundaries`.
+    /// Covering-level rejection (`CoveringRejected`): one or more `entry_roots`
+    /// across the covering belonged to neither `{edition_root}` nor any shard's
+    /// `stop_boundaries`. Does **not** implicate or quarantine any valid
+    /// constituent shard.
     ExtraneousEntryRoots {
         /// Canonically sorted extraneous entry-root CIDs.
         extra: Vec<Cid>,
     },
-    /// Publisher fault: one or more shards in the covering are unreachable
-    /// from the shard(s) containing `edition_root` in the directed
-    /// shard-handoff graph (for example, a detached component).
+    /// Covering-level rejection (`CoveringRejected`): one or more shards in
+    /// the covering are unreachable from the shard(s) containing `edition_root`
+    /// in the directed shard-handoff graph (for example, a detached component).
+    /// Does **not** implicate or quarantine any valid constituent shard.
     UnreachableShards {
         /// Canonically sorted `manifest_root` CIDs of unreachable shards.
         manifest_roots: Vec<Cid>,
     },
-    /// Publisher fault: the directed shard-handoff graph contains a cycle
-    /// (multi-root shards can induce handoff cycles even over an acyclic
-    /// object DAG).
+    /// Covering-level rejection (`CoveringRejected`): the directed
+    /// shard-handoff graph contains a cycle (multi-root shards can induce
+    /// handoff cycles even over an acyclic object DAG). Does **not** implicate
+    /// or quarantine any valid constituent shard.
     CyclicHandoff {
         /// Canonically sorted `manifest_root` CIDs of shards remaining after
         /// Kahn's topological pruning.
@@ -318,20 +438,24 @@ pub enum EditionCoverageError {
 }
 
 impl EditionCoverageError {
-    /// Classifies this coverage rejection into ADR 0014's fault model.
+    /// Classifies this coverage rejection into [`EditionCoverageFault`],
+    /// keeping covering-level rejections strictly separate from individual
+    /// shard quarantine.
     #[must_use]
-    pub const fn fault_attribution(&self) -> ShardVerificationFault {
+    pub const fn fault_attribution(&self) -> EditionCoverageFault {
         match self {
-            Self::Shard(err) => match err.fault_attribution() {
-                ShardFaultAttribution::Peer => ShardVerificationFault::Peer,
-                ShardFaultAttribution::PolicyGap => ShardVerificationFault::PolicyGap,
-                ShardFaultAttribution::Publisher => ShardVerificationFault::Publisher,
+            Self::UnverifiableEditionRoot { .. } => EditionCoverageFault::PolicyGap,
+            Self::InvalidDescriptor { error, .. } => match error.fault_attribution() {
+                ShardFaultAttribution::Publisher => EditionCoverageFault::InvalidShard,
+                ShardFaultAttribution::PolicyGap | ShardFaultAttribution::Peer => {
+                    EditionCoverageFault::PolicyGap
+                }
             },
             Self::MissingEditionRoot { .. }
             | Self::MissingBoundaryHandoffs { .. }
             | Self::ExtraneousEntryRoots { .. }
             | Self::UnreachableShards { .. }
-            | Self::CyclicHandoff { .. } => ShardVerificationFault::Publisher,
+            | Self::CyclicHandoff { .. } => EditionCoverageFault::CoveringRejected,
         }
     }
 
@@ -341,29 +465,44 @@ impl EditionCoverageError {
         self.fault_attribution().is_policy_gap()
     }
 
-    /// Returns `true` if this rejection implicates the covering publisher.
+    /// Returns `true` if the covering set itself was rejected while all
+    /// constituent descriptors individually passed validation.
     #[must_use]
-    pub const fn is_publisher_fault(&self) -> bool {
-        self.fault_attribution().is_publisher()
+    pub const fn is_covering_rejected(&self) -> bool {
+        self.fault_attribution().is_covering_rejected()
     }
 
-    /// Returns `true` if the offending publisher artifact should be quarantined.
+    /// Returns `true` if an individual constituent descriptor failed
+    /// validation with a publisher fault.
+    #[must_use]
+    pub const fn is_invalid_shard(&self) -> bool {
+        self.fault_attribution().is_invalid_shard()
+    }
+
+    /// Returns `true` only when an independently established individual shard
+    /// descriptor violation warrants quarantining that shard (never for
+    /// covering-level rejections or policy gaps).
     #[must_use]
     pub const fn should_quarantine_shard(&self) -> bool {
         self.fault_attribution().should_quarantine_shard()
     }
 }
 
-impl From<ShardError> for EditionCoverageError {
-    fn from(err: ShardError) -> Self {
-        Self::Shard(err)
-    }
-}
-
 impl fmt::Display for EditionCoverageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Shard(err) => write!(f, "invalid descriptor in edition covering: {err}"),
+            Self::UnverifiableEditionRoot {
+                edition_root,
+                error,
+            } => write!(f, "unverifiable edition root {edition_root}: {error}"),
+            Self::InvalidDescriptor {
+                index,
+                manifest_root,
+                error,
+            } => write!(
+                f,
+                "invalid descriptor #{index} (manifest_root {manifest_root}) in edition covering: {error}"
+            ),
             Self::MissingEditionRoot { edition_root } => write!(
                 f,
                 "edition root {edition_root} does not appear in any covering shard's entry_roots"
@@ -395,7 +534,9 @@ impl fmt::Display for EditionCoverageError {
 impl std::error::Error for EditionCoverageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Shard(err) => Some(err),
+            Self::UnverifiableEditionRoot { error, .. } | Self::InvalidDescriptor { error, .. } => {
+                Some(error)
+            }
             Self::MissingEditionRoot { .. }
             | Self::MissingBoundaryHandoffs { .. }
             | Self::ExtraneousEntryRoots { .. }

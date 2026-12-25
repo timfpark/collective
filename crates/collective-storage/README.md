@@ -65,10 +65,11 @@ independent of peer networking) and keys immutable objects strictly by bare
     `ShardStructuralReport`, `verify_shard_structural`,
     `verify_shard_structural_with_policy`, `verify_shard_structural_in_store`,
     `verify_shard_structural_in_store_with_policy`, `verify_shard_link_graph`,
-    and `verify_shard_link_graph_with_policy`, proving induced subgraph
-    acyclicity, zero-in-degree antichain `entry_roots`, exact BFS reachability
-    of `M(S)` stopping at `stop_boundaries`, and exact external boundary
-    equality.
+    and `verify_shard_link_graph_with_policy` (requiring a descriptor-bound
+    `ShardInventoryReport` so structural completeness always implies verified
+    inventory and raw byte lengths), proving induced subgraph acyclicity,
+    zero-in-degree antichain `entry_roots`, exact BFS reachability of `M(S)`
+    stopping at `stop_boundaries`, and exact external boundary equality.
   - *Header-only edition coverage (`shard::coverage`):*
     `EditionCoverageReport`, `verify_edition_coverage`, and
     `verify_edition_coverage_with_policy`, checking root entry, boundary
@@ -76,10 +77,12 @@ independent of peer networking) and keys immutable objects strictly by bare
     reachability from `R`, and explicit shard-handoff acyclicity across single-
     and multi-root coverings.
   - *Typed fault classification (`shard::error`):* `ShardVerificationFault`
-    (`Local`, `Peer`, `PolicyGap`, `Publisher`), `ShardVerificationError`, and
-    `EditionCoverageError`, cleanly separating local gaps/bit-rot
+    (`Local`, `Peer`, `PolicyGap`, `Publisher`), `ShardVerificationError`,
+    `EditionCoverageFault` (`PolicyGap`, `CoveringRejected`, `InvalidShard`),
+    and `EditionCoverageError`, cleanly separating local gaps/bit-rot
     (`CorruptLocalData`), peer integrity mismatches, host policy/envelope gaps,
-    and quarantining publisher faults.
+    covering-level rejections (leaving valid constituent shards reusable), and
+    quarantining individual shard publisher faults.
 - **Local storage contract (`contract`):** Object-safe `LocalStore` async trait
   (`Send + Sync`, boxed `Send` futures) separating bare-`Cid` immutable object
   operations, namespaced mutable local metadata, pinning and `storage_usage`

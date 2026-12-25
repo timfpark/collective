@@ -31,9 +31,9 @@ pub use error::LocalStoreError;
 pub use memory::MemoryLocalStore;
 pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
 pub use shard::{
-    EditionCoverageError, EditionCoverageReport, FnRawObjectLookup, RawObjectLookup,
-    ShardInventoryReport, ShardInventoryStatus, ShardStructuralReport, ShardStructuralStatus,
-    ShardVerificationError, ShardVerificationFault, verify_edition_coverage,
+    EditionCoverageError, EditionCoverageFault, EditionCoverageReport, FnRawObjectLookup,
+    RawObjectLookup, ShardInventoryReport, ShardInventoryStatus, ShardStructuralReport,
+    ShardStructuralStatus, ShardVerificationError, ShardVerificationFault, verify_edition_coverage,
     verify_edition_coverage_with_policy, verify_shard_inventory, verify_shard_inventory_in_store,
     verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
     verify_shard_link_graph, verify_shard_link_graph_with_policy, verify_shard_structural,

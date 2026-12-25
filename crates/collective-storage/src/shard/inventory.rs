@@ -267,33 +267,89 @@ impl ShardInventoryStatus {
     }
 }
 
-/// Detailed deterministic report returned by shard inventory verification
+/// Detailed deterministic witness returned by shard inventory verification
 /// (ADR 0014 claim 1).
+///
+/// Immutable and bound to the exact [`ShardDescriptor`] (including
+/// `manifest_root`, `entry_roots`, `stop_boundaries`, and totals) that was
+/// audited, so downstream structural audits cannot forge an inventory report,
+/// mutate unverified objects into verified status, or substitute a manifest
+/// from a different descriptor with matching totals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShardInventoryReport {
-    /// Overall inventory completeness status.
-    pub status: ShardInventoryStatus,
-    /// Verified canonical Merkle manifest (`Some` once all manifest pages
-    /// passed verification; `None` while manifest pages are still missing).
-    pub manifest: Option<VerifiedManifest>,
-    /// Owned CIDs in `M(S)` that passed both bare-CID hash verification and
-    /// exact `raw_byte_length` verification locally.
-    pub verified_objects: BTreeSet<Cid>,
-    /// Exact sum of verified `raw_byte_length` across [`Self::verified_objects`].
-    pub verified_bytes: u64,
-    /// Missing manifest page CIDs.
-    pub missing_manifest_pages: BTreeSet<Cid>,
-    /// Owned CIDs absent locally (`UnavailableLocally`).
-    pub missing_objects: BTreeSet<Cid>,
-    /// Owned CIDs locally corrupted (`CorruptLocalData`; eligible for in-place
-    /// repair and never blamed on the publisher).
-    pub corrupt_local_objects: BTreeSet<Cid>,
-    /// Non-entry owned CIDs whose CID version or hash algorithm is unsupported
-    /// under active [`FormatPolicy`].
-    pub unverifiable_objects: BTreeSet<Cid>,
+    descriptor: ShardDescriptor,
+    pub(crate) status: ShardInventoryStatus,
+    pub(crate) manifest: Option<VerifiedManifest>,
+    pub(crate) verified_objects: BTreeSet<Cid>,
+    pub(crate) verified_bytes: u64,
+    pub(crate) missing_manifest_pages: BTreeSet<Cid>,
+    pub(crate) missing_objects: BTreeSet<Cid>,
+    pub(crate) corrupt_local_objects: BTreeSet<Cid>,
+    pub(crate) unverifiable_objects: BTreeSet<Cid>,
 }
 
 impl ShardInventoryReport {
+    /// Returns the exact [`ShardDescriptor`] this inventory report was
+    /// verified against.
+    #[must_use]
+    pub const fn descriptor(&self) -> &ShardDescriptor {
+        &self.descriptor
+    }
+
+    /// Returns the overall inventory completeness status.
+    #[must_use]
+    pub const fn status(&self) -> &ShardInventoryStatus {
+        &self.status
+    }
+
+    /// Returns the verified canonical Merkle manifest (`Some` once all
+    /// manifest pages passed verification; `None` while manifest pages are
+    /// still missing).
+    #[must_use]
+    pub const fn manifest(&self) -> Option<&VerifiedManifest> {
+        self.manifest.as_ref()
+    }
+
+    /// Returns owned CIDs in `M(S)` that passed both bare-CID hash
+    /// verification and exact `raw_byte_length` verification locally.
+    #[must_use]
+    pub const fn verified_objects(&self) -> &BTreeSet<Cid> {
+        &self.verified_objects
+    }
+
+    /// Returns the exact sum of verified `raw_byte_length` across
+    /// [`Self::verified_objects`].
+    #[must_use]
+    pub const fn verified_bytes(&self) -> u64 {
+        self.verified_bytes
+    }
+
+    /// Returns missing manifest page CIDs.
+    #[must_use]
+    pub const fn missing_manifest_pages(&self) -> &BTreeSet<Cid> {
+        &self.missing_manifest_pages
+    }
+
+    /// Returns owned CIDs absent locally (`UnavailableLocally`).
+    #[must_use]
+    pub const fn missing_objects(&self) -> &BTreeSet<Cid> {
+        &self.missing_objects
+    }
+
+    /// Returns owned CIDs locally corrupted (`CorruptLocalData`; eligible for
+    /// in-place repair and never blamed on the publisher).
+    #[must_use]
+    pub const fn corrupt_local_objects(&self) -> &BTreeSet<Cid> {
+        &self.corrupt_local_objects
+    }
+
+    /// Returns non-entry owned CIDs whose CID version or hash algorithm is
+    /// unsupported under active [`FormatPolicy`].
+    #[must_use]
+    pub const fn unverifiable_objects(&self) -> &BTreeSet<Cid> {
+        &self.unverifiable_objects
+    }
+
     /// Returns `true` if [`Self::status`] is [`ShardInventoryStatus::Complete`].
     ///
     /// Does **not** assert structural completeness or durable retention.
@@ -316,6 +372,29 @@ impl ShardInventoryReport {
     #[must_use]
     pub fn fault_attribution(&self) -> Option<ShardVerificationFault> {
         self.status.fault_attribution()
+    }
+
+    pub(crate) fn recompute_status(&mut self) {
+        if self.manifest.is_none() || !self.missing_manifest_pages.is_empty() {
+            self.status = ShardInventoryStatus::Incomplete {
+                missing_manifest_pages: self.missing_manifest_pages.iter().cloned().collect(),
+                missing_objects: self.missing_objects.iter().cloned().collect(),
+                corrupt_local_objects: self.corrupt_local_objects.iter().cloned().collect(),
+                unverifiable_objects: self.unverifiable_objects.iter().cloned().collect(),
+            };
+        } else if self.missing_objects.is_empty()
+            && self.corrupt_local_objects.is_empty()
+            && self.unverifiable_objects.is_empty()
+        {
+            self.status = ShardInventoryStatus::Complete;
+        } else {
+            self.status = ShardInventoryStatus::Incomplete {
+                missing_manifest_pages: Vec::new(),
+                missing_objects: self.missing_objects.iter().cloned().collect(),
+                corrupt_local_objects: self.corrupt_local_objects.iter().cloned().collect(),
+                unverifiable_objects: self.unverifiable_objects.iter().cloned().collect(),
+            };
+        }
     }
 }
 
@@ -458,7 +537,7 @@ where
     let verified_manifest = match verify_manifest(descriptor, manifest_pages, bounds, policy)? {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
-            return Ok(incomplete_manifest_report(missing_pages));
+            return Ok(incomplete_manifest_report(descriptor, missing_pages));
         }
     };
 
@@ -501,6 +580,7 @@ where
     }
 
     Ok(finish_inventory_report(
+        descriptor,
         verified_manifest,
         verified_objects,
         verified_bytes,
@@ -526,7 +606,7 @@ where
     let verified_manifest = match verify_manifest(descriptor, manifest_pages, bounds, policy)? {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
-            return Ok(incomplete_manifest_report(missing_pages));
+            return Ok(incomplete_manifest_report(descriptor, missing_pages));
         }
     };
 
@@ -597,6 +677,7 @@ where
     }
 
     Ok(finish_inventory_report(
+        descriptor,
         verified_manifest,
         verified_objects,
         verified_bytes,
@@ -606,9 +687,13 @@ where
     ))
 }
 
-fn incomplete_manifest_report(missing_pages: Vec<Cid>) -> ShardInventoryReport {
+fn incomplete_manifest_report(
+    descriptor: &ShardDescriptor,
+    missing_pages: Vec<Cid>,
+) -> ShardInventoryReport {
     let missing_manifest_pages: BTreeSet<Cid> = missing_pages.into_iter().collect();
     ShardInventoryReport {
+        descriptor: descriptor.clone(),
         status: ShardInventoryStatus::Incomplete {
             missing_manifest_pages: missing_manifest_pages.iter().cloned().collect(),
             missing_objects: Vec::new(),
@@ -626,6 +711,7 @@ fn incomplete_manifest_report(missing_pages: Vec<Cid>) -> ShardInventoryReport {
 }
 
 fn finish_inventory_report(
+    descriptor: &ShardDescriptor,
     verified_manifest: VerifiedManifest,
     verified_objects: BTreeSet<Cid>,
     verified_bytes: u64,
@@ -653,6 +739,7 @@ fn finish_inventory_report(
     };
 
     ShardInventoryReport {
+        descriptor: descriptor.clone(),
         status,
         manifest: Some(verified_manifest),
         verified_objects,

@@ -9,18 +9,18 @@ use collective_object::{
     ManifestEntry, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, SHARD_DOMAIN_MAGIC,
     ShardBoundKind, ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardError, ShardFormat,
     ShardId, WriteEncryption, build_shard, canonicalize_links, decode_envelope, encode_envelope,
-    encode_object, encode_uvarint, verify_and_decode_shard_descriptor, verify_manifest,
+    encode_object, encode_uvarint, verify_and_decode_shard_descriptor,
 };
 use collective_runtime::BoxFuture;
 use collective_storage::{
-    CompletenessStatus, EditionCoverageError, FnRawObjectLookup, LocalStore, LocalStoreError,
-    MemoryLocalStore, MetadataNamespace, ShardInventoryStatus, ShardStructuralStatus,
-    ShardVerificationError, ShardVerificationFault, StorageUsage, inspect_link_graph_with_policy,
-    verify_edition_coverage, verify_edition_coverage_with_policy, verify_shard_inventory,
-    verify_shard_inventory_in_store, verify_shard_inventory_in_store_with_policy,
-    verify_shard_inventory_with_policy, verify_shard_link_graph, verify_shard_structural,
-    verify_shard_structural_in_store, verify_shard_structural_in_store_with_policy,
-    verify_shard_structural_with_policy,
+    CompletenessStatus, EditionCoverageError, EditionCoverageFault, FnRawObjectLookup, LocalStore,
+    LocalStoreError, MemoryLocalStore, MetadataNamespace, ShardInventoryStatus,
+    ShardStructuralStatus, ShardVerificationError, ShardVerificationFault, StorageUsage,
+    inspect_link_graph_with_policy, verify_edition_coverage, verify_edition_coverage_with_policy,
+    verify_shard_inventory, verify_shard_inventory_in_store,
+    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
+    verify_shard_link_graph, verify_shard_structural, verify_shard_structural_in_store,
+    verify_shard_structural_in_store_with_policy, verify_shard_structural_with_policy,
 };
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -291,10 +291,10 @@ fn adr0014_seven_object_dag_diamond_walkthrough_and_dishonest_s2_bad() {
         &oak_store,
     ))
     .unwrap();
-    assert_eq!(s1_inv.status, ShardInventoryStatus::Complete);
+    assert_eq!(s1_inv.status(), &ShardInventoryStatus::Complete);
     assert!(s1_inv.is_complete());
-    assert_eq!(s1_inv.verified_objects.len(), 5);
-    assert_eq!(s1_inv.verified_bytes, 5900);
+    assert_eq!(s1_inv.verified_objects().len(), 5);
+    assert_eq!(s1_inv.verified_bytes(), 5900);
     assert_eq!(s1_inv.fault_attribution(), None);
 
     let s1_struct = block_on_ready(verify_shard_structural_in_store(
@@ -432,7 +432,7 @@ fn adr0014_seven_object_dag_diamond_walkthrough_and_dishonest_s2_bad() {
         &cedar_store,
     ))
     .unwrap();
-    assert_eq!(bad_inv_store.status, ShardInventoryStatus::Complete);
+    assert_eq!(bad_inv_store.status(), &ShardInventoryStatus::Complete);
 
     let mut s2_bad_map = BTreeMap::new();
     s2_bad_map.insert(cid_d.clone(), raw_d.clone());
@@ -440,7 +440,7 @@ fn adr0014_seven_object_dag_diamond_walkthrough_and_dishonest_s2_bad() {
     let bad_inv_pure =
         verify_shard_inventory(s2_bad.descriptor(), s2_bad.manifest().pages(), &s2_bad_map)
             .unwrap();
-    assert_eq!(bad_inv_pure.status, ShardInventoryStatus::Complete);
+    assert_eq!(bad_inv_pure.status(), &ShardInventoryStatus::Complete);
 
     // S2_bad is REJECTED as a Publisher fault during structural completeness!
     let bad_struct_store = block_on_ready(verify_shard_structural_in_store(
@@ -492,14 +492,31 @@ fn adr0014_seven_object_dag_diamond_walkthrough_and_dishonest_s2_bad() {
     assert_eq!(
         missing_handoff,
         EditionCoverageError::MissingBoundaryHandoffs {
-            missing: vec![cid_l3],
+            missing: vec![cid_l3.clone()],
         }
     );
     assert_eq!(
         missing_handoff.fault_attribution(),
-        ShardVerificationFault::Publisher
+        EditionCoverageFault::CoveringRejected
     );
-    assert!(missing_handoff.should_quarantine_shard());
+    assert!(missing_handoff.is_covering_rejected());
+    assert!(!missing_handoff.is_invalid_shard());
+    assert!(!missing_handoff.should_quarantine_shard());
+    assert!(
+        !missing_handoff
+            .fault_attribution()
+            .should_quarantine_shard()
+    );
+
+    // Valid constituent shard S2_stopped remains eligible for reuse once paired with S3 covering L3!
+    let s3_l3 = build_draft_shard(&[(&cid_l3, &raw_l3)], [cid_l3.clone()], []);
+    let cov_r1_three = verify_edition_coverage(
+        &cid_r1,
+        [s1.descriptor(), s2_stopped.descriptor(), s3_l3.descriptor()],
+    )
+    .unwrap();
+    assert_eq!(cov_r1_three.shard_count, 3);
+    assert_eq!(cov_r1_three.topological_order, vec![0, 1, 2]);
 }
 
 #[test]
@@ -534,10 +551,10 @@ fn multi_page_manifest_missing_pages_and_single_root_degenerate_equivalence() {
     let miss_root_inv =
         verify_shard_inventory(shard.descriptor(), &empty_pages, &counting).unwrap();
     assert_eq!(
-        miss_root_inv.status.missing_manifest_pages(),
+        miss_root_inv.status().missing_manifest_pages(),
         std::slice::from_ref(shard.descriptor().manifest_root())
     );
-    assert!(miss_root_inv.manifest.is_none());
+    assert!(miss_root_inv.manifest().is_none());
     assert_eq!(
         miss_root_inv.fault_attribution(),
         Some(ShardVerificationFault::Local)
@@ -653,7 +670,7 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
     assert_eq!(cov_single.topological_order, vec![0]);
     assert!(cov_single.stop_boundaries.is_empty());
 
-    // 2. Empty covering and covering missing edition root -> MissingEditionRoot (Publisher).
+    // 2. Empty covering and covering missing edition root -> MissingEditionRoot (CoveringRejected, no shard quarantine).
     let empty_err =
         verify_edition_coverage(&cid_single_root, std::iter::empty::<&ShardDescriptor>())
             .unwrap_err();
@@ -663,7 +680,12 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
             edition_root: cid_single_root.clone(),
         }
     );
-    assert!(empty_err.is_publisher_fault());
+    assert_eq!(
+        empty_err.fault_attribution(),
+        EditionCoverageFault::CoveringRejected
+    );
+    assert!(empty_err.is_covering_rejected());
+    assert!(!empty_err.should_quarantine_shard());
 
     let wrong_root_err = verify_edition_coverage(&cid_leaf, [single.descriptor()]).unwrap_err();
     assert_eq!(
@@ -672,6 +694,7 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
             edition_root: cid_leaf.clone(),
         }
     );
+    assert!(!wrong_root_err.should_quarantine_shard());
 
     // 3. Valid multi-root covering: R -> [N1, N2], N1 -> [L1], N2 -> [L2].
     //    S_top owns {R} (stops at [N1, N2]); S_pack owns {N1, N2, L1, L2} (entry_roots=[N1, N2]).
@@ -737,7 +760,16 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
             extra: vec![cid_extra.clone()],
         }
     );
-    assert!(extra_err.is_publisher_fault());
+    assert_eq!(
+        extra_err.fault_attribution(),
+        EditionCoverageFault::CoveringRejected
+    );
+    assert!(extra_err.is_covering_rejected());
+    assert!(!extra_err.should_quarantine_shard());
+    assert!(!extra_err.fault_attribution().should_quarantine_shard());
+
+    // Constituent valid shard s_extra remains reusable for its own root.
+    assert!(verify_edition_coverage(&cid_extra, [s_extra.descriptor()]).is_ok());
 
     let s_pack_with_extra_root = build_draft_shard(
         &[
@@ -783,8 +815,15 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
             ]),
         }
     );
-    assert!(unreach_err.is_publisher_fault());
-    assert!(unreach_err.should_quarantine_shard());
+    assert_eq!(
+        unreach_err.fault_attribution(),
+        EditionCoverageFault::CoveringRejected
+    );
+    assert!(unreach_err.is_covering_rejected());
+    assert!(!unreach_err.should_quarantine_shard());
+    assert!(!unreach_err.fault_attribution().should_quarantine_shard());
+    // Constituent valid shard `single` remains reusable for its own covering.
+    assert!(verify_edition_coverage(&cid_single_root, [single.descriptor()]).is_ok());
 
     // 6. Multi-root cyclic shard-handoff over a 100% ACYCLIC 7-object Merkle DAG!
     //      R -> [A, B], A -> [C], C -> [E], B -> [D], D -> [F]
@@ -818,13 +857,13 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
     );
 
     let mut acyclic_dag = BTreeMap::new();
-    acyclic_dag.insert(cid_r.clone(), raw_r);
-    acyclic_dag.insert(cid_a, raw_a);
-    acyclic_dag.insert(cid_b, raw_b);
-    acyclic_dag.insert(cid_c, raw_c);
-    acyclic_dag.insert(cid_d, raw_d);
+    acyclic_dag.insert(cid_r.clone(), raw_r.clone());
+    acyclic_dag.insert(cid_a.clone(), raw_a.clone());
+    acyclic_dag.insert(cid_b.clone(), raw_b);
+    acyclic_dag.insert(cid_c.clone(), raw_c);
+    acyclic_dag.insert(cid_d.clone(), raw_d.clone());
     acyclic_dag.insert(cid_e, raw_e);
-    acyclic_dag.insert(cid_f, raw_f);
+    acyclic_dag.insert(cid_f.clone(), raw_f.clone());
 
     // Prove both multi-root shards individually pass structural completeness over the acyclic DAG.
     assert!(
@@ -840,7 +879,8 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
             .is_whole_shard()
     );
 
-    // Header-only edition coverage MUST reject the cyclic multi-root handoff!
+    // Header-only edition coverage MUST reject the cyclic multi-root handoff as
+    // CoveringRejected WITHOUT recommending quarantine of valid shards C1 or C2!
     let cyclic_err =
         verify_edition_coverage(&cid_r, [c1.descriptor(), c2.descriptor()]).unwrap_err();
     assert_eq!(
@@ -854,9 +894,31 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
     );
     assert_eq!(
         cyclic_err.fault_attribution(),
-        ShardVerificationFault::Publisher
+        EditionCoverageFault::CoveringRejected
     );
-    assert!(cyclic_err.should_quarantine_shard());
+    assert!(cyclic_err.is_covering_rejected());
+    assert!(!cyclic_err.is_invalid_shard());
+    assert!(!cyclic_err.should_quarantine_shard());
+    assert!(!cyclic_err.fault_attribution().should_quarantine_shard());
+
+    // Constituent valid shard C2 remains eligible for reuse in an acyclic covering of R!
+    let s_r_a_top = build_draft_shard(
+        &[(&cid_r, &raw_r), (&cid_a, &raw_a)],
+        [cid_r.clone()],
+        [cid_b.clone(), cid_c.clone()],
+    );
+    let s_d_only = build_draft_shard(&[(&cid_d, &raw_d), (&cid_f, &raw_f)], [cid_d.clone()], []);
+    let reused_cov = verify_edition_coverage(
+        &cid_r,
+        [
+            s_r_a_top.descriptor(),
+            c2.descriptor(),
+            s_d_only.descriptor(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(reused_cov.shard_count, 3);
+    assert_eq!(reused_cov.topological_order, vec![0, 1, 2]);
 
     // 7. Diamond shard-handoff covering (S1 -> S2, S1 -> S3, S2 -> S4, S3 -> S4) is valid & acyclic,
     //    and a handoff cycle looping back to R (S1 -> S2 -> S1 via R) is rejected as CyclicHandoff.
@@ -898,9 +960,50 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
         loop_back_err,
         EditionCoverageError::CyclicHandoff { .. }
     ));
-    assert!(loop_back_err.should_quarantine_shard());
+    assert_eq!(
+        loop_back_err.fault_attribution(),
+        EditionCoverageFault::CoveringRejected
+    );
+    assert!(!loop_back_err.should_quarantine_shard());
 
-    // 8. Policy gaps on edition_root or DurableOnly -> PolicyGap (no quarantine).
+    // 8. Individual invalid descriptor (exceeding active ShardBounds) -> InvalidShard
+    //    (ONLY case where EditionCoverageError recommends quarantining that shard!).
+    let single_root_only_bounds = ShardBounds {
+        max_entry_roots: 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let invalid_desc_err = verify_edition_coverage_with_policy(
+        &cid_mr_root,
+        [s_top.descriptor(), s_pack.descriptor()],
+        &single_root_only_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        invalid_desc_err,
+        EditionCoverageError::InvalidDescriptor {
+            index: 1,
+            ref manifest_root,
+            error: ShardError::BoundsExceeded {
+                kind: ShardBoundKind::EntryRootCount,
+                ..
+            },
+        } if manifest_root == s_pack.descriptor().manifest_root()
+    ));
+    assert_eq!(
+        invalid_desc_err.fault_attribution(),
+        EditionCoverageFault::InvalidShard
+    );
+    assert!(invalid_desc_err.is_invalid_shard());
+    assert!(!invalid_desc_err.is_covering_rejected());
+    assert!(invalid_desc_err.should_quarantine_shard());
+    assert!(
+        invalid_desc_err
+            .fault_attribution()
+            .should_quarantine_shard()
+    );
+
+    // 9. Policy gaps on edition_root or DurableOnly -> PolicyGap (no quarantine).
     let foreign_root = Cid::from_parts(
         CidVersion::DRAFT_V1,
         HashAlgorithm::from_u8(0x02),
@@ -909,9 +1012,13 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
     .unwrap();
     let foreign_root_err =
         verify_edition_coverage(&foreign_root, [single.descriptor()]).unwrap_err();
+    assert!(matches!(
+        foreign_root_err,
+        EditionCoverageError::UnverifiableEditionRoot { .. }
+    ));
     assert_eq!(
         foreign_root_err.fault_attribution(),
-        ShardVerificationFault::PolicyGap
+        EditionCoverageFault::PolicyGap
     );
     assert!(foreign_root_err.is_policy_gap());
     assert!(!foreign_root_err.should_quarantine_shard());
@@ -923,9 +1030,16 @@ fn edition_coverage_single_root_multi_root_extraneous_missing_and_cyclic_handoff
         FormatPolicy::DurableOnly,
     )
     .unwrap_err();
+    assert!(matches!(
+        durable_err,
+        EditionCoverageError::UnverifiableEditionRoot {
+            error: ShardError::UnsupportedCidVersion { .. },
+            ..
+        }
+    ));
     assert_eq!(
         durable_err.fault_attribution(),
-        ShardVerificationFault::PolicyGap
+        EditionCoverageFault::PolicyGap
     );
     assert!(!durable_err.should_quarantine_shard());
 }
@@ -987,15 +1101,15 @@ fn status_and_fault_classification_local_gaps_corrupt_data_io_and_peer_faults() 
     ))
     .unwrap();
     assert_eq!(
-        inv_gap.status,
-        ShardInventoryStatus::Incomplete {
+        inv_gap.status(),
+        &ShardInventoryStatus::Incomplete {
             missing_manifest_pages: Vec::new(),
             missing_objects: vec![cid_l1.clone()],
             corrupt_local_objects: vec![cid_l2.clone()],
             unverifiable_objects: Vec::new(),
         }
     );
-    assert!(inv_gap.status.has_local_corruption());
+    assert!(inv_gap.status().has_local_corruption());
     assert_eq!(
         inv_gap.fault_attribution(),
         Some(ShardVerificationFault::Local)
@@ -1059,8 +1173,8 @@ fn status_and_fault_classification_local_gaps_corrupt_data_io_and_peer_faults() 
     ))
     .unwrap();
     assert_eq!(
-        unchecked_report.corrupt_local_objects,
-        BTreeSet::from([cid_l2.clone()])
+        unchecked_report.corrupt_local_objects(),
+        &BTreeSet::from([cid_l2.clone()])
     );
     assert_eq!(
         unchecked_report.fault_attribution(),
@@ -1286,8 +1400,8 @@ fn unsupported_cids_unfamiliar_envelope_version_and_opaque_payload_codecs() {
     ))
     .unwrap();
     assert_eq!(
-        inv_unver.status,
-        ShardInventoryStatus::Incomplete {
+        inv_unver.status(),
+        &ShardInventoryStatus::Incomplete {
             missing_manifest_pages: Vec::new(),
             missing_objects: Vec::new(),
             corrupt_local_objects: Vec::new(),
@@ -1297,12 +1411,12 @@ fn unsupported_cids_unfamiliar_envelope_version_and_opaque_payload_codecs() {
             ]),
         }
     );
-    assert!(inv_unver.status.has_unverifiable());
+    assert!(inv_unver.status().has_unverifiable());
     assert_eq!(
         inv_unver.fault_attribution(),
         Some(ShardVerificationFault::PolicyGap)
     );
-    assert!(inv_unver.verified_objects.contains(&cid_supported_sib));
+    assert!(inv_unver.verified_objects().contains(&cid_supported_sib));
 
     let struct_unver = block_on_ready(verify_shard_structural_in_store(
         mixed_shard.descriptor(),
@@ -1423,7 +1537,7 @@ fn unsupported_cids_unfamiliar_envelope_version_and_opaque_payload_codecs() {
         &store,
     ))
     .unwrap();
-    assert_eq!(v2_inv.status, ShardInventoryStatus::Complete);
+    assert_eq!(v2_inv.status(), &ShardInventoryStatus::Complete);
 
     let v2_struct = block_on_ready(verify_shard_structural_in_store(
         v2_shard.descriptor(),
@@ -1702,8 +1816,8 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
             &store,
         ))
         .unwrap()
-        .status,
-        ShardInventoryStatus::Complete
+        .status(),
+        &ShardInventoryStatus::Complete
     );
     let malformed_err = block_on_ready(verify_shard_structural_in_store(
         malformed_shard.descriptor(),
@@ -1762,17 +1876,19 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
     assert_eq!(prec_err.fault_attribution(), ShardVerificationFault::Peer);
 
     // 7. Synthetic internal cycles via verify_shard_link_graph (defense in depth):
-    //    self-loop, cycle through entry_root, reachable cycle, and detached cycle!
-    let verified_ab = verify_manifest(
+    //    self-loop, cycle through entry_root, reachable cycle, and detached cycle —
+    //    all requiring a genuine descriptor-bound ShardInventoryReport!
+    let ab_raw_map = BTreeMap::from([
+        (cid_a.clone(), raw_a.clone()),
+        (cid_b.clone(), raw_b.clone()),
+    ]);
+    let inv_ab = verify_shard_inventory(
         valid_ab_shard.descriptor(),
         valid_ab_shard.manifest().pages(),
-        &ShardBounds::DRAFT_DEFAULT,
-        FormatPolicy::AllowDraft,
+        &ab_raw_map,
     )
-    .unwrap()
-    .as_complete()
-    .unwrap()
-    .clone();
+    .unwrap();
+    assert!(inv_ab.is_complete());
 
     // 7a. Two-node cycle involving entry_root: B -> A -> B.
     let env_cycle_root = BTreeMap::from([
@@ -1786,8 +1902,7 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
         ),
     ]);
     let cyc_root_err =
-        verify_shard_link_graph(valid_ab_shard.descriptor(), &verified_ab, &env_cycle_root)
-            .unwrap_err();
+        verify_shard_link_graph(valid_ab_shard.descriptor(), &inv_ab, &env_cycle_root).unwrap_err();
     assert_eq!(
         cyc_root_err,
         ShardVerificationError::InternalCycle {
@@ -1798,22 +1913,15 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
 
     // 7b. Self-loop: A -> A.
     let single_a = build_draft_shard(&[(&cid_a, &raw_a)], [cid_a.clone()], []);
-    let verified_a = verify_manifest(
-        single_a.descriptor(),
-        single_a.manifest().pages(),
-        &ShardBounds::DRAFT_DEFAULT,
-        FormatPolicy::AllowDraft,
-    )
-    .unwrap()
-    .as_complete()
-    .unwrap()
-    .clone();
+    let inv_a = verify_shard_inventory(single_a.descriptor(), single_a.manifest().pages(), &pure_a)
+        .unwrap();
+    assert!(inv_a.is_complete());
     let env_self_loop = BTreeMap::from([(
         cid_a.clone(),
         ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_a.clone()], vec![]).unwrap(),
     )]);
     let self_loop_err =
-        verify_shard_link_graph(single_a.descriptor(), &verified_a, &env_self_loop).unwrap_err();
+        verify_shard_link_graph(single_a.descriptor(), &inv_a, &env_self_loop).unwrap_err();
     assert_eq!(
         self_loop_err,
         ShardVerificationError::InternalCycle {
@@ -1828,16 +1936,18 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
         [cid_r0.clone()],
         [],
     );
-    let verified_three = verify_manifest(
+    let three_raw_map = BTreeMap::from([
+        (cid_r0.clone(), raw_r0.clone()),
+        (cid_a.clone(), raw_a.clone()),
+        (cid_b.clone(), raw_b.clone()),
+    ]);
+    let inv_three = verify_shard_inventory(
         three_shard.descriptor(),
         three_shard.manifest().pages(),
-        &ShardBounds::DRAFT_DEFAULT,
-        FormatPolicy::AllowDraft,
+        &three_raw_map,
     )
-    .unwrap()
-    .as_complete()
-    .unwrap()
-    .clone();
+    .unwrap();
+    assert!(inv_three.is_complete());
     let env_detached_cycle = BTreeMap::from([
         (
             cid_r0.clone(),
@@ -1852,12 +1962,9 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
             ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_a.clone()], vec![]).unwrap(),
         ),
     ]);
-    let detached_err = verify_shard_link_graph(
-        three_shard.descriptor(),
-        &verified_three,
-        &env_detached_cycle,
-    )
-    .unwrap_err();
+    let detached_err =
+        verify_shard_link_graph(three_shard.descriptor(), &inv_three, &env_detached_cycle)
+            .unwrap_err();
     assert_eq!(
         detached_err,
         ShardVerificationError::InternalCycle {
@@ -1903,7 +2010,347 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
             &volatile_store,
         ))
         .unwrap()
-        .status
+        .status()
         .is_incomplete()
     );
+}
+
+#[test]
+fn verify_shard_link_graph_requires_descriptor_bound_verified_inventory() {
+    // 1. CID-valid wrong-length entry cannot produce CompleteCopy or claim wrong verified_bytes.
+    let (cid_a, raw_a) = make_plain_object([], b"wrong-len-object");
+    let wrong_len = raw_a.len() as u64 + 7;
+    let wrong_len_shard = build_shard(
+        ShardFormat::DRAFT_V1,
+        [ManifestEntry::new(cid_a.clone(), wrong_len).unwrap()],
+        [cid_a.clone()],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+
+    // Passing genuine bytes fails inventory verification immediately as Publisher fault.
+    let raw_a_map = BTreeMap::from([(cid_a.clone(), raw_a.clone())]);
+    let inv_err = verify_shard_inventory(
+        wrong_len_shard.descriptor(),
+        wrong_len_shard.manifest().pages(),
+        &raw_a_map,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        inv_err,
+        ShardVerificationError::Shard(ShardError::EntryByteLengthMismatch {
+            expected,
+            actual,
+            ..
+        }) if expected == wrong_len && actual == raw_a.len() as u64
+    ));
+    assert!(inv_err.should_quarantine_shard());
+
+    // Even if an Incomplete inventory (object absent) is paired with the genuine decoded
+    // envelope, verify_shard_link_graph MUST NOT upgrade it to CompleteCopy or count wrong_len!
+    let empty_objs = BTreeMap::<Cid, Vec<u8>>::new();
+    let incomplete_inv = verify_shard_inventory(
+        wrong_len_shard.descriptor(),
+        wrong_len_shard.manifest().pages(),
+        &empty_objs,
+    )
+    .unwrap();
+    assert!(incomplete_inv.status().is_incomplete());
+    assert_eq!(incomplete_inv.verified_bytes(), 0);
+
+    let env_a = decode_envelope(
+        &raw_a,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let env_a_map = BTreeMap::from([(cid_a.clone(), env_a)]);
+    let link_report =
+        verify_shard_link_graph(wrong_len_shard.descriptor(), &incomplete_inv, &env_a_map).unwrap();
+    assert_eq!(
+        link_report.status,
+        ShardStructuralStatus::Incomplete {
+            missing_manifest_pages: Vec::new(),
+            missing_objects: vec![cid_a.clone()],
+            corrupt_local_objects: Vec::new(),
+            unverifiable_objects: Vec::new(),
+        }
+    );
+    assert!(!link_report.is_structurally_complete());
+    assert_eq!(link_report.inventory.verified_bytes(), 0);
+    assert!(link_report.inventory.verified_objects().is_empty());
+
+    // 2. Inventory from a different descriptor with identical total_objects, total_bytes,
+    //    entry_roots, and stop_boundaries (different manifest_root) MUST be rejected!
+    let (cid_l1, raw_l1) = make_plain_object([], b"same-size-leaf-1");
+    let (cid_l2, raw_l2) = make_plain_object([], b"same-size-leaf-2");
+    assert_eq!(raw_l1.len(), raw_l2.len());
+    let (cid_root, raw_root) = make_plain_object([cid_l1.clone()], b"shared-entry-root");
+
+    let shard_1 = build_draft_shard(
+        &[(&cid_root, &raw_root), (&cid_l1, &raw_l1)],
+        [cid_root.clone()],
+        [],
+    );
+    let shard_2 = build_draft_shard(
+        &[(&cid_root, &raw_root), (&cid_l2, &raw_l2)],
+        [cid_root.clone()],
+        [],
+    );
+    assert_eq!(
+        shard_1.descriptor().total_objects(),
+        shard_2.descriptor().total_objects()
+    );
+    assert_eq!(
+        shard_1.descriptor().total_bytes(),
+        shard_2.descriptor().total_bytes()
+    );
+    assert_eq!(
+        shard_1.descriptor().entry_roots(),
+        shard_2.descriptor().entry_roots()
+    );
+    assert_eq!(
+        shard_1.descriptor().stop_boundaries(),
+        shard_2.descriptor().stop_boundaries()
+    );
+    assert_ne!(
+        shard_1.descriptor().manifest_root(),
+        shard_2.descriptor().manifest_root()
+    );
+
+    let objs_1 = BTreeMap::from([
+        (cid_root.clone(), raw_root.clone()),
+        (cid_l1.clone(), raw_l1.clone()),
+    ]);
+    let inv_1 =
+        verify_shard_inventory(shard_1.descriptor(), shard_1.manifest().pages(), &objs_1).unwrap();
+    assert!(inv_1.is_complete());
+    assert_eq!(inv_1.descriptor(), shard_1.descriptor());
+
+    let envs_1: BTreeMap<Cid, ObjectEnvelope> = objs_1
+        .iter()
+        .map(|(cid, raw)| {
+            (
+                cid.clone(),
+                decode_envelope(raw, &ObjectBounds::DRAFT_DEFAULT, FormatPolicy::AllowDraft)
+                    .unwrap(),
+            )
+        })
+        .collect();
+
+    // Substituting inv_1 when auditing shard_2 rejects with InventoryDescriptorMismatch (Local).
+    let mismatch_err = verify_shard_link_graph(shard_2.descriptor(), &inv_1, &envs_1).unwrap_err();
+    assert!(matches!(
+        mismatch_err,
+        ShardVerificationError::InventoryDescriptorMismatch {
+            ref expected,
+            ref actual,
+        } if expected.as_ref() == shard_2.descriptor() && actual.as_ref() == shard_1.descriptor()
+    ));
+    assert_eq!(
+        mismatch_err.fault_attribution(),
+        ShardVerificationFault::Local
+    );
+    assert!(!mismatch_err.should_quarantine_shard());
+
+    // Passing the matching descriptor + inventory succeeds cleanly.
+    let valid_link = verify_shard_link_graph(shard_1.descriptor(), &inv_1, &envs_1).unwrap();
+    assert_eq!(valid_link.status, ShardStructuralStatus::CompleteCopy);
+    assert_eq!(
+        valid_link.inventory.verified_bytes(),
+        shard_1.descriptor().total_bytes()
+    );
+}
+
+#[test]
+fn unreached_unknown_envelope_behind_missing_or_corrupt_node_preserves_incomplete() {
+    let raw_v2 = vec![0x02, 0x00, 0xCA, 0xFE, 0xBA, 0xBE];
+    let cid_v2 = Cid::from_draft_sha256(&raw_v2);
+    let (cid_root, raw_root) = make_plain_object([cid_v2.clone()], b"root-above-v2");
+
+    let shard = build_draft_shard(
+        &[(&cid_root, &raw_root), (&cid_v2, &raw_v2)],
+        [cid_root.clone()],
+        [],
+    );
+
+    // 1. Entry root missing locally, unknown-version descendant V2 intact locally:
+    //    MUST report Incomplete (Local) with [cid_root] in repair_object_cids(), matching
+    //    single-root inspect_link_graph_with_policy while retaining V2 in unknown_children!
+    let store = MemoryLocalStore::unlimited();
+    store_objects(&store, &[(&cid_v2, &raw_v2)]);
+
+    let store_report = block_on_ready(verify_shard_structural_in_store(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &store,
+    ))
+    .unwrap();
+    assert_eq!(
+        store_report.status,
+        ShardStructuralStatus::Incomplete {
+            missing_manifest_pages: Vec::new(),
+            missing_objects: vec![cid_root.clone()],
+            corrupt_local_objects: Vec::new(),
+            unverifiable_objects: Vec::new(),
+        }
+    );
+    assert_eq!(
+        store_report.fault_attribution(),
+        Some(ShardVerificationFault::Local)
+    );
+    assert_eq!(
+        store_report.status.repair_object_cids(),
+        vec![cid_root.clone()]
+    );
+    assert!(store_report.reachable_present.is_empty());
+    assert!(store_report.reachable_unknown_children.is_empty());
+    assert_eq!(
+        store_report.unknown_children,
+        BTreeSet::from([cid_v2.clone()])
+    );
+
+    // Pure path matches store-read path identically.
+    let pure_map = BTreeMap::from([(cid_v2.clone(), raw_v2.clone())]);
+    let pure_report =
+        verify_shard_structural(shard.descriptor(), shard.manifest().pages(), &pure_map).unwrap();
+    assert_eq!(pure_report.status, store_report.status);
+    assert_eq!(
+        pure_report.reachable_unknown_children,
+        store_report.reachable_unknown_children
+    );
+    assert_eq!(pure_report.unknown_children, store_report.unknown_children);
+
+    // Exact equivalence with single-root inspect_link_graph_with_policy!
+    let env_lookup: BTreeMap<Cid, Result<ObjectEnvelope, ObjectError>> = BTreeMap::from([(
+        cid_v2.clone(),
+        Err(ObjectError::UnknownEnvelopeVersion {
+            version: EnvelopeVersion::from_u8(0x02),
+        }),
+    )]);
+    let single_root = inspect_link_graph_with_policy(
+        &cid_root,
+        None,
+        &env_lookup,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert_eq!(store_report.to_completeness_status(), single_root.status);
+    assert_eq!(
+        store_report.reachable_present,
+        single_root.reachable_present
+    );
+    assert_eq!(
+        store_report.reachable_unknown_children,
+        single_root.unknown_children
+    );
+
+    // Once entry root is repaired locally, BFS reaches V2 and reports UnknownChildren { at: V2 }.
+    store_objects(&store, &[(&cid_root, &raw_root)]);
+    let repaired_report = block_on_ready(verify_shard_structural_in_store(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &store,
+    ))
+    .unwrap();
+    assert_eq!(
+        repaired_report.status,
+        ShardStructuralStatus::UnknownChildren { at: cid_v2.clone() }
+    );
+    assert_eq!(
+        repaired_report.reachable_unknown_children,
+        BTreeSet::from([cid_v2.clone()])
+    );
+    assert_eq!(
+        repaired_report.unknown_children,
+        BTreeSet::from([cid_v2.clone()])
+    );
+
+    // 2. Intermediate locally corrupt node R -> M -> V2 (M has CorruptLocalData):
+    //    BFS stops before V2, preserving Incomplete with M queued for repair!
+    let (cid_mid, raw_mid) = make_plain_object([cid_v2.clone()], b"mid-above-v2");
+    let (cid_top, raw_top) = make_plain_object([cid_mid.clone()], b"top-above-mid");
+    let chain_shard = build_draft_shard(
+        &[
+            (&cid_top, &raw_top),
+            (&cid_mid, &raw_mid),
+            (&cid_v2, &raw_v2),
+        ],
+        [cid_top.clone()],
+        [],
+    );
+    let chain_store = MemoryLocalStore::unlimited();
+    store_objects(
+        &chain_store,
+        &[
+            (&cid_top, &raw_top),
+            (&cid_mid, &raw_mid),
+            (&cid_v2, &raw_v2),
+        ],
+    );
+    assert!(chain_store.corrupt_stored_object(&cid_mid));
+
+    let chain_report = block_on_ready(verify_shard_structural_in_store(
+        chain_shard.descriptor(),
+        chain_shard.manifest().pages(),
+        &chain_store,
+    ))
+    .unwrap();
+    assert_eq!(
+        chain_report.status,
+        ShardStructuralStatus::Incomplete {
+            missing_manifest_pages: Vec::new(),
+            missing_objects: Vec::new(),
+            corrupt_local_objects: vec![cid_mid.clone()],
+            unverifiable_objects: Vec::new(),
+        }
+    );
+    assert_eq!(
+        chain_report.fault_attribution(),
+        Some(ShardVerificationFault::Local)
+    );
+    assert_eq!(
+        chain_report.status.repair_object_cids(),
+        vec![cid_mid.clone()]
+    );
+    assert_eq!(
+        chain_report.reachable_present,
+        BTreeSet::from([cid_top.clone()])
+    );
+    assert!(chain_report.reachable_unknown_children.is_empty());
+    assert_eq!(
+        chain_report.unknown_children,
+        BTreeSet::from([cid_v2.clone()])
+    );
+
+    // 3. Complete inventory where an unknown-version object V2 is completely unlinked from
+    //    entry_roots (R -> []): V2 is provably unreachable regardless of its outgoing links ->
+    //    UnreachableManifestMembers (Publisher fault, quarantine)!
+    let (cid_solo, raw_solo) = make_plain_object([], b"solo-root-no-links");
+    let unlinked_v2_shard = build_draft_shard(
+        &[(&cid_solo, &raw_solo), (&cid_v2, &raw_v2)],
+        [cid_solo.clone()],
+        [],
+    );
+    let unlinked_objs = BTreeMap::from([(cid_solo, raw_solo), (cid_v2.clone(), raw_v2)]);
+    let unlinked_err = verify_shard_structural(
+        unlinked_v2_shard.descriptor(),
+        unlinked_v2_shard.manifest().pages(),
+        &unlinked_objs,
+    )
+    .unwrap_err();
+    assert_eq!(
+        unlinked_err,
+        ShardVerificationError::UnreachableManifestMembers {
+            unreachable: vec![cid_v2],
+        }
+    );
+    assert_eq!(
+        unlinked_err.fault_attribution(),
+        ShardVerificationFault::Publisher
+    );
+    assert!(unlinked_err.should_quarantine_shard());
 }

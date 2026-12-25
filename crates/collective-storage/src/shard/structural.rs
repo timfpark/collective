@@ -24,14 +24,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use collective_object::{
     Cid, FormatPolicy, ManifestPageLookup, ObjectBounds, ObjectError, ShardBoundKind, ShardBounds,
-    ShardDescriptor, ShardError, VerifiedManifest, decode_envelope,
+    ShardDescriptor, ShardError, decode_envelope,
 };
 
 use crate::completeness::{CompletenessStatus, EnvelopeLookup};
 use crate::contract::LocalStore;
 use crate::shard::error::{ShardVerificationError, ShardVerificationFault, check_cid_verifiable};
 use crate::shard::inventory::{
-    RawObjectLookup, ShardInventoryReport, ShardInventoryStatus, collect_shard_inventory_in_store,
+    RawObjectLookup, ShardInventoryReport, collect_shard_inventory_in_store,
     collect_shard_inventory_pure,
 };
 
@@ -72,14 +72,13 @@ pub enum ShardStructuralStatus {
         /// hash algorithm is unsupported under active [`FormatPolicy`].
         unverifiable_objects: Vec<Cid>,
     },
-    /// One or more inventory-verified owned objects use an unfamiliar
-    /// `envelope_version` under active [`FormatPolicy`], so their required
-    /// child links cannot be determined (never assumed empty and never
-    /// quarantined).
+    /// Traversal from `entry_roots` encountered an inventory-verified owned
+    /// object whose `envelope_version` is unfamiliar under active
+    /// [`FormatPolicy`], so its required child links cannot be determined
+    /// (never assumed empty and never quarantined).
     UnknownChildren {
         /// First encountered CID (in deterministic BFS canonical-link order
-        /// from `entry_roots`, falling back to canonical CID order if behind
-        /// an unparsed node) with an unfamiliar `envelope_version`.
+        /// from `entry_roots`) with an unfamiliar `envelope_version`.
         at: Cid,
     },
 }
@@ -272,8 +271,12 @@ pub struct ShardStructuralReport {
     pub reachable_present: BTreeSet<Cid>,
     /// Declared `stop_boundaries` encountered during BFS from `entry_roots`.
     pub boundaries: BTreeSet<Cid>,
-    /// Owned CIDs in `M(S)` that passed inventory verification yet carried an
-    /// unfamiliar `envelope_version`.
+    /// Owned CIDs in `M(S)` actually reached via BFS from `entry_roots` that
+    /// carried an unfamiliar `envelope_version`.
+    pub reachable_unknown_children: BTreeSet<Cid>,
+    /// All inventory-verified owned CIDs in `M(S)` that carried an unfamiliar
+    /// `envelope_version`, including any sitting behind missing, corrupt, or
+    /// unverifiable nodes.
     pub unknown_children: BTreeSet<Cid>,
 }
 
@@ -434,21 +437,26 @@ where
 }
 
 /// Evaluates pure zero-I/O shard structural link-graph completeness (ADR 0014
-/// claim 2) over an already-verified [`VerifiedManifest`] and an
-/// [`EnvelopeLookup`] view under [`ShardBounds::DRAFT_DEFAULT`],
+/// claim 2) over a descriptor-bound [`ShardInventoryReport`] produced by
+/// [`crate::verify_shard_inventory`] / [`crate::verify_shard_inventory_in_store`]
+/// and an [`EnvelopeLookup`] view under [`ShardBounds::DRAFT_DEFAULT`],
 /// [`ObjectBounds::DRAFT_DEFAULT`], and [`FormatPolicy::AllowDraft`].
 ///
-/// Useful when callers have already verified manifest pages and object bytes
-/// or wish to audit synthetic link graphs (including acyclicity defense in
-/// depth) through [`EnvelopeLookup`]. Does **not** assert durable retention.
+/// Requires a verified [`ShardInventoryReport`] bound to `descriptor` so
+/// structural completeness always implies verified manifest pages, exact
+/// `raw_byte_length` checks, and verified raw CIDs — never upgrading
+/// unverified objects into `CompleteCopy` or `WholeShard`. Useful when callers
+/// reuse an existing inventory pass or audit synthetic link graphs (including
+/// acyclicity defense in depth) through [`EnvelopeLookup`]. Does **not**
+/// assert durable retention.
 ///
 /// # Errors
 ///
-/// Returns [`ShardVerificationError`] classifying `Peer`, `PolicyGap`, or
-/// `Publisher` rejections.
+/// Returns [`ShardVerificationError`] classifying `Local` (mismatched
+/// inventory descriptor), `Peer`, `PolicyGap`, or `Publisher` rejections.
 pub fn verify_shard_link_graph<L>(
     descriptor: &ShardDescriptor,
-    verified_manifest: &VerifiedManifest,
+    inventory: &ShardInventoryReport,
     envelopes: &L,
 ) -> Result<ShardStructuralReport, ShardVerificationError>
 where
@@ -456,7 +464,7 @@ where
 {
     verify_shard_link_graph_with_policy(
         descriptor,
-        verified_manifest,
+        inventory,
         envelopes,
         &ShardBounds::DRAFT_DEFAULT,
         &ObjectBounds::DRAFT_DEFAULT,
@@ -465,20 +473,23 @@ where
 }
 
 /// Evaluates pure zero-I/O shard structural link-graph completeness (ADR 0014
-/// claim 2) over an already-verified [`VerifiedManifest`] and an
+/// claim 2) over a descriptor-bound [`ShardInventoryReport`] and an
 /// [`EnvelopeLookup`] view under explicit [`ShardBounds`], [`ObjectBounds`],
 /// and [`FormatPolicy`].
 ///
-/// Re-checks descriptor invariants and descriptor/manifest consistency before
-/// auditing envelopes across `M(S)`. Never queries `stop_boundaries`.
+/// Enforces exact descriptor binding (`inventory.descriptor() == descriptor`),
+/// re-checks descriptor and manifest bounds under `shard_bounds`/`policy`, and
+/// only queries `envelopes` for CIDs already present in
+/// `inventory.verified_objects` (never fabricating inventory completeness or
+/// querying `stop_boundaries`).
 ///
 /// # Errors
 ///
-/// Returns [`ShardVerificationError`] classifying `Peer`, `PolicyGap`, or
-/// `Publisher` rejections.
+/// Returns [`ShardVerificationError`] classifying `Local` (mismatched
+/// inventory descriptor), `Peer`, `PolicyGap`, or `Publisher` rejections.
 pub fn verify_shard_link_graph_with_policy<L>(
     descriptor: &ShardDescriptor,
-    verified_manifest: &VerifiedManifest,
+    inventory: &ShardInventoryReport,
     envelopes: &L,
     shard_bounds: &ShardBounds,
     object_bounds: &ObjectBounds,
@@ -487,39 +498,43 @@ pub fn verify_shard_link_graph_with_policy<L>(
 where
     L: EnvelopeLookup + ?Sized,
 {
+    if inventory.descriptor() != descriptor {
+        return Err(ShardVerificationError::InventoryDescriptorMismatch {
+            expected: Box::new(descriptor.clone()),
+            actual: Box::new(inventory.descriptor().clone()),
+        });
+    }
+
     descriptor.validate_with_policy(shard_bounds, policy)?;
-    if verified_manifest.total_objects() != descriptor.total_objects()
-        || verified_manifest.total_bytes() != descriptor.total_bytes()
-    {
-        return Err(ShardVerificationError::Shard(
-            ShardError::SubtotalMismatch {
-                expected_objects: descriptor.total_objects(),
-                actual_objects: verified_manifest.total_objects(),
-                expected_bytes: descriptor.total_bytes(),
-                actual_bytes: verified_manifest.total_bytes(),
-            },
-        ));
+
+    let mut working_inventory = inventory.clone();
+    let Some(verified_manifest) = working_inventory.manifest.clone() else {
+        return StructuralAccumulator::default().finalize(descriptor, working_inventory);
+    };
+
+    if verified_manifest.depth() > shard_bounds.max_manifest_depth {
+        return Err(ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestDepth,
+            actual: u64::from(verified_manifest.depth()),
+            limit: u64::from(shard_bounds.max_manifest_depth),
+        }));
     }
-    for root in descriptor.entry_roots() {
-        if verified_manifest.get_entry(root).is_none() {
-            return Err(ShardVerificationError::Shard(
-                ShardError::MissingEntryRoot { cid: root.clone() },
-            ));
-        }
+    if verified_manifest.page_count() > shard_bounds.max_manifest_pages {
+        return Err(ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageCount,
+            actual: verified_manifest.page_count() as u64,
+            limit: shard_bounds.max_manifest_pages as u64,
+        }));
     }
-    for boundary in descriptor.stop_boundaries() {
-        if verified_manifest.get_entry(boundary).is_some() {
-            return Err(ShardVerificationError::Shard(ShardError::BoundaryOverlap {
-                cid: boundary.clone(),
-            }));
-        }
+    if verified_manifest.manifest_metadata_bytes() > shard_bounds.max_manifest_metadata_bytes {
+        return Err(ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestMetadataBytes,
+            actual: verified_manifest.manifest_metadata_bytes() as u64,
+            limit: shard_bounds.max_manifest_metadata_bytes as u64,
+        }));
     }
 
     let mut acc = StructuralAccumulator::default();
-    let mut verified_objects = BTreeSet::new();
-    let mut verified_bytes: u64 = 0;
-    let mut missing_objects = BTreeSet::new();
-    let mut unverifiable_objects = BTreeSet::new();
 
     for entry in verified_manifest.entries() {
         if entry.raw_byte_length() > shard_bounds.max_raw_object_bytes as u64 {
@@ -534,35 +549,44 @@ where
             if descriptor.entry_roots().binary_search(cid).is_ok() {
                 return Err(ShardVerificationError::Shard(err));
             }
-            unverifiable_objects.insert(cid.clone());
+            if working_inventory.verified_objects.remove(cid) {
+                working_inventory.verified_bytes = working_inventory
+                    .verified_bytes
+                    .saturating_sub(entry.raw_byte_length());
+            }
+            working_inventory.unverifiable_objects.insert(cid.clone());
+            continue;
+        }
+
+        // Only audit envelopes for CIDs whose raw bytes and exact
+        // raw_byte_length already passed inventory verification.
+        if !working_inventory.verified_objects.contains(cid) {
             continue;
         }
 
         match envelopes.lookup_envelope(cid) {
-            Ok(Some(envelope)) => {
-                verified_objects.insert(cid.clone());
-                verified_bytes = verified_bytes.saturating_add(entry.raw_byte_length());
-                match envelope.validate_with_policy(object_bounds, policy) {
-                    Ok(()) => {
-                        acc.parsed_links
-                            .insert(cid.clone(), envelope.links().to_vec());
-                    }
-                    Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
-                        acc.unknown_children.insert(cid.clone());
-                    }
-                    Err(error) => {
-                        if acc.first_malformed_envelope.is_none() {
-                            acc.first_malformed_envelope = Some((cid.clone(), error));
-                        }
+            Ok(Some(envelope)) => match envelope.validate_with_policy(object_bounds, policy) {
+                Ok(()) => {
+                    acc.parsed_links
+                        .insert(cid.clone(), envelope.links().to_vec());
+                }
+                Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                    acc.unknown_children.insert(cid.clone());
+                }
+                Err(error) => {
+                    if acc.first_malformed_envelope.is_none() {
+                        acc.first_malformed_envelope = Some((cid.clone(), error));
                     }
                 }
-            }
+            },
             Ok(None) => {
-                missing_objects.insert(cid.clone());
+                working_inventory.verified_objects.remove(cid);
+                working_inventory.verified_bytes = working_inventory
+                    .verified_bytes
+                    .saturating_sub(entry.raw_byte_length());
+                working_inventory.missing_objects.insert(cid.clone());
             }
             Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
-                verified_objects.insert(cid.clone());
-                verified_bytes = verified_bytes.saturating_add(entry.raw_byte_length());
                 acc.unknown_children.insert(cid.clone());
             }
             Err(ObjectError::UnsupportedCidVersion { version }) => {
@@ -571,7 +595,11 @@ where
                         ShardError::UnsupportedCidVersion { version },
                     ));
                 }
-                unverifiable_objects.insert(cid.clone());
+                working_inventory.verified_objects.remove(cid);
+                working_inventory.verified_bytes = working_inventory
+                    .verified_bytes
+                    .saturating_sub(entry.raw_byte_length());
+                working_inventory.unverifiable_objects.insert(cid.clone());
             }
             Err(ObjectError::UnsupportedHashAlgorithm { algorithm }) => {
                 if descriptor.entry_roots().binary_search(cid).is_ok() {
@@ -579,7 +607,11 @@ where
                         ShardError::UnsupportedHashAlgorithm { algorithm },
                     ));
                 }
-                unverifiable_objects.insert(cid.clone());
+                working_inventory.verified_objects.remove(cid);
+                working_inventory.verified_bytes = working_inventory
+                    .verified_bytes
+                    .saturating_sub(entry.raw_byte_length());
+                working_inventory.unverifiable_objects.insert(cid.clone());
             }
             Err(ObjectError::CidMismatch { expected, actual }) => {
                 return Err(ShardVerificationError::Shard(
@@ -603,29 +635,8 @@ where
         }
     }
 
-    let inv_status = if missing_objects.is_empty() && unverifiable_objects.is_empty() {
-        ShardInventoryStatus::Complete
-    } else {
-        ShardInventoryStatus::Incomplete {
-            missing_manifest_pages: Vec::new(),
-            missing_objects: missing_objects.iter().cloned().collect(),
-            corrupt_local_objects: Vec::new(),
-            unverifiable_objects: unverifiable_objects.iter().cloned().collect(),
-        }
-    };
-
-    let inventory = ShardInventoryReport {
-        status: inv_status,
-        manifest: Some(verified_manifest.clone()),
-        verified_objects,
-        verified_bytes,
-        missing_manifest_pages: BTreeSet::new(),
-        missing_objects,
-        corrupt_local_objects: BTreeSet::new(),
-        unverifiable_objects,
-    };
-
-    acc.finalize(descriptor, inventory)
+    working_inventory.recompute_status();
+    acc.finalize(descriptor, working_inventory)
 }
 
 #[derive(Default)]
@@ -679,6 +690,7 @@ impl StructuralAccumulator {
                 inventory,
                 reachable_present: BTreeSet::new(),
                 boundaries: BTreeSet::new(),
+                reachable_unknown_children: BTreeSet::new(),
                 unknown_children: BTreeSet::new(),
             });
         };
@@ -727,6 +739,7 @@ impl StructuralAccumulator {
         let mut visited = BTreeSet::new();
         let mut reachable_present = BTreeSet::new();
         let mut boundaries = BTreeSet::new();
+        let mut reachable_unknown_children = BTreeSet::new();
         let mut first_unknown: Option<Cid> = None;
 
         for root in descriptor.entry_roots() {
@@ -742,8 +755,9 @@ impl StructuralAccumulator {
             }
             if self.unknown_children.contains(&cid) {
                 if first_unknown.is_none() {
-                    first_unknown = Some(cid);
+                    first_unknown = Some(cid.clone());
                 }
+                reachable_unknown_children.insert(cid);
                 continue;
             }
             if let Some(links) = self.parsed_links.get(&cid) {
@@ -758,26 +772,26 @@ impl StructuralAccumulator {
             }
         }
 
-        // 5. If any owned object had an unfamiliar envelope_version or was
-        //    missing/corrupt/unverifiable, do not falsely accuse the publisher
-        //    of unreachable members or dead stop_boundaries (an unparsed node
-        //    could carry the missing edges).
-        if !self.unknown_children.is_empty() {
-            let at = first_unknown.unwrap_or_else(|| {
-                self.unknown_children
-                    .first()
-                    .expect("unknown_children is non-empty")
-                    .clone()
-            });
+        // 5. If BFS from entry_roots actually encountered an intact owned
+        //    object with an unfamiliar envelope_version, report UnknownChildren
+        //    (PolicyGap) without accusing the publisher of unreachable members
+        //    or dead stop_boundaries behind it.
+        if let Some(at) = first_unknown {
             return Ok(ShardStructuralReport {
                 status: ShardStructuralStatus::UnknownChildren { at },
                 inventory,
                 reachable_present,
                 boundaries,
+                reachable_unknown_children,
                 unknown_children: self.unknown_children,
             });
         }
 
+        // 6. If inventory is incomplete (missing manifest pages, missing or
+        //    locally corrupted owned objects, or unverifiable non-entry CIDs),
+        //    preserve Incomplete and its repair CIDs even if an unreached
+        //    descendant behind a missing/unverifiable node has an unfamiliar
+        //    envelope_version.
         if !inventory.is_complete() {
             let status = ShardStructuralStatus::Incomplete {
                 missing_manifest_pages: inventory.missing_manifest_pages.iter().cloned().collect(),
@@ -790,12 +804,15 @@ impl StructuralAccumulator {
                 inventory,
                 reachable_present,
                 boundaries,
+                reachable_unknown_children,
                 unknown_children: self.unknown_children,
             });
         }
 
-        // 6. All of M(S) is inventory-verified and parsed: enforce exact
-        //    reachability (Owned(S) == M(S)) and exact boundary equality
+        // 7. All of M(S) is inventory-verified and BFS reached no unknown
+        //    envelopes: enforce exact reachability (Owned(S) == M(S), which
+        //    also catches any unreached unknown-version manifest member as
+        //    UnreachableManifestMembers) and exact boundary equality
         //    (derived_stop_boundaries(M(S)) == stop_boundaries).
         let unreachable: Vec<Cid> = verified_manifest
             .entries()
@@ -831,6 +848,7 @@ impl StructuralAccumulator {
             inventory,
             reachable_present,
             boundaries,
+            reachable_unknown_children,
             unknown_children: self.unknown_children,
         })
     }

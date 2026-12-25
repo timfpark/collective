@@ -73,10 +73,14 @@ pub struct EditionCoverageReport {
 ///
 /// # Errors
 ///
-/// Returns [`EditionCoverageError`] classifying `PolicyGap` (unverifiable
-/// `edition_root` or descriptor policy rejection) or `Publisher` (invalid
-/// descriptor, missing root, missing boundary handoff, extraneous entry root,
-/// unreachable shard, or cyclic shard-handoff graph).
+/// Returns [`EditionCoverageError`] classifying:
+/// - `PolicyGap`: unverifiable `edition_root` or descriptor policy rejection;
+/// - `InvalidShard`: a constituent descriptor failed validation with a
+///   publisher fault (only that descriptor warrants quarantine);
+/// - `CoveringRejected`: all constituent descriptors are individually valid,
+///   but the covering set itself is incomplete, extraneous, unreachable, or
+///   cyclic (valid constituent shards remain eligible for reuse and must not
+///   be quarantined).
 pub fn verify_edition_coverage<'a, I>(
     edition_root: &Cid,
     descriptors: I,
@@ -100,8 +104,9 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`EditionCoverageError`] classifying `PolicyGap` or `Publisher`
-/// violations.
+/// Returns [`EditionCoverageError`] classifying `PolicyGap`, `InvalidShard`,
+/// or `CoveringRejected` (never recommending shard quarantine for
+/// covering-only rejections).
 pub fn verify_edition_coverage_with_policy<'a, I>(
     edition_root: &Cid,
     descriptors: I,
@@ -111,12 +116,23 @@ pub fn verify_edition_coverage_with_policy<'a, I>(
 where
     I: IntoIterator<Item = &'a ShardDescriptor>,
 {
-    check_cid_verifiable(edition_root, policy)?;
+    check_cid_verifiable(edition_root, policy).map_err(|error| {
+        EditionCoverageError::UnverifiableEditionRoot {
+            edition_root: edition_root.clone(),
+            error,
+        }
+    })?;
 
     let mut seen: BTreeSet<DescriptorKey<'a>> = BTreeSet::new();
     let mut unique: Vec<&'a ShardDescriptor> = Vec::new();
-    for descriptor in descriptors {
-        descriptor.validate_with_policy(bounds, policy)?;
+    for (index, descriptor) in descriptors.into_iter().enumerate() {
+        descriptor
+            .validate_with_policy(bounds, policy)
+            .map_err(|error| EditionCoverageError::InvalidDescriptor {
+                index,
+                manifest_root: descriptor.manifest_root().clone(),
+                error,
+            })?;
         let key: DescriptorKey<'a> = (
             descriptor.descriptor_version(),
             descriptor.manifest_root(),

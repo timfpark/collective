@@ -32,7 +32,9 @@ pub mod structural;
 pub use coverage::{
     EditionCoverageReport, verify_edition_coverage, verify_edition_coverage_with_policy,
 };
-pub use error::{EditionCoverageError, ShardVerificationError, ShardVerificationFault};
+pub use error::{
+    EditionCoverageError, EditionCoverageFault, ShardVerificationError, ShardVerificationFault,
+};
 pub use inventory::{
     FnRawObjectLookup, RawObjectLookup, ShardInventoryReport, ShardInventoryStatus,
     verify_shard_inventory, verify_shard_inventory_in_store,
