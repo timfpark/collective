@@ -26,17 +26,17 @@ diamonds for
 [ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)) layered on
 top of `collective-host`'s generic Merkle DAG APIs, loads versioned JSON
 scenario manifests and network link profiles (`direct`, `tor`, and mixed
-`dual`), drives Stage 2 lifecycles (`replication`, `departures`,
-`sleep_outages`, `edits`, `edition_retirements`) with zero-timer continuous
-durable-storage sampling, per-occurrence Merkle-path survival verification, and
-per-`OperationId` control-vs.-payload wire telemetry (`src/stage2/`), runs
-deterministic multi-seed evaluations and multi-profile ADR 0008 suite tiers
-(`smoke`, `full`, and `holdout` with bounded `--jobs` parallelism in
-`src/suite.rs`), computes ADR 0008 Dimension 1 (Opening Speed), Dimension 2
-(Durability), Dimension 3 (Hosting Cost), and Dimension 4 (Edit Cost) scorecard
-metrics (`src/scorecard/`), enforces zero-tolerance safety invariants,
-compares Dimensions 1–4 with deterministic paired bootstrap CIs and Full ADR
-Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
+`dual`) (`src/config/`), drives Stage 2 lifecycles (`replication`,
+`departures`, `sleep_outages`, `edits`, `edition_retirements`) with zero-timer
+continuous durable-storage sampling, per-occurrence Merkle-path survival
+verification, and per-`OperationId` control-vs.-payload wire telemetry
+(`src/stage2/`), runs deterministic multi-seed evaluations and multi-profile
+ADR 0008 suite tiers (`smoke`, `full`, and `holdout` with bounded `--jobs`
+parallelism in `src/suite.rs`), computes ADR 0008 Dimension 1 (Opening Speed),
+Dimension 2 (Durability), Dimension 3 (Hosting Cost), and Dimension 4 (Edit
+Cost) scorecard metrics (`src/scorecard/`), enforces zero-tolerance safety
+invariants, compares Dimensions 1–4 with deterministic paired bootstrap CIs and
+Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
 `collective-sim-cli` never depends on `runtime = "io"` or
 `runtime = "isolated"` `implementation` crates (`collective-tokio`,
@@ -48,8 +48,30 @@ Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 - `src/main.rs` / `src/cli.rs` — Binary entrypoint, CLI flag parsing, seed
   range expansion, command dispatch, and usage text for `run`, `smoke`, `full`,
   `holdout`, and `compare`.
-- `src/config.rs` — Versioned (`schema_version: 1`) scenario manifest and link
-  profile loading, validation, and SHA-256 provenance hashing.
+- `src/config/` — Versioned (`schema_version: 1`) scenario manifest and link
+  profile loading, validation, and SHA-256 provenance hashing:
+  - `src/config/mod.rs` — `ConfigError`, `SUPPORTED_SCHEMA_VERSION`,
+    `sha256_hex`, shared JSON parsing/validation primitives, and facade
+    re-exports.
+  - `src/config/profile.rs` — `LinkProfileConfig`, `LoadedLinkProfile`,
+    `CohortLinkSpec`, `CohortLinkOverrides`, Tor circuit parsing, and cohort
+    resolution.
+  - `src/config/hosts.rs` — Honest host cluster configuration (`HostsSpec`,
+    `HonestHostSpec`, cache/retry/peer-order policies) and adversarial
+    `HostilePeerGroupSpec` parsing.
+  - `src/config/workload.rs` — Reader workload schedules (`WorkloadSpec`,
+    explicit requests, periodic, and seeded-random generators).
+  - `src/config/scenario.rs` — `ScenarioManifest`, `LoadedScenario`,
+    `ScenarioWindows`, Stage 1 `CollectionSpec`, `DatasetSpec`, top-level
+    manifest parsing, and cross-profile validation.
+  - `src/config/dag.rs` — Stage 2 synthetic `DagSpec`, opt-in bounded
+    `DagSharingSpec` (`SharedLeafRule`, `SharedSubtreeRule`), prefix/range
+    helpers, and `public`-mode sharing invariant validation.
+  - `src/config/stage2.rs` — Stage 2 lifecycle specs and parsers
+    (`ReplicationScheduleSpec`, `HostSelectionSpec`, `DepartureEventSpec`,
+    `SleepOutageSpec`, `EditEventSpec`, `EditionRetirementSpec`) and quiet
+    edit window validation.
+  - `src/config/tests.rs` — Extracted unit tests for `src/config/`.
 - `src/fixture.rs` / `src/fixture_tests.rs` — Internal Stage 1 library workload
   fixture (`Collection` -> `Book` -> `Page`) and its unit tests.
 - `src/dag_workload.rs` — Generic Stage 2 synthetic `DagNode` Merkle DAG

@@ -17,10 +17,11 @@
 //!   bootstrap confidence intervals, Full ADR paired Wilcoxon signed-rank and
 //!   diagnostic sign tests, separate `direct`/`tor`/`dual` floor evaluation,
 //!   and Markdown diff reporting.
-//! - `config`: versioned (`schema_version: 1`) JSON scenario manifest (including
-//!   opt-in bounded `dag.sharing` configurations and optional per-cohort link
-//!   overrides) and network link profile loader with SHA-256 provenance
-//!   hashing.
+//! - `config` (`src/config/`): versioned (`schema_version: 1`) JSON scenario
+//!   manifest (`scenario`), honest/hostile host (`hosts`), reader workload
+//!   (`workload`), Stage 2 synthetic DAG and opt-in bounded `dag.sharing`
+//!   (`dag`), Stage 2 lifecycle (`stage2`), and network link profile
+//!   (`profile`) loaders with SHA-256 provenance hashing.
 //! - `dag_workload`: generic Stage 2 synthetic `DagNode` (`0x85`) Merkle DAG
 //!   generator supporting unshared trees and acyclic intra-edition shared-leaf
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
