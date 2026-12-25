@@ -616,19 +616,19 @@ impl Host {
 
         let host_cancel = self.tasks.cancellation_token();
         let has_objects_to_delete = !uncommitted.newly_written_objects.is_empty();
-        let has_manifest_pages_to_delete = uncommitted
+        let has_manifest_pages_to_rollback = uncommitted
             .metadata_backups
             .iter()
-            .any(|(ns, _, backup)| *ns == SHARD_MANIFEST_PAGES_NAMESPACE && backup.is_none());
+            .any(|(ns, _, _)| *ns == SHARD_MANIFEST_PAGES_NAMESPACE);
 
         let mut protected_objects = self.shard_state.protected_object_cids(Some(shard_id));
         let mut protected_manifest_pages = self
             .shard_state
             .protected_manifest_page_cids(Some(shard_id));
         let mut object_deletion_safe = true;
-        let mut manifest_page_deletion_safe = true;
+        let mut manifest_page_rollback_safe = true;
 
-        if has_objects_to_delete || has_manifest_pages_to_delete {
+        if has_objects_to_delete || has_manifest_pages_to_rollback {
             let exclude_retained = BTreeSet::from([shard_id.clone()]);
             match self
                 .collect_retained_shard_protected_refs(
@@ -644,12 +644,12 @@ impl Host {
                     protected_manifest_pages.extend(refs.manifest_page_cids);
                     if !refs.complete {
                         object_deletion_safe = false;
-                        manifest_page_deletion_safe = false;
+                        manifest_page_rollback_safe = false;
                     }
                 }
                 Err(RetireError::LocalStore(error)) => {
                     object_deletion_safe = false;
-                    manifest_page_deletion_safe = false;
+                    manifest_page_rollback_safe = false;
                     cleanup_errors.push(ShardRollbackFailure {
                         target: "retained_shards".into(),
                         operation: ShardRollbackOperation::InspectProtectedReferences,
@@ -658,7 +658,7 @@ impl Host {
                 }
                 Err(_) => {
                     object_deletion_safe = false;
-                    manifest_page_deletion_safe = false;
+                    manifest_page_rollback_safe = false;
                 }
             }
         }
@@ -705,9 +705,11 @@ impl Host {
         }
 
         for (namespace, key, backup) in uncommitted.metadata_backups.drain(..).rev() {
+            // Never delete or overwrite a shared manifest page with pre-repair
+            // invalid bytes when another retained shard or active admission
+            // protects that page (or when retained-shard inspection failed).
             if namespace == SHARD_MANIFEST_PAGES_NAMESPACE
-                && backup.is_none()
-                && (!manifest_page_deletion_safe
+                && (!manifest_page_rollback_safe
                     || Cid::from_canonical_bytes(&key)
                         .is_ok_and(|page_cid| protected_manifest_pages.contains(&page_cid)))
             {

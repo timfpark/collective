@@ -45,7 +45,7 @@ use crate::shard::intake::{
     record_retry,
 };
 use crate::shard::metadata::{
-    MetadataWritePlan, RetainedShardKind, RetainedShardRecord, SHARD_DESCRIPTORS_NAMESPACE,
+    RetainedShardKind, RetainedShardRecord, SHARD_DESCRIPTORS_NAMESPACE,
     SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_RETENTION_NAMESPACE, plan_metadata_write,
 };
 use crate::shard::quarantine::UncommittedWrites;
@@ -65,9 +65,9 @@ struct Stage2Plan {
     reserved_metadata_bytes: u64,
     deduplicated_objects: BTreeSet<Cid>,
     pending_objects: BTreeMap<Cid, PendingObjectPlan>,
-    descriptor_meta_plan: MetadataWritePlan,
-    manifest_meta_plans: BTreeMap<Cid, MetadataWritePlan>,
-    retention_meta_plan: MetadataWritePlan,
+    descriptor_meta_reserved_bytes: u64,
+    manifest_meta_reserved_bytes: BTreeMap<Cid, u64>,
+    retention_meta_reserved_bytes: u64,
 }
 
 impl Host {
@@ -338,9 +338,9 @@ impl Host {
         let reserved_repair_object_bytes = stage2_plan.reserved_repair_object_bytes;
         let reserved_metadata_bytes = stage2_plan.reserved_metadata_bytes;
         let deduplicated_objects = stage2_plan.deduplicated_objects;
-        let descriptor_meta_plan = stage2_plan.descriptor_meta_plan;
-        let manifest_meta_plans = stage2_plan.manifest_meta_plans;
-        let retention_meta_plan = stage2_plan.retention_meta_plan;
+        let descriptor_meta_reserved_bytes = stage2_plan.descriptor_meta_reserved_bytes;
+        let manifest_meta_reserved_bytes = stage2_plan.manifest_meta_reserved_bytes;
+        let retention_meta_reserved_bytes = stage2_plan.retention_meta_reserved_bytes;
         let mut pending_objects = stage2_plan.pending_objects;
 
         // ===================================================================
@@ -716,14 +716,48 @@ impl Host {
                 .await);
         }
 
-        if !descriptor_meta_plan.already_identical {
+        let descriptor_growth = match self
+            .put_tracked_metadata_locked(
+                shard_id,
+                &SHARD_DESCRIPTORS_NAMESPACE,
+                shard_id.as_canonical_bytes(),
+                Arc::clone(&descriptor_bytes),
+                &mut uncommitted,
+                &telemetry,
+            )
+            .await
+        {
+            Ok(g) => g,
+            Err(store_err) => {
+                return Err(self
+                    .abort_with_rollback_locked(
+                        shard_id,
+                        store_err,
+                        &mut uncommitted,
+                        &reservation_guard,
+                        write_permit,
+                    )
+                    .await);
+            }
+        };
+        accepted_metadata_delta_bytes =
+            accepted_metadata_delta_bytes.saturating_add(descriptor_growth);
+        accepted_storage_delta_bytes =
+            accepted_storage_delta_bytes.saturating_add(descriptor_growth);
+        reservation_guard.consume(descriptor_meta_reserved_bytes);
+
+        for (page_cid, page_reserved_bytes) in &manifest_meta_reserved_bytes {
+            let page_bytes = Arc::clone(
+                manifest_pages
+                    .get(page_cid)
+                    .expect("verified manifest page present"),
+            );
             let growth = match self
                 .put_tracked_metadata_locked(
                     shard_id,
-                    &SHARD_DESCRIPTORS_NAMESPACE,
-                    shard_id.as_canonical_bytes(),
-                    Arc::clone(&descriptor_bytes),
-                    descriptor_meta_plan.existing_value.clone(),
+                    &SHARD_MANIFEST_PAGES_NAMESPACE,
+                    page_cid.as_canonical_bytes(),
+                    page_bytes,
                     &mut uncommitted,
                     &telemetry,
                 )
@@ -744,46 +778,7 @@ impl Host {
             };
             accepted_metadata_delta_bytes = accepted_metadata_delta_bytes.saturating_add(growth);
             accepted_storage_delta_bytes = accepted_storage_delta_bytes.saturating_add(growth);
-            reservation_guard.consume(descriptor_meta_plan.net_growth_bytes);
-        }
-
-        for (page_cid, page_plan) in &manifest_meta_plans {
-            if !page_plan.already_identical {
-                let page_bytes = Arc::clone(
-                    manifest_pages
-                        .get(page_cid)
-                        .expect("verified manifest page present"),
-                );
-                let growth = match self
-                    .put_tracked_metadata_locked(
-                        shard_id,
-                        &SHARD_MANIFEST_PAGES_NAMESPACE,
-                        page_cid.as_canonical_bytes(),
-                        page_bytes,
-                        page_plan.existing_value.clone(),
-                        &mut uncommitted,
-                        &telemetry,
-                    )
-                    .await
-                {
-                    Ok(g) => g,
-                    Err(store_err) => {
-                        return Err(self
-                            .abort_with_rollback_locked(
-                                shard_id,
-                                store_err,
-                                &mut uncommitted,
-                                &reservation_guard,
-                                write_permit,
-                            )
-                            .await);
-                    }
-                };
-                accepted_metadata_delta_bytes =
-                    accepted_metadata_delta_bytes.saturating_add(growth);
-                accepted_storage_delta_bytes = accepted_storage_delta_bytes.saturating_add(growth);
-                reservation_guard.consume(page_plan.net_growth_bytes);
-            }
+            reservation_guard.consume(*page_reserved_bytes);
         }
 
         let structural_report = match verify_shard_structural_in_store_with_policy(
@@ -851,36 +846,35 @@ impl Host {
         self.shard_state.mark_unflushed(shard_id.clone());
         uncommitted.marked_unflushed_shard = true;
 
-        if !retention_meta_plan.already_identical {
-            let growth = match self
-                .put_tracked_metadata_locked(
-                    shard_id,
-                    &SHARD_RETENTION_NAMESPACE,
-                    shard_id.as_canonical_bytes(),
-                    retention_record_bytes,
-                    retention_meta_plan.existing_value.clone(),
-                    &mut uncommitted,
-                    &telemetry,
-                )
-                .await
-            {
-                Ok(g) => g,
-                Err(store_err) => {
-                    return Err(self
-                        .abort_with_rollback_locked(
-                            shard_id,
-                            store_err,
-                            &mut uncommitted,
-                            &reservation_guard,
-                            write_permit,
-                        )
-                        .await);
-                }
-            };
-            accepted_metadata_delta_bytes = accepted_metadata_delta_bytes.saturating_add(growth);
-            accepted_storage_delta_bytes = accepted_storage_delta_bytes.saturating_add(growth);
-            reservation_guard.consume(retention_meta_plan.net_growth_bytes);
-        }
+        let retention_growth = match self
+            .put_tracked_metadata_locked(
+                shard_id,
+                &SHARD_RETENTION_NAMESPACE,
+                shard_id.as_canonical_bytes(),
+                retention_record_bytes,
+                &mut uncommitted,
+                &telemetry,
+            )
+            .await
+        {
+            Ok(g) => g,
+            Err(store_err) => {
+                return Err(self
+                    .abort_with_rollback_locked(
+                        shard_id,
+                        store_err,
+                        &mut uncommitted,
+                        &reservation_guard,
+                        write_permit,
+                    )
+                    .await);
+            }
+        };
+        accepted_metadata_delta_bytes =
+            accepted_metadata_delta_bytes.saturating_add(retention_growth);
+        accepted_storage_delta_bytes =
+            accepted_storage_delta_bytes.saturating_add(retention_growth);
+        reservation_guard.consume(retention_meta_reserved_bytes);
 
         debug_assert!(accepted_storage_delta_bytes <= reserved_delta_bytes);
 
@@ -1110,19 +1104,20 @@ impl Host {
             });
         }
 
-        let descriptor_meta_plan = plan_metadata_write(
+        let descriptor_meta_reserved_bytes = plan_metadata_write(
             self.store.as_ref(),
             &SHARD_DESCRIPTORS_NAMESPACE,
             shard_id.as_canonical_bytes(),
             descriptor_bytes,
         )
         .await
-        .map_err(|source| ShardAdmissionError::local_store(shard_id, source, telemetry.clone()))?;
+        .map_err(|source| ShardAdmissionError::local_store(shard_id, source, telemetry.clone()))?
+        .net_growth_bytes;
 
-        let mut reserved_metadata_bytes = descriptor_meta_plan.net_growth_bytes;
-        let mut manifest_meta_plans = BTreeMap::new();
+        let mut reserved_metadata_bytes = descriptor_meta_reserved_bytes;
+        let mut manifest_meta_reserved_bytes = BTreeMap::new();
         for (page_cid, page_bytes) in manifest_pages {
-            let plan = plan_metadata_write(
+            let net_growth_bytes = plan_metadata_write(
                 self.store.as_ref(),
                 &SHARD_MANIFEST_PAGES_NAMESPACE,
                 page_cid.as_canonical_bytes(),
@@ -1131,9 +1126,10 @@ impl Host {
             .await
             .map_err(|source| {
                 ShardAdmissionError::local_store(shard_id, source, telemetry.clone())
-            })?;
+            })?
+            .net_growth_bytes;
             reserved_metadata_bytes = reserved_metadata_bytes
-                .checked_add(plan.net_growth_bytes)
+                .checked_add(net_growth_bytes)
                 .ok_or_else(|| {
                     overflow_admission_err(
                         shard_id,
@@ -1141,19 +1137,20 @@ impl Host {
                         telemetry,
                     )
                 })?;
-            manifest_meta_plans.insert(page_cid.clone(), plan);
+            manifest_meta_reserved_bytes.insert(page_cid.clone(), net_growth_bytes);
         }
 
-        let retention_meta_plan = plan_metadata_write(
+        let retention_meta_reserved_bytes = plan_metadata_write(
             self.store.as_ref(),
             &SHARD_RETENTION_NAMESPACE,
             shard_id.as_canonical_bytes(),
             retention_record_bytes,
         )
         .await
-        .map_err(|source| ShardAdmissionError::local_store(shard_id, source, telemetry.clone()))?;
+        .map_err(|source| ShardAdmissionError::local_store(shard_id, source, telemetry.clone()))?
+        .net_growth_bytes;
         reserved_metadata_bytes = reserved_metadata_bytes
-            .checked_add(retention_meta_plan.net_growth_bytes)
+            .checked_add(retention_meta_reserved_bytes)
             .ok_or_else(|| {
                 overflow_admission_err(
                     shard_id,
@@ -1210,9 +1207,9 @@ impl Host {
             reserved_metadata_bytes,
             deduplicated_objects,
             pending_objects,
-            descriptor_meta_plan,
-            manifest_meta_plans,
-            retention_meta_plan,
+            descriptor_meta_reserved_bytes,
+            manifest_meta_reserved_bytes,
+            retention_meta_reserved_bytes,
         })
     }
 
@@ -1296,10 +1293,25 @@ impl Host {
         namespace: &MetadataNamespace,
         key: &[u8],
         value: Arc<[u8]>,
-        existing_backup: Option<Arc<[u8]>>,
         uncommitted: &mut UncommittedWrites,
         telemetry: &ShardAdmissionTelemetry,
     ) -> Result<u64, ShardAdmissionError> {
+        // Revalidate current metadata under `storage_write_gate` so concurrent
+        // admissions that already wrote identical bytes skip redundant writes
+        // and never capture stale Stage 2 rollback snapshots.
+        let current_backup = match self.store.get_metadata(namespace, key).await {
+            Ok(Some(existing)) if existing.as_ref() == value.as_ref() => return Ok(0),
+            Ok(Some(existing)) => Some(existing),
+            Ok(None) | Err(LocalStoreError::CorruptLocalData(_)) => None,
+            Err(source) => {
+                return Err(ShardAdmissionError::local_store(
+                    shard_id,
+                    source,
+                    telemetry.clone(),
+                ));
+            }
+        };
+
         let usage_before = self.store.storage_usage().await.map_err(|source| {
             ShardAdmissionError::local_store(shard_id, source, telemetry.clone())
         })?;
@@ -1313,7 +1325,7 @@ impl Host {
         }
         uncommitted
             .metadata_backups
-            .push((namespace.clone(), key.to_vec(), existing_backup));
+            .push((namespace.clone(), key.to_vec(), current_backup));
 
         let usage_after = self.store.storage_usage().await.map_err(|source| {
             ShardAdmissionError::local_store(shard_id, source, telemetry.clone())

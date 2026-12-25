@@ -3538,3 +3538,252 @@ fn exact_capacity_metadata_corruption_repairs_in_place_at_zero_net_metadata_grow
     );
     assert!(block_on_ready(oak.is_shard_durably_retained(fixture.s1.shard_id())).unwrap());
 }
+
+#[test]
+fn shared_manifest_rollback_never_restores_stale_bytes_over_concurrent_repair() {
+    let fixture = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    // Build invalid descriptor A sharing the EXACT same manifest page(s) as
+    // valid shard B (fixture.s2), differing only by a dead stop boundary so A
+    // passes Stages 1-3a and fails Stage 4 structural audit with a publisher
+    // fault (DeadStopBoundaries -> rollback + permanent quarantine flush).
+    let valid_b = &fixture.s2;
+    let bad_a = build_shard(
+        ShardFormat::DRAFT_V1,
+        [&fixture.n2, &fixture.d, &fixture.l3]
+            .into_iter()
+            .map(|o| entry(o.cid(), o.raw_bytes().len() as u64)),
+        [fixture.n2.cid().clone()],
+        [Cid::from_draft_sha256(
+            b"dead-stop-boundary-shared-manifest",
+        )],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("bad_a with dead stop boundary encodes");
+    assert_ne!(bad_a.shard_id(), valid_b.shard_id());
+    assert_eq!(
+        bad_a.descriptor().manifest_root(),
+        valid_b.descriptor().manifest_root()
+    );
+    assert_eq!(bad_a.manifest().pages(), valid_b.manifest().pages());
+
+    let (shared_page_cid, valid_page_bytes) = valid_b
+        .manifest()
+        .pages()
+        .iter()
+        .next()
+        .expect("manifest has at least one page");
+    let stale_invalid_bytes: Arc<[u8]> =
+        Arc::from(b"readable-but-cid-invalid-manifest-page".as_slice());
+
+    let build_source = || {
+        let mut src = fixture.fetch_source("cedar");
+        src.add_built_shard(&bad_a);
+        src
+    };
+
+    // Case A: Admission A pauses after Stage 2 (with readable CID-invalid
+    // manifest page in store), valid shard B concurrently repairs and flushes
+    // that page, then A resumes, fails Stage 4 structural audit, rolls back,
+    // and flushes quarantine. B must stay durably complete after restart.
+    {
+        let store = Arc::new(MemoryLocalStore::unlimited());
+        block_on_ready(store.put_metadata(
+            &SHARD_MANIFEST_PAGES_NAMESPACE,
+            shared_page_cid.as_canonical_bytes(),
+            Arc::clone(&stale_invalid_bytes),
+        ))
+        .unwrap();
+        block_on_ready(store.flush()).unwrap();
+
+        let oak = make_host(
+            "oak-shared-manifest-a",
+            Vec::new(),
+            Arc::clone(&transport),
+            Arc::clone(&clock),
+            Arc::clone(&store),
+        );
+        let gated_a = GatedFetchSource::new(build_source());
+        let src_b = build_source();
+        let opts = ShardAdmissionOptions::new();
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        let mut fut_a = pin!(oak.admit_shard(bad_a.shard_id(), &gated_a, &opts));
+        assert!(fut_a.as_mut().poll(&mut cx).is_pending());
+        assert!(gated_a.is_paused());
+
+        // Admit valid shard B while A is paused after Stage 2: repairs and
+        // durably flushes the shared manifest page.
+        let outcome_b = block_on_ready(oak.admit_shard(valid_b.shard_id(), &src_b, &opts))
+            .expect("valid shard B must repair shared manifest page and succeed");
+        assert!(outcome_b.flushed);
+        assert_eq!(
+            block_on_ready(store.get_metadata(
+                &SHARD_MANIFEST_PAGES_NAMESPACE,
+                shared_page_cid.as_canonical_bytes(),
+            ))
+            .unwrap()
+            .as_deref(),
+            Some(valid_page_bytes.as_slice())
+        );
+
+        // Resume A: Stage 3b revalidates under write_permit, skips overwriting
+        // the already-repaired page, Stage 4 fails with DeadStopBoundaries,
+        // rollback preserves B's repaired page, and quarantine flush runs.
+        gated_a.release();
+        match fut_a.as_mut().poll(&mut cx) {
+            Poll::Ready(Err(ShardAdmissionError::Verification {
+                source,
+                quarantined,
+                quarantine_persisted,
+                ..
+            })) => {
+                assert!(matches!(
+                    source.as_ref(),
+                    ShardVerificationError::DeadStopBoundaries { .. }
+                ));
+                assert!(quarantined);
+                assert!(quarantine_persisted);
+            }
+            other => panic!("expected quarantined DeadStopBoundaries for bad_a, got {other:?}"),
+        }
+
+        // Verify shared manifest page was NOT reverted to stale invalid bytes
+        // and B remains durably complete before AND after simulated restart.
+        assert_eq!(
+            block_on_ready(store.get_metadata(
+                &SHARD_MANIFEST_PAGES_NAMESPACE,
+                shared_page_cid.as_canonical_bytes(),
+            ))
+            .unwrap()
+            .as_deref(),
+            Some(valid_page_bytes.as_slice()),
+            "rollback must not restore stale bytes over B's repaired manifest page"
+        );
+        assert!(
+            block_on_ready(oak.verify_retained_shard(valid_b.shard_id(), &opts))
+                .unwrap()
+                .is_durable_complete_replica()
+        );
+
+        store.simulate_crash();
+        let restarted = make_host(
+            "oak-shared-manifest-a-restarted",
+            Vec::new(),
+            Arc::clone(&transport),
+            Arc::clone(&clock),
+            Arc::clone(&store),
+        );
+        assert!(
+            block_on_ready(restarted.verify_retained_shard(valid_b.shard_id(), &opts))
+                .unwrap()
+                .is_durable_complete_replica(),
+            "valid shard B must remain durably complete after A's quarantine flush and restart"
+        );
+        assert_eq!(
+            block_on_ready(restarted.shard_quarantine_record(bad_a.shard_id()))
+                .unwrap()
+                .map(|r| r.reason),
+            Some(ShardQuarantineReason::DeadStopBoundaries)
+        );
+        assert_eq!(
+            block_on_ready(restarted.verify_retained_shard(bad_a.shard_id(), &opts)).unwrap(),
+            ShardRetentionStatus::Quarantined(
+                block_on_ready(restarted.shard_quarantine_record(bad_a.shard_id()))
+                    .unwrap()
+                    .expect("quarantine record persisted")
+            )
+        );
+        assert!(!block_on_ready(restarted.is_shard_durably_retained(bad_a.shard_id())).unwrap());
+    }
+
+    // Case B: Valid shard B is paused in Stage 3a (protecting the shared
+    // manifest page in active admissions) while invalid shard A reaches Stage
+    // 3b first, repairs the readable CID-invalid page (capturing Some(stale)),
+    // fails Stage 4, and rolls back. Rollback must not restore invalid bytes
+    // over a page protected by concurrent active admission B.
+    {
+        let store = Arc::new(MemoryLocalStore::unlimited());
+        block_on_ready(store.put_metadata(
+            &SHARD_MANIFEST_PAGES_NAMESPACE,
+            shared_page_cid.as_canonical_bytes(),
+            Arc::clone(&stale_invalid_bytes),
+        ))
+        .unwrap();
+        block_on_ready(store.flush()).unwrap();
+
+        let oak = make_host(
+            "oak-shared-manifest-b",
+            Vec::new(),
+            Arc::clone(&transport),
+            Arc::clone(&clock),
+            Arc::clone(&store),
+        );
+        let gated_b = GatedFetchSource::new(build_source());
+        let src_a = build_source();
+        let opts = ShardAdmissionOptions::new();
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        let mut fut_b = pin!(oak.admit_shard(valid_b.shard_id(), &gated_b, &opts));
+        assert!(fut_b.as_mut().poll(&mut cx).is_pending());
+        assert!(gated_b.is_paused());
+
+        // Run bad_a to completion while B holds active protection on the page.
+        let err_a = block_on_ready(oak.admit_shard(bad_a.shard_id(), &src_a, &opts))
+            .expect_err("bad_a must fail structural audit");
+        assert!(matches!(
+            err_a,
+            ShardAdmissionError::Verification {
+                quarantined: true,
+                quarantine_persisted: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            block_on_ready(store.get_metadata(
+                &SHARD_MANIFEST_PAGES_NAMESPACE,
+                shared_page_cid.as_canonical_bytes(),
+            ))
+            .unwrap()
+            .as_deref(),
+            Some(valid_page_bytes.as_slice()),
+            "rollback must not restore stale invalid bytes over page protected by active admission B"
+        );
+
+        // Resume B and confirm B succeeds and survives simulated restart.
+        gated_b.release();
+        match fut_b.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(outcome)) => assert!(outcome.flushed),
+            other => panic!("expected valid shard B to succeed after A rolled back, got {other:?}"),
+        }
+
+        store.simulate_crash();
+        let restarted = make_host(
+            "oak-shared-manifest-b-restarted",
+            Vec::new(),
+            transport,
+            clock,
+            Arc::clone(&store),
+        );
+        assert!(
+            block_on_ready(restarted.verify_retained_shard(valid_b.shard_id(), &opts))
+                .unwrap()
+                .is_durable_complete_replica()
+        );
+        assert_eq!(
+            block_on_ready(restarted.shard_quarantine_record(bad_a.shard_id()))
+                .unwrap()
+                .map(|r| r.reason),
+            Some(ShardQuarantineReason::DeadStopBoundaries)
+        );
+    }
+}
