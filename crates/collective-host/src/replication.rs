@@ -527,6 +527,13 @@ impl std::error::Error for ReplicationError {
 struct TrackedRootEntry {
     track_gen: u64,
     cancel: CancellationToken,
+    /// Verified locally held object CIDs observed or stored while reconciling
+    /// this tracked root (including descendants retained when an ancestor is
+    /// absent under `InspectLinksOnly` or tight-budget partial replication).
+    /// Persisted across `LocalStore::flush()` in memory until this root is
+    /// untracked or retired so full-store GC protects durable partial replicas
+    /// with zero peer I/O.
+    local_holdings: BTreeSet<Cid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -625,6 +632,7 @@ impl ControlStateInner {
                 TrackedRootEntry {
                     track_gen,
                     cancel: cancel.clone(),
+                    local_holdings: BTreeSet::new(),
                 },
             );
             (true, track_gen, cancel)
@@ -1036,6 +1044,38 @@ impl HostControlState {
         inner
             .in_flight_pass_writes
             .remove(&(root_cid.clone(), track_gen));
+    }
+
+    pub(crate) fn record_tracked_root_holding(&self, root_cid: &Cid, track_gen: u64, cid: Cid) {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        if let Some(entry) = inner.tracked_roots.get_mut(root_cid)
+            && entry.track_gen == track_gen
+        {
+            entry.local_holdings.insert(cid);
+        }
+    }
+
+    pub(crate) fn tracked_root_holdings_for_roots(&self, root_cids: &[Cid]) -> BTreeSet<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        let mut holdings = BTreeSet::new();
+        for root in root_cids {
+            if let Some(entry) = inner.tracked_roots.get(root) {
+                holdings.extend(entry.local_holdings.iter().cloned());
+            }
+        }
+        holdings
+    }
+
+    pub(crate) fn prune_tracked_root_holdings(&self, deleted_cids: &[Cid]) {
+        if deleted_cids.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        for entry in inner.tracked_roots.values_mut() {
+            for cid in deleted_cids {
+                entry.local_holdings.remove(cid);
+            }
+        }
     }
 
     fn take_stale_write_disposition(
@@ -2190,6 +2230,11 @@ impl ReplicationEngine {
                 Ok(raw_bytes) => {
                     match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
                         Ok(envelope) => {
+                            self.control_state.record_tracked_root_holding(
+                                root_cid,
+                                track_gen,
+                                cid.clone(),
+                            );
                             if self.control_state.is_unflushed(&cid)
                                 || !self.is_local_object_durable(&cid, cancel).await?
                             {
@@ -2206,6 +2251,11 @@ impl ReplicationEngine {
                             // ADR 0003: intact bytes with unfamiliar
                             // envelope version — never assume zero links,
                             // never claim complete copy.
+                            self.control_state.record_tracked_root_holding(
+                                root_cid,
+                                track_gen,
+                                cid.clone(),
+                            );
                             unknown_envelope_cids.push(cid.clone());
                             work.unknown_envelope_encounters =
                                 work.unknown_envelope_encounters.saturating_add(1);
@@ -2811,7 +2861,14 @@ impl ReplicationEngine {
             .await
             {
                 Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Ok(true)) => return Ok(StorePullOutcome::AlreadyDurable),
+                Either::Second(Ok(true)) => {
+                    self.control_state.record_tracked_root_holding(
+                        root_cid,
+                        track_gen,
+                        cid.clone(),
+                    );
+                    return Ok(StorePullOutcome::AlreadyDurable);
+                }
                 Either::Second(
                     Ok(false)
                     | Err(LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_)),
@@ -2847,6 +2904,8 @@ impl ReplicationEngine {
 
         match put_result {
             Ok(()) => {
+                self.control_state
+                    .record_tracked_root_holding(root_cid, track_gen, cid.clone());
                 let newly_inserted = !existed_before;
                 if newly_inserted {
                     self.control_state.record_in_flight_pass_write(

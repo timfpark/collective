@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -11,9 +12,9 @@ use collective_object::{
 };
 use collective_storage::{
     FnEnvelopeLookup, GcPlanError, GcReachabilityBlocker, GcRetention, GcStorePlanError,
-    LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace, plan_gc_sweep,
-    plan_gc_sweep_in_store, plan_gc_sweep_in_store_with_policy, plan_gc_sweep_with_policy,
-    verify_shard_structural_in_store,
+    GcSweepPlanner, LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace,
+    plan_gc_sweep, plan_gc_sweep_in_store, plan_gc_sweep_in_store_with_policy,
+    plan_gc_sweep_with_policy, verify_shard_structural_in_store,
 };
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -583,4 +584,186 @@ fn plan_gc_sweep_in_store_integrates_verified_shards_and_propagates_store_faults
         corrupt_err,
         GcStorePlanError::LocalStore(LocalStoreError::CorruptLocalData(_))
     ));
+}
+
+#[test]
+fn gc_sweep_planner_rejects_premature_finish_pending_lookup_and_hard_errors() {
+    let (leaf_cid, _, leaf_env) = make_raw_object(&[], b"planner-leaf");
+    let (root_cid, _, root_env) = make_raw_object(std::slice::from_ref(&leaf_cid), b"planner-root");
+    let (second_root_cid, _, second_root_env) = make_raw_object(&[], b"planner-second-root");
+    let (orphan_cid, _, _) = make_raw_object(&[], b"planner-orphan");
+
+    let stored = vec![
+        leaf_cid.clone(),
+        root_cid.clone(),
+        second_root_cid.clone(),
+        orphan_cid.clone(),
+    ];
+
+    // 1. Premature finish before any next_lookup() must report incomplete reachability and
+    //    never authorize sweeping.
+    let premature = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[GcRetention::root(root_cid.clone())],
+        ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    );
+    assert!(!premature.is_complete());
+    let plan_premature = premature.finish(&stored);
+    assert!(!plan_premature.traversal_complete);
+    assert!(plan_premature.hard_error().is_none());
+    assert!(!plan_premature.can_sweep());
+    assert!(!plan_premature.is_reachability_complete());
+    assert!(plan_premature.sweep_cids.is_empty());
+    assert!(!plan_premature.uncertain_cids.is_empty());
+
+    // 2. Finish with an active pending_lookup must report incomplete reachability and
+    //    never authorize sweeping.
+    let mut pending = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[GcRetention::root(root_cid.clone())],
+        ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    );
+    assert_eq!(pending.next_lookup(), Some(root_cid.clone()));
+    assert!(!pending.is_complete());
+    let plan_pending = pending.finish(&stored);
+    assert!(!plan_pending.traversal_complete);
+    assert!(plan_pending.hard_error().is_none());
+    assert!(!plan_pending.can_sweep());
+    assert!(!plan_pending.is_reachability_complete());
+    assert!(plan_pending.sweep_cids.is_empty());
+    assert!(plan_pending.uncertain_cids.contains(&orphan_cid));
+    assert!(plan_pending.uncertain_cids.contains(&root_cid));
+
+    // 3. Premature finish mid-traversal (root processed, child still queued) must also fail closed.
+    let mut mid = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[GcRetention::root(root_cid.clone())],
+        ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    );
+    assert_eq!(mid.next_lookup(), Some(root_cid.clone()));
+    mid.record_envelope(&root_cid, Ok(Some(Cow::Borrowed(&root_env))))
+        .unwrap();
+    assert!(!mid.is_complete());
+    let plan_mid = mid.finish(&stored);
+    assert!(!plan_mid.traversal_complete);
+    assert!(!plan_mid.can_sweep());
+    assert!(!plan_mid.is_reachability_complete());
+    assert!(plan_mid.sweep_cids.is_empty());
+    assert!(plan_mid.uncertain_cids.contains(&leaf_cid));
+
+    // 4. Hard lookup/validation error is sticky: even if the caller ignores the Err and tries to
+    //    keep draining remaining retentions, next_lookup() halts, is_complete() stays false,
+    //    and finish() reports the hard error without authorizing sweeping.
+    let mut errored = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[
+            GcRetention::root(root_cid.clone()),
+            GcRetention::root(second_root_cid.clone()),
+        ],
+        ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    );
+    assert_eq!(errored.next_lookup(), Some(root_cid.clone()));
+    let hard_err = errored
+        .record_envelope(
+            &root_cid,
+            Err(ObjectError::MalformedEncoding {
+                detail: "corrupt retained envelope",
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        hard_err,
+        GcPlanError {
+            at: root_cid.clone(),
+            error: ObjectError::MalformedEncoding {
+                detail: "corrupt retained envelope",
+            },
+        }
+    );
+    assert_eq!(errored.hard_error(), Some(&hard_err));
+    assert!(!errored.is_complete());
+    // Attempting to continue draining yields None and never clears the sticky hard error.
+    assert_eq!(errored.next_lookup(), None);
+    assert!(!errored.is_complete());
+    // Calling record_envelope again also stays poisoned.
+    assert_eq!(
+        errored.record_envelope(&second_root_cid, Ok(Some(Cow::Borrowed(&second_root_env)))),
+        Err(hard_err.clone())
+    );
+    let plan_errored = errored.finish(&stored);
+    assert!(!plan_errored.traversal_complete);
+    assert_eq!(plan_errored.hard_error(), Some(&hard_err));
+    assert!(!plan_errored.can_sweep());
+    assert!(!plan_errored.is_reachability_complete());
+    assert!(plan_errored.sweep_cids.is_empty());
+    assert!(plan_errored.live_cids.contains(&root_cid));
+    assert!(!plan_errored.sweep_cids.contains(&root_cid));
+    assert!(plan_errored.uncertain_cids.contains(&orphan_cid));
+
+    // 5. Hard envelope validation failure (unsorted links / policy violation inside Ok(Some(env)))
+    //    is equally sticky when finalizing.
+    let tight_bounds = ObjectBounds {
+        max_links: 0,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let mut bounds_errored = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[GcRetention::root(root_cid.clone())],
+        tight_bounds,
+        FormatPolicy::AllowDraft,
+    );
+    assert_eq!(bounds_errored.next_lookup(), Some(root_cid.clone()));
+    let bounds_err = bounds_errored
+        .record_envelope(&root_cid, Ok(Some(Cow::Borrowed(&root_env))))
+        .unwrap_err();
+    assert!(matches!(
+        bounds_err.error,
+        ObjectError::BoundsExceeded {
+            limit: 0,
+            actual: 1,
+            ..
+        }
+    ));
+    assert_eq!(bounds_errored.next_lookup(), None);
+    let plan_bounds_err = bounds_errored.finish(&stored);
+    assert!(!plan_bounds_err.can_sweep());
+    assert!(!plan_bounds_err.is_reachability_complete());
+    assert_eq!(plan_bounds_err.hard_error(), Some(&bounds_err));
+    assert!(plan_bounds_err.sweep_cids.is_empty());
+
+    // 6. Control: properly drained planner authorizes sweeping cleanly.
+    let mut clean = GcSweepPlanner::new(
+        &BTreeSet::new(),
+        &[
+            GcRetention::root(root_cid.clone()),
+            GcRetention::root(second_root_cid.clone()),
+        ],
+        ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    );
+    assert_eq!(clean.next_lookup(), Some(root_cid.clone()));
+    clean
+        .record_envelope(&root_cid, Ok(Some(Cow::Borrowed(&root_env))))
+        .unwrap();
+    assert_eq!(clean.next_lookup(), Some(leaf_cid.clone()));
+    clean
+        .record_envelope(&leaf_cid, Ok(Some(Cow::Borrowed(&leaf_env))))
+        .unwrap();
+    assert_eq!(clean.next_lookup(), Some(second_root_cid.clone()));
+    clean
+        .record_envelope(&second_root_cid, Ok(Some(Cow::Borrowed(&second_root_env))))
+        .unwrap();
+    assert_eq!(clean.next_lookup(), None);
+    assert!(clean.is_complete());
+    let plan_clean = clean.finish(&stored);
+    assert!(plan_clean.traversal_complete);
+    assert!(plan_clean.hard_error().is_none());
+    assert!(plan_clean.can_sweep());
+    assert!(plan_clean.is_reachability_complete());
+    assert_eq!(plan_clean.sweep_cids, vec![orphan_cid]);
+    assert!(plan_clean.uncertain_cids.is_empty());
 }

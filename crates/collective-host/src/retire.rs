@@ -514,11 +514,6 @@ impl std::error::Error for RetireError {
     }
 }
 
-enum DeletedObjectBackup {
-    Intact(Arc<[u8]>),
-    UnrestorableCorrupt(String),
-}
-
 fn retire_error_from_blocker(blocker: GcReachabilityBlocker) -> RetireError {
     match blocker {
         GcReachabilityBlocker::UnavailableObject { at } => {
@@ -755,21 +750,31 @@ impl Host {
         }
 
         // Protect locally present objects belonging to surviving (non-retired)
-        // actively tracked replication roots (unpinned volunteer replicas).
+        // actively tracked replication roots — including verified partial
+        // holdings stored when an ancestor was absent (`InspectLinksOnly` or
+        // tight-budget replication) and retained across `LocalStore::flush()`.
         // Unlike pins or explicit retained roots, a tracked root not yet pulled
         // from peers does not block GC; however, an unfamiliar envelope version
-        // or corrupt local object on a surviving tracked root still fails
-        // closed under CollectUnreferenced.
+        // or corrupt local object on a surviving tracked root or holding still
+        // fails closed under CollectUnreferenced.
         let surviving_tracked_roots: Vec<Cid> = self
             .tracked_roots()
             .into_iter()
-            .filter(|cid| !retired_set.contains(cid) && !surviving_pins.contains(cid))
+            .filter(|cid| !retired_set.contains(cid))
+            .collect();
+        let surviving_tracked_holdings = self
+            .control_state
+            .tracked_root_holdings_for_roots(&surviving_tracked_roots);
+        let unpinned_surviving_tracked_roots: Vec<Cid> = surviving_tracked_roots
+            .into_iter()
+            .filter(|cid| !surviving_pins.contains(cid))
             .collect();
         let mut tracked_reachability_blocker: Option<GcReachabilityBlocker> = None;
-        if !surviving_tracked_roots.is_empty() {
+        if !unpinned_surviving_tracked_roots.is_empty() || !surviving_tracked_holdings.is_empty() {
             let (tracked_present, tracked_blocker) = self
                 .collect_local_surviving_tracked_cids(
-                    &surviving_tracked_roots,
+                    &unpinned_surviving_tracked_roots,
+                    &surviving_tracked_holdings,
                     options.mode == RetireMode::CollectUnreferenced,
                     &host_cancel,
                 )
@@ -845,37 +850,40 @@ impl Host {
         }
 
         // 3. Collect locally stored objects reachable from `retired_roots`
-        //    (plus coordinated in-flight writes for those retired roots) to
-        //    report `shared_retained_cids` and (under RetiredSubgraph) define
-        //    the candidate set. Under FullStore + CollectUnreferenced, locally
-        //    corrupted unreferenced retired objects do not block reclamation
-        //    (any corrupt *retained* object already failed closed in step 2).
+        //    (plus verified partial holdings and coordinated in-flight writes
+        //    for those retired roots) to report `shared_retained_cids` and
+        //    (under RetiredSubgraph) define the candidate set. Any locally
+        //    corrupted retired entry fails safely before destructive mutation.
         let retirement_walk_roots = if retired_roots.is_empty() {
             Vec::new()
-        } else if options.untrack_roots {
-            let in_flight_writes = self
+        } else {
+            let retired_holdings = self
                 .control_state
-                .in_flight_pass_writes_for_roots(&retired_roots);
-            if in_flight_writes.is_empty() {
+                .tracked_root_holdings_for_roots(&retired_roots);
+            let in_flight_writes = if options.untrack_roots {
+                self.control_state
+                    .in_flight_pass_writes_for_roots(&retired_roots)
+            } else {
+                Vec::new()
+            };
+            if retired_holdings.is_empty() && in_flight_writes.is_empty() {
                 retired_roots.clone()
             } else {
-                dedup_cids(retired_roots.iter().cloned().chain(in_flight_writes))
+                dedup_cids(
+                    retired_roots
+                        .iter()
+                        .cloned()
+                        .chain(retired_holdings)
+                        .chain(in_flight_writes),
+                )
             }
-        } else {
-            retired_roots.clone()
         };
 
-        let skip_corrupt_retired =
-            sweep_scope == SweepScope::FullStore && options.mode == RetireMode::CollectUnreferenced;
         let retired_local_objects = if retirement_walk_roots.is_empty() {
             BTreeMap::new()
         } else {
-            self.collect_local_retired_objects(
-                &retirement_walk_roots,
-                skip_corrupt_retired,
-                &host_cancel,
-            )
-            .await?
+            self.collect_local_retired_objects(&retirement_walk_roots, &host_cancel)
+                .await?
         };
 
         // 4. Finalize the deterministic sweep plan against either all stored
@@ -894,18 +902,74 @@ impl Host {
         };
 
         let plan = planner.finish(&candidate_cids);
+        if let Some(GcPlanError { at, error }) = plan.hard_error {
+            return Err(RetireError::Object {
+                cid: at,
+                source: error,
+            });
+        }
         let plan_can_sweep = plan.can_sweep();
         let effective_blocker = plan.first_blocker.or(tracked_reachability_blocker);
         if fail_closed && let Some(blocker) = effective_blocker {
             return Err(retire_error_from_blocker(blocker));
         }
-        let reachability_complete = effective_blocker.is_none();
+        let reachability_complete = plan_can_sweep && effective_blocker.is_none();
 
-        let shared_retained_cids: Vec<Cid> = retired_local_objects
-            .keys()
-            .filter(|cid| plan.live_cids.contains(*cid))
-            .cloned()
-            .collect();
+        // 4.5 Under CollectUnreferenced, pre-read and verify restorable raw
+        //     backups for every planned deletion before unpinning or deleting
+        //     any object. Any locally corrupted or unrestorable entry fails
+        //     safely before destructive mutation so a subsequent storage or
+        //     flush failure can always roll back cleanly.
+        let mut spared_by_reservation: BTreeSet<Cid> = BTreeSet::new();
+        let planned_deletes: Vec<(Cid, Arc<[u8]>)> = if options.mode
+            == RetireMode::CollectUnreferenced
+        {
+            debug_assert!(
+                plan_can_sweep && reachability_complete,
+                "CollectUnreferenced must fail closed when retained reachability is incomplete"
+            );
+            let mut prepared = Vec::with_capacity(plan.sweep_cids.len());
+            for cid in &plan.sweep_cids {
+                debug_assert!(
+                    !surviving_pins.contains(cid),
+                    "GC sweep plan must never select a surviving pinned CID"
+                );
+                if self.is_cache_reserved(cid) {
+                    spared_by_reservation.insert(cid.clone());
+                    continue;
+                }
+                let raw = if let Some(cached) = retired_local_objects.get(cid) {
+                    Arc::clone(cached)
+                } else {
+                    match select_biased(
+                        pin!(host_cancel.cancelled()),
+                        pin!(self.store.get_object(cid)),
+                    )
+                    .await
+                    {
+                        Either::First(()) => return Err(RetireError::ShutDown),
+                        Either::Second(Ok(bytes)) => bytes,
+                        Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
+                        Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+                    }
+                };
+                if let Err(err) = cid.verify_raw_bytes(&raw) {
+                    return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                        format!(
+                            "cannot safely back up local object {cid} for atomic rollback: {err}"
+                        ),
+                    )));
+                }
+                if self.is_cache_reserved(cid) {
+                    spared_by_reservation.insert(cid.clone());
+                    continue;
+                }
+                prepared.push((cid.clone(), raw));
+            }
+            prepared
+        } else {
+            Vec::new()
+        };
 
         if self.is_shut_down() {
             return Err(RetireError::ShutDown);
@@ -913,31 +977,40 @@ impl Host {
 
         // 5. Execute transactional unpin (+ optional delete) + flush with rollback.
         let mut newly_unpinned: Vec<Cid> = Vec::new();
-        let mut deleted_backups: Vec<(Cid, DeletedObjectBackup)> = Vec::new();
+        let mut deleted_backups: Vec<(Cid, Arc<[u8]>)> = Vec::new();
 
         for cid in &roots_to_unpin {
             if let Err(err) = self.store.unpin_object(cid).await {
                 return Err(self
-                    .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                    .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups, Vec::new())
                     .await);
             }
             newly_unpinned.push(cid.clone());
         }
 
+        let mut any_store_mutation = !newly_unpinned.is_empty();
         let (
-            deleted_cids,
-            reclaimed_bytes,
+            mut deleted_cids,
+            mut reclaimed_bytes,
             remaining_orphaned_cids,
             remaining_orphaned_bytes,
             uncertain_cids,
             uncertain_bytes,
         ) = match options.mode {
             RetireMode::UnpinOnly => {
-                let candidate_orphans = if plan_can_sweep {
+                let raw_candidates = if plan_can_sweep {
                     plan.sweep_cids
                 } else {
                     plan.uncertain_cids
                 };
+                let mut candidate_orphans = Vec::with_capacity(raw_candidates.len());
+                for cid in raw_candidates {
+                    if self.is_cache_reserved(&cid) {
+                        spared_by_reservation.insert(cid);
+                    } else {
+                        candidate_orphans.push(cid);
+                    }
+                }
                 let mut bytes: u64 = 0;
                 for cid in &candidate_orphans {
                     let size = match self
@@ -947,7 +1020,12 @@ impl Host {
                         Ok(sz) => sz,
                         Err(err) => {
                             return Err(self
-                                .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                                .fail_retire_with_rollback(
+                                    err,
+                                    &newly_unpinned,
+                                    &deleted_backups,
+                                    Vec::new(),
+                                )
                                 .await);
                         }
                     };
@@ -960,73 +1038,99 @@ impl Host {
                 }
             }
             RetireMode::CollectUnreferenced => {
-                debug_assert!(
-                    plan_can_sweep && reachability_complete,
-                    "CollectUnreferenced must fail closed when retained reachability is incomplete"
-                );
-                let mut del_cids = Vec::with_capacity(plan.sweep_cids.len());
+                let mut del_cids = Vec::with_capacity(planned_deletes.len());
                 let mut del_bytes: u64 = 0;
-                for cid in plan.sweep_cids {
-                    debug_assert!(
-                        !surviving_pins.contains(&cid),
-                        "GC sweep plan must never select a surviving pinned CID"
-                    );
-                    let (backup, size) = if let Some(raw) = retired_local_objects.get(&cid) {
-                        (
-                            DeletedObjectBackup::Intact(Arc::clone(raw)),
-                            raw.len() as u64,
-                        )
-                    } else {
-                        match self.store.get_object(&cid).await {
-                            Ok(raw) => {
-                                let len = raw.len() as u64;
-                                (DeletedObjectBackup::Intact(raw), len)
-                            }
-                            Err(LocalStoreError::CorruptLocalData(msg)) => {
-                                let len = match self.store.object_size(&cid).await {
-                                    Ok(sz) => sz,
-                                    Err(err) => {
-                                        return Err(self
-                                            .fail_retire_with_rollback(
-                                                err,
-                                                &newly_unpinned,
-                                                &deleted_backups,
-                                            )
-                                            .await);
-                                    }
-                                };
-                                (DeletedObjectBackup::UnrestorableCorrupt(msg), len)
-                            }
-                            Err(LocalStoreError::UnavailableLocally) => continue,
-                            Err(err) => {
-                                return Err(self
-                                    .fail_retire_with_rollback(
-                                        err,
-                                        &newly_unpinned,
-                                        &deleted_backups,
-                                    )
-                                    .await);
-                            }
-                        }
-                    };
-
+                for (cid, raw) in planned_deletes {
+                    // Re-check live cache reservations right before deleting so
+                    // a reservation acquired during earlier awaits protects the
+                    // object without requiring recursive storage_write_gate
+                    // acquisition.
+                    if self.is_cache_reserved(&cid) {
+                        spared_by_reservation.insert(cid);
+                        continue;
+                    }
                     if let Err(err) = self.store.delete_object(&cid).await {
                         return Err(self
-                            .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                            .fail_retire_with_rollback(
+                                err,
+                                &newly_unpinned,
+                                &deleted_backups,
+                                Vec::new(),
+                            )
                             .await);
                     }
-                    del_bytes = del_bytes.saturating_add(size);
+                    any_store_mutation = true;
+                    // If a caller acquired a reservation while delete_object
+                    // was suspended, restore the verified backup immediately
+                    // before flushing.
+                    if self.is_cache_reserved(&cid) {
+                        if let Err(err) = self.store.put_object(&cid, Arc::clone(&raw)).await {
+                            let initial_err = RetireRollbackFailure {
+                                cid,
+                                operation: RetireRollbackOperation::RestoreObject,
+                                error: err.clone(),
+                            };
+                            return Err(self
+                                .fail_retire_with_rollback(
+                                    err,
+                                    &newly_unpinned,
+                                    &deleted_backups,
+                                    vec![initial_err],
+                                )
+                                .await);
+                        }
+                        spared_by_reservation.insert(cid);
+                        continue;
+                    }
+                    del_bytes = del_bytes.saturating_add(raw.len() as u64);
                     del_cids.push(cid.clone());
-                    deleted_backups.push((cid, backup));
+                    deleted_backups.push((cid, raw));
                 }
                 (del_cids, del_bytes, Vec::new(), 0, Vec::new(), 0)
             }
         };
 
-        if !newly_unpinned.is_empty() || !deleted_backups.is_empty() {
+        // Before flushing, restore any previously deleted volatile object that
+        // became cache-reserved while subsequent deletions were awaiting.
+        if options.mode == RetireMode::CollectUnreferenced && !deleted_backups.is_empty() {
+            loop {
+                let newly_reserved: Vec<usize> = deleted_backups
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (cid, _))| self.is_cache_reserved(cid).then_some(idx))
+                    .collect();
+                if newly_reserved.is_empty() {
+                    break;
+                }
+                for idx in newly_reserved.into_iter().rev() {
+                    let (cid, raw) = deleted_backups.remove(idx);
+                    let len = raw.len() as u64;
+                    if let Err(err) = self.store.put_object(&cid, Arc::clone(&raw)).await {
+                        let initial_err = RetireRollbackFailure {
+                            cid,
+                            operation: RetireRollbackOperation::RestoreObject,
+                            error: err.clone(),
+                        };
+                        return Err(self
+                            .fail_retire_with_rollback(
+                                err,
+                                &newly_unpinned,
+                                &deleted_backups,
+                                vec![initial_err],
+                            )
+                            .await);
+                    }
+                    deleted_cids.retain(|c| c != &cid);
+                    reclaimed_bytes = reclaimed_bytes.saturating_sub(len);
+                    spared_by_reservation.insert(cid);
+                }
+            }
+        }
+
+        if any_store_mutation {
             if let Err(err) = self.store.flush().await {
                 return Err(self
-                    .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups)
+                    .fail_retire_with_rollback(err, &newly_unpinned, &deleted_backups, Vec::new())
                     .await);
             }
             self.control_state.clear_unflushed();
@@ -1034,6 +1138,8 @@ impl Host {
 
         if !deleted_cids.is_empty() {
             self.remove_reachability_cids(&deleted_cids);
+            self.control_state
+                .prune_tracked_root_holdings(&deleted_cids);
         }
 
         let untracked_roots = if options.untrack_roots && !retired_roots.is_empty() {
@@ -1041,6 +1147,12 @@ impl Host {
         } else {
             Vec::new()
         };
+
+        let shared_retained_cids: Vec<Cid> = retired_local_objects
+            .keys()
+            .filter(|cid| plan.live_cids.contains(*cid) || spared_by_reservation.contains(*cid))
+            .cloned()
+            .collect();
 
         Ok(RetiredEdition {
             retired_roots,
@@ -1074,6 +1186,7 @@ impl Host {
     async fn collect_local_surviving_tracked_cids(
         &self,
         roots: &[Cid],
+        holdings: &BTreeSet<Cid>,
         fail_closed_on_unknown: bool,
         host_cancel: &collective_runtime::CancellationToken,
     ) -> Result<(BTreeSet<Cid>, Option<GcReachabilityBlocker>), RetireError> {
@@ -1082,9 +1195,9 @@ impl Host {
         let mut present: BTreeSet<Cid> = BTreeSet::new();
         let mut first_blocker: Option<GcReachabilityBlocker> = None;
 
-        for root in roots {
-            if visited.insert(root.clone()) {
-                queue.push_back(root.clone());
+        for cid in roots.iter().chain(holdings.iter()) {
+            if visited.insert(cid.clone()) {
+                queue.push_back(cid.clone());
             }
         }
 
@@ -1154,7 +1267,6 @@ impl Host {
     async fn collect_local_retired_objects(
         &self,
         roots: &[Cid],
-        skip_corrupt: bool,
         host_cancel: &collective_runtime::CancellationToken,
     ) -> Result<BTreeMap<Cid, Arc<[u8]>>, RetireError> {
         let mut visited: BTreeSet<Cid> = BTreeSet::new();
@@ -1180,9 +1292,6 @@ impl Host {
                 Either::First(()) => return Err(RetireError::ShutDown),
                 Either::Second(Ok(bytes)) => bytes,
                 Either::Second(Err(LocalStoreError::UnavailableLocally)) => continue,
-                Either::Second(Err(LocalStoreError::CorruptLocalData(_))) if skip_corrupt => {
-                    continue;
-                }
                 Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
             };
 
@@ -1205,13 +1314,11 @@ impl Host {
                     // itself without assuming anything about its children.
                     local_objects.insert(cid, raw_bytes);
                 }
-                Err(ObjectError::CidMismatch { .. }) if skip_corrupt => continue,
                 Err(ObjectError::CidMismatch { expected, actual }) => {
                     return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
                         format!("local object CID mismatch: expected {expected}, actual {actual}"),
                     )));
                 }
-                Err(_) if skip_corrupt => continue,
                 Err(source) => return Err(RetireError::Object { cid, source }),
             }
         }
@@ -1223,27 +1330,16 @@ impl Host {
         &self,
         source: LocalStoreError,
         newly_unpinned: &[Cid],
-        deleted_backups: &[(Cid, DeletedObjectBackup)],
+        deleted_backups: &[(Cid, Arc<[u8]>)],
+        mut cleanup_errors: Vec<RetireRollbackFailure>,
     ) -> RetireError {
-        let mut cleanup_errors = Vec::new();
-        for (cid, backup) in deleted_backups.iter().rev() {
-            match backup {
-                DeletedObjectBackup::Intact(raw_bytes) => {
-                    if let Err(error) = self.store.put_object(cid, Arc::clone(raw_bytes)).await {
-                        cleanup_errors.push(RetireRollbackFailure {
-                            cid: cid.clone(),
-                            operation: RetireRollbackOperation::RestoreObject,
-                            error,
-                        });
-                    }
-                }
-                DeletedObjectBackup::UnrestorableCorrupt(msg) => {
-                    cleanup_errors.push(RetireRollbackFailure {
-                        cid: cid.clone(),
-                        operation: RetireRollbackOperation::RestoreObject,
-                        error: LocalStoreError::CorruptLocalData(msg.clone()),
-                    });
-                }
+        for (cid, raw_bytes) in deleted_backups.iter().rev() {
+            if let Err(error) = self.store.put_object(cid, Arc::clone(raw_bytes)).await {
+                cleanup_errors.push(RetireRollbackFailure {
+                    cid: cid.clone(),
+                    operation: RetireRollbackOperation::RestoreObject,
+                    error,
+                });
             }
         }
         for cid in newly_unpinned.iter().rev() {

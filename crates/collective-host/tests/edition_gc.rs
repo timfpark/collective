@@ -7,8 +7,9 @@ use std::task::{Context, Poll, Waker};
 use collective_host::{
     CachePolicy, CommitOptions, CommitParentRef, DagNode, DagNodeEdit, DraftAccessGrantResolver,
     EditOptions, GcRetention, HISTORY_PINS_NAMESPACE, HistoryIndexOptions, HistoryWalkOptions,
-    Host, HostCapabilities, HostConfig, ObjectEncryption, PublishAccessEnvelope, PublishOptions,
-    RetireError, RetireOptions, RetireRollbackOperation, SweepScope,
+    Host, HostCapabilities, HostConfig, ObjectEncryption, PeerOrder, PublishAccessEnvelope,
+    PublishOptions, ReplicationConfig, RetireError, RetireOptions, RetireRollbackOperation,
+    SweepScope,
 };
 use collective_object::{
     Cid, CollectionBounds, CollectionIdVersion, CompressionCodec, EnvelopeVersion, FormatPolicy,
@@ -1151,9 +1152,8 @@ fn budget_reclamation_injected_faults_rollback_corrupt_orphan_and_crash_durabili
     assert!(block_on_ready(mem.is_pinned(tree.root_ref.cid())).unwrap());
     assert!(block_on_ready(mem.is_pinned(edit.root_ref.cid())).unwrap());
 
-    // 5. Corrupt the unreferenced stray orphan (simulating local bit-rot): full-store GC
-    //    reclaims it cleanly alongside R1's unshared objects and frees budget headroom!
-    assert!(mem.corrupt_stored_object(stray_ref.cid()));
+    // 5. Full-store GC reclaims the intact unreferenced stray orphan alongside R1's unshared
+    //    objects and frees budget headroom!
     let retired = block_on_ready(
         host.retire_root(tree.root_ref.cid(), &RetireOptions::collect_unreferenced()),
     )
@@ -1191,6 +1191,160 @@ fn budget_reclamation_injected_faults_rollback_corrupt_orphan_and_crash_durabili
         RetireError::LocalStore(LocalStoreError::CorruptLocalData(_))
     ));
     assert!(block_on_ready(mem.contains_object(new_obj_ref.cid())).unwrap());
+    assert_eq!(net.total_peer_calls(), 0);
+}
+
+#[test]
+fn corrupt_entry_plus_flush_failure_fails_before_mutation_and_preserves_atomic_state() {
+    let net = TestNet::new();
+    let mem = Arc::new(MemoryLocalStore::unlimited());
+    let fault_store = Arc::new(GcFaultStore::new(Arc::clone(&mem)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("corrupt-rollback-host")),
+        8507,
+        Arc::clone(&fault_store),
+    );
+
+    // Publish pinned live edition R2, pinned retirement target R1, and an unpinned stray orphan.
+    let tree = publish_sample_tree(&host, ObjectEncryption::Public, &PublishOptions::new());
+    let edit = block_on_ready(host.edit_dag_node(
+        &tree.root_ref,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"1891-keep"),
+        &EditOptions::new(),
+    ))
+    .unwrap();
+    let (stray_enc, stray_ref) = host
+        .encode_object(
+            &[],
+            b"corrupt-unreferenced-stray",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (corrupt_pinned_enc, corrupt_pinned_ref) = host
+        .encode_object(
+            &[],
+            b"corrupt-pinned-root-target",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects(
+        [stray_enc, corrupt_pinned_enc],
+        std::slice::from_ref(corrupt_pinned_ref.cid()),
+    ))
+    .unwrap();
+
+    // Case A: Corrupt unreferenced stray orphan + pending flush failure.
+    // Must fail safely with CorruptLocalData BEFORE unpinning or deleting anything, leaving
+    // live enumeration, pins, budget accounting, and durable crash state intact even after a
+    // subsequent unrelated write + flush!
+    assert!(mem.corrupt_stored_object(stray_ref.cid()));
+    let cids_before_a = block_on_ready(mem.list_object_cids()).unwrap();
+    let pins_before_a = block_on_ready(mem.pinned_cids()).unwrap();
+    let usage_before_a = mem.usage_snapshot();
+
+    fault_store.fail_next_flush(LocalStoreError::Io("armed flush fault A".into()));
+    let err_a = block_on_ready(
+        host.retire_root(tree.root_ref.cid(), &RetireOptions::collect_unreferenced()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err_a,
+            RetireError::LocalStore(LocalStoreError::CorruptLocalData(_))
+        ),
+        "expected CorruptLocalData before destructive mutation, got {err_a:?}"
+    );
+    assert!(!err_a.is_incomplete_rollback());
+    assert_eq!(
+        block_on_ready(mem.list_object_cids()).unwrap(),
+        cids_before_a
+    );
+    assert_eq!(block_on_ready(mem.pinned_cids()).unwrap(), pins_before_a);
+    assert_eq!(mem.usage_snapshot(), usage_before_a);
+
+    // Clear the unused armed flush fault, perform an unrelated write + flush, and simulate crash:
+    // the failed retirement must NOT have left any volatile unpins or deletions behind.
+    let _ = block_on_ready(fault_store.flush());
+    let (unrelated_a, unrelated_a_ref) = host
+        .encode_object(
+            &[],
+            b"unrelated-flush-a",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects([unrelated_a], &[])).unwrap();
+    mem.simulate_crash();
+
+    let cids_after_crash_a = block_on_ready(mem.list_object_cids()).unwrap();
+    for cid in &cids_before_a {
+        assert!(cids_after_crash_a.contains(cid));
+    }
+    assert!(cids_after_crash_a.contains(unrelated_a_ref.cid()));
+    assert_eq!(block_on_ready(mem.pinned_cids()).unwrap(), pins_before_a);
+    assert_eq!(
+        mem.usage_snapshot().durable_bytes(),
+        usage_before_a.durable_bytes()
+            + block_on_ready(mem.object_size(unrelated_a_ref.cid())).unwrap()
+    );
+    assert_eq!(mem.usage_snapshot().volatile_bytes(), 0);
+
+    // Case B: Previously pinned corrupt root being retired + pending flush failure.
+    // Must fail safely before unpinning or deleting the corrupt root so it can never be
+    // re-pinned without its stored entry or silently dropped on a later unrelated flush.
+    assert!(mem.corrupt_stored_object(corrupt_pinned_ref.cid()));
+    let cids_before_b = block_on_ready(mem.list_object_cids()).unwrap();
+    let pins_before_b = block_on_ready(mem.pinned_cids()).unwrap();
+    let usage_before_b = mem.usage_snapshot();
+
+    fault_store.fail_next_flush(LocalStoreError::Io("armed flush fault B".into()));
+    let err_b = block_on_ready(host.retire_root(
+        corrupt_pinned_ref.cid(),
+        &RetireOptions::collect_unreferenced(),
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(
+            err_b,
+            RetireError::LocalStore(LocalStoreError::CorruptLocalData(_))
+        ),
+        "expected CorruptLocalData before destructive mutation, got {err_b:?}"
+    );
+    assert!(!err_b.is_incomplete_rollback());
+    assert_eq!(
+        block_on_ready(mem.list_object_cids()).unwrap(),
+        cids_before_b
+    );
+    assert_eq!(block_on_ready(mem.pinned_cids()).unwrap(), pins_before_b);
+    assert!(block_on_ready(mem.is_pinned(corrupt_pinned_ref.cid())).unwrap());
+    assert_eq!(mem.usage_snapshot(), usage_before_b);
+
+    let _ = block_on_ready(fault_store.flush());
+    let (unrelated_b, unrelated_b_ref) = host
+        .encode_object(
+            &[],
+            b"unrelated-flush-b",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects([unrelated_b], &[])).unwrap();
+    mem.simulate_crash();
+
+    let cids_after_crash_b = block_on_ready(mem.list_object_cids()).unwrap();
+    assert!(cids_after_crash_b.contains(corrupt_pinned_ref.cid()));
+    assert!(cids_after_crash_b.contains(stray_ref.cid()));
+    assert!(cids_after_crash_b.contains(unrelated_b_ref.cid()));
+    assert!(block_on_ready(mem.is_pinned(corrupt_pinned_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.is_pinned(edit.root_ref.cid())).unwrap());
+    assert_eq!(
+        mem.usage_snapshot().durable_bytes(),
+        usage_before_b.durable_bytes()
+            + block_on_ready(mem.object_size(unrelated_b_ref.cid())).unwrap()
+    );
+    assert_eq!(mem.usage_snapshot().volatile_bytes(), 0);
     assert_eq!(net.total_peer_calls(), 0);
 }
 
@@ -1328,6 +1482,441 @@ fn in_flight_read_cache_reservation_protects_cached_hops_from_concurrent_gc() {
     assert_eq!(post_gc.deleted_cids.len(), 3);
     assert!(
         block_on_ready(reader_store.list_object_cids())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn cache_reservation_acquired_after_gc_marking_begins_protects_object_until_released() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct WaitFlag(Arc<AtomicBool>);
+    impl Future for WaitFlag {
+        type Output = ();
+        fn poll(self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            if self.0.load(Ordering::SeqCst) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    struct SuspendGcStore {
+        inner: Arc<MemoryLocalStore>,
+        list_gate: Mutex<Option<Arc<AtomicBool>>>,
+        delete_gate: Mutex<Option<(Cid, Arc<AtomicBool>)>>,
+    }
+
+    impl SuspendGcStore {
+        fn new(inner: Arc<MemoryLocalStore>) -> Self {
+            Self {
+                inner,
+                list_gate: Mutex::new(None),
+                delete_gate: Mutex::new(None),
+            }
+        }
+
+        fn suspend_next_list_object_cids(&self) -> Arc<AtomicBool> {
+            let gate = Arc::new(AtomicBool::new(false));
+            *self.list_gate.lock().unwrap() = Some(Arc::clone(&gate));
+            gate
+        }
+
+        fn suspend_next_delete_of(&self, target: Cid) -> Arc<AtomicBool> {
+            let gate = Arc::new(AtomicBool::new(false));
+            *self.delete_gate.lock().unwrap() = Some((target, Arc::clone(&gate)));
+            gate
+        }
+    }
+
+    impl LocalStore for SuspendGcStore {
+        fn get_object<'a>(
+            &'a self,
+            cid: &'a Cid,
+        ) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+            self.inner.get_object(cid)
+        }
+        fn contains_object<'a>(
+            &'a self,
+            cid: &'a Cid,
+        ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.contains_object(cid)
+        }
+        fn is_object_durable<'a>(
+            &'a self,
+            cid: &'a Cid,
+        ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.is_object_durable(cid)
+        }
+        fn put_object<'a>(
+            &'a self,
+            cid: &'a Cid,
+            bytes: Arc<[u8]>,
+        ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.put_object(cid, bytes)
+        }
+        fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            let gate = {
+                let mut guard = self.delete_gate.lock().unwrap();
+                if guard.as_ref().is_some_and(|(target, _)| target == cid) {
+                    guard.take().map(|(_, g)| g)
+                } else {
+                    None
+                }
+            };
+            let inner = Arc::clone(&self.inner);
+            let cid = cid.clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    WaitFlag(gate).await;
+                }
+                inner.delete_object(&cid).await
+            })
+        }
+        fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+            self.inner.object_size(cid)
+        }
+        fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
+            let gate = self.list_gate.lock().unwrap().take();
+            let inner = Arc::clone(&self.inner);
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    WaitFlag(gate).await;
+                }
+                inner.list_object_cids().await
+            })
+        }
+        fn get_metadata<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+            self.inner.get_metadata(namespace, key)
+        }
+        fn put_metadata<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+            key: &'a [u8],
+            value: Arc<[u8]>,
+        ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.put_metadata(namespace, key, value)
+        }
+        fn delete_metadata<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.delete_metadata(namespace, key)
+        }
+        fn list_metadata_keys<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+        ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+            self.inner.list_metadata_keys(namespace)
+        }
+        fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.pin_object(cid)
+        }
+        fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.unpin_object(cid)
+        }
+        fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.is_pinned(cid)
+        }
+        fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+            self.inner.pinned_cids()
+        }
+        fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
+            self.inner.storage_usage()
+        }
+        fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+            self.inner.flush()
+        }
+    }
+
+    let net = TestNet::new();
+    let mem = Arc::new(MemoryLocalStore::unlimited());
+    let suspend_store = Arc::new(SuspendGcStore::new(Arc::clone(&mem)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("suspend-reserve-host")),
+        8508,
+        Arc::clone(&suspend_store),
+    );
+
+    let pinned_tree = publish_sample_tree(&host, ObjectEncryption::Public, &PublishOptions::new());
+    let (target_a_enc, target_a_ref) = host
+        .encode_object(
+            &[],
+            b"late-reserved-during-enum",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (target_b_enc, target_b_ref) = host
+        .encode_object(
+            &[],
+            b"late-reserved-during-delete",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (orphan_enc, orphan_ref) = host
+        .encode_object(
+            &[],
+            b"unreserved-stray-orphan",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(host.write_objects([target_a_enc, target_b_enc, orphan_enc], &[])).unwrap();
+
+    // 1. Suspend GC after marking begins (at list_object_cids), acquire CacheReservation for
+    //    target_a while GC is suspended, then resume GC -> target_a survives while orphan is swept!
+    let list_gate = suspend_store.suspend_next_list_object_cids();
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let gc_opts = RetireOptions::collect_unreferenced();
+    let mut gc_fut_1 = pin!(host.collect_garbage(&gc_opts));
+    assert!(gc_fut_1.as_mut().poll(&mut cx).is_pending());
+
+    let guard_a = host.reserve_cache_cids([target_a_ref.cid().clone()]);
+    let guard_b_hold = host.reserve_cache_cids([target_b_ref.cid().clone()]);
+    list_gate.store(true, Ordering::SeqCst);
+
+    let out_1 = match gc_fut_1.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("first GC sweep should complete once list_object_cids resumes"),
+    };
+    assert_eq!(out_1.deleted_cids, vec![orphan_ref.cid().clone()]);
+    assert!(block_on_ready(mem.is_object_durable(target_a_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.is_object_durable(target_b_ref.cid())).unwrap());
+
+    // 2. Release guard_b_hold, start GC again suspending right inside delete_object(target_b),
+    //    acquire a fresh reservation for target_b mid-delete -> target_b is restored before flush
+    //    and survives crash recovery until guard_b_2 is released!
+    drop(guard_b_hold);
+    let del_gate = suspend_store.suspend_next_delete_of(target_b_ref.cid().clone());
+    let mut gc_fut_2 = pin!(host.collect_garbage(&gc_opts));
+    assert!(gc_fut_2.as_mut().poll(&mut cx).is_pending());
+
+    let guard_b_2 = host.reserve_cache_cids([target_b_ref.cid().clone()]);
+    del_gate.store(true, Ordering::SeqCst);
+
+    let out_2 = match gc_fut_2.as_mut().poll(&mut cx) {
+        Poll::Ready(res) => res.unwrap(),
+        Poll::Pending => panic!("second GC sweep should complete once delete_object resumes"),
+    };
+    assert!(out_2.deleted_cids.is_empty());
+    assert_eq!(out_2.reclaimed_bytes, 0);
+    assert!(block_on_ready(mem.is_object_durable(target_a_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.is_object_durable(target_b_ref.cid())).unwrap());
+    mem.simulate_crash();
+    assert!(block_on_ready(mem.contains_object(target_a_ref.cid())).unwrap());
+    assert!(block_on_ready(mem.contains_object(target_b_ref.cid())).unwrap());
+
+    // 3. Releasing both guards allows the next full sweep to reclaim target_a and target_b cleanly!
+    drop(guard_a);
+    drop(guard_b_2);
+    let out_3 =
+        block_on_ready(host.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    let mut expected = vec![target_a_ref.cid().clone(), target_b_ref.cid().clone()];
+    expected.sort();
+    assert_eq!(out_3.deleted_cids, expected);
+    assert!(!block_on_ready(mem.contains_object(target_a_ref.cid())).unwrap());
+    assert!(!block_on_ready(mem.contains_object(target_b_ref.cid())).unwrap());
+    assert_eq!(
+        check_completeness(&mem, pinned_tree.root_ref.cid()),
+        CompletenessStatus::CompleteCopy
+    );
+    assert_eq!(net.total_peer_calls(), 0);
+}
+
+#[test]
+fn partial_replication_inspect_links_only_durable_descendant_survives_unrelated_full_sweep_until_released()
+ {
+    let net = TestNet::new();
+
+    // Two remote peers: peer1 holds full DAG (R -> leaf_d), peer2 holds ONLY root R.
+    // With k_target = 2:
+    //   - R has present_count = 2 >= k_target, complete_copy_count = 1 < k_target -> InspectLinksOnly!
+    //   - leaf_d has present_count = 1 < k_target -> StoreUnderReplicated!
+    // So replica reconciles R WITHOUT storing R locally, stores and flushes durable leaf_d, and
+    // clears in_flight_pass_writes on flush.
+    let peer1_id = PeerId::new("inspect-origin-full");
+    let peer1_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer1 = net.host(
+        HostConfig::new(peer1_id.clone()),
+        8510,
+        Arc::clone(&peer1_store),
+    );
+    net.transport
+        .register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let (leaf_d_enc, leaf_d_ref) = peer1
+        .encode_object(
+            &[],
+            b"under-replicated-durable-descendant",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (root_r_enc, root_r_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(leaf_d_ref.cid()),
+            b"absent-ancestor-root-R",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [leaf_d_enc, root_r_enc.clone()],
+        root_r_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    // Also build a second DAG (R_big -> small_leaf) where R_big is oversized for a volunteered
+    // tight-budget replica while small_leaf fits.
+    let (small_leaf_enc, small_leaf_ref) = peer1
+        .encode_object(
+            &[],
+            b"small-child",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let big_payload = vec![0x5Au8; 4096];
+    let (big_root_enc, big_root_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(small_leaf_ref.cid()),
+            &big_payload,
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [small_leaf_enc, big_root_enc.clone()],
+        big_root_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    let peer2_id = PeerId::new("inspect-origin-root-only");
+    let peer2_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer2 = net.host(
+        HostConfig::new(peer2_id.clone()),
+        8511,
+        Arc::clone(&peer2_store),
+    );
+    net.transport
+        .register_peer(peer2_id.clone(), peer2.peer_handler());
+    block_on_ready(peer2.write_objects([root_r_enc, big_root_enc], &[])).unwrap();
+
+    let replica_store = Arc::new(MemoryLocalStore::unlimited());
+    let replica_id = PeerId::new("partial-replica-host");
+    let replica = net.host(
+        HostConfig::new(replica_id)
+            .with_known_peers([peer1_id, peer2_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r_ref.cid().clone()])
+                    .with_volunteered_roots([big_root_ref.cid().clone()]),
+            ),
+        8512,
+        Arc::clone(&replica_store),
+    );
+
+    // Plant an unrelated pinned root + stray orphan, and set budget so small_leaf + leaf_d fit
+    // while big_root (4 KiB) exceeds budget when volunteered!
+    let (unrelated_enc, unrelated_ref) = replica
+        .encode_object(
+            &[],
+            b"unrelated-pinned-root",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (stray_enc, stray_ref) = replica
+        .encode_object(
+            &[],
+            b"unrelated-stray-orphan",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(replica.write_objects(
+        [unrelated_enc, stray_enc],
+        std::slice::from_ref(unrelated_ref.cid()),
+    ))
+    .unwrap();
+
+    let pre_usage = replica_store.usage_snapshot().durable_bytes();
+    let leaf_d_len = block_on_ready(peer1_store.object_size(leaf_d_ref.cid())).unwrap();
+    let small_leaf_len = block_on_ready(peer1_store.object_size(small_leaf_ref.cid())).unwrap();
+    replica_store
+        .set_budget(pre_usage + leaf_d_len + small_leaf_len + 64)
+        .unwrap();
+
+    // Complete reconciliation: both ancestors R and R_big stay ABSENT locally while durable
+    // descendants leaf_d and small_leaf are stored and flushed (clearing in_flight_pass_writes)!
+    let rec = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(rec.total_objects_pulled, 2);
+    assert!(rec.flushes_completed >= 2);
+    assert!(!block_on_ready(replica_store.contains_object(root_r_ref.cid())).unwrap());
+    assert!(!block_on_ready(replica_store.contains_object(big_root_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+
+    // Run an unrelated full-store sweep and an unrelated retirement: ZERO peer I/O, stray and
+    // unrelated root are reclaimed, while BOTH durable partial-replica descendants survive!
+    let peer_calls_before_gc = net.total_peer_calls();
+    let gc_out =
+        block_on_ready(replica.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(gc_out.deleted_cids, vec![stray_ref.cid().clone()]);
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+
+    let retire_unrelated = block_on_ready(
+        replica.retire_root(unrelated_ref.cid(), &RetireOptions::collect_unreferenced()),
+    )
+    .unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(
+        retire_unrelated.deleted_cids,
+        vec![unrelated_ref.cid().clone()]
+    );
+    assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+
+    // Release R via untrack_root -> full-store GC now reclaims leaf_d while keeping small_leaf!
+    assert!(replica.untrack_root(root_r_ref.cid()));
+    let gc_after_untrack =
+        block_on_ready(replica.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(
+        gc_after_untrack.deleted_cids,
+        vec![leaf_d_ref.cid().clone()]
+    );
+    assert!(!block_on_ready(replica_store.contains_object(leaf_d_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(small_leaf_ref.cid())).unwrap());
+
+    // Release R_big via deliberate retire_root -> reclaims small_leaf directly with zero peer I/O!
+    let retire_big = block_on_ready(
+        replica.retire_root(big_root_ref.cid(), &RetireOptions::collect_unreferenced()),
+    )
+    .unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(retire_big.deleted_cids, vec![small_leaf_ref.cid().clone()]);
+    assert!(!block_on_ready(replica_store.contains_object(small_leaf_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(replica_store.list_object_cids())
             .unwrap()
             .is_empty()
     );

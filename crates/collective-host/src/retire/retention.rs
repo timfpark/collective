@@ -164,6 +164,13 @@ impl Host {
             .collect()
     }
 
+    pub(crate) fn is_cache_reserved(&self, cid: &Cid) -> bool {
+        self.cache_reservations
+            .lock()
+            .expect("host cache_reservations lock poisoned")
+            .contains_key(cid)
+    }
+
     /// Durably record an opt-in archived history or `HistoryIndex` root pin
     /// under `key` in [`HISTORY_PINS_NAMESPACE`] (`collection.history_pins`)
     /// (ADR 0013).

@@ -282,12 +282,21 @@ pub struct GcSweepPlan {
     /// retention traversals (never marked live solely by being stopped on).
     pub encountered_stops: BTreeSet<Cid>,
     /// First reachability blocker encountered during retained traversal, or
-    /// `None` when every retained traversal completed cleanly.
+    /// `None` when no reachability blocker was observed.
     ///
-    /// Whenever `Some(_)`, [`Self::sweep_cids`] is guaranteed empty (fail
-    /// closed) and unreferenced stored candidates are reported in
-    /// [`Self::uncertain_cids`] instead.
+    /// Whenever `Some(_)` — or whenever [`Self::traversal_complete`] is
+    /// `false` or [`Self::hard_error`] is `Some(_)` — [`Self::sweep_cids`] is
+    /// guaranteed empty (fail closed) and unreferenced stored candidates are
+    /// reported in [`Self::uncertain_cids`] instead.
     pub first_blocker: Option<GcReachabilityBlocker>,
+    /// `true` iff every retained graph pass in [`GcSweepPlanner`] was drained
+    /// to completion with no pending lookup and no hard lookup/validation
+    /// error.
+    pub traversal_complete: bool,
+    /// First hard envelope lookup or validation error encountered during
+    /// retained traversal, if any. Sticky once recorded so callers cannot
+    /// accidentally obtain an authorized sweep after ignoring a hard error.
+    pub hard_error: Option<GcPlanError>,
     /// All unavailable retained CIDs encountered outside per-retention stop
     /// boundaries.
     pub missing_retained: BTreeSet<Cid>,
@@ -299,35 +308,42 @@ pub struct GcSweepPlan {
     pub unknown_children: BTreeSet<Cid>,
     /// Canonically sorted, duplicate-free stored CIDs proven unreferenced and
     /// safe to delete (`stored_cids \ (live_cids ∪ pinned_cids)` when
-    /// [`Self::first_blocker`] is `None`; always empty when
-    /// [`Self::first_blocker`] is `Some(_)` or for any pinned CID).
+    /// [`Self::can_sweep`] is `true`; always empty when [`Self::can_sweep`] is
+    /// `false` or for any pinned CID).
     pub sweep_cids: Vec<Cid>,
     /// Canonically sorted, duplicate-free stored CIDs outside
     /// `live_cids ∪ pinned_cids` whose orphan status could not be proven
-    /// because [`Self::first_blocker`] is `Some(_)` (always empty when
-    /// [`Self::first_blocker`] is `None`).
+    /// because [`Self::is_reachability_complete`] is `false` (always empty
+    /// when [`Self::is_reachability_complete`] is `true`).
     pub uncertain_cids: Vec<Cid>,
 }
 
 impl GcSweepPlan {
-    /// Return `true` if every retained traversal completed cleanly and
-    /// [`Self::sweep_cids`] may be swept safely.
+    /// Return `true` if every retained traversal drained cleanly with zero
+    /// reachability blockers and zero hard errors so [`Self::sweep_cids`] may
+    /// be swept safely.
     #[must_use]
     pub const fn can_sweep(&self) -> bool {
-        self.first_blocker.is_none()
+        self.traversal_complete && self.first_blocker.is_none() && self.hard_error.is_none()
     }
 
     /// Return `true` if retained reachability was completely established with
-    /// zero blockers.
+    /// zero pending lookups, zero blockers, and zero hard errors.
     #[must_use]
     pub const fn is_reachability_complete(&self) -> bool {
-        self.first_blocker.is_none()
+        self.traversal_complete && self.first_blocker.is_none() && self.hard_error.is_none()
     }
 
     /// Return the first [`GcReachabilityBlocker`], if any.
     #[must_use]
     pub const fn blocker(&self) -> Option<&GcReachabilityBlocker> {
         self.first_blocker.as_ref()
+    }
+
+    /// Return the first hard [`GcPlanError`] observed during traversal, if any.
+    #[must_use]
+    pub const fn hard_error(&self) -> Option<&GcPlanError> {
+        self.hard_error.as_ref()
     }
 }
 
@@ -386,6 +402,7 @@ pub struct GcSweepPlanner {
     live_cids: BTreeSet<Cid>,
     encountered_stops: BTreeSet<Cid>,
     first_blocker: Option<GcReachabilityBlocker>,
+    hard_error: Option<GcPlanError>,
     missing_retained: BTreeSet<Cid>,
     unverifiable_retained: BTreeSet<Cid>,
     unknown_children: BTreeSet<Cid>,
@@ -457,6 +474,7 @@ impl GcSweepPlanner {
             live_cids,
             encountered_stops: BTreeSet::new(),
             first_blocker: None,
+            hard_error: None,
             missing_retained: BTreeSet::new(),
             unverifiable_retained: BTreeSet::new(),
             unknown_children: BTreeSet::new(),
@@ -473,21 +491,37 @@ impl GcSweepPlanner {
         self.first_blocker.as_ref()
     }
 
+    /// Return the first hard [`GcPlanError`] observed so far, if any.
+    #[must_use]
+    pub const fn hard_error(&self) -> Option<&GcPlanError> {
+        self.hard_error.as_ref()
+    }
+
     /// Return `true` when all retained graph passes have been fully drained
-    /// and no lookup is pending.
+    /// with no pending lookup and no hard lookup/validation error.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.pending_lookup.is_none()
-            && self.active_pass.is_none()
+        self.hard_error.is_none()
+            && self.pending_lookup.is_none()
+            && self
+                .active_pass
+                .as_ref()
+                .is_none_or(|pass| pass.queue.is_empty())
             && self.pending_passes.is_empty()
     }
 
     /// Advance the planner until either another envelope lookup is required
-    /// (`Some(cid)`) or all retained traversals have completed (`None`).
+    /// (`Some(cid)`) or all retained traversals have completed or halted on a
+    /// hard error (`None`).
     ///
     /// Calling `next_lookup` repeatedly before [`Self::record_envelope`]
-    /// returns the same pending [`Cid`].
+    /// returns the same pending [`Cid`]. Once a hard validation error is
+    /// recorded via [`Self::record_envelope`], `next_lookup` returns `None`
+    /// and [`Self::is_complete`] remains `false`.
     pub fn next_lookup(&mut self) -> Option<Cid> {
+        if self.hard_error.is_some() {
+            return None;
+        }
         if let Some(ref pending) = self.pending_lookup {
             return Some(pending.clone());
         }
@@ -600,6 +634,9 @@ impl GcSweepPlanner {
         cid: &Cid,
         outcome: Result<Option<Cow<'_, ObjectEnvelope>>, ObjectError>,
     ) -> Result<(), GcPlanError> {
+        if let Some(ref err) = self.hard_error {
+            return Err(err.clone());
+        }
         let expected = self.pending_lookup.take();
         if expected.as_ref() != Some(cid) {
             self.pending_lookup = expected;
@@ -627,10 +664,7 @@ impl GcSweepPlanner {
                     self.record_unknown_version(cid.clone(), version);
                     Ok(())
                 }
-                Err(error) => Err(GcPlanError {
-                    at: cid.clone(),
-                    error,
-                }),
+                Err(error) => Err(self.record_hard_error(cid.clone(), error)),
             },
             Ok(None) => {
                 self.envelope_cache
@@ -653,22 +687,22 @@ impl GcSweepPlanner {
                 self.record_unverifiable(cid.clone(), source);
                 Ok(())
             }
-            Err(error) => Err(GcPlanError {
-                at: cid.clone(),
-                error,
-            }),
+            Err(error) => Err(self.record_hard_error(cid.clone(), error)),
         }
     }
 
     /// Finalize the deterministic [`GcSweepPlan`] against `stored_cids`
     /// (deduplicated and sorted canonically).
     ///
-    /// Fails closed whenever any [`GcReachabilityBlocker`] was observed or if
-    /// the planner was not drained to completion (`sweep_cids` is guaranteed
-    /// empty and unverified candidates are placed in `uncertain_cids`).
+    /// Fails closed whenever any [`GcReachabilityBlocker`] or hard
+    /// lookup/validation error was observed or if the planner was not drained
+    /// to completion ([`GcSweepPlan::can_sweep`] and
+    /// [`GcSweepPlan::is_reachability_complete`] return `false`, `sweep_cids`
+    /// is guaranteed empty, and unverified candidates are placed in
+    /// `uncertain_cids`).
     #[must_use]
     pub fn finish(self, stored_cids: &[Cid]) -> GcSweepPlan {
-        let drained = self.is_complete();
+        let traversal_complete = self.is_complete();
         let canonical_stored: BTreeSet<Cid> = stored_cids.iter().cloned().collect();
 
         let unreferenced: Vec<Cid> = canonical_stored
@@ -676,7 +710,9 @@ impl GcSweepPlanner {
             .filter(|cid| !self.live_cids.contains(cid) && !self.pinned_cids.contains(cid))
             .collect();
 
-        let (sweep_cids, uncertain_cids) = if drained && self.first_blocker.is_none() {
+        let safe_to_sweep =
+            traversal_complete && self.first_blocker.is_none() && self.hard_error.is_none();
+        let (sweep_cids, uncertain_cids) = if safe_to_sweep {
             (unreferenced, Vec::new())
         } else {
             (Vec::new(), unreferenced)
@@ -686,12 +722,23 @@ impl GcSweepPlanner {
             live_cids: self.live_cids,
             encountered_stops: self.encountered_stops,
             first_blocker: self.first_blocker,
+            traversal_complete,
+            hard_error: self.hard_error,
             missing_retained: self.missing_retained,
             unverifiable_retained: self.unverifiable_retained,
             unknown_children: self.unknown_children,
             sweep_cids,
             uncertain_cids,
         }
+    }
+
+    fn record_hard_error(&mut self, cid: Cid, error: ObjectError) -> GcPlanError {
+        self.live_cids.insert(cid.clone());
+        let plan_err = GcPlanError { at: cid, error };
+        if self.hard_error.is_none() {
+            self.hard_error = Some(plan_err.clone());
+        }
+        plan_err
     }
 
     fn enqueue_children(&mut self, links: &[Cid]) {
