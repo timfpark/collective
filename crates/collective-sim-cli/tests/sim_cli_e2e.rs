@@ -3043,6 +3043,7 @@ fn committed_full_adr_scenarios_statically_validate_schema_coverage_and_pairing(
     assert!(!u_rets.is_empty());
     for (u, c) in u_rets.iter().zip(c_rets.iter()) {
         let (uo, co) = (u.obj(), c.obj());
+        assert_eq!(uo.len(), co.len(), "matched retirement fields must match");
         assert_eq!(uo["mode"].as_str(), "unpin_only");
         assert_eq!(co["mode"].as_str(), "collect_unreferenced");
         assert!(uo["grace_period_ms"].as_u64() > 0 && uo["untrack_root"].as_bool());
