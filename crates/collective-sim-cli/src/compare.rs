@@ -479,6 +479,372 @@ pub struct SafetyInvariantThresholds {
     pub require_trace_determinism: bool,
 }
 
+/// Arbitrary-precision non-negative integer (little-endian base `2^64` limbs,
+/// no trailing zero limbs) for exact decimal and rational practical-effect
+/// comparisons without floating-point rounding drift.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BigUint {
+    limbs: Vec<u64>,
+}
+
+impl BigUint {
+    fn zero() -> Self {
+        Self { limbs: Vec::new() }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    fn trim(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn from_u64(v: u64) -> Self {
+        if v == 0 {
+            Self::zero()
+        } else {
+            Self { limbs: vec![v] }
+        }
+    }
+
+    fn from_u128(v: u128) -> Self {
+        let mut out = Self {
+            limbs: vec![v as u64, (v >> 64) as u64],
+        };
+        out.trim();
+        out
+    }
+
+    fn from_u256(v: [u64; 4]) -> Self {
+        let mut out = Self { limbs: v.to_vec() };
+        out.trim();
+        out
+    }
+
+    fn mul_u64(&self, rhs: u64) -> Self {
+        if self.is_zero() || rhs == 0 {
+            return Self::zero();
+        }
+        let mut limbs = Vec::with_capacity(self.limbs.len() + 1);
+        let mut carry = 0u128;
+        for &limb in &self.limbs {
+            let prod = u128::from(limb) * u128::from(rhs) + carry;
+            limbs.push(prod as u64);
+            carry = prod >> 64;
+        }
+        if carry > 0 {
+            limbs.push(carry as u64);
+        }
+        Self { limbs }
+    }
+
+    fn add_u64(&mut self, rhs: u64) {
+        if rhs == 0 {
+            return;
+        }
+        let mut carry = u128::from(rhs);
+        for limb in &mut self.limbs {
+            let sum = u128::from(*limb) + carry;
+            *limb = sum as u64;
+            carry = sum >> 64;
+            if carry == 0 {
+                return;
+            }
+        }
+        if carry > 0 {
+            self.limbs.push(carry as u64);
+        }
+    }
+
+    fn mul(&self, rhs: &Self) -> Self {
+        if self.is_zero() || rhs.is_zero() {
+            return Self::zero();
+        }
+        let mut limbs = vec![0u64; self.limbs.len() + rhs.limbs.len()];
+        for (i, &a) in self.limbs.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &b) in rhs.limbs.iter().enumerate() {
+                let prod = u128::from(a) * u128::from(b) + u128::from(limbs[i + j]) + carry;
+                limbs[i + j] = prod as u64;
+                carry = prod >> 64;
+            }
+            limbs[i + rhs.limbs.len()] = carry as u64;
+        }
+        let mut out = Self { limbs };
+        out.trim();
+        out
+    }
+
+    fn pow10(mut exp: u32) -> Self {
+        let mut result = Self::from_u64(1);
+        let mut base = Self::from_u64(10);
+        while exp > 0 {
+            if exp & 1 == 1 {
+                result = result.mul(&base);
+            }
+            exp >>= 1;
+            if exp > 0 {
+                base = base.mul(&base);
+            }
+        }
+        result
+    }
+
+    /// Return `(mantissa, bit_exponent)` using the top 1–2 limbs so large
+    /// integers convert to `f64` ratios without intermediate overflow.
+    fn top_mantissa_and_exp2(&self) -> (f64, i32) {
+        const TWO_64: f64 = 18_446_744_073_709_551_616.0;
+        match self.limbs.len() {
+            0 => (0.0, 0),
+            1 => (self.limbs[0] as f64, 0),
+            k => {
+                let hi = self.limbs[k - 1] as f64;
+                let lo = self.limbs[k - 2] as f64;
+                (hi * TWO_64 + lo, ((k - 2) * 64) as i32)
+            }
+        }
+    }
+}
+
+impl Ord for BigUint {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match self.limbs.len().cmp(&other.limbs.len()) {
+            std::cmp::Ordering::Equal => {
+                for idx in (0..self.limbs.len()).rev() {
+                    match self.limbs[idx].cmp(&other.limbs[idx]) {
+                        std::cmp::Ordering::Equal => {}
+                        ord => return ord,
+                    }
+                }
+                std::cmp::Ordering::Equal
+            }
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for BigUint {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Exact non-negative rational `num / den` (`den > 0`).
+#[derive(Clone, Debug)]
+struct ExactNonNegRational {
+    num: BigUint,
+    den: BigUint,
+}
+
+impl ExactNonNegRational {
+    fn zero() -> Self {
+        Self {
+            num: BigUint::zero(),
+            den: BigUint::from_u64(1),
+        }
+    }
+
+    fn new(num: BigUint, den: BigUint) -> Self {
+        debug_assert!(
+            !den.is_zero(),
+            "ExactNonNegRational denominator must be > 0"
+        );
+        if num.is_zero() {
+            Self::zero()
+        } else {
+            Self { num, den }
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.num.is_zero()
+    }
+
+    fn mul(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            Self::zero()
+        } else {
+            Self {
+                num: self.num.mul(&other.num),
+                den: self.den.mul(&other.den),
+            }
+        }
+    }
+
+    fn cmp_val(&self, other: &Self) -> std::cmp::Ordering {
+        self.num.mul(&other.den).cmp(&other.num.mul(&self.den))
+    }
+
+    fn to_f64(&self) -> f64 {
+        if self.num.is_zero() {
+            return 0.0;
+        }
+        let (mn, en) = self.num.top_mantissa_and_exp2();
+        let (md, ed) = self.den.top_mantissa_and_exp2();
+        let ratio = mn / md;
+        let exp_diff = en - ed;
+        if exp_diff == 0 {
+            ratio
+        } else if exp_diff > 1100 {
+            f64::INFINITY
+        } else if exp_diff < -1150 {
+            0.0
+        } else {
+            let half = exp_diff / 2;
+            ratio * 2.0_f64.powi(half) * 2.0_f64.powi(exp_diff - half)
+        }
+    }
+}
+
+impl PartialEq for ExactNonNegRational {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp_val(other).is_eq()
+    }
+}
+
+impl Eq for ExactNonNegRational {}
+
+/// Non-negative configured decimal bound preserving both its exact rational
+/// value for practical-effect clearance and its finite `f64` value for display
+/// and canonical JSON serialization.
+#[derive(Clone, Debug)]
+pub struct DecimalBound {
+    display: f64,
+    exact: ExactNonNegRational,
+}
+
+impl PartialEq for DecimalBound {
+    fn eq(&self, other: &Self) -> bool {
+        self.exact == other.exact
+    }
+}
+
+impl DecimalBound {
+    const MAX_DECIMAL_DIGITS: usize = 1024;
+    const MAX_ABS_EXP10: i64 = 1024;
+
+    /// Parse a non-negative RFC 8259 decimal literal into an exact rational
+    /// bound paired with its display `f64`.
+    pub fn from_decimal_str(raw: &str, display: f64, ctx: &str) -> Result<Self, CompareError> {
+        if !display.is_finite() {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: number must be finite"
+            )));
+        }
+        let trimmed = raw.trim();
+        let (negative, unsigned) = match trimmed.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, trimmed),
+        };
+        let (mantissa_str, exp_str) = match unsigned.find(['e', 'E']) {
+            Some(pos) => (&unsigned[..pos], Some(&unsigned[pos + 1..])),
+            None => (unsigned, None),
+        };
+        let (int_part, frac_part) = match mantissa_str.find('.') {
+            Some(pos) => (&mantissa_str[..pos], &mantissa_str[pos + 1..]),
+            None => (mantissa_str, ""),
+        };
+        if int_part.is_empty()
+            || !int_part.bytes().all(|b| b.is_ascii_digit())
+            || !frac_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: invalid decimal literal '{raw}'"
+            )));
+        }
+
+        let mut digits = Vec::with_capacity(int_part.len() + frac_part.len());
+        digits.extend_from_slice(int_part.as_bytes());
+        digits.extend_from_slice(frac_part.as_bytes());
+
+        let first_nz = digits.iter().position(|&b| b != b'0');
+        let Some(start) = first_nz else {
+            // Exact zero (including "-0.0").
+            return Ok(Self {
+                display: 0.0,
+                exact: ExactNonNegRational::zero(),
+            });
+        };
+        if negative {
+            return Err(CompareError::invalid(format!("{ctx} must be >= 0")));
+        }
+
+        let mut end = digits.len();
+        let mut trailing_zeros = 0i64;
+        while end > start && digits[end - 1] == b'0' {
+            end -= 1;
+            trailing_zeros += 1;
+        }
+        let sig_digits = &digits[start..end];
+        if sig_digits.len() > Self::MAX_DECIMAL_DIGITS {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: decimal literal '{raw}' exceeds maximum supported precision ({} digits)",
+                Self::MAX_DECIMAL_DIGITS
+            )));
+        }
+
+        let explicit_exp: i64 = match exp_str {
+            Some(es) => es.parse::<i64>().map_err(|_| {
+                CompareError::invalid(format!(
+                    "{ctx}: invalid exponent in decimal literal '{raw}'"
+                ))
+            })?,
+            None => 0,
+        };
+        let total_exp = explicit_exp
+            .checked_sub(frac_part.len() as i64)
+            .and_then(|v| v.checked_add(trailing_zeros))
+            .ok_or_else(|| CompareError::invalid(format!("{ctx}: exponent overflow in '{raw}'")))?;
+        if total_exp.abs() > Self::MAX_ABS_EXP10 {
+            return Err(CompareError::invalid(format!(
+                "{ctx}: decimal exponent {total_exp} in '{raw}' exceeds supported range [-{}, {}]",
+                Self::MAX_ABS_EXP10,
+                Self::MAX_ABS_EXP10
+            )));
+        }
+
+        let mut mantissa = BigUint::zero();
+        for &b in sig_digits {
+            mantissa = mantissa.mul_u64(10);
+            mantissa.add_u64(u64::from(b - b'0'));
+        }
+        let exact = if total_exp >= 0 {
+            ExactNonNegRational::new(
+                mantissa.mul(&BigUint::pow10(total_exp as u32)),
+                BigUint::from_u64(1),
+            )
+        } else {
+            ExactNonNegRational::new(mantissa, BigUint::pow10((-total_exp) as u32))
+        };
+
+        Ok(Self {
+            display: if display == 0.0 { 0.0 } else { display },
+            exact,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn from_f64(value: f64) -> Result<Self, CompareError> {
+        if !value.is_finite() {
+            return Err(CompareError::invalid("decimal bound must be finite"));
+        }
+        if value < 0.0 {
+            return Err(CompareError::invalid("decimal bound must be >= 0"));
+        }
+        let clean = if value == 0.0 { 0.0 } else { value };
+        let raw = format!("{clean:e}");
+        Self::from_decimal_str(&raw, clean, "decimal_bound")
+    }
+
+    #[must_use]
+    pub const fn as_f64(&self) -> f64 {
+        self.display
+    }
+}
+
 /// Per-`(scenario, profile, dimension, metric)` threshold configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetricThreshold {
@@ -487,8 +853,8 @@ pub struct MetricThreshold {
     pub floor: f64,
     pub worst_seed_floor: Option<f64>,
     pub target: f64,
-    pub min_practical_effect_abs: Option<f64>,
-    pub min_practical_effect_rel: Option<f64>,
+    pub min_practical_effect_abs: Option<DecimalBound>,
+    pub min_practical_effect_rel: Option<DecimalBound>,
     pub notes: Option<String>,
 }
 
@@ -964,8 +1330,10 @@ fn parse_metric_threshold(
     let floor = require_finite_f64(obj, "floor", ctx)?;
     let worst_seed_floor = optional_finite_f64(obj, "worst_seed_floor", ctx)?;
     let target = require_finite_f64(obj, "target", ctx)?;
-    let min_practical_effect_abs = optional_finite_f64(obj, "min_practical_effect_abs", ctx)?;
-    let min_practical_effect_rel = optional_finite_f64(obj, "min_practical_effect_rel", ctx)?;
+    let min_practical_effect_abs =
+        optional_non_negative_decimal_bound(obj, "min_practical_effect_abs", ctx)?;
+    let min_practical_effect_rel =
+        optional_non_negative_decimal_bound(obj, "min_practical_effect_rel", ctx)?;
     let notes = optional_str(obj, "notes", ctx)?.map(str::to_owned);
 
     if matches!(metric_name, "read_success_rate" | "data_loss_fraction")
@@ -1022,21 +1390,6 @@ fn parse_metric_threshold(
                 "{ctx}.worst_seed_floor: rate value {ws} must be in [0.0, 1.0]"
             )));
         }
-    }
-
-    if let Some(abs) = min_practical_effect_abs
-        && abs < 0.0
-    {
-        return Err(CompareError::invalid(format!(
-            "{ctx}.min_practical_effect_abs must be >= 0"
-        )));
-    }
-    if let Some(rel) = min_practical_effect_rel
-        && rel < 0.0
-    {
-        return Err(CompareError::invalid(format!(
-            "{ctx}.min_practical_effect_rel must be >= 0"
-        )));
     }
 
     let threshold = MetricThreshold {
@@ -1787,6 +2140,13 @@ fn validate_edit_cost_flags(
         for (edit_pos, edit_val) in edits_arr.iter().enumerate() {
             let ectx = format!("{seed_ctx}[{edit_pos}]");
             let eobj = require_object(edit_val, &ectx)?;
+            let edit_index = require_u64(eobj, "edit_index", &ectx)?;
+            let expected_index = edit_pos as u64;
+            if edit_index != expected_index {
+                return Err(CompareError::invalid(format!(
+                    "{ectx}.edit_index ({edit_index}) must match canonical scheduled edit index {expected_index} (expected consecutive 0..{scheduled})"
+                )));
+            }
             let committed = require_bool(eobj, "committed", &ectx)?;
             let converged = require_bool(eobj, "converged", &ectx)?;
             let k_target = require_u64(eobj, "k_target", &ectx)?;
@@ -3617,6 +3977,34 @@ impl ExactPairedDelta {
         }
     }
 
+    fn abs_exact_raw(self, raw_kind: RawMetricKind) -> ExactNonNegRational {
+        match self {
+            Self::Int128(d) => {
+                let scale = match raw_kind {
+                    RawMetricKind::DurationNsMs => 1_000_000u64,
+                    RawMetricKind::DurationNsSecs => 1_000_000_000u64,
+                    _ => 1u64,
+                };
+                ExactNonNegRational::new(
+                    BigUint::from_u128(d.unsigned_abs()),
+                    BigUint::from_u64(scale),
+                )
+            }
+            Self::RatU128 { abs_num, den, .. } => {
+                ExactNonNegRational::new(BigUint::from_u128(abs_num), BigUint::from_u128(den))
+            }
+            Self::RatU256 { abs_num, den, .. } => {
+                ExactNonNegRational::new(BigUint::from_u256(abs_num), BigUint::from_u256(den))
+            }
+            #[cfg(test)]
+            Self::Float(d) => {
+                DecimalBound::from_f64(d.abs())
+                    .expect("finite test delta")
+                    .exact
+            }
+        }
+    }
+
     fn cmp_abs(self, other: Self) -> std::cmp::Ordering {
         match (self, other) {
             (Self::Int128(a), Self::Int128(b)) => a.unsigned_abs().cmp(&b.unsigned_abs()),
@@ -3784,6 +4172,59 @@ fn build_exact_paired_deltas(
     }
 }
 
+fn exact_baseline_median(
+    raw: &RawPerSeedValues,
+    raw_kind: RawMetricKind,
+) -> Option<ExactNonNegRational> {
+    match raw {
+        RawPerSeedValues::U64(vals) if !vals.is_empty() => {
+            let mut present = Vec::with_capacity(vals.len());
+            for &v in vals {
+                present.push(v?);
+            }
+            present.sort_unstable();
+            let med = present[nearest_rank_index(present.len(), 50)];
+            let scale = match raw_kind {
+                RawMetricKind::DurationNsMs => 1_000_000u64,
+                RawMetricKind::DurationNsSecs => 1_000_000_000u64,
+                _ => 1u64,
+            };
+            Some(ExactNonNegRational::new(
+                BigUint::from_u64(med),
+                BigUint::from_u64(scale),
+            ))
+        }
+        RawPerSeedValues::RatioU64(vals) if !vals.is_empty() => {
+            if vals.iter().any(|p| p.denominator == 0) {
+                return None;
+            }
+            let mut sorted = vals.clone();
+            sorted.sort_by(|a, b| {
+                (u128::from(a.numerator) * u128::from(b.denominator))
+                    .cmp(&(u128::from(b.numerator) * u128::from(a.denominator)))
+            });
+            let med = sorted[nearest_rank_index(sorted.len(), 50)];
+            Some(ExactNonNegRational::new(
+                BigUint::from_u64(med.numerator),
+                BigUint::from_u64(med.denominator),
+            ))
+        }
+        RawPerSeedValues::RatioU128(vals) if !vals.is_empty() => {
+            if vals.iter().any(|p| p.denominator == 0) {
+                return None;
+            }
+            let mut sorted = vals.clone();
+            sorted.sort_by(|a, b| a.cmp_valid(*b));
+            let med = sorted[nearest_rank_index(sorted.len(), 50)];
+            Some(ExactNonNegRational::new(
+                BigUint::from_u128(med.numerator),
+                BigUint::from_u128(med.denominator),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Compute exact paired per-seed deltas, deterministic 95% ChaCha20 bootstrap
 /// CI, exact two-sided paired Wilcoxon signed-rank test (with exact raw
 /// integer/rational tie and zero handling), diagnostic exact paired sign test,
@@ -3838,22 +4279,37 @@ fn compute_paired_statistics(
     let wilcoxon = compute_wilcoxon_from_exact(&exact_deltas);
     let sign_test = compute_sign_test_from_exact(&exact_deltas);
 
-    let base_ref = baseline.median.unwrap_or(0.0).abs();
-    let practical_effect_threshold_raw = match (
-        threshold.min_practical_effect_abs,
-        threshold.min_practical_effect_rel,
-    ) {
-        (Some(abs), Some(rel)) => abs.max(rel * base_ref),
-        (Some(abs), None) => abs,
-        (None, Some(rel)) => rel * base_ref,
-        (None, None) => 0.0,
+    let abs_median_exact = median_exact.abs_exact_raw(baseline.raw_kind);
+    let base_median_exact = exact_baseline_median(&baseline.raw_per_seed, baseline.raw_kind)
+        .unwrap_or_else(ExactNonNegRational::zero);
+
+    let abs_bound_exact = threshold
+        .min_practical_effect_abs
+        .as_ref()
+        .map(|b| &b.exact);
+    let rel_bound_exact = threshold
+        .min_practical_effect_rel
+        .as_ref()
+        .map(|b| b.exact.mul(&base_median_exact));
+
+    let effective_threshold_exact = match (abs_bound_exact, rel_bound_exact) {
+        (Some(abs), Some(rel)) => {
+            if abs.cmp_val(&rel).is_ge() {
+                abs.clone()
+            } else {
+                rel
+            }
+        }
+        (Some(abs), None) => abs.clone(),
+        (None, Some(rel)) => rel,
+        (None, None) => ExactNonNegRational::zero(),
     };
 
-    let abs_median = median_delta_raw.abs();
-    let clears_practical_effect = if practical_effect_threshold_raw == 0.0 {
+    let practical_effect_threshold_raw = effective_threshold_exact.to_f64();
+    let clears_practical_effect = if effective_threshold_exact.is_zero() {
         !median_exact.is_zero()
     } else {
-        abs_median >= practical_effect_threshold_raw
+        abs_median_exact.cmp_val(&effective_threshold_exact).is_ge()
     };
 
     let (ci_excludes_zero_improving, ci_excludes_zero_regressing) = match threshold.direction {
@@ -3892,8 +4348,14 @@ fn compute_paired_statistics(
     let checks = PairedStatisticalChecks {
         paired_seed_count: n,
         median_delta_raw,
-        min_practical_effect_abs: threshold.min_practical_effect_abs,
-        min_practical_effect_rel: threshold.min_practical_effect_rel,
+        min_practical_effect_abs: threshold
+            .min_practical_effect_abs
+            .as_ref()
+            .map(DecimalBound::as_f64),
+        min_practical_effect_rel: threshold
+            .min_practical_effect_rel
+            .as_ref()
+            .map(DecimalBound::as_f64),
         practical_effect_threshold_raw,
         ci_excludes_zero_improving,
         ci_excludes_zero_regressing,
@@ -5074,6 +5536,40 @@ fn optional_finite_f64(
                 )));
             }
             Ok(Some(num))
+        }
+    }
+}
+
+fn optional_non_negative_decimal_bound(
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<DecimalBound>, CompareError> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(val) => {
+            let num = val.as_f64().ok_or_else(|| {
+                CompareError::invalid(format!(
+                    "{ctx}.{key}: expected finite number, found {}",
+                    val.type_name()
+                ))
+            })?;
+            if !num.is_finite() {
+                return Err(CompareError::invalid(format!(
+                    "{ctx}.{key}: number must be finite"
+                )));
+            }
+            if num < 0.0 {
+                return Err(CompareError::invalid(format!("{ctx}.{key} must be >= 0")));
+            }
+            let raw = val.as_decimal_str().ok_or_else(|| {
+                CompareError::invalid(format!(
+                    "{ctx}.{key}: expected finite number, found {}",
+                    val.type_name()
+                ))
+            })?;
+            let bound = DecimalBound::from_decimal_str(&raw, num, &format!("{ctx}.{key}"))?;
+            Ok(Some(bound))
         }
     }
 }
@@ -7550,8 +8046,8 @@ mod tests {
             floor: 2000.0,
             worst_seed_floor: None,
             target: 50.0,
-            min_practical_effect_abs: Some(5.0),
-            min_practical_effect_rel: Some(0.02),
+            min_practical_effect_abs: Some(DecimalBound::from_f64(5.0).unwrap()),
+            min_practical_effect_rel: Some(DecimalBound::from_f64(0.02).unwrap()),
             notes: None,
         };
         let (_delta, stats_opt, cls) = compute_paired_statistics(
@@ -7617,8 +8113,8 @@ mod tests {
             floor: 10.0,
             worst_seed_floor: None,
             target: 2.0,
-            min_practical_effect_abs: Some(0.5),
-            min_practical_effect_rel: Some(0.05),
+            min_practical_effect_abs: Some(DecimalBound::from_f64(0.5).unwrap()),
+            min_practical_effect_rel: Some(DecimalBound::from_f64(0.05).unwrap()),
             notes: None,
         };
         let (delta_prop, stats_prop, cls_prop) = compute_paired_statistics(
@@ -7684,7 +8180,7 @@ mod tests {
             floor: 1e18,
             worst_seed_floor: None,
             target: 1.0,
-            min_practical_effect_abs: Some(1.0),
+            min_practical_effect_abs: Some(DecimalBound::from_f64(1.0).unwrap()),
             min_practical_effect_rel: None,
             notes: None,
         };
@@ -7770,6 +8266,180 @@ mod tests {
         assert!(s_rat.clears_practical_effect);
         assert!(s_rat.ci_excludes_zero_regressing);
         assert_eq!(cls_rat, StatisticalClassification::Regressed);
+
+        // 4. Relative-bound exact equality vs. 1-ns just-below-bound regression:
+        //    20 identical propagation changes from 12.0 s to 11.4 s with
+        //    abs = 0.5 s and rel = 0.05 have exact delta -0.6 s == -(0.05 * 12.0 s).
+        //    In IEEE-754 f64, `0.05_f64 * 12.0_f64 == 0.6000000000000001 > 0.6`,
+        //    which would falsely classify exact equality as NOISE.
+        //    Conversely, 12.0 s to 11.400000001 s (-0.599999999 s, 1 ns shy)
+        //    must still fail the relative bound (proving no permissive tolerance).
+        let thresholds =
+            ThresholdsConfig::parse_str(stage2_focused_thresholds_json()).expect("thresholds");
+        let seeds20: Vec<u64> = (20_000..20_020).collect();
+        let base_rel = ParsedScorecardReport::parse_str(&build_stage2_suite_report_json(
+            &seeds20,
+            &[100_000_000; 20],
+            &[4_000_000_000; 20],
+            &[[100, 100]; 20],
+            &[[0, 10_000]; 20],
+            &[Some(5_000_000_000); 20],
+            &[Some(1_000_000_000); 20],
+            &[Some(3); 20],
+            &[Some(8_000); 20],
+            &[Some(12_000_000_000); 20],
+            PRE_SHARDING_OBJECTS_UNIT,
+        ))
+        .expect("base_rel");
+        let cand_rel_exact = ParsedScorecardReport::parse_str(&build_stage2_suite_report_json(
+            &seeds20,
+            &[100_000_000; 20],
+            &[4_000_000_000; 20],
+            &[[100, 100]; 20],
+            &[[0, 10_000]; 20],
+            &[Some(5_000_000_000); 20],
+            &[Some(1_000_000_000); 20],
+            &[Some(3); 20],
+            &[Some(8_000); 20],
+            &[Some(11_400_000_000); 20],
+            PRE_SHARDING_OBJECTS_UNIT,
+        ))
+        .expect("cand_rel_exact");
+        let cand_rel_below = ParsedScorecardReport::parse_str(&build_stage2_suite_report_json(
+            &seeds20,
+            &[100_000_000; 20],
+            &[4_000_000_000; 20],
+            &[[100, 100]; 20],
+            &[[0, 10_000]; 20],
+            &[Some(5_000_000_000); 20],
+            &[Some(1_000_000_000); 20],
+            &[Some(3); 20],
+            &[Some(8_000); 20],
+            &[Some(11_400_000_001); 20],
+            PRE_SHARDING_OBJECTS_UNIT,
+        ))
+        .expect("cand_rel_below");
+
+        let cmp_exact = compare_scorecards(
+            &base_rel,
+            &cand_rel_exact,
+            &thresholds,
+            CompareOptions::default(),
+        )
+        .expect("cmp_exact");
+        let exact_row = cmp_exact
+            .metric_rows
+            .iter()
+            .find(|r| r.profile == "direct" && r.metric == "edit_propagation_time_p50_s")
+            .expect("direct edit_propagation_time_p50_s");
+        let exact_stats = exact_row.statistical_checks.expect("exact stats");
+        assert!(
+            exact_stats.min_practical_effect_rel.unwrap() * exact_row.baseline_median.unwrap()
+                > exact_stats.median_delta_raw.abs(),
+            "confirm naive f64 relative product overshoots exact 0.6"
+        );
+        assert_eq!(exact_stats.median_delta_raw, -0.6);
+        assert_eq!(exact_stats.practical_effect_threshold_raw, 0.6);
+        assert!(exact_stats.ci_excludes_zero_improving);
+        assert!(exact_stats.wilcoxon.significant);
+        assert!(exact_stats.clears_practical_effect);
+        assert_eq!(
+            exact_row.classification,
+            StatisticalClassification::Improved
+        );
+
+        let cmp_below = compare_scorecards(
+            &base_rel,
+            &cand_rel_below,
+            &thresholds,
+            CompareOptions::default(),
+        )
+        .expect("cmp_below");
+        let below_row = cmp_below
+            .metric_rows
+            .iter()
+            .find(|r| r.profile == "direct" && r.metric == "edit_propagation_time_p50_s")
+            .expect("direct edit_propagation_time_p50_s");
+        let below_stats = below_row.statistical_checks.expect("below stats");
+        assert_eq!(below_stats.practical_effect_threshold_raw, 0.6);
+        assert!(below_stats.ci_excludes_zero_improving);
+        assert!(below_stats.wilcoxon.significant);
+        assert!(!below_stats.clears_practical_effect);
+        assert_eq!(below_row.classification, StatisticalClassification::Noise);
+
+        // 5. Exact relative-bound equality & just-below-bound on u128 ratios:
+        //    3.0 -> 2.94 with abs = 0.05, rel = 0.02 (0.02 * 3.0 = 0.06 exact).
+        let base_rat_rel = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::RatioU128(vec![RatioPairU128::new(3 * den, den); 20]),
+            median: Some(3.0),
+            p25: Some(3.0),
+            p75: Some(3.0),
+            worst: Some(3.0),
+            per_seed: vec![Some(3.0); 20],
+            ..base_rat.clone()
+        };
+        let cand_rat_exact = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::RatioU128(vec![
+                RatioPairU128::new(
+                    294 * (den / 100),
+                    den
+                );
+                20
+            ]),
+            median: Some(2.94),
+            p25: Some(2.94),
+            p75: Some(2.94),
+            worst: Some(2.94),
+            per_seed: vec![Some(2.94); 20],
+            ..base_rat.clone()
+        };
+        let cand_rat_below = ParsedMetricData {
+            raw_per_seed: RawPerSeedValues::RatioU128(vec![
+                RatioPairU128::new(
+                    294 * (den / 100) + 1,
+                    den
+                );
+                20
+            ]),
+            ..cand_rat_exact.clone()
+        };
+        let rat_rel_threshold = MetricThreshold {
+            direction: MetricDirection::LowerIsBetter,
+            unit: MetricUnit::GbPerUsefulGb,
+            floor: 4.0,
+            worst_seed_floor: None,
+            target: 2.5,
+            min_practical_effect_abs: Some(DecimalBound::from_f64(0.05).unwrap()),
+            min_practical_effect_rel: Some(DecimalBound::from_f64(0.02).unwrap()),
+            notes: None,
+        };
+        let (_, stats_re, cls_re) = compute_paired_statistics(
+            &base_rat_rel,
+            &cand_rat_exact,
+            &rat_rel_threshold,
+            DEFAULT_BOOTSTRAP_RESAMPLES,
+            DEFAULT_BOOTSTRAP_SEED,
+            "rat-rel-exact",
+            "direct",
+            "hosting_cost",
+            "storage_gb_per_useful_gb",
+        );
+        assert!(stats_re.unwrap().clears_practical_effect);
+        assert_eq!(cls_re, StatisticalClassification::Improved);
+
+        let (_, stats_rb, cls_rb) = compute_paired_statistics(
+            &base_rat_rel,
+            &cand_rat_below,
+            &rat_rel_threshold,
+            DEFAULT_BOOTSTRAP_RESAMPLES,
+            DEFAULT_BOOTSTRAP_SEED,
+            "rat-rel-below",
+            "direct",
+            "hosting_cost",
+            "storage_gb_per_useful_gb",
+        );
+        assert!(!stats_rb.unwrap().clears_practical_effect);
+        assert_eq!(cls_rb, StatisticalClassification::Noise);
     }
 
     #[test]
@@ -7879,6 +8549,76 @@ mod tests {
             .expect_err("mismatched nearest-rank edit percentile must be rejected");
         assert!(
             err.to_string().contains("nearest-rank recomputation"),
+            "unexpected error: {err}"
+        );
+
+        // 1c. Duplicate edit_index (two copies of successful edit 0, missing edit 1)
+        //     with internally consistent counts, flags, and recomputed percentiles.
+        let build_dup_edit = |second_edit_index: u64| {
+            mutate_json(&|root| {
+                let JsonValue::Object(scenarios) = root.get_mut("scenarios").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Object(s_edit) = scenarios.get_mut("stage2-edits").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Object(direct) = s_edit.get_mut("direct").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Object(dims) = direct.get_mut("dimensions").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Object(ec) = dims.get_mut("edit_cost").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Object(diag) = ec.get_mut("diagnostics").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Array(per_seed) = diag.get_mut("per_seed_edits").unwrap() else {
+                    unreachable!()
+                };
+                let JsonValue::Array(seed0_edits) = &mut per_seed[0] else {
+                    unreachable!()
+                };
+                let mut dup = seed0_edits[0].clone();
+                let JsonValue::Object(dup_obj) = &mut dup else {
+                    unreachable!()
+                };
+                dup_obj.insert("edit_index".to_owned(), JsonValue::uint(second_edit_index));
+                seed0_edits[1] = dup;
+
+                // Keep all p95 raw arrays internally consistent with the duplicated edit 0
+                // values (for 5 seeds [3, 4, 4, 4, 4], p25/median/p75/worst remain 4).
+                let JsonValue::Object(metrics) = ec.get_mut("metrics").unwrap() else {
+                    unreachable!()
+                };
+                for (m_name, field, val) in [
+                    ("shards_changed_per_edit_p95", "per_seed_counts", 3u64),
+                    ("bytes_sent_per_edit_p95", "per_seed_bytes", 6_000u64),
+                    (
+                        "edit_propagation_time_p95_s",
+                        "per_seed_ns",
+                        1_000_000_000u64,
+                    ),
+                ] {
+                    let JsonValue::Object(mobj) = metrics.get_mut(m_name).unwrap() else {
+                        unreachable!()
+                    };
+                    let JsonValue::Array(raw_arr) = mobj.get_mut(field).unwrap() else {
+                        unreachable!()
+                    };
+                    raw_arr[0] = JsonValue::uint(val);
+                }
+            })
+        };
+        // Control: with consecutive edit_index = 1, counts/flags/percentiles are all consistent.
+        ParsedScorecardReport::parse_str(&build_dup_edit(1))
+            .expect("control report with canonical edit_index 0..2 must parse");
+        // Duplicating edit_index = 0 must be rejected despite consistent counts/flags/percentiles.
+        let err = ParsedScorecardReport::parse_str(&build_dup_edit(0))
+            .expect_err("duplicate edit_index hiding a missing scheduled edit must be rejected");
+        assert!(
+            err.to_string().contains("edit_index"),
             "unexpected error: {err}"
         );
 

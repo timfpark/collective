@@ -35,48 +35,83 @@ impl fmt::Display for JsonError {
 impl std::error::Error for JsonError {}
 
 /// Numeric JSON value preserving exact 64-bit and 128-bit unsigned integers
-/// alongside signed integers and finite floats.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// alongside signed integers and finite floats (retaining the original RFC 8259
+/// decimal text when parsed from JSON so downstream threshold evaluators can
+/// perform exact decimal arithmetic without binary floating-point drift).
+#[derive(Clone, Debug)]
 pub enum JsonNumber {
     Uint(u64),
     Uint128(u128),
     Int(i64),
-    Float(f64),
+    Float { value: f64, raw: Option<String> },
+}
+
+impl PartialEq for JsonNumber {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Uint(a), Self::Uint(b)) => a == b,
+            (Self::Uint128(a), Self::Uint128(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float { value: a, .. }, Self::Float { value: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl JsonNumber {
     #[must_use]
-    pub fn as_u64(self) -> Option<u64> {
-        match self {
+    pub fn as_u64(&self) -> Option<u64> {
+        match *self {
             Self::Uint(v) => Some(v),
             Self::Uint128(v) => u64::try_from(v).ok(),
             Self::Int(v) => u64::try_from(v).ok(),
-            Self::Float(_) => None,
+            Self::Float { .. } => None,
         }
     }
 
     #[must_use]
-    pub fn as_u128(self) -> Option<u128> {
-        match self {
+    pub fn as_u128(&self) -> Option<u128> {
+        match *self {
             Self::Uint(v) => Some(u128::from(v)),
             Self::Uint128(v) => Some(v),
             Self::Int(v) => u128::try_from(v).ok(),
-            Self::Float(_) => None,
+            Self::Float { .. } => None,
         }
     }
 
     #[must_use]
-    pub const fn as_f64(self) -> f64 {
-        match self {
+    pub const fn as_f64(&self) -> f64 {
+        match *self {
             Self::Uint(v) => v as f64,
             Self::Uint128(v) => v as f64,
             Self::Int(v) => v as f64,
-            Self::Float(v) => v,
+            Self::Float { value, .. } => value,
         }
     }
 
-    fn write_canonical(self, out: &mut String) -> Result<(), JsonError> {
+    /// Return the exact decimal string representation of this JSON number.
+    ///
+    /// For numbers parsed from JSON text, preserves the exact RFC 8259 decimal
+    /// literal; for integers or programmatically constructed floats, emits the
+    /// exact integer or shortest round-trip decimal representation.
+    #[must_use]
+    pub fn to_decimal_string(&self) -> String {
         match self {
+            Self::Uint(v) => v.to_string(),
+            Self::Uint128(v) => v.to_string(),
+            Self::Int(v) => v.to_string(),
+            Self::Float { value, raw } => {
+                if let Some(s) = raw {
+                    s.clone()
+                } else {
+                    format!("{value:e}")
+                }
+            }
+        }
+    }
+
+    fn write_canonical(&self, out: &mut String) -> Result<(), JsonError> {
+        match *self {
             Self::Uint(v) => {
                 let _ = write!(out, "{v}");
             }
@@ -86,7 +121,7 @@ impl JsonNumber {
             Self::Int(v) => {
                 let _ = write!(out, "{v}");
             }
-            Self::Float(raw) => {
+            Self::Float { value: raw, .. } => {
                 if !raw.is_finite() {
                     return Err(JsonError::new(
                         "cannot serialize non-finite floating-point number to JSON",
@@ -131,7 +166,10 @@ impl JsonValue {
 
     #[must_use]
     pub fn float(v: f64) -> Self {
-        Self::Number(JsonNumber::Float(v))
+        Self::Number(JsonNumber::Float {
+            value: v,
+            raw: None,
+        })
     }
 
     #[must_use]
@@ -170,7 +208,7 @@ impl JsonValue {
 
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
-        match *self {
+        match self {
             Self::Number(n) => n.as_u64(),
             _ => None,
         }
@@ -178,7 +216,7 @@ impl JsonValue {
 
     #[must_use]
     pub fn as_u128(&self) -> Option<u128> {
-        match *self {
+        match self {
             Self::Number(n) => n.as_u128(),
             _ => None,
         }
@@ -186,8 +224,16 @@ impl JsonValue {
 
     #[must_use]
     pub const fn as_f64(&self) -> Option<f64> {
-        match *self {
+        match self {
             Self::Number(n) => Some(n.as_f64()),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_decimal_str(&self) -> Option<String> {
+        match self {
+            Self::Number(n) => Some(n.to_decimal_string()),
             _ => None,
         }
     }
@@ -671,7 +717,10 @@ impl<'a> Parser<'a> {
         if !parsed.is_finite() {
             return Err(self.error(format!("number '{token}' overflows finite f64 range")));
         }
-        Ok(JsonNumber::Float(parsed))
+        Ok(JsonNumber::Float {
+            value: parsed,
+            raw: Some(token.to_owned()),
+        })
     }
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
