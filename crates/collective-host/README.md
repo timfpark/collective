@@ -23,6 +23,8 @@ dispatch over `LocalStore`, as specified in
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md),
 [ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md),
+[ADR 0012](../../docs/adrs/0012-threat-model-and-privacy-goals.md),
+[ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md),
 and [ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md).
 
 Per ADR 0003, `collective-host` is strictly schema-agnostic and embeds no
@@ -88,19 +90,13 @@ identically inside the deterministic simulator and production binaries.
     subtree fetches), keeping per-read peer quarantine, telemetry, cycle/key
     consistency checks, pre-cache Step 6 writer-fault rejection, and single
     durable cache flushes intact across the entire traversal.
-- **Canonical draft `DagNode` and `Commit` codecs (`dag`):**
+- **Canonical draft `DagNode` codec (`dag`):**
   - `DagNode` (`Leaf` opaque bytes + `Branch` canonical `BTreeMap<Vec<u8>,
-    ObjectRef>`) and minimal immutable `Commit` (`parent: Option<Cid>` +
-    `root: ObjectRef`) in the unstable draft namespace (`0x80..=0xFE`, explicit
-    canonical binary wire codecs without derived serialization traits, and
-    redacted `Debug` for opaque leaf bytes).
-  - `Commit` places only `[root.cid()]` in visible object `links`, keeping any
-    historical `parent` commit CID strictly inside the payload per ADR 0003 so
-    retiring obsolete editions never breaks completeness of the current commit
-    or leaks historical keys across revocation boundaries. Both encoders and
-    decoders reject unencrypted objects carrying `ObjectRef::Keyed`
-    capabilities per ADR 0010.
-- **Generic Merkle DAG path-rewrite edits & offline commit chaining (`edit`):**
+    ObjectRef>`) in the unstable draft namespace (`0x80..=0xFE`, explicit
+    canonical binary wire codec without derived serialization traits, and
+    redacted `Debug` for opaque leaf bytes). Both encoder and decoder reject
+    unencrypted branches carrying `ObjectRef::Keyed` capabilities per ADR 0010.
+- **Generic Merkle DAG path-rewrite edits (`edit`):**
   - `Host::edit_dag`, `Host::edit_dag_with_cancel`, `Host::edition_members`,
     `DagEditCodec`, `DagPathEdit`, `DagMutation`, `EncodedNodeSpec` (with
     redacted `Debug`), `EditOptions`, `EditDiff`, `DagEditOutcome`,
@@ -122,10 +118,61 @@ identically inside the deterministic simulator and production binaries.
   - Built-in `DagNode` helpers (`Host::encode_dag_node`, `Host::read_dag_node`,
     `Host::resolve_dag_node_path`, `Host::edit_dag_node`,
     `Host::edit_dag_nodes`, `DagNodeCodec`, `DagNodeEdit`, `DagNodeEditOp`,
-    `DagNodeNavError`, `DagNodeReadOutcome`) and 100% offline immutable commit
-    APIs (`Host::encode_commit`, `Host::commit_edition`, `Host::read_commit`,
-    `CommitOptions`, `PublishedCommit`, `CommitReadOutcome`, staying strictly
-    local and undiscoverable until explicit publication per ADR 0013).
+    `DagNodeNavError`, `DagNodeReadOutcome`).
+- **ADR 0013 immutable commit history, history walking, `HistoryIndex`, and
+  enrollment guard (`commit`):**
+  - Offline commit write/read orchestration (`Host::encode_commit`,
+    `Host::write_commit`, `Host::commit_edition`,
+    `Host::commit_eager_revocation`, `Host::read_commit`,
+    `Host::read_commit_with_cancel`, `Host::read_commit_via_envelope`,
+    `Host::read_commit_via_envelope_with_cancel`, `Host::pending_local_commit`,
+    `Host::pending_local_commits`, `Host::clear_pending_local_commit`,
+    `CommitOptions`, `PublishedCommit`, `CommitReadOutcome`,
+    `PendingLocalCommitTip`, `LOCAL_COMMITS_NAMESPACE`, re-exporting
+    `collective-object`'s `Commit`, `CommitParentRef`, `CommitAuthor`,
+    `CommitBounds`, `AuthorVerificationStatus`, and `HistoryIndex`): writes
+    schema-agnostic ADR 0013 commits whose visible `links` equal strictly
+    `[data_root.cid()]` (keeping `parents` in opaque payloads), composes
+    private and capability-encrypted editions as `E_i -> C_i -> R_i` with fresh
+    random per-commit keys and default `compression = none`, rejects keys in
+    plaintext (`KeyInPlaintext`) and keyed-to-plaintext downgrades
+    (`ReferenceCodecMismatch`) on `data_root` and `CommitParentRef::Keyed`
+    parents, enforces `Bare`-only parents on eager revocation, persists
+    bare-CID pending local tips in `collection.local_commits`, pins and flushes
+    atomically with rollback, and issues zero peer traffic, zero wall-clock
+    reads, and zero automatic `OP_LIST_ROOTS` advertisement.
+  - Deterministic, bounded, cycle-safe (`BTreeSet<Cid>`) history traversal
+    (`Host::walk_commit_history`, `Host::walk_commit_history_with_cancel`,
+    `Host::walk_commit_history_via_envelope`,
+    `Host::walk_commit_history_via_envelope_with_cancel`,
+    `walk_commit_history_with_loader`, `CommitLoader`, `FnCommitLoader`,
+    `LoadedCommit`, `HistoryWalkOptions`, `CommitHistoryEntry`,
+    `HistoryParentStopReason`, `StoppedParentCommit`, `CommitHistoryWalk`):
+    traverses payload-only `parents` across genesis, linear chains,
+    multi-parent merges, and synthetic cycles, cleanly reporting retired or
+    unretained parents as `UnavailableLocally` (and bare-linked encrypted
+    parents without keys as `MissingPermission`) without marking the current
+    commit incomplete or corrupt.
+  - Opt-in blind archival `HistoryIndex` helpers (`Host::encode_history_index`,
+    `Host::write_history_index`, `Host::write_rolling_history_index`,
+    `Host::write_paged_history_index_chain`, `Host::read_history_index`,
+    `Host::read_history_index_with_cancel`, `Host::walk_history_index`,
+    `Host::walk_history_index_with_cancel`, `HistoryIndexOptions`,
+    `PublishedHistoryIndex`, `PublishedHistoryIndexChain`,
+    `HistoryIndexReadOutcome`, `HistoryIndexWalkOptions`,
+    `HistoryIndexPageEntry`, `HistoryIndexWalk`): supports flat rolling
+    `N`-edition windows (`prev_index = None`) and bounded paged chains
+    (`prev_index = Some(H_prev)`), kept strictly outside `R_k`/`C_k`/`E_k`
+    visible `links`.
+  - Transitive ADR 0013 history-withholding reader enrollment guard
+    (`Host::enroll_commit_readers`, `Host::enroll_commit_readers_via_envelope`,
+    `EnrollmentHistoryPolicy`, `UnauthorizedHistoryAction`,
+    `EnrollmentOptions`, `EnrollmentOutcome`, `EnrollmentError`): permits
+    membership-only rewrapping (`E_k -> E_k'`) only when every transitively
+    reachable `CommitParentRef::Keyed` ancestor of `C_k` is authorized (failing
+    closed on unretained or uninspected ancestors), otherwise either authoring
+    a fresh encrypted commit `C_{k+1}` over unchanged `R_k` with
+    `parents = [Bare(C_k)]` and fresh `K_{C_{k+1}}` or rejecting enrollment.
 - **Edition retirement & blind visible-link garbage collection (`retire`):**
   - `Host::unpin_root`, `Host::retire_root`, `Host::retire_roots`,
     `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`

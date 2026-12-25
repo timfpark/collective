@@ -1494,3 +1494,114 @@ fn verify_and_decode_shard_descriptor_enforces_peer_integrity_before_parsing() {
     );
     assert!(oversize_err.is_peer_fault());
 }
+
+#[test]
+fn shard_id_rejects_draft_sha512_on_construction_and_verification() {
+    let entries = make_entries(3);
+    let root = entries[0].object_cid().clone();
+    let built = build_shard(
+        ShardFormat::DRAFT_V1,
+        entries.clone(),
+        [root.clone()],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("valid draft-sha256 shard");
+
+    // Construction rejects draft-sha512 ShardId per draft-shard-v0 §4.2.
+    let construct_err = ShardId::from_descriptor_bytes(
+        CidVersion::DRAFT_V1,
+        HashAlgorithm::DRAFT_SHA512,
+        built.descriptor_bytes(),
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        construct_err,
+        ShardError::UnsupportedHashAlgorithm {
+            algorithm: HashAlgorithm::DRAFT_SHA512,
+        }
+    );
+    assert!(construct_err.is_policy_gap());
+
+    let build_err = build_shard(
+        ShardFormat {
+            hash_algorithm: HashAlgorithm::DRAFT_SHA512,
+            ..ShardFormat::DRAFT_V1
+        },
+        entries,
+        [root],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        build_err,
+        ShardError::UnsupportedHashAlgorithm {
+            algorithm: HashAlgorithm::DRAFT_SHA512,
+        }
+    );
+    assert!(build_err.is_policy_gap());
+
+    // Verification rejects a pre-constructed draft-sha512 ShardId even when its
+    // SHA-512 digest matches the descriptor bytes.
+    let sha512_sid = ShardId::from_cid(Cid::from_draft_sha512(built.descriptor_bytes()));
+    let verify_err = sha512_sid
+        .verify_raw_bytes_within_bounds(
+            built.descriptor_bytes(),
+            &ShardBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap_err();
+    assert_eq!(
+        verify_err,
+        ShardError::UnsupportedHashAlgorithm {
+            algorithm: HashAlgorithm::DRAFT_SHA512,
+        }
+    );
+    assert!(verify_err.is_policy_gap());
+
+    let decode_err = verify_and_decode_shard_descriptor(
+        &sha512_sid,
+        built.descriptor_bytes(),
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert_eq!(
+        decode_err,
+        ShardError::UnsupportedHashAlgorithm {
+            algorithm: HashAlgorithm::DRAFT_SHA512,
+        }
+    );
+    assert!(decode_err.is_policy_gap());
+
+    // Existing SHA-256 ShardId verifies cleanly, and ordinary SHA-512 edition
+    // object CIDs remain valid inside shard manifests.
+    assert_eq!(
+        verify_and_decode_shard_descriptor(
+            built.shard_id(),
+            built.descriptor_bytes(),
+            &ShardBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        ),
+        Ok(built.descriptor().clone())
+    );
+    let sha512_obj_cid = Cid::from_draft_sha512(b"sha512-edition-object");
+    let sha512_entry = ManifestEntry::new(sha512_obj_cid.clone(), 21).unwrap();
+    let mixed_shard = build_shard(
+        ShardFormat::DRAFT_V1,
+        [sha512_entry],
+        [sha512_obj_cid],
+        [],
+        &ShardBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("draft-sha256 shard carrying a draft-sha512 edition object CID");
+    assert_eq!(
+        mixed_shard.shard_id().as_cid().hash_algorithm(),
+        HashAlgorithm::DRAFT_SHA256
+    );
+}

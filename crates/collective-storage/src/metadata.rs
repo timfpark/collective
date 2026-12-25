@@ -100,6 +100,11 @@ impl MetadataNamespace {
     /// Maximum byte length of a [`MetadataNamespace`].
     pub const MAX_LEN: usize = MAX_METADATA_NAMESPACE_BYTES;
 
+    /// Standardized ADR 0013 namespace storing pending offline local commit
+    /// tips (strictly bare [`collective_object::Cid`] pointers, never
+    /// decryption keys).
+    pub const COLLECTION_LOCAL_COMMITS: Self = Self::from_static("collection.local_commits");
+
     /// Construct a compile-time validated [`MetadataNamespace`] from a static
     /// string literal.
     ///

@@ -63,18 +63,22 @@ impl ShardId {
 
     /// Computes a [`ShardId`] over exact canonical `ShardDescriptor` raw bytes.
     ///
+    /// Under `draft-shard-v0` (§4.2), `ShardId` is fixed to
+    /// [`CidVersion::DRAFT_V1`] and [`HashAlgorithm::DRAFT_SHA256`].
+    ///
     /// # Errors
     ///
     /// Returns [`ShardError::UnsupportedCidVersion`] or
     /// [`ShardError::UnsupportedHashAlgorithm`] if the version or hash
-    /// algorithm is unsupported or disallowed under `policy`.
+    /// algorithm is outside the `draft-shard-v0` `ShardId` format or
+    /// disallowed under `policy`.
     pub fn from_descriptor_bytes(
         version: CidVersion,
         hash_algorithm: HashAlgorithm,
         raw_bytes: &[u8],
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
-        check_cid_params_verifiable(version, hash_algorithm, policy)?;
+        check_shard_id_cid_params(version, hash_algorithm, policy)?;
         let cid = Cid::from_raw_bytes(version, hash_algorithm, raw_bytes).map_err(map_cid_err)?;
         Ok(Self(cid))
     }
@@ -132,6 +136,9 @@ impl ShardId {
     /// Verifies exact raw `ShardDescriptor` bytes against this [`ShardId`]
     /// within `bounds.max_descriptor_bytes` under `policy`.
     ///
+    /// Enforces `draft-shard-v0` §4.2 (`CidVersion::DRAFT_V1` +
+    /// `HashAlgorithm::DRAFT_SHA256`) before checking size or hashing.
+    ///
     /// # Errors
     ///
     /// - [`ShardError::UnsupportedCidVersion`] /
@@ -144,6 +151,7 @@ impl ShardId {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<(), ShardError> {
+        check_shard_id_cid_params(self.0.version(), self.0.hash_algorithm(), policy)?;
         verify_cid_raw_bytes_within_limit(
             &self.0,
             raw_bytes,
@@ -877,6 +885,26 @@ pub(crate) fn validate_totals(
     if u128::from(total_bytes) > max_possible_bytes {
         return Err(ShardError::InvalidTotals {
             detail: "total_bytes exceeds total_objects * max_raw_object_bytes",
+        });
+    }
+    Ok(())
+}
+
+/// Enforces `spec/formats/draft-shard-v0.md` §4.2: under `draft-shard-v0`,
+/// `ShardId` is fixed to `draft-cid-v1` (`0x81`) and `draft-sha256` (`0x81`).
+pub(crate) fn check_shard_id_cid_params(
+    version: CidVersion,
+    hash_algorithm: HashAlgorithm,
+    policy: FormatPolicy,
+) -> Result<(), ShardError> {
+    if version != CidVersion::DRAFT_V1 || (!policy.allows_draft() && version.is_draft()) {
+        return Err(ShardError::UnsupportedCidVersion { version });
+    }
+    if hash_algorithm != HashAlgorithm::DRAFT_SHA256
+        || (!policy.allows_draft() && hash_algorithm.is_draft())
+    {
+        return Err(ShardError::UnsupportedHashAlgorithm {
+            algorithm: hash_algorithm,
         });
     }
     Ok(())

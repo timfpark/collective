@@ -5,22 +5,21 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    COMMIT_PARENT_ABSENT, COMMIT_PARENT_PRESENT, CachePolicy, Commit, CommitOptions,
-    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DRAFT_COMMIT_ENTITY_TYPE,
-    DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_DAG_NODE_ENTITY_TYPE, DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-    DagEditCodec, DagMutation, DagNode, DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagPathEdit,
+    CachePolicy, Commit, CommitBounds, CommitOptions, CommitParentRef, DAG_NODE_TAG_BRANCH,
+    DAG_NODE_TAG_LEAF, DRAFT_DAG_NODE_ENTITY_TYPE, DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagEditCodec,
+    DagMutation, DagNode, DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagPathEdit,
     DraftAccessGrantResolver, EditDiff, EditError, EditOptions, EncodedNodeSpec, Host,
     HostCapabilities, HostConfig, ObjectEncryption, PublishAccessEnvelope, PublishError,
     PublishOptions, PublishedDag, ReadError, RetireError, RetireMode, RetireOptions,
-    RetireRollbackOperation, StepError, decode_commit, decode_commit_object, decode_dag_node,
-    decode_dag_node_object, encode_commit, encode_commit_object, encode_dag_node,
+    RetireRollbackOperation, StepError, decode_dag_node, decode_dag_node_object, encode_dag_node,
     encode_dag_node_object,
 };
 use collective_object::{
     BoundKind, Cid, CidVersion, CompressionCodec, DecodedObject, EncodedObject, EnvelopeVersion,
     FormatPolicy, HashAlgorithm, ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption,
-    canonical_links_from_refs, decode_object_for_ref, decode_object_ref_prefix, decode_uvarint,
-    encode_object, encode_object_ref_into, encode_uvarint, verify_and_decode_envelope,
+    canonical_links_from_refs, decode_commit_object, decode_object_for_ref,
+    decode_object_ref_prefix, decode_uvarint, encode_commit, encode_commit_object, encode_object,
+    encode_object_ref_into, encode_uvarint, verify_and_decode_envelope,
 };
 use collective_runtime::{
     BoxFuture, ChaCha20RngSource, Clock, ManualClock, RngSource, SpawnError, TaskAbortHandle,
@@ -386,33 +385,52 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
         })
     ));
 
-    // Commit codec: initial and chained, keeping parent strictly out of visible links.
-    let c1 = Commit::initial(leaf_obj.public_ref());
+    // ADR 0013 Commit codec (from collective-object): genesis and chained,
+    // keeping parents strictly out of visible links.
+    let commit_bounds = CommitBounds::DRAFT_DEFAULT;
+    let c1 = Commit::genesis(leaf_obj.public_ref(), None, "initial", None, &commit_bounds).unwrap();
     let c1_obj = encode_commit_object(
         &c1,
         CompressionCodec::NONE,
         WriteEncryption::None,
         &bounds,
+        &commit_bounds,
         allow,
     )
     .unwrap();
-    let c1_dec =
-        decode_object_for_ref(&c1_obj.public_ref(), c1_obj.raw_bytes(), &bounds, allow).unwrap();
+    let (c1_dec, c1_parsed) = decode_commit_object(
+        c1_obj.cid(),
+        c1_obj.raw_bytes(),
+        None,
+        &bounds,
+        &commit_bounds,
+        allow,
+    )
+    .unwrap();
     assert_eq!(c1_dec.links(), &[leaf_obj.cid().clone()]);
-    assert_eq!(decode_commit_object(&c1_dec, &bounds, allow).unwrap(), c1);
+    assert_eq!(c1_parsed, c1);
 
-    let c2 = Commit::child(c1_obj.cid().clone(), branch_ref.clone());
-    // Public Commit carrying a keyed root MUST be rejected (ADR 0010).
-    assert!(matches!(
+    let c2 = Commit::new(
+        branch_ref.clone(),
+        vec![CommitParentRef::bare(c1_obj.cid().clone())],
+        None,
+        "chained",
+        None,
+        &commit_bounds,
+    )
+    .unwrap();
+    // Public Commit carrying a keyed data_root MUST be rejected with KeyInPlaintext.
+    assert_eq!(
         encode_commit_object(
             &c2,
             CompressionCodec::NONE,
             WriteEncryption::None,
             &bounds,
-            allow
+            &commit_bounds,
+            allow,
         ),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
+        Err(ObjectError::KeyInPlaintext)
+    );
 
     let c2_key = key_from_byte(0x33);
     let c2_obj = encode_commit_object(
@@ -423,20 +441,36 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
             nonce: [3u8; 16],
         },
         &bounds,
+        &commit_bounds,
         allow,
     )
     .unwrap();
-    let c2_ref = ObjectRef::keyed(c2_obj.cid().clone(), c2_key);
-    let c2_dec = decode_object_for_ref(&c2_ref, c2_obj.raw_bytes(), &bounds, allow).unwrap();
-    // Visible links contain ONLY root.cid(), NEVER parent!
+    let (c2_dec, c2_parsed) = decode_commit_object(
+        c2_obj.cid(),
+        c2_obj.raw_bytes(),
+        Some(&c2_key),
+        &bounds,
+        &commit_bounds,
+        allow,
+    )
+    .unwrap();
+    // Visible links contain ONLY data_root.cid(), NEVER parent!
     assert_eq!(c2_dec.links(), &[branch_ref.cid().clone()]);
     assert!(!c2_dec.links().contains(c1_obj.cid()));
-    assert_eq!(decode_commit_object(&c2_dec, &bounds, allow).unwrap(), c2);
+    assert_eq!(c2_parsed, c2);
 
     // Faulty Commit leaking `parent` into visible links MUST fail Step 6 with LinkMismatch.
     let mut leaked_links = vec![c1_obj.cid().clone(), leaf_obj.cid().clone()];
     leaked_links.sort();
-    let leaked_commit = Commit::child(c1_obj.cid().clone(), leaf_obj.public_ref());
+    let leaked_commit = Commit::new(
+        leaf_obj.public_ref(),
+        vec![CommitParentRef::bare(c1_obj.cid().clone())],
+        None,
+        "leaked",
+        None,
+        &commit_bounds,
+    )
+    .unwrap();
     let leaked_obj = encode_object(
         &leaked_links,
         &encode_commit(&leaked_commit),
@@ -446,43 +480,20 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
         allow,
     )
     .unwrap();
-    let leaked_dec = decode_object_for_ref(
-        &leaked_obj.public_ref(),
-        leaked_obj.raw_bytes(),
-        &bounds,
-        allow,
-    )
-    .unwrap();
     assert_eq!(
-        decode_commit_object(&leaked_dec, &bounds, allow),
+        decode_commit_object(
+            leaked_obj.cid(),
+            leaked_obj.raw_bytes(),
+            None,
+            &bounds,
+            &commit_bounds,
+            allow,
+        ),
         Err(ObjectError::LinkMismatch {
             missing: Vec::new(),
             extra: vec![c1_obj.cid().clone()],
         })
     );
-
-    // Malformed Commit payloads: bad parent flag, trailing bytes, DurableOnly.
-    let bad_flag = vec![
-        DRAFT_COMMIT_ENTITY_TYPE,
-        DRAFT_COMMIT_SCHEMA_VERSION_V1,
-        0x02,
-    ];
-    assert!(matches!(
-        decode_commit(&bad_flag, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    let mut trailing_commit = encode_commit(&c1);
-    trailing_commit.push(0x99);
-    assert!(matches!(
-        decode_commit(&trailing_commit, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        decode_commit(&encode_commit(&c1), &bounds, durable),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert_eq!(COMMIT_PARENT_ABSENT, 0x00);
-    assert_eq!(COMMIT_PARENT_PRESENT, 0x01);
     assert_eq!(DAG_NODE_TAG_LEAF, 0x00);
 }
 
@@ -1288,21 +1299,28 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
     let tree = publish_sample_dag_node_tree(&host, ObjectEncryption::Keyed, &PublishOptions::new());
     let r1 = tree.published.root_ref.clone();
 
-    // Public commit wrapping a Keyed root MUST be rejected (ADR 0010).
-    assert!(matches!(
+    // Public commit wrapping a Keyed root MUST be rejected with KeyInPlaintext (ADR 0010, ADR 0013).
+    assert_eq!(
         block_on_ready(host.commit_edition(
-            None,
+            Vec::new(),
             r1.clone(),
+            "forbidden plaintext key",
             &CommitOptions::new().with_encryption(ObjectEncryption::Public),
         )),
-        Err(PublishError::Object(ObjectError::MalformedEncoding { .. }))
-    ));
+        Err(PublishError::Object(ObjectError::KeyInPlaintext))
+    );
 
     // Initial commit C1 (100% offline, 0 peer calls).
-    let c1 = block_on_ready(host.commit_edition(None, r1.clone(), &CommitOptions::new())).unwrap();
+    let c1 = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r1.clone(),
+        "initial edition",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
     assert!(c1.commit_ref.is_keyed());
-    assert_eq!(c1.commit.parent(), None);
-    assert_eq!(c1.commit.root(), &r1);
+    assert!(c1.commit.parents().is_empty());
+    assert_eq!(c1.commit.data_root(), &r1);
     assert_eq!(c1.objects_written, 1);
 
     let c1_env = block_on_ready(host.fetch_object_bytes(c1.commit_ref.cid())).unwrap();
@@ -1320,16 +1338,20 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
     // Successor commit C2 mentioning C1 as historical parent + AccessEnvelope for Alice.
     let c2 = block_on_ready(
         host.commit_edition(
-            Some(c1.commit_ref.cid().clone()),
+            vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
             r2.clone(),
+            "correct slot-0",
             &CommitOptions::new()
                 .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([alice_key])),
         ),
     )
     .unwrap();
     assert!(c2.commit_ref.is_keyed());
-    assert_eq!(c2.commit.parent(), Some(c1.commit_ref.cid()));
-    assert_eq!(c2.commit.root(), &r2);
+    assert_eq!(
+        c2.commit.parents(),
+        &[CommitParentRef::bare(c1.commit_ref.cid().clone())]
+    );
+    assert_eq!(c2.commit.data_root(), &r2);
     assert_eq!(c2.objects_written, 2);
     let e_c2 = c2.access_envelope.as_ref().unwrap().cid.clone();
 
@@ -1340,8 +1362,11 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
 
     // Alice opens C2 via envelope; Bob gets MissingPermission.
     let read_c2 = block_on_ready(host.read_commit_via_envelope(&e_c2, &alice_resolver)).unwrap();
-    assert_eq!(read_c2.commit.parent(), Some(c1.commit_ref.cid()));
-    assert_eq!(read_c2.commit.root(), &r2);
+    assert_eq!(
+        read_c2.commit.parents(),
+        &[CommitParentRef::bare(c1.commit_ref.cid().clone())]
+    );
+    assert_eq!(read_c2.commit.data_root(), &r2);
     assert_eq!(read_c2.envelope_cid, Some(e_c2.clone()));
     assert!(matches!(
         block_on_ready(host.read_commit_via_envelope(&e_c2, &bob_resolver)),
@@ -1354,7 +1379,7 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
     // Committing an unretained root fails offline with UnavailableLocally (0 peer calls).
     let absent_ref = ObjectRef::public(Cid::from_draft_sha256(b"never-stored"));
     assert!(matches!(
-        block_on_ready(host.commit_edition(None, absent_ref, &CommitOptions::new())),
+        block_on_ready(host.commit_edition(Vec::new(), absent_ref, "", &CommitOptions::new())),
         Err(PublishError::LocalStore(
             LocalStoreError::UnavailableLocally
         ))
@@ -1386,12 +1411,16 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
 
     // Committing a new edition C3 mentioning an already-deleted parent CID works offline.
     let c3 = block_on_ready(host.commit_edition(
-        Some(c1.commit_ref.cid().clone()),
+        vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
         r2,
+        "after retirement",
         &CommitOptions::new(),
     ))
     .unwrap();
-    assert_eq!(c3.commit.parent(), Some(c1.commit_ref.cid()));
+    assert_eq!(
+        c3.commit.parents(),
+        &[CommitParentRef::bare(c1.commit_ref.cid().clone())]
+    );
 
     // Zero network activity across the entire offline commit & retirement workflow.
     assert_eq!(net.total_peer_calls(), 0);
@@ -1400,10 +1429,15 @@ fn offline_commit_chaining_excludes_parent_from_visible_links_and_survives_histo
     // `parent` with LinkMismatch BEFORE caching into LocalStore.
     let mut bad_links = vec![c1.commit_ref.cid().clone(), r1.cid().clone()];
     bad_links.sort();
-    let bad_commit = Commit::child(
-        c1.commit_ref.cid().clone(),
+    let bad_commit = Commit::new(
         ObjectRef::public(r1.cid().clone()),
-    );
+        vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
+        None,
+        "leaked parent link",
+        None,
+        &CommitBounds::DRAFT_DEFAULT,
+    )
+    .unwrap();
     let bad_obj = encode_object(
         &bad_links,
         &encode_commit(&bad_commit),
@@ -2144,7 +2178,8 @@ fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
 
     // 2. Construct a plaintext Commit carrying a keyed root via the generic
     //    object encoder (bypassing encode_commit_object).
-    let bad_commit = Commit::initial(keyed_ref);
+    let commit_bounds = CommitBounds::DRAFT_DEFAULT;
+    let bad_commit = Commit::genesis(keyed_ref, None, "bad", None, &commit_bounds).unwrap();
     let bad_commit_obj = encode_object(
         &bad_commit.required_links(),
         &encode_commit(&bad_commit),
@@ -2154,17 +2189,17 @@ fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
         allow,
     )
     .unwrap();
-    let bad_commit_dec = decode_object_for_ref(
-        &bad_commit_obj.public_ref(),
-        bad_commit_obj.raw_bytes(),
-        &bounds,
-        allow,
-    )
-    .unwrap();
-    assert!(matches!(
-        decode_commit_object(&bad_commit_dec, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
+    assert_eq!(
+        decode_commit_object(
+            bad_commit_obj.cid(),
+            bad_commit_obj.raw_bytes(),
+            None,
+            &bounds,
+            &commit_bounds,
+            allow,
+        ),
+        Err(ObjectError::KeyInPlaintext)
+    );
 
     // 3. Remote reads reject both objects and MUST NOT cache them locally.
     block_on_ready(
@@ -2192,7 +2227,7 @@ fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
     assert!(matches!(
         commit_err,
         ReadError::Object {
-            source: ObjectError::MalformedEncoding { .. },
+            source: ObjectError::KeyInPlaintext,
             ..
         }
     ));
