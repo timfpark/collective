@@ -506,17 +506,29 @@ impl Host {
         }
 
         // 1. Collect all CIDs reachable from surviving pinned / retained roots
-        //    strictly via local host-visible links (zero keys, zero peer I/O).
+        //    strictly via local host-visible links (zero keys, zero peer I/O),
+        //    plus all objects owned by retained shards, active concurrent shard
+        //    admissions, and active cache reservations (ADR 0014).
         //    Fail closed under CollectUnreferenced if retained reachability is
         //    incomplete (unavailable object, unverifiable CID, or unfamiliar
         //    envelope version) so shared descendants can never be deleted.
-        let (retained_cids, retained_reachability_complete) = self
+        let (mut retained_cids, mut retained_reachability_complete) = self
             .collect_local_retained_cids(
                 &surviving_retained_roots,
                 options.mode == RetireMode::CollectUnreferenced,
                 &host_cancel,
             )
             .await?;
+        let shard_protected = self
+            .collect_retained_shard_protected_refs(
+                &BTreeSet::new(),
+                None,
+                options.mode == RetireMode::CollectUnreferenced,
+                &host_cancel,
+            )
+            .await?;
+        retained_cids.extend(shard_protected.object_cids);
+        retained_reachability_complete &= shard_protected.complete;
 
         // 2. Collect all locally stored objects reachable from the retired roots
         //    plus any uncommitted volatile objects written by in-flight
@@ -557,6 +569,45 @@ impl Host {
         if self.is_shut_down() {
             return Err(RetireError::ShutDown);
         }
+
+        // Atomically re-check live cache reservations and active shard
+        // admissions right before entering the mutation phase. Under
+        // CollectUnreferenced, commit the final deletion set under
+        // `_deletion_guard` so concurrent `reserve_cached_object(s)` calls
+        // cannot acquire a guard for a CID committed to deletion while
+        // deletes/flush/rollback execute.
+        let (unreferenced_objects, _deletion_guard) =
+            match options.mode {
+                RetireMode::CollectUnreferenced => {
+                    let (committed, newly_preserved, guard) = self
+                        .shard_state
+                        .begin_object_deletions(unreferenced_objects, |(cid, _)| cid, None);
+                    if !newly_preserved.is_empty() {
+                        shared_retained_cids.extend(newly_preserved);
+                        shared_retained_cids.sort();
+                        shared_retained_cids.dedup();
+                    }
+                    (committed, Some(guard))
+                }
+                RetireMode::UnpinOnly => {
+                    let fresh_protected = self.shard_state.protected_object_cids(None);
+                    let mut still_unreferenced = Vec::with_capacity(unreferenced_objects.len());
+                    let mut added_shared = false;
+                    for (cid, raw_bytes) in unreferenced_objects {
+                        if fresh_protected.contains(&cid) {
+                            shared_retained_cids.push(cid);
+                            added_shared = true;
+                        } else {
+                            still_unreferenced.push((cid, raw_bytes));
+                        }
+                    }
+                    if added_shared {
+                        shared_retained_cids.sort();
+                        shared_retained_cids.dedup();
+                    }
+                    (still_unreferenced, None)
+                }
+            };
 
         // 4. Execute transactional unpin (+ optional delete) + flush with rollback.
         let mut newly_unpinned: Vec<Cid> = Vec::new();
@@ -646,7 +697,7 @@ impl Host {
         })
     }
 
-    async fn collect_local_retained_cids(
+    pub(crate) async fn collect_local_retained_cids(
         &self,
         roots: &BTreeSet<Cid>,
         fail_closed_on_incomplete: bool,

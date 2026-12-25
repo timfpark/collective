@@ -194,6 +194,22 @@ impl LocalStore for UncheckedLocalStore {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn is_metadata_durable<'a>(
+        &'a self,
+        _namespace: &'a MetadataNamespace,
+        _key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        _namespace: &'a MetadataNamespace,
+        _key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn pin_object<'a>(&'a self, _cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async { Err(LocalStoreError::Io("read-only test store".into())) })
     }

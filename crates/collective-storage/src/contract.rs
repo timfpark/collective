@@ -89,6 +89,34 @@ pub trait LocalStore: Send + Sync {
         key: &'a [u8],
     ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>>;
 
+    /// Return `true` if `(namespace, key)` is currently retained in the live
+    /// view **and** durably committed by [`Self::flush`] with matching bytes
+    /// and without local corruption in either live or durable state so a crash
+    /// will not lose it (ADR 0003, ADR 0005, ADR 0008, ADR 0014).
+    ///
+    /// Returns `Ok(false)` when the entry is absent, present only as an
+    /// unflushed volatile write or modification, marked for an unflushed
+    /// deletion, or locally corrupted in either live or durable state.
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>>;
+
+    /// Return the exact deterministic byte size ([`crate::metadata_entry_bytes`])
+    /// currently charged to the capacity budget for the live metadata entry
+    /// under `(namespace, key)`, or `Ok(None)` if no live entry exists.
+    ///
+    /// Like [`Self::object_size`], this returns the currently charged byte
+    /// count even when the entry is marked locally corrupt (`CorruptLocalData`),
+    /// enabling exact net replacement accounting for in-place metadata repair
+    /// at capacity (ADR 0008, ADR 0014).
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>>;
+
     /// Write or replace a mutable local metadata entry in `namespace` under
     /// `key`.
     ///
@@ -226,6 +254,22 @@ impl<S: LocalStore + ?Sized> LocalStore for &S {
         (**self).list_metadata_keys(namespace)
     }
 
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_metadata_durable(namespace, key)
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        (**self).metadata_size(namespace, key)
+    }
+
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         (**self).pin_object(cid)
     }
@@ -315,6 +359,22 @@ impl<S: LocalStore + ?Sized> LocalStore for Box<S> {
         (**self).list_metadata_keys(namespace)
     }
 
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_metadata_durable(namespace, key)
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        (**self).metadata_size(namespace, key)
+    }
+
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         (**self).pin_object(cid)
     }
@@ -402,6 +462,22 @@ impl<S: LocalStore + ?Sized> LocalStore for Arc<S> {
         namespace: &'a MetadataNamespace,
     ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
         (**self).list_metadata_keys(namespace)
+    }
+
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        (**self).is_metadata_durable(namespace, key)
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        (**self).metadata_size(namespace, key)
     }
 
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {

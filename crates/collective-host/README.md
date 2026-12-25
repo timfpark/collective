@@ -23,8 +23,9 @@ dispatch over `LocalStore`, as specified in
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md),
 [ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md),
-[ADR 0012](../../docs/adrs/0012-threat-model-and-privacy-goals.md), and
-[ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md).
+[ADR 0012](../../docs/adrs/0012-threat-model-and-privacy-goals.md),
+[ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md),
+and [ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md).
 
 Per ADR 0003, `collective-host` is strictly schema-agnostic and embeds no
 application entity schemas: all public APIs operate strictly on generic Merkle
@@ -180,18 +181,72 @@ identically inside the deterministic simulator and production binaries.
     requests), `RetiredEdition` (including `untracked_roots`), `RetireError`,
     `RetireRollbackOperation`, `RetireRollbackFailure`: unpins obsolete root(s)
     and optionally reclaims locally held objects no longer reachable from any
-    remaining pinned CID or explicit `retained_roots` (operating strictly on
-    bare `Cid` visible links with zero decryption keys, failing closed under
-    `CollectUnreferenced` whenever retained reachability is incomplete due to
-    unavailable objects, unverifiable CIDs, or unfamiliar envelope versions per
-    ADR 0003/0009, reporting uncertain objects separately from definitive
-    orphans under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, rolling back
-    atomically on storage failure while preserving prior tracking, volunteering,
-    suppression, and publication state, and on successful deliberate retirement
-    clearing tracking/volunteering, releasing tracked-root slots, aborting stale
-    in-flight reconciliation work, and recording bounded local re-admission
-    suppression against peer `OP_LIST_ROOTS` and inbound `OP_ANNOUNCE_ROOT`
-    until explicit local opt-in).
+    remaining pinned CID, explicit `retained_roots`, durably retained shards,
+    active shard admissions, or active `CacheReservationGuard`s (operating
+    strictly on bare `Cid` visible links with zero decryption keys, failing
+    closed under `CollectUnreferenced` whenever retained reachability is
+    incomplete due to unavailable objects, unverifiable CIDs, or unfamiliar
+    envelope versions per ADR 0003/0009, reporting uncertain objects separately
+    from definitive orphans under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost,
+    rolling back atomically on storage failure while preserving prior tracking,
+    volunteering, suppression, and publication state, and on successful
+    deliberate retirement clearing tracking/volunteering, releasing tracked-root
+    slots, aborting stale in-flight reconciliation work, and recording bounded
+    local re-admission suppression against peer `OP_LIST_ROOTS` and inbound
+    `OP_ANNOUNCE_ROOT` until explicit local opt-in).
+- **Local deduplicating shard admission, repair, quarantine & release (`shard`):**
+  - `Host::admit_shard`, `Host::admit_shard_with_cancel`, `Host::repair_shard`,
+    `Host::peer_object_fetch_source`, `Host::is_shard_quarantined`,
+    `Host::shard_quarantine_record`, `Host::quarantined_shards`,
+    `Host::flush_pending_quarantines`,
+    `Host::retained_shards`, `Host::is_shard_durably_retained`,
+    `Host::verify_retained_shard`, `Host::release_shard`,
+    `Host::release_shard_with_options`, `Host::release_shards`,
+    `Host::reserve_cached_object`, `Host::reserve_cached_objects`,
+    `Host::active_shard_reserved_bytes`, `ShardFetchSource`,
+    `PeerObjectShardFetchSource`, `ShardFetchRequest`, `FetchedShardRecord`,
+    `FetchedShardObject`, `FetchedShardObjectBatch`, `ShardAdmissionOptions`,
+    `ShardAcceptanceCaps`, `ShardAcceptanceCapKind`, `ShardIntakeCaps`,
+    `ShardAdmissionTelemetry`, `ShardAdmissionOutcome`, `ShardRetentionStatus`,
+    `ShardReleaseOptions`, `ShardReleaseOutcome`, `CacheReservationGuard`,
+    `RetainedShardRecord`, `RetainedShardKind`, `ShardQuarantineRecord`,
+    `ShardQuarantineReason`, `ShardAdmissionError`, `ShardFetchError`,
+    `ShardReleaseError`, `ShardRollbackOperation`, `ShardRollbackFailure`, and
+    namespaced `LocalStore` metadata constants (`SHARD_DESCRIPTORS_NAMESPACE`,
+    `SHARD_MANIFEST_PAGES_NAMESPACE`, `SHARD_RETENTION_NAMESPACE`,
+    `SHARD_QUARANTINE_NAMESPACE`): implements ADR 0014's five-stage blind local
+    admission and in-place repair pipeline strictly over bare `ShardId`s, bare
+    `Cid`s, and visible `ObjectEnvelope::links` (zero keys, zero application
+    schemas, zero signed-head requirement). Verifies `ShardId` raw bytes,
+    normative `ShardBounds`, and host-local `ShardAcceptanceCaps`; verifies
+    canonical paged Merkle manifests under bounded traversal; CID-verifies
+    local entries via `LocalStore::get_object` (never trusting unverified
+    `contains_object`/`object_size`), excluding intact length-matching entries
+    (`0` delta), quarantining intact length contradictions as publisher faults,
+    and queueing `CorruptLocalData` for in-place repair at net additional cost
+    `raw_byte_length.saturating_sub(corrupt_local_bytes)` (allowing zero-growth
+    same-length repair even at 100% capacity); atomically reserves exact
+    incremental `delta_bytes` (missing + net repair + exact net
+    `LocalStore::put_metadata` growth) against concurrent shard admissions and
+    opportunistic read caching; enforces normative `max_raw_object_bytes` wire
+    intake caps (never narrowed to untrusted manifest lengths or `delta_bytes`)
+    and separate cumulative wire/retry caps while rejecting unsolicited and
+    duplicate CIDs as peer `MalformedResponse`, discarding CID-valid length
+    lies pre-storage without penalizing honest serving peers, running
+    `collective-storage` structural link verification before writing
+    `SHARD_RETENTION_NAMESPACE` and calling `LocalStore::flush()`
+    (`UnknownChildren` is never quarantined and never claimed structurally
+    complete), auditing both `LocalStore::is_metadata_durable` and
+    `LocalStore::is_object_durable` under `storage_write_gate` before claiming
+    durable retention, persisting permanent publisher-fault quarantine under
+    `SHARD_QUARANTINE_NAMESPACE` while respecting active shard reservations
+    (with deferred persistence via `Host::flush_pending_quarantines`),
+    coordinating `CacheReservationGuard` acquisition (`Option<CacheReservationGuard>`)
+    with active release/retirement/rollback deletion sets, and releasing shards
+    safely by reclaiming metadata and owned objects only when unreferenced by
+    any surviving retained shard, independent pin, `retained_roots`, active
+    admission, or `CacheReservationGuard` while strictly respecting
+    `stop_boundaries`.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw
