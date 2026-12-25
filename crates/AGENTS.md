@@ -37,6 +37,36 @@ target-specific dependencies with zero allowlists:
   the owning crate first; extract a new crate only when crossing a hard
   dependency, `no_std`, or binary boundary.
 
+## Module size and splitting
+
+Keep individual Rust files cohesive and reviewable without inflating feature-PR
+diffs or causing crate sprawl. These thresholds act as guidance and Stage 7
+follow-up triggers rather than a hard [`tools/check`](../tools/check) gate:
+
+- **Dedicated submodules for new code:** Place new subsystems or distinct
+  responsibilities in dedicated submodules (`src/<area>.rs` or
+  `src/<area>/mod.rs`) rather than appending onto existing large `src/` files,
+  while respecting
+  [ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md)'s
+  module-first rule (extract a new crate only across a hard dependency,
+  `no_std`, or binary boundary).
+- **Separate large test suites:** Keep large test suites in
+  `crates/<crate>/tests/` (integration and contract tests) or dedicated
+  `src/<area>/tests.rs` files rather than appending thousands of lines of
+  inline `#[cfg(test)] mod tests` onto production `src/` files.
+- **Keep unrelated splits out of feature PRs:** Never bundle unrelated
+  module-splitting refactors into a feature or bug-fix PR; land file
+  decompositions in dedicated refactor PRs.
+- **Stage 7 split follow-up trigger:** Whenever a PR creates or modifies a
+  `src/**/*.rs` file that finishes above **1,500 production lines** (lines
+  excluding `#[cfg(test)]` modules) or **2,500 total lines** — or a
+  `tests/**/*.rs` file above **3,000 lines** — Stage 7 follow-up discovery
+  should file one `needs-triage` refactor follow-up issue proposing cohesive
+  submodule boundaries for that file.
+- **Deduplicate before filing:** Check existing open issues first and skip
+  creating a new split follow-up if an open issue already proposes splitting
+  that module or file.
+
 ## Clippy and determinism lints
 
 `[workspace.lints.rust]` forbids `unsafe_code` and denies `unused_must_use`.
