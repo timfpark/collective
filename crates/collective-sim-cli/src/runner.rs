@@ -1674,8 +1674,9 @@ fn run_single_seed_inner(
     }
 
     // -----------------------------------------------------------------------
-    // Schedule Stage 2 permanent departures & repair horizons
+    // Schedule Stage 2 permanent departures & collect repair horizons
     // -----------------------------------------------------------------------
+    let mut departure_deadlines: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     if !manifest.departures.is_empty() {
         let mut dep_rng = sim.scenario_rng().derive_chacha("departures");
         let mut planned_departed: BTreeSet<usize> = BTreeSet::new();
@@ -1741,18 +1742,14 @@ fn run_single_seed_inner(
                 }
             })?;
 
-            let obs_end = observer.clone();
-            let fatal_dep_end = Arc::clone(&fatal_error);
-            sim.schedule_action_at(InstantNs::from_nanos(deadline_ns), move |_sim| {
-                if let Err(err) = obs_end.finalize_departure_wave(dep_idx, deadline_ns) {
-                    record_fatal(
-                        &fatal_dep_end,
-                        RunError::new(format!(
-                            "finalize departure wave {dep_idx} at {deadline_ns} ns: {err}"
-                        )),
-                    );
-                }
-            })?;
+            // Finalize each repair horizon via explicit post-drain stepping
+            // (`sim.run_until(deadline_ns)`) rather than an early scheduled
+            // action so every event at the inclusive deadline executes first
+            // without injecting extra events or perturbing tie-breaking.
+            departure_deadlines
+                .entry(deadline_ns)
+                .or_default()
+                .push(dep_idx);
         }
     }
 
@@ -2463,12 +2460,41 @@ fn run_single_seed_inner(
         })?;
     }
 
-    // Run strictly up to t_warm to capture exact [t_warm, t_end] wire & storage
-    // boundary snapshots without perturbing events, tie-breaking, or traces.
+    // Finalize any repair horizons strictly before t_warm after draining all
+    // events at each inclusive deadline, then stop strictly before t_warm to
+    // capture exact [t_warm, t_end] wire & storage boundary snapshots without
+    // perturbing events, tie-breaking, or traces.
+    let finalize_waves_at = |deadline_ns: u64, dep_indices: &[usize]| {
+        for &dep_idx in dep_indices {
+            if let Err(err) = observer.finalize_departure_wave(dep_idx, deadline_ns) {
+                record_fatal(
+                    &fatal_error,
+                    RunError::new(format!(
+                        "finalize departure wave {dep_idx} at {deadline_ns} ns: {err}"
+                    )),
+                );
+            }
+        }
+    };
+
+    for (&deadline_ns, dep_indices) in departure_deadlines.range(..t_warm_ns) {
+        sim.run_until(InstantNs::from_nanos(deadline_ns))?;
+        finalize_waves_at(deadline_ns, dep_indices);
+    }
+
     if t_warm_ns > 0 {
         sim.run_before(InstantNs::from_nanos(t_warm_ns))?;
     }
     observer.snapshot_at_warm(t_warm_ns);
+
+    // Step through each repair deadline in [t_warm, t_end] and up to exact
+    // t_end, draining every simulator event at each inclusive deadline before
+    // freezing its departure wave's durable union, replica history, and wire
+    // split.
+    for (&deadline_ns, dep_indices) in departure_deadlines.range(t_warm_ns..=t_end_ns) {
+        sim.run_until(InstantNs::from_nanos(deadline_ns))?;
+        finalize_waves_at(deadline_ns, dep_indices);
+    }
 
     // Run simulation up to exact t_end, then cancel any tail-ineligible reads
     // still in flight and settle.
@@ -7357,5 +7383,238 @@ mod tests {
         assert!(ret_unpin.total_remaining_orphaned_bytes > 0);
         assert!(hc_unpin.window_durable_byte_ns > hc_collect.window_durable_byte_ns);
         assert!(hc_unpin.storage_gb_per_useful_gb() > hc_collect.storage_gb_per_useful_gb());
+    }
+
+    #[test]
+    fn departure_repair_deadline_is_inclusive_of_same_nanosecond_flush_and_wire_activity() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid ideal direct profile");
+
+        // Three honest hosts: hosts 0 and 1 start with the 2-object DAG (root +
+        // single leaf); host 2 starts empty. Host 0 departs at t_depart = 2s,
+        // dropping both objects to 1 durable copy (below k_target = 2). Host 2
+        // performs a remote read at t = 3s that fetches both objects over the
+        // deterministic 1 ms RTT ideal link and flushes them durably at an
+        // exact nanosecond timestamp `t_flush_ns`.
+        let t_depart_ns: u64 = 2_000_000_000;
+        let build_manifest = |warmup_ns: u64, repair_horizon_ns: u64| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "deadline-inclusive-boundary",
+                    "windows": {{
+                        "warmup_ns": {warmup_ns},
+                        "measurement_ns": 10000000000
+                    }},
+                    "hosts": {{
+                        "count": 3,
+                        "storage_budget_bytes": 10485760,
+                        "reader_initial_cache": "empty",
+                        "cache_policy": "opportunistic_durable"
+                    }},
+                    "dag": {{
+                        "depth": 1,
+                        "fan_out": 1,
+                        "leaf_count": 1,
+                        "leaf_bytes": 1024,
+                        "publish_mode": "public",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0, 1]
+                    }},
+                    "departures": [
+                        {{
+                            "at_ns": {t_depart_ns},
+                            "repair_horizon_ns": {repair_horizon_ns},
+                            "hosts": [0],
+                            "k_target": 2
+                        }}
+                    ],
+                    "workload": {{
+                        "requests": [
+                            {{ "at_ms": 3000, "reader_host": 2, "leaf_index": 0 }}
+                        ]
+                    }}
+                }}"#
+            ))
+            .expect("valid deadline-boundary manifest")
+        };
+
+        // Wide horizon establishes the exact nanosecond `t_flush_ns` at which
+        // host 2 completes the remote fetch and flushes its second durable
+        // replica to disk.
+        let wide = run_single_seed(
+            &build_manifest(1_000_000_000, 5_000_000_000),
+            &profile,
+            6300,
+        )
+        .expect("wide horizon run");
+        let wide_dep = &wide.stage2.departures[0];
+        let t_flush_ns = wide_dep
+            .t_restored_ns
+            .expect("wide horizon must recover when host 2 caches both objects");
+        assert!(
+            t_flush_ns > 3_000_000_000 && t_flush_ns < 4_000_000_000,
+            "expected remote fetch + durable flush strictly after 3s read start, got {t_flush_ns}"
+        );
+        let exact_horizon_ns = t_flush_ns - t_depart_ns;
+
+        // Case 1: Durable replica flush & response delivery occur at EXACT
+        // deadline_ns (`t_depart + repair_horizon == t_flush_ns`). All events
+        // at deadline_ns must drain before finalization so recovery succeeds
+        // at W_repair and same-deadline wire bytes belong to the repair window.
+        let exact = run_single_seed(
+            &build_manifest(1_000_000_000, exact_horizon_ns),
+            &profile,
+            6300,
+        )
+        .expect("exact deadline run");
+        let exact_dur = exact.durability.as_ref().expect("durability active");
+        let exact_dep = &exact.stage2.departures[0];
+        let exact_hc = exact.hosting_cost.as_ref().expect("hosting_cost active");
+
+        assert_eq!(exact_dep.deadline_ns, t_flush_ns);
+        assert!(
+            exact_dur.recovery_completed,
+            "durable flush completing at exact deadline_ns must satisfy recovery"
+        );
+        assert_eq!(exact_dur.recovery_time_ns, Some(exact_horizon_ns));
+        assert_eq!(exact_dur.time_below_k2_ns, Some(exact_horizon_ns));
+        assert_eq!(exact_dep.t_restored_ns, Some(t_flush_ns));
+        assert_eq!(exact_dep.t_safe_k2_ns, Some(t_flush_ns));
+        assert_eq!(exact_dur.unrestored_objects_at_deadline, 0);
+        assert_eq!(exact_dur.lost_bytes, 0);
+        assert!(exact_hc.window_total_wire_bytes > 0);
+        assert_eq!(
+            exact_hc.repair_window_total_wire_bytes, exact_hc.window_total_wire_bytes,
+            "same-deadline response wire bytes must be attributed to repair_window_traffic"
+        );
+        assert_eq!(
+            exact_hc.steady_state_total_wire_bytes, 0,
+            "no same-deadline wire bytes may leak into steady_state_traffic"
+        );
+        assert_eq!(
+            exact_hc.repair_window_ingress_bytes,
+            exact_hc.window_ingress_bytes
+        );
+        assert_eq!(exact_hc.steady_state_ingress_bytes, 0);
+
+        // Case 2: Repair horizon ends 1 ns BEFORE the final response & durable
+        // flush (`deadline_ns == t_flush_ns - 1`). Events at `deadline_ns + 1`
+        // must NOT be included: recovery remains incomplete (`None`) and the
+        // late response wire bytes are attributed to steady state.
+        let just_before = run_single_seed(
+            &build_manifest(1_000_000_000, exact_horizon_ns - 1),
+            &profile,
+            6300,
+        )
+        .expect("deadline minus 1ns run");
+        let before_dur = just_before.durability.as_ref().expect("durability active");
+        let before_dep = &just_before.stage2.departures[0];
+        let before_hc = just_before
+            .hosting_cost
+            .as_ref()
+            .expect("hosting_cost active");
+
+        assert_eq!(before_dep.deadline_ns, t_flush_ns - 1);
+        assert!(
+            !before_dur.recovery_completed,
+            "durable flush at deadline_ns + 1 must NOT satisfy recovery"
+        );
+        assert_eq!(before_dur.recovery_time_ns, None);
+        assert_eq!(before_dur.time_below_k2_ns, None);
+        assert_eq!(before_dep.t_restored_ns, None);
+        assert!(before_dur.unrestored_objects_at_deadline > 0);
+        assert!(
+            before_hc.steady_state_total_wire_bytes > 0 && before_hc.steady_state_ingress_bytes > 0,
+            "response wire bytes arriving at deadline_ns + 1 must be attributed to steady_state_traffic"
+        );
+        assert!(before_hc.repair_window_total_wire_bytes < before_hc.window_total_wire_bytes);
+        assert_eq!(
+            before_hc.repair_window_total_wire_bytes + before_hc.steady_state_total_wire_bytes,
+            before_hc.window_total_wire_bytes
+        );
+        assert_eq!(
+            before_hc.repair_window_egress_bytes + before_hc.steady_state_egress_bytes,
+            before_hc.window_egress_bytes
+        );
+        assert_eq!(
+            before_hc.repair_window_ingress_bytes + before_hc.steady_state_ingress_bytes,
+            before_hc.window_ingress_bytes
+        );
+        assert_eq!(
+            before_hc.repair_window_control_bytes + before_hc.steady_state_control_bytes,
+            before_hc.window_control_bytes
+        );
+        assert_eq!(
+            before_hc.repair_window_payload_bytes + before_hc.steady_state_payload_bytes,
+            before_hc.window_payload_bytes
+        );
+
+        // Case 3: Stepping to repair deadlines without scheduled callbacks
+        // never injects events or perturbs tie-breaking / trace fingerprints.
+        assert_eq!(exact.trace_fingerprint, wide.trace_fingerprint);
+        assert_eq!(just_before.trace_fingerprint, wide.trace_fingerprint);
+        assert_eq!(exact.trace_events, wide.trace_events);
+        assert_eq!(just_before.trace_events, wide.trace_events);
+
+        // Case 4: Edge boundary `deadline_ns == t_warm_ns` (departure starts
+        // before warmup and its inclusive deadline lands at exact `t_warm_ns`).
+        // `snapshot_at_warm` runs strictly before events at `t_warm_ns`, then
+        // `run_until(t_warm_ns)` drains events at `t_warm_ns` before finalizing
+        // the wave, so the same-nanosecond flush recovers and same-nanosecond
+        // wire bytes are conserved inside `[t_warm, t_end]` repair traffic.
+        let at_warm = run_single_seed(
+            &build_manifest(t_flush_ns, exact_horizon_ns),
+            &profile,
+            6300,
+        )
+        .expect("deadline == t_warm run");
+        let warm_dur = at_warm.durability.as_ref().expect("durability active");
+        let warm_hc = at_warm.hosting_cost.as_ref().expect("hosting_cost active");
+
+        assert!(warm_dur.recovery_completed);
+        assert_eq!(warm_dur.recovery_time_ns, Some(exact_horizon_ns));
+        assert!(
+            warm_hc.window_total_wire_bytes > 0
+                && warm_hc.window_total_wire_bytes < exact_hc.window_total_wire_bytes,
+            "only events at exact t_warm_ns (not pre-warm traffic) belong to [t_warm, t_end]"
+        );
+        assert_eq!(
+            warm_hc.repair_window_total_wire_bytes, warm_hc.window_total_wire_bytes,
+            "events at exact deadline_ns == t_warm_ns must be attributed to repair_window_traffic"
+        );
+        assert_eq!(warm_hc.steady_state_total_wire_bytes, 0);
+
+        // Case 5: Pre-warm repair horizon (`deadline_ns < t_warm_ns`) drains
+        // all events at exact `deadline_ns` before advancing to `t_warm_ns`,
+        // completing recovery while keeping pre-warm wire traffic out of the
+        // `[t_warm, t_end]` measurement window.
+        let pre_warm = run_single_seed(
+            &build_manifest(t_flush_ns + 1_000_000, exact_horizon_ns),
+            &profile,
+            6300,
+        )
+        .expect("pre-warm deadline run");
+        let pre_warm_dur = pre_warm.durability.as_ref().expect("durability active");
+        let pre_warm_hc = pre_warm.hosting_cost.as_ref().expect("hosting_cost active");
+
+        assert!(pre_warm_dur.recovery_completed);
+        assert_eq!(pre_warm_dur.recovery_time_ns, Some(exact_horizon_ns));
+        assert!(
+            pre_warm.stage2.departures[0]
+                .repair_window_wire
+                .total_wire_bytes()
+                > 0
+        );
+        assert_eq!(pre_warm_hc.window_total_wire_bytes, 0);
+        assert_eq!(pre_warm_hc.repair_window_total_wire_bytes, 0);
+        assert_eq!(pre_warm_hc.steady_state_total_wire_bytes, 0);
     }
 }
