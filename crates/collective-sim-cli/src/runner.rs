@@ -1674,6 +1674,7 @@ fn run_single_seed_inner(
             let deadline_ns = t_depart_ns.saturating_add(repair_horizon_ns);
 
             let obs_start = observer.clone();
+            let fatal_dep = Arc::clone(&fatal_error);
             let dep_ids_start = departed_host_ids.clone();
             let dep_tokens_start: Vec<(HostId, CancellationToken)> = departed_host_ids
                 .iter()
@@ -1697,14 +1698,21 @@ fn run_single_seed_inner(
                         tok.cancel();
                     }
                 }
-                obs_start.begin_departure_wave(
+                if let Err(err) = obs_start.begin_departure_wave(
                     dep_idx,
                     t_depart_ns,
                     repair_horizon_ns,
                     k_target_dep,
                     &actually_departed,
                     departed_original_publisher,
-                );
+                ) {
+                    record_fatal(
+                        &fatal_dep,
+                        RunError::new(format!(
+                            "departure wave {dep_idx} at {t_depart_ns} ns: {err}"
+                        )),
+                    );
+                }
             })?;
 
             let obs_end = observer.clone();
@@ -4373,12 +4381,16 @@ mod tests {
         // Wave 0: host 3 departs at t = 1_000; 3 survivors still hold `cid`, so
         // Wave 0 immediately reaches k_target = 3 at t = 1_000.
         sim.depart_host(HostId::new(3)).unwrap();
-        observer.begin_departure_wave(0, 1_000, 10_000, 3, &[HostId::new(3)], false);
+        observer
+            .begin_departure_wave(0, 1_000, 10_000, 3, &[HostId::new(3)], false)
+            .expect("wave 0 target calculation succeeds");
 
         // Wave 1: host 2 departs at t = 2_000 while Wave 0 is still open,
         // lowering durable replica count from 3 to 2 (< k_target = 3).
         sim.depart_host(HostId::new(2)).unwrap();
-        observer.begin_departure_wave(1, 2_000, 10_000, 3, &[HostId::new(2)], false);
+        observer
+            .begin_departure_wave(1, 2_000, 10_000, 3, &[HostId::new(2)], false)
+            .expect("wave 1 target calculation succeeds");
 
         // Unrelated metadata flush on surviving host 0 at t = 3_000: no replica
         // was deleted, so Wave 0 must NOT lose its earlier t_restored_ns = 1_000!
@@ -4977,5 +4989,293 @@ mod tests {
                 "partial outbound wire bytes before departure must be preserved"
             );
         }
+    }
+
+    #[test]
+    fn departure_effective_k_target_preserves_mandatory_pinned_editions_and_reachability() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 1. Depth-0 DAG with pinned original leaf on hosts 0, 1, and 2 where
+        // hosts 1 and 2 only fit a single 4096-byte leaf (~4130 B + pin meta).
+        // Host 0 edits the leaf and retains both editions; host 3 departs.
+        // Because hosts 1 and 2 must keep their pinned original leaf, only
+        // host 0 can hold the new leaf -> effective k_target must be 1, not 2.
+        let depth0_pinned = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-pinned-depth0-retained-editions",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 0,
+                    "fan_out": 1,
+                    "leaf_bytes": 4096,
+                    "publish_mode": "public",
+                    "pin_published_roots": true,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": {
+                    "enabled": false,
+                    "k_target": 2,
+                    "host_budgets": { "1": 7000, "2": 7000 }
+                },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 500,
+                    "editor_host": 0,
+                    "leaf_index": 0,
+                    "pin_new_root": true,
+                    "announce": false
+                }],
+                "departures": [{
+                    "at_ms": 2000,
+                    "repair_horizon_ms": 1000,
+                    "hosts": [3]
+                }]
+            }"#,
+        )
+        .expect("valid depth-0 pinned manifest");
+
+        let res0 = run_single_seed(&depth0_pinned, &profile, 505).expect("depth-0 run succeeds");
+        assert!(res0.safety.all_passed());
+        assert_eq!(res0.stage2.departures.len(), 1);
+        let dep0 = &res0.stage2.departures[0];
+        assert_eq!(dep0.configured_k_target, 2);
+        assert_eq!(dep0.k_target, 1);
+        assert!(dep0.recovery_completed);
+        assert_eq!(dep0.recovery_time_ns, Some(0));
+
+        // 2. Depth-1 DAG (`R0 -> {L0, L1}`, ~8.5 KiB total) pinned on hosts
+        // 0, 1, 2. Host 0 edits L0 -> L0' producing `R1 -> {L0', L1}` sharing
+        // L1 (~12.9 KiB deduplicated on host 0). Hosts 1 and 2 have 10 KiB
+        // budgets (enough for pinned-reachable `{R0, L0, L1}` only, NOT for
+        // `L0'`). Reachable descendants under pinned `R0` cannot be evicted,
+        // so effective k_target is 1.
+        let depth1_blocked = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-pinned-depth1-reachability-blocked",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 4096,
+                    "publish_mode": "public",
+                    "pin_published_roots": true,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": {
+                    "enabled": false,
+                    "k_target": 2,
+                    "host_budgets": { "0": 14500, "1": 10000, "2": 10000 }
+                },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 500,
+                    "editor_host": 0,
+                    "leaf_index": 0,
+                    "pin_new_root": true,
+                    "announce": false
+                }],
+                "departures": [{
+                    "at_ms": 2000,
+                    "repair_horizon_ms": 1000,
+                    "hosts": [3]
+                }]
+            }"#,
+        )
+        .expect("valid depth-1 blocked manifest");
+
+        let res1 = run_single_seed(&depth1_blocked, &profile, 505).expect("depth-1 blocked run");
+        assert!(res1.safety.all_passed());
+        let dep1 = &res1.stage2.departures[0];
+        assert_eq!(dep1.configured_k_target, 2);
+        assert_eq!(dep1.k_target, 1);
+
+        // 3. When host 1's budget is raised to 14,500 B, host 1 can keep its
+        // pinned-reachable `{R0, L0, L1}` AND store `{R1, L0'}` (sharing L1),
+        // while host 0 deduplicates shared L1 across pinned R0 and R1 -> k=2.
+        let depth1_feasible = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "departure-pinned-depth1-shared-dedup-feasible",
+                "windows": { "warmup_ms": 500, "measurement_ms": 3500 },
+                "hosts": { "count": 4, "storage_budget_bytes": 1048576 },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 4096,
+                    "publish_mode": "public",
+                    "pin_published_roots": true,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": {
+                    "enabled": false,
+                    "k_target": 2,
+                    "host_budgets": { "0": 14500, "1": 14500, "2": 10000 }
+                },
+                "edits": [{
+                    "at_ms": 1000,
+                    "convergence_deadline_ms": 500,
+                    "editor_host": 0,
+                    "leaf_index": 0,
+                    "pin_new_root": true,
+                    "announce": false
+                }],
+                "departures": [{
+                    "at_ms": 2000,
+                    "repair_horizon_ms": 1000,
+                    "hosts": [3]
+                }]
+            }"#,
+        )
+        .expect("valid depth-1 feasible manifest");
+
+        let res2 = run_single_seed(&depth1_feasible, &profile, 505).expect("depth-1 feasible run");
+        assert!(res2.safety.all_passed());
+        let dep2 = &res2.stage2.departures[0];
+        assert_eq!(dep2.configured_k_target, 2);
+        assert_eq!(dep2.k_target, 2);
+    }
+
+    #[test]
+    fn departure_wave_fails_explicitly_when_placement_search_exhausts_budget() {
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        // Construct 10 real content-addressed objects whose exact raw envelope
+        // lengths are multiples of 100: [700, 500, 500, 400, 400, 400, 300,
+        // 300, 200, 200], packing tightly into three 1300-byte bins as
+        // [700,400,200], [500,500,300], [400,400,300,200] where all greedy
+        // heuristics fail and DFS must search for the feasible witness.
+        let target_raw_sizes = [700usize, 500, 500, 400, 400, 400, 300, 300, 200, 200];
+        let mut objects: Vec<(Cid, Arc<[u8]>)> = Vec::with_capacity(target_raw_sizes.len());
+        let probe = encode_object(
+            &[],
+            &[0u8; 64],
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .expect("probe encode");
+        let overhead = probe.raw_bytes().len() - 64;
+        for (i, &target_len) in target_raw_sizes.iter().enumerate() {
+            let mut payload_len = target_len - overhead;
+            let encoded = loop {
+                let mut payload = vec![(i as u8).wrapping_add(1); payload_len];
+                payload[0] = i as u8;
+                let enc = encode_object(
+                    &[],
+                    &payload,
+                    CompressionCodec::NONE,
+                    WriteEncryption::None,
+                    &ObjectBounds::DRAFT_DEFAULT,
+                    FormatPolicy::AllowDraft,
+                )
+                .expect("object encode");
+                let actual = enc.raw_bytes().len();
+                if actual == target_len {
+                    break enc;
+                }
+                payload_len = payload_len + target_len - actual;
+            };
+            objects.push((encoded.cid().clone(), Arc::from(encoded.raw_bytes())));
+        }
+
+        // Host 0: full surviving holder (budget 1_000_000) holding all 10 objects.
+        // Hosts 1, 2, 3: surviving hosts with exact 1300-byte budgets (residual k=1).
+        // Host 4: departing host.
+        let mut sim = Simulator::new(SimConfig::new(42));
+        let budgets = [1_000_000u64, 1300, 1300, 1300, 1_000_000];
+        let mut stores = BTreeMap::new();
+        let mut transports = BTreeMap::new();
+        for (idx, &budget) in budgets.iter().enumerate() {
+            let ctx = sim
+                .add_host_with_id(HostId::new(idx as u64), SimHostConfig::new(budget))
+                .expect("add host");
+            let store = ctx.store().clone();
+            if idx == 0 {
+                let objs = objects.clone();
+                let s = store.clone();
+                sim.block_on(async move {
+                    for (cid, raw) in objs {
+                        s.put_object(&cid, raw).await.unwrap();
+                    }
+                    s.flush().await.unwrap();
+                })
+                .unwrap();
+            }
+            stores.insert(ctx.host_id(), store);
+            transports.insert(ctx.host_id(), ctx.transport().clone());
+        }
+
+        let edition = ActiveEdition {
+            edition_index: 0,
+            root_ref: ObjectRef::public(objects[0].0.clone()),
+            envelope_cid: None,
+            leaf_entries: objects
+                .iter()
+                .enumerate()
+                .map(|(pos, (cid, raw))| LogicalLeafEntry {
+                    cid: cid.clone(),
+                    leaf_position: pos,
+                    revision: 0,
+                    logical_bytes: raw.len() as u64,
+                })
+                .collect(),
+            leaf_paths: vec![],
+            leaf_payloads: vec![],
+            member_cids: objects.iter().map(|(cid, _)| cid.clone()).collect(),
+            retired: false,
+            in_u_corpus: true,
+        };
+
+        // 1. With a 1-node search budget that exhausts before finding the
+        // feasible residual k=1 placement (for configured k_target=2),
+        // begin_departure_wave MUST fail explicitly rather than downgrading
+        // k_target to 1 and reporting immediate recovery.
+        let exhausted_obs = Stage2Observer::new(stores.clone(), transports.clone(), false, 2, 1000);
+        exhausted_obs.set_placement_search_node_budget(1);
+        exhausted_obs.register_initial_edition(edition.clone(), 0);
+        sim.depart_host(HostId::new(4)).unwrap();
+
+        let err = exhausted_obs
+            .begin_departure_wave(0, 1_000, 10_000, 2, &[HostId::new(4)], false)
+            .expect_err("search exhaustion must error rather than downgrade k_target");
+        assert_eq!(err.configured_k_target, 2);
+        assert_eq!(err.unresolved_k, 2);
+        assert_eq!(err.node_budget, 1);
+        let finished_err = exhausted_obs.finish(0, 2_000, BTreeMap::new(), BTreeMap::new());
+        assert!(
+            finished_err.departures.is_empty(),
+            "exhausted departure wave must not record a downgraded recovery tracker"
+        );
+
+        // 2. With the default search budget on the exact same surviving stores,
+        // the solver proves k=2 is physically achievable (and not yet restored).
+        let exact_obs = Stage2Observer::new(stores, transports, false, 2, 1000);
+        exact_obs.register_initial_edition(edition, 0);
+        exact_obs
+            .begin_departure_wave(0, 1_000, 10_000, 2, &[HostId::new(4)], false)
+            .expect("exact search determines k_target=2");
+        exact_obs.finalize_departure_wave(0, 2_000);
+        let finished_ok = exact_obs.finish(0, 2_000, BTreeMap::new(), BTreeMap::new());
+        assert_eq!(finished_ok.departures.len(), 1);
+        assert_eq!(finished_ok.departures[0].k_target, 2);
+        assert!(!finished_ok.departures[0].recovery_completed);
     }
 }

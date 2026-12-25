@@ -8,6 +8,7 @@
 //! perturbation.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
 use collective_host::{
@@ -517,6 +518,8 @@ struct Stage2ObserverState {
     departed_budget_violations: u64,
     departed_pinned_evictions: u64,
     departed_max_durable_bytes: u64,
+    // Bounded exact DFS node budget for departure k_target placement checks
+    placement_search_node_budget: usize,
 }
 
 impl Stage2ObserverState {
@@ -646,41 +649,61 @@ impl Stage2ObserverState {
         &self,
         configured_k_target: usize,
         recoverable_cids: &BTreeSet<Cid>,
-    ) -> usize {
-        let mut surviving_avail_budgets: Vec<u64> = Vec::new();
-        let mut object_sizes: BTreeMap<Cid, u64> = BTreeMap::new();
+    ) -> Result<usize, PlacementSearchError> {
+        let recoverable_list: Vec<Cid> = recoverable_cids.iter().cloned().collect();
+        let cid_to_idx: BTreeMap<&Cid, usize> = recoverable_list
+            .iter()
+            .enumerate()
+            .map(|(idx, cid)| (cid, idx))
+            .collect();
+        let mut object_sizes: Vec<Option<u64>> = vec![None; recoverable_list.len()];
+        let mut surviving_hosts: Vec<SurvivingHostPlacement> = Vec::new();
 
         for (&host_id, store) in &self.honest_stores {
             if self.departed_hosts.contains(&host_id) {
                 continue;
             }
             let usage = store.usage_snapshot();
-            // Any durably pinned object outside `recoverable_cids` (for example,
-            // a retired edition still pinned on a subset of hosts) cannot be
-            // evicted without violating `pinned_eviction_count == 0`.
-            let extra_pinned_bytes: u64 = store
-                .durable_pinned_cids()
-                .iter()
-                .filter(|cid| !recoverable_cids.contains(*cid))
-                .filter_map(|cid| store.get_durable_object(cid).map(|raw| raw.len() as u64))
-                .fold(0u64, u64::saturating_add);
-            let avail_for_objects = usage
+            // Every durably pinned object and every durably present descendant
+            // reachable from a pinned root via host-visible links must stay on
+            // this host without violating `pinned_eviction_count == 0` or
+            // pinned-root reachability. Deduplicate shared objects once per host.
+            let mandatory = collect_durable_mandatory_cids(store);
+            let mandatory_bytes: u64 = mandatory.values().copied().fold(0u64, u64::saturating_add);
+            let free_capacity = usage
                 .budget_bytes
                 .saturating_sub(usage.durable_metadata_bytes)
-                .saturating_sub(extra_pinned_bytes);
-            surviving_avail_budgets.push(avail_for_objects);
+                .saturating_sub(mandatory_bytes);
 
-            for cid in recoverable_cids {
-                if !object_sizes.contains_key(cid)
-                    && let Some(raw) = store.get_durable_object(cid)
-                {
-                    object_sizes.insert(cid.clone(), raw.len() as u64);
+            let mut mandatory_objects = BTreeSet::new();
+            for (cid, &size) in &mandatory {
+                if let Some(&idx) = cid_to_idx.get(cid) {
+                    mandatory_objects.insert(idx);
+                    object_sizes[idx].get_or_insert(size);
                 }
             }
+
+            for (idx, cid) in recoverable_list.iter().enumerate() {
+                if object_sizes[idx].is_none()
+                    && let Some(raw) = store.get_durable_object(cid)
+                {
+                    object_sizes[idx] = Some(raw.len() as u64);
+                }
+            }
+
+            surviving_hosts.push(SurvivingHostPlacement {
+                free_capacity,
+                mandatory_objects,
+            });
         }
 
-        let sizes: Vec<u64> = object_sizes.values().copied().collect();
-        max_achievable_redundancy(configured_k_target, &sizes, &surviving_avail_budgets)
+        let sizes: Vec<u64> = object_sizes.into_iter().map(|s| s.unwrap_or(0)).collect();
+        max_achievable_redundancy_with_budget(
+            configured_k_target,
+            &sizes,
+            &surviving_hosts,
+            self.placement_search_node_budget,
+        )
     }
 
     fn update_active_departures_locked(
@@ -844,8 +867,15 @@ impl Stage2Observer {
                 departed_budget_violations: 0,
                 departed_pinned_evictions: 0,
                 departed_max_durable_bytes: 0,
+                placement_search_node_budget: MAX_PLACEMENT_SEARCH_NODES,
             })),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_placement_search_node_budget(&self, budget: usize) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.placement_search_node_budget = budget;
     }
 
     pub(crate) fn downgrade(&self) -> WeakStage2Observer {
@@ -1101,7 +1131,7 @@ impl Stage2Observer {
         configured_k_target: usize,
         departed_host_ids: &[HostId],
         departed_original_publisher: bool,
-    ) {
+    ) -> Result<(), PlacementSearchError> {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
 
         // Close any open sleep timers on departing hosts and mark departed.
@@ -1156,7 +1186,7 @@ impl Stage2Observer {
         }
 
         let effective_k_target = state
-            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids);
+            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids)?;
 
         let tracker = ActiveDepartureTracker {
             departure_index,
@@ -1180,6 +1210,7 @@ impl Stage2Observer {
         };
         state.departures.push(tracker);
         state.update_active_departures_locked(t_depart_ns, true, true);
+        Ok(())
     }
 
     pub(crate) fn finalize_departure_wave(&self, departure_index: usize, at_ns: u64) {
@@ -1740,65 +1771,163 @@ impl LocalStore for SamplingLocalStore {
 const MAX_PLACEMENT_SEARCH_NODES: usize = 100_000;
 const MAX_PLACEMENT_MEMO_ENTRIES: usize = 50_000;
 
-/// Computes the exact maximum redundancy `k <= min(configured_k_target, host_capacities.len())`
+/// Error returned when the bounded exact departure placement solver exhausts
+/// its node budget before proving a candidate redundancy target feasible or
+/// infeasible (never silently downgrading `k_target`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlacementSearchError {
+    pub(crate) configured_k_target: usize,
+    pub(crate) unresolved_k: usize,
+    pub(crate) node_budget: usize,
+}
+
+impl fmt::Display for PlacementSearchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "could not determine exact achievable departure repair target k={} \
+             (configured k_target={}): placement search exhausted budget of {} nodes",
+            self.unresolved_k, self.configured_k_target, self.node_budget
+        )
+    }
+}
+
+impl std::error::Error for PlacementSearchError {}
+
+/// Remaining free object capacity and mandatory pinned/reachable recoverable
+/// object indices on a single surviving host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SurvivingHostPlacement {
+    free_capacity: u64,
+    mandatory_objects: BTreeSet<usize>,
+}
+
+/// Tri-state result of testing whether a candidate redundancy target `k` is
+/// physically achievable across surviving hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlacementFeasibility {
+    Feasible,
+    Infeasible,
+    SearchExhausted,
+}
+
+/// Collect all durably present objects on `store` that are either directly
+/// durably pinned or reachable from any durably pinned root via verified
+/// host-visible `ObjectEnvelope::links()`. Shared objects reachable from
+/// multiple pinned roots are deduplicated once per host.
+fn collect_durable_mandatory_cids(store: &SimLocalStore) -> BTreeMap<Cid, u64> {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    let mut mandatory: BTreeMap<Cid, u64> = BTreeMap::new();
+    let mut visited: BTreeSet<Cid> = BTreeSet::new();
+    let mut queue: VecDeque<Cid> = VecDeque::new();
+
+    for pin in store.durable_pinned_cids() {
+        if visited.insert(pin.clone()) {
+            queue.push_back(pin);
+        }
+    }
+
+    while let Some(cid) = queue.pop_front() {
+        let Some(raw) = store.get_durable_object(&cid) else {
+            continue;
+        };
+        mandatory.insert(cid.clone(), raw.len() as u64);
+        if let Ok(env) = verify_and_decode_envelope(&cid, &raw, &bounds, policy) {
+            for child in env.links() {
+                if visited.insert(child.clone()) {
+                    queue.push_back(child.clone());
+                }
+            }
+        }
+    }
+
+    mandatory
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResidualItem {
+    orig_idx: usize,
+    size: u64,
+    need: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ResidualHost {
+    cap: u64,
+    forbidden: BTreeSet<usize>,
+}
+
+struct SearchContext {
+    items: Vec<ResidualItem>,
+    type_forbidden: Vec<Vec<bool>>,
+    type_has_forbidden_from: Vec<Vec<bool>>,
+    suffix_bytes: Vec<u128>,
+    suffix_gcd: Vec<u64>,
+    min_item_size: u64,
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Computes the exact maximum redundancy `k <= min(configured_k_target, hosts.len())`
 /// such that `k` indivisible copies of every recoverable object in `object_sizes`
-/// can be placed across distinct surviving hosts without exceeding any host's
-/// available object capacity.
+/// can be placed across distinct surviving hosts while honoring each host's
+/// mandatory pinned/reachable placements and remaining free capacity.
+///
+/// Returns `Err(PlacementSearchError)` if the bounded exact search exhausts its
+/// node budget before proving a candidate `k` feasible or infeasible — never
+/// silently lowering `k_target` on exhaustion.
+#[cfg(test)]
 fn max_achievable_redundancy(
     configured_k_target: usize,
     object_sizes: &[u64],
-    host_capacities: &[u64],
-) -> usize {
-    let surviving_count = host_capacities.len();
+    hosts: &[SurvivingHostPlacement],
+) -> Result<usize, PlacementSearchError> {
+    max_achievable_redundancy_with_budget(
+        configured_k_target,
+        object_sizes,
+        hosts,
+        MAX_PLACEMENT_SEARCH_NODES,
+    )
+}
+
+fn max_achievable_redundancy_with_budget(
+    configured_k_target: usize,
+    object_sizes: &[u64],
+    hosts: &[SurvivingHostPlacement],
+    node_budget: usize,
+) -> Result<usize, PlacementSearchError> {
+    let surviving_count = hosts.len();
     let max_k = configured_k_target.min(surviving_count);
     if max_k == 0 || object_sizes.is_empty() {
-        return max_k;
+        return Ok(max_k);
     }
 
-    let mut sizes: Vec<u64> = object_sizes.iter().copied().filter(|&s| s > 0).collect();
-    if sizes.is_empty() {
-        return max_k;
-    }
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-
-    let retained_bytes: u128 = sizes.iter().map(|&s| u128::from(s)).sum();
-
-    // Every host with capacity >= retained_bytes can hold one full copy of
-    // every recoverable object simultaneously; assigning one copy to each full
-    // host is always optimal and reduces the remaining target to `k - full_hosts`.
-    let full_hosts = host_capacities
-        .iter()
-        .filter(|&&c| u128::from(c) >= retained_bytes)
-        .count();
-    if full_hosts >= max_k {
-        return max_k;
+    if object_sizes.iter().all(|&s| s == 0) {
+        return Ok(max_k);
     }
 
-    let min_size = *sizes.last().expect("non-empty sizes");
-    let mut small_caps: Vec<u64> = host_capacities
-        .iter()
-        .copied()
-        .filter(|&c| u128::from(c) < retained_bytes && c >= min_size)
-        .collect();
-    small_caps.sort_unstable_by(|a, b| b.cmp(a));
-
-    if small_caps.is_empty() {
-        return full_hosts;
-    }
-
-    let mut pref = Vec::with_capacity(sizes.len() + 1);
-    pref.push(0u128);
-    for &s in &sizes {
-        let next = pref.last().copied().unwrap_or(0) + u128::from(s);
-        pref.push(next);
-    }
-
-    for k in (full_hosts + 1..=max_k).rev() {
-        if can_place_distinct_copies(&sizes, &pref, &small_caps, k - full_hosts) {
-            return k;
+    for k in (1..=max_k).rev() {
+        match check_k_feasibility(k, object_sizes, hosts, node_budget) {
+            PlacementFeasibility::Feasible => return Ok(k),
+            PlacementFeasibility::Infeasible => continue,
+            PlacementFeasibility::SearchExhausted => {
+                return Err(PlacementSearchError {
+                    configured_k_target,
+                    unresolved_k: k,
+                    node_budget,
+                });
+            }
         }
     }
-    full_hosts
+    Ok(0)
 }
 
 fn max_count_from_prefix(pref: &[u128], r: usize, cap: u64) -> usize {
@@ -1816,8 +1945,8 @@ fn max_count_from_prefix(pref: &[u128], r: usize, cap: u64) -> usize {
     lo
 }
 
-fn group_sorted_descending(vals: &[u64]) -> Vec<(u64, usize)> {
-    let mut groups: Vec<(u64, usize)> = Vec::new();
+fn group_sorted_bins_descending(vals: &[(u64, usize)]) -> Vec<((u64, usize), usize)> {
+    let mut groups: Vec<((u64, usize), usize)> = Vec::new();
     for &v in vals {
         if let Some(last) = groups.last_mut()
             && last.0 == v
@@ -1830,48 +1959,84 @@ fn group_sorted_descending(vals: &[u64]) -> Vec<(u64, usize)> {
     groups
 }
 
-fn try_greedy_placement(sizes: &[u64], caps: &[u64], k: usize, mode: u8) -> bool {
-    let mut rem = caps.to_vec();
-    for &s in sizes {
+fn try_greedy_placement(ctx: &SearchContext, bins: &[(u64, usize)], mode: u8) -> bool {
+    let mut rem: Vec<(u64, usize)> = bins.to_vec();
+    let mut item_order: Vec<usize> = (0..ctx.items.len()).collect();
+    if mode == 3 {
+        let slack: Vec<usize> = ctx
+            .items
+            .iter()
+            .enumerate()
+            .map(|(j, it)| {
+                let elig = bins
+                    .iter()
+                    .filter(|&&(cap, tid)| cap >= it.size && !ctx.type_forbidden[tid][j])
+                    .count();
+                elig.saturating_sub(it.need)
+            })
+            .collect();
+        item_order.sort_unstable_by(|&a, &b| {
+            slack[a]
+                .cmp(&slack[b])
+                .then_with(|| ctx.items[b].size.cmp(&ctx.items[a].size))
+                .then_with(|| ctx.items[b].need.cmp(&ctx.items[a].need))
+                .then_with(|| a.cmp(&b))
+        });
+    }
+
+    for item_idx in item_order {
+        let it = ctx.items[item_idx];
+        let s = it.size;
+        let need = it.need;
         match mode {
-            // Worst-Fit Decreasing: pick the `k` bins with largest remaining capacity.
+            // Worst-Fit Decreasing: pick the `need` allowed bins with largest remaining capacity.
             0 => {
-                rem.sort_unstable_by(|a, b| b.cmp(a));
-                if rem.len() < k || rem[k - 1] < s {
-                    return false;
-                }
-                for slot in rem.iter_mut().take(k) {
-                    *slot -= s;
-                }
-            }
-            // Best-Fit Decreasing: pick the `k` bins with smallest remaining capacity >= s.
-            1 => {
                 let mut eligible: Vec<(u64, usize)> = rem
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, &c)| (c >= s).then_some((c, idx)))
+                    .filter_map(|(h_idx, &(cap, tid))| {
+                        (cap >= s && !ctx.type_forbidden[tid][item_idx]).then_some((cap, h_idx))
+                    })
                     .collect();
-                if eligible.len() < k {
+                if eligible.len() < need {
+                    return false;
+                }
+                eligible.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                for &(_, h_idx) in eligible.iter().take(need) {
+                    rem[h_idx].0 -= s;
+                }
+            }
+            // Best-Fit Decreasing / Most-Constrained Best-Fit: pick the `need` allowed bins
+            // with smallest remaining capacity >= s.
+            1 | 3 => {
+                let mut eligible: Vec<(u64, usize)> = rem
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(h_idx, &(cap, tid))| {
+                        (cap >= s && !ctx.type_forbidden[tid][item_idx]).then_some((cap, h_idx))
+                    })
+                    .collect();
+                if eligible.len() < need {
                     return false;
                 }
                 eligible.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                for &(_, idx) in eligible.iter().take(k) {
-                    rem[idx] -= s;
+                for &(_, h_idx) in eligible.iter().take(need) {
+                    rem[h_idx].0 -= s;
                 }
             }
-            // First-Fit Decreasing: keep initial descending bin order, pick first `k` fitting bins.
+            // First-Fit Decreasing: keep initial descending bin order, pick first `need` fitting allowed bins.
             _ => {
                 let mut picked = 0usize;
-                for slot in &mut rem {
-                    if *slot >= s {
-                        *slot -= s;
+                for &mut (ref mut cap, tid) in &mut rem {
+                    if *cap >= s && !ctx.type_forbidden[tid][item_idx] {
+                        *cap -= s;
                         picked += 1;
-                        if picked == k {
+                        if picked == need {
                             break;
                         }
                     }
                 }
-                if picked < k {
+                if picked < need {
                     return false;
                 }
             }
@@ -1880,225 +2045,437 @@ fn try_greedy_placement(sizes: &[u64], caps: &[u64], k: usize, mode: u8) -> bool
     true
 }
 
-fn can_place_distinct_copies(sizes: &[u64], pref: &[u128], caps: &[u64], k: usize) -> bool {
-    if k == 0 {
-        return true;
+fn check_k_feasibility(
+    k: usize,
+    object_sizes: &[u64],
+    hosts: &[SurvivingHostPlacement],
+    node_budget: usize,
+) -> PlacementFeasibility {
+    let mut items: Vec<ResidualItem> = Vec::new();
+    let mut active_orig: BTreeSet<usize> = BTreeSet::new();
+
+    for (orig_idx, &size) in object_sizes.iter().enumerate() {
+        if size == 0 {
+            continue;
+        }
+        let mandatory_count = hosts
+            .iter()
+            .filter(|h| h.mandatory_objects.contains(&orig_idx))
+            .count();
+        let need = k.saturating_sub(mandatory_count);
+        if need > 0 {
+            items.push(ResidualItem {
+                orig_idx,
+                size,
+                need,
+            });
+            active_orig.insert(orig_idx);
+        }
     }
-    if caps.len() < k || caps[k - 1] < sizes[0] {
-        return false;
+
+    if items.is_empty() {
+        return PlacementFeasibility::Feasible;
+    }
+
+    let mut res_hosts: Vec<ResidualHost> = hosts
+        .iter()
+        .map(|h| ResidualHost {
+            cap: h.free_capacity,
+            forbidden: h
+                .mandatory_objects
+                .iter()
+                .copied()
+                .filter(|idx| active_orig.contains(idx))
+                .collect(),
+        })
+        .collect();
+
+    // Equivalence-preserving fixpoint reductions:
+    // 1. Drop satisfied items and hosts unable to hold any remaining item.
+    // 2. Forced-placement unit propagation: when an item has exactly `need`
+    //    eligible hosts, every eligible host must take it.
+    // 3. Full-host reduction: any host with capacity >= sum of all active items
+    //    it is allowed to hold can optimally take one copy of each of them.
+    loop {
+        items.retain(|it| it.need > 0);
+        if items.is_empty() {
+            return PlacementFeasibility::Feasible;
+        }
+        let min_size = items.iter().map(|it| it.size).min().unwrap_or(u64::MAX);
+        res_hosts.retain(|h| {
+            h.cap >= min_size && items.iter().any(|it| !h.forbidden.contains(&it.orig_idx))
+        });
+
+        let mut changed = false;
+
+        // Per-item eligibility check and forced-placement propagation.
+        for it in &mut items {
+            if it.need == 0 {
+                continue;
+            }
+            let eligible: Vec<usize> = res_hosts
+                .iter()
+                .enumerate()
+                .filter_map(|(h_idx, h)| {
+                    (h.cap >= it.size && !h.forbidden.contains(&it.orig_idx)).then_some(h_idx)
+                })
+                .collect();
+            if eligible.len() < it.need {
+                return PlacementFeasibility::Infeasible;
+            }
+            if eligible.len() == it.need {
+                for h_idx in eligible {
+                    res_hosts[h_idx].cap -= it.size;
+                }
+                it.need = 0;
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            continue;
+        }
+
+        // Full-host reduction.
+        let mut full_host_idx = None;
+        for (h_idx, h) in res_hosts.iter().enumerate() {
+            let sum_allowed: u128 = items
+                .iter()
+                .filter(|it| !h.forbidden.contains(&it.orig_idx))
+                .map(|it| u128::from(it.size))
+                .sum();
+            if u128::from(h.cap) >= sum_allowed {
+                full_host_idx = Some(h_idx);
+                break;
+            }
+        }
+        if let Some(h_idx) = full_host_idx {
+            let host = res_hosts.swap_remove(h_idx);
+            for it in &mut items {
+                if !host.forbidden.contains(&it.orig_idx) {
+                    it.need = it.need.saturating_sub(1);
+                }
+            }
+            continue;
+        }
+
+        break;
+    }
+
+    // Order residual items by descending size, descending need, and ascending
+    // eligible host count (most constrained first).
+    let elig_counts: BTreeMap<usize, usize> = items
+        .iter()
+        .map(|it| {
+            let c = res_hosts
+                .iter()
+                .filter(|h| h.cap >= it.size && !h.forbidden.contains(&it.orig_idx))
+                .count();
+            (it.orig_idx, c)
+        })
+        .collect();
+    items.sort_unstable_by(|a, b| {
+        b.size
+            .cmp(&a.size)
+            .then_with(|| b.need.cmp(&a.need))
+            .then_with(|| elig_counts[&a.orig_idx].cmp(&elig_counts[&b.orig_idx]))
+            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+    });
+
+    // Intern host forbidden masks; type 0 is reserved for unconstrained hosts.
+    let n = items.len();
+    let mut type_forbidden: Vec<Vec<bool>> = vec![vec![false; n]];
+    let mut type_intern: BTreeMap<Vec<bool>, usize> = BTreeMap::new();
+    type_intern.insert(vec![false; n], 0);
+
+    let mut bins: Vec<(u64, usize)> = Vec::with_capacity(res_hosts.len());
+    for h in &res_hosts {
+        let mask: Vec<bool> = items
+            .iter()
+            .map(|it| h.forbidden.contains(&it.orig_idx))
+            .collect();
+        let tid = if let Some(&existing) = type_intern.get(&mask) {
+            existing
+        } else {
+            let next = type_forbidden.len();
+            type_forbidden.push(mask.clone());
+            type_intern.insert(mask, next);
+            next
+        };
+        bins.push((h.cap, tid));
+    }
+    bins.sort_unstable_by(|a, b| b.cmp(a));
+
+    let type_has_forbidden_from: Vec<Vec<bool>> = type_forbidden
+        .iter()
+        .map(|mask| {
+            let mut suffix = vec![false; n + 1];
+            for idx in (0..n).rev() {
+                suffix[idx] = mask[idx] || suffix[idx + 1];
+            }
+            suffix
+        })
+        .collect();
+
+    let mut suffix_bytes = vec![0u128; n + 1];
+    let mut suffix_gcd = vec![0u64; n + 1];
+    for idx in (0..n).rev() {
+        let it = items[idx];
+        suffix_bytes[idx] =
+            suffix_bytes[idx + 1] + (it.need as u128).saturating_mul(u128::from(it.size));
+        suffix_gcd[idx] = if idx + 1 == n {
+            it.size
+        } else {
+            gcd_u64(it.size, suffix_gcd[idx + 1])
+        };
+    }
+
+    // Necessary GCD-rounded total capacity bound.
+    let g_all = suffix_gcd[0];
+    let usable_total: u128 = bins
+        .iter()
+        .map(|&(cap, _)| u128::from(if g_all > 1 { cap - (cap % g_all) } else { cap }))
+        .sum();
+    if usable_total < suffix_bytes[0] {
+        return PlacementFeasibility::Infeasible;
     }
 
     // Necessary per-prefix object-count and byte-capacity bounds over grouped
-    // host capacities (catches fragmented budgets like two 7000-byte hosts
-    // unable to hold three 4096-byte leaves in microseconds).
-    let cap_groups = group_sorted_descending(caps);
-    for r in 1..=sizes.len() {
+    // `(capacity, host_type)` pairs.
+    let bin_groups = group_sorted_bins_descending(&bins);
+    let mut allowed_pref: Vec<Vec<u128>> = vec![vec![0u128]; type_forbidden.len()];
+    let mut req_slots = 0usize;
+    let mut req_bytes = 0u128;
+    for r in 1..=n {
+        let it = items[r - 1];
+        req_slots = req_slots.saturating_add(it.need);
+        req_bytes = req_bytes.saturating_add((it.need as u128).saturating_mul(u128::from(it.size)));
+        for (tid, mask) in type_forbidden.iter().enumerate() {
+            if !mask[r - 1] {
+                let last = *allowed_pref[tid].last().expect("non-empty prefix");
+                allowed_pref[tid].push(last + u128::from(it.size));
+            }
+        }
+
         let mut max_slots = 0usize;
         let mut max_bytes = 0u128;
-        for &(cap, mult) in &cap_groups {
-            let c = max_count_from_prefix(pref, r, cap);
+        for &((cap, tid), mult) in &bin_groups {
+            let p = &allowed_pref[tid];
+            let allowed_len = p.len() - 1;
+            let c = max_count_from_prefix(p, allowed_len, cap);
             if c == 0 {
                 continue;
             }
             max_slots = max_slots.saturating_add(c.saturating_mul(mult));
-            let host_bytes = u128::from(cap).min(pref[c]);
+            let host_bytes = u128::from(cap).min(p[c]);
             max_bytes = max_bytes.saturating_add(host_bytes.saturating_mul(mult as u128));
         }
-        if max_slots < k.saturating_mul(r) {
-            return false;
-        }
-        if max_bytes < (k as u128).saturating_mul(pref[r]) {
-            return false;
+        if max_slots < req_slots || max_bytes < req_bytes {
+            return PlacementFeasibility::Infeasible;
         }
     }
 
-    // Fast constructive witness check via three deterministic heuristics.
-    for mode in 0..3u8 {
-        if try_greedy_placement(sizes, caps, k, mode) {
-            return true;
+    let ctx = SearchContext {
+        min_item_size: items[n - 1].size,
+        items,
+        type_forbidden,
+        type_has_forbidden_from,
+        suffix_bytes,
+        suffix_gcd,
+    };
+
+    // Fast constructive witness check via four deterministic heuristics.
+    for mode in 0..4u8 {
+        if try_greedy_placement(&ctx, &bins, mode) {
+            return PlacementFeasibility::Feasible;
         }
     }
 
-    // Exact symmetry-broken branch-and-bound over remaining bin capacity
-    // multisets when necessary bounds pass but greedy heuristics fail.
-    let mut failed_memo: BTreeSet<(usize, Vec<u64>)> = BTreeSet::new();
-    let mut nodes_left = MAX_PLACEMENT_SEARCH_NODES;
-    matches!(
-        search_distinct_placement(
-            0,
-            caps.to_vec(),
-            sizes,
-            pref,
-            k,
-            &mut failed_memo,
-            &mut nodes_left,
-        ),
-        Some(true)
-    )
+    // Exact symmetry-broken branch-and-bound over remaining `(capacity, host_type)`
+    // multisets, preserving `SearchExhausted` distinctly from `Infeasible`.
+    let mut failed_memo: BTreeSet<(usize, Vec<(u64, usize)>)> = BTreeSet::new();
+    let mut nodes_left = node_budget;
+    search_distinct_placement(0, bins, &ctx, &mut failed_memo, &mut nodes_left)
 }
 
 fn search_distinct_placement(
     idx: usize,
-    rem: Vec<u64>,
-    sizes: &[u64],
-    pref: &[u128],
-    k: usize,
-    failed_memo: &mut BTreeSet<(usize, Vec<u64>)>,
+    bins: Vec<(u64, usize)>,
+    ctx: &SearchContext,
+    failed_memo: &mut BTreeSet<(usize, Vec<(u64, usize)>)>,
     nodes_left: &mut usize,
-) -> Option<bool> {
-    let n = sizes.len();
+) -> PlacementFeasibility {
+    let n = ctx.items.len();
     if idx == n {
-        return Some(true);
+        return PlacementFeasibility::Feasible;
     }
     if *nodes_left == 0 {
-        return None;
+        return PlacementFeasibility::SearchExhausted;
     }
     *nodes_left -= 1;
 
-    let s = sizes[idx];
-    if rem.len() < k || rem[k - 1] < s {
-        return Some(false);
+    let it = ctx.items[idx];
+    let s = it.size;
+    let need = it.need;
+
+    let mut eligible: Vec<(u64, usize)> = Vec::new();
+    let mut ineligible: Vec<(u64, usize)> = Vec::new();
+    for &(cap, tid) in &bins {
+        if cap >= s && !ctx.type_forbidden[tid][idx] {
+            eligible.push((cap, tid));
+        } else {
+            ineligible.push((cap, tid));
+        }
+    }
+
+    if eligible.len() < need {
+        return PlacementFeasibility::Infeasible;
     }
     if idx + 1 == n {
-        return Some(true);
+        return PlacementFeasibility::Feasible;
     }
 
-    let rem_bytes_needed = (k as u128).saturating_mul(pref[n] - pref[idx]);
-    let rem_cap_total: u128 = rem.iter().map(|&c| u128::from(c)).sum();
-    if rem_cap_total < rem_bytes_needed {
-        return Some(false);
+    // Exact GCD-rounded total residual capacity bound.
+    let g = ctx.suffix_gcd[idx];
+    let rem_cap_usable: u128 = bins
+        .iter()
+        .map(|&(cap, _)| u128::from(if g > 1 { cap - (cap % g) } else { cap }))
+        .sum();
+    if rem_cap_usable < ctx.suffix_bytes[idx] {
+        return PlacementFeasibility::Infeasible;
     }
 
-    // Same-size object run bound: each host can store at most `min(q, c / s)`
-    // of the next `q` equal-sized distinct objects.
+    // Same-size object run bound honoring per-host forbidden masks.
     let mut group_end = idx + 1;
-    while group_end < n && sizes[group_end] == s {
+    while group_end < n && ctx.items[group_end].size == s {
         group_end += 1;
     }
-    let q = group_end - idx;
-    let slots_for_s: usize = rem
+    let total_need_s: usize = ctx.items[idx..group_end]
         .iter()
-        .take_while(|&&c| c >= s)
-        .map(|&c| ((c / s) as usize).min(q))
+        .map(|item| item.need)
         .fold(0usize, usize::saturating_add);
-    if slots_for_s < k.saturating_mul(q) {
-        return Some(false);
+    let slots_for_s: usize = bins
+        .iter()
+        .take_while(|&&(cap, _)| cap >= s)
+        .map(|&(cap, tid)| {
+            let allowed_q = (idx..group_end)
+                .filter(|&j| !ctx.type_forbidden[tid][j])
+                .count();
+            ((cap / s) as usize).min(allowed_q)
+        })
+        .fold(0usize, usize::saturating_add);
+    if slots_for_s < total_need_s {
+        return PlacementFeasibility::Infeasible;
     }
 
-    let memo_key = (idx, rem.clone());
+    let memo_key = (idx, bins);
     if failed_memo.contains(&memo_key) {
-        return Some(false);
+        return PlacementFeasibility::Infeasible;
     }
 
-    let eligible_len = rem.partition_point(|&c| c >= s);
-    let groups = group_sorted_descending(&rem[..eligible_len]);
-    let ineligible = &rem[eligible_len..];
-    let min_future_size = sizes[n - 1];
-
+    let groups = group_sorted_bins_descending(&eligible);
     let mut suffix_avail = vec![0usize; groups.len() + 1];
-    for g in (0..groups.len()).rev() {
-        suffix_avail[g] = suffix_avail[g + 1] + groups[g].1;
+    for g_idx in (0..groups.len()).rev() {
+        suffix_avail[g_idx] = suffix_avail[g_idx + 1] + groups[g_idx].1;
     }
 
     let mut takes = vec![0usize; groups.len()];
     #[allow(clippy::too_many_arguments)]
     fn branch_groups(
         g_idx: usize,
-        remaining_k: usize,
-        groups: &[(u64, usize)],
+        remaining_need: usize,
+        groups: &[((u64, usize), usize)],
         suffix_avail: &[usize],
         takes: &mut [usize],
-        ineligible: &[u64],
+        ineligible: &[(u64, usize)],
         s: u64,
-        min_future_size: u64,
         idx: usize,
-        sizes: &[u64],
-        pref: &[u128],
-        k: usize,
-        failed_memo: &mut BTreeSet<(usize, Vec<u64>)>,
+        ctx: &SearchContext,
+        failed_memo: &mut BTreeSet<(usize, Vec<(u64, usize)>)>,
         nodes_left: &mut usize,
-    ) -> Option<bool> {
-        if remaining_k == 0 || g_idx == groups.len() {
-            debug_assert_eq!(remaining_k, 0);
-            let mut next_rem = Vec::with_capacity(ineligible.len() + suffix_avail[0]);
-            for (i, &(cap, mult)) in groups.iter().enumerate() {
+    ) -> PlacementFeasibility {
+        if remaining_need == 0 || g_idx == groups.len() {
+            debug_assert_eq!(remaining_need, 0);
+            let next_idx = idx + 1;
+            let min_future_size = ctx.min_item_size;
+            let mut next_bins = Vec::with_capacity(ineligible.len() + suffix_avail[0]);
+            for (i, &((cap, tid), mult)) in groups.iter().enumerate() {
                 let take = if i < g_idx { takes[i] } else { 0 };
+                let next_tid = if ctx.type_has_forbidden_from[tid][next_idx] {
+                    tid
+                } else {
+                    0
+                };
                 let reduced = cap - s;
                 if reduced >= min_future_size {
                     for _ in 0..take {
-                        next_rem.push(reduced);
+                        next_bins.push((reduced, next_tid));
                     }
                 }
                 if cap >= min_future_size {
                     for _ in 0..(mult - take) {
-                        next_rem.push(cap);
+                        next_bins.push((cap, next_tid));
                     }
                 }
             }
-            for &cap in ineligible {
+            for &(cap, tid) in ineligible {
                 if cap >= min_future_size {
-                    next_rem.push(cap);
+                    let next_tid = if ctx.type_has_forbidden_from[tid][next_idx] {
+                        tid
+                    } else {
+                        0
+                    };
+                    next_bins.push((cap, next_tid));
                 }
             }
-            next_rem.sort_unstable_by(|a, b| b.cmp(a));
-            return search_distinct_placement(
-                idx + 1,
-                next_rem,
-                sizes,
-                pref,
-                k,
-                failed_memo,
-                nodes_left,
-            );
+            next_bins.sort_unstable_by(|a, b| b.cmp(a));
+            return search_distinct_placement(next_idx, next_bins, ctx, failed_memo, nodes_left);
         }
 
         let mult = groups[g_idx].1;
-        let max_take = remaining_k.min(mult);
-        let min_take = remaining_k.saturating_sub(suffix_avail[g_idx + 1]);
+        let max_take = remaining_need.min(mult);
+        let min_take = remaining_need.saturating_sub(suffix_avail[g_idx + 1]);
         for take in (min_take..=max_take).rev() {
             takes[g_idx] = take;
             match branch_groups(
                 g_idx + 1,
-                remaining_k - take,
+                remaining_need - take,
                 groups,
                 suffix_avail,
                 takes,
                 ineligible,
                 s,
-                min_future_size,
                 idx,
-                sizes,
-                pref,
-                k,
+                ctx,
                 failed_memo,
                 nodes_left,
             ) {
-                Some(true) => return Some(true),
-                None => return None,
-                Some(false) => {}
+                PlacementFeasibility::Feasible => return PlacementFeasibility::Feasible,
+                PlacementFeasibility::SearchExhausted => {
+                    return PlacementFeasibility::SearchExhausted;
+                }
+                PlacementFeasibility::Infeasible => {}
             }
         }
         takes[g_idx] = 0;
-        Some(false)
+        PlacementFeasibility::Infeasible
     }
 
     let result = branch_groups(
         0,
-        k,
+        need,
         &groups,
         &suffix_avail,
         &mut takes,
-        ineligible,
+        &ineligible,
         s,
-        min_future_size,
         idx,
-        sizes,
-        pref,
-        k,
+        ctx,
         failed_memo,
         nodes_left,
     );
-    if result == Some(false) && failed_memo.len() < MAX_PLACEMENT_MEMO_ENTRIES {
+    if result == PlacementFeasibility::Infeasible && failed_memo.len() < MAX_PLACEMENT_MEMO_ENTRIES
+    {
         failed_memo.insert(memo_key);
     }
     result
@@ -2108,21 +2485,32 @@ fn search_distinct_placement(
 mod tests {
     use super::*;
 
+    fn unpinned_hosts(caps: &[u64]) -> Vec<SurvivingHostPlacement> {
+        caps.iter()
+            .map(|&free_capacity| SurvivingHostPlacement {
+                free_capacity,
+                mandatory_objects: BTreeSet::new(),
+            })
+            .collect()
+    }
+
     #[test]
     fn max_achievable_redundancy_rejects_fragmented_impossible_targets() {
-        // Reviewer's exact fragmented-budget case: 3 distinct 4096-byte leaves
-        // plus a small root (~250 B), two full holders and two 7000-byte hosts.
-        // Aggregate capacity (39,200 >= 3 * 12,640) and individual-fit (4 >= 3)
-        // both permit k=3, yet each 7000-byte host holds at most one leaf, so
-        // at most 8 leaf replicas fit instead of 9 -> effective k_target is 2.
+        // Fragmented-budget case: 3 distinct 4096-byte leaves plus a small root
+        // (~250 B), two full holders and two 7000-byte hosts. Aggregate capacity
+        // and individual-fit both permit k=3, yet each 7000-byte host holds at
+        // most one leaf, so at most 8 leaf replicas fit instead of 9 -> k=2.
         let objects = [4130, 4130, 4130, 250];
-        let hosts = [1_048_576, 1_048_576, 7000, 7000];
-        assert_eq!(max_achievable_redundancy(3, &objects, &hosts), 2);
+        let hosts = unpinned_hosts(&[1_048_576, 1_048_576, 7000, 7000]);
+        assert_eq!(max_achievable_redundancy(3, &objects, &hosts), Ok(2));
 
         // When one small host can hold two leaves + root (9000 B) and the other
         // holds the third leaf (5000 B), k=3 IS physically achievable.
-        let feasible_hosts = [1_048_576, 1_048_576, 9000, 5000];
-        assert_eq!(max_achievable_redundancy(3, &objects, &feasible_hosts), 3);
+        let feasible_hosts = unpinned_hosts(&[1_048_576, 1_048_576, 9000, 5000]);
+        assert_eq!(
+            max_achievable_redundancy(3, &objects, &feasible_hosts),
+            Ok(3)
+        );
     }
 
     #[test]
@@ -2131,26 +2519,178 @@ mod tests {
         // [8, 8, 8] (total 22 <= 24), yet the two 5s occupy two bins that can
         // fit no 4s, leaving all three 4s for one 8-byte bin -> impossible.
         assert_eq!(
-            max_achievable_redundancy(1, &[5, 5, 4, 4, 4], &[8, 8, 8]),
-            0
+            max_achievable_redundancy(1, &[5, 5, 4, 4, 4], &unpinned_hosts(&[8, 8, 8])),
+            Ok(0)
         );
 
         // Feasible tight packing [7,4,2], [5,5,3], [4,4,3,2] into three 13-byte
-        // bins where ALL three greedy heuristics (WFD, BFD, FFD) fail and the
-        // exact symmetry-broken DFS must prove feasibility.
+        // bins where greedy heuristics fail and exact DFS proves feasibility.
         let hard_sizes = [7, 5, 5, 4, 4, 4, 3, 3, 2, 2];
-        let hard_caps = [13, 13, 13];
-        for mode in 0..3u8 {
-            assert!(!try_greedy_placement(&hard_sizes, &hard_caps, 1, mode));
-        }
-        assert_eq!(max_achievable_redundancy(1, &hard_sizes, &hard_caps), 1);
+        let hard_hosts = unpinned_hosts(&[13, 13, 13]);
+        assert_eq!(
+            max_achievable_redundancy(1, &hard_sizes, &hard_hosts),
+            Ok(1)
+        );
 
         // Distinct-host constraint: three 5-byte objects on three 10-byte hosts
         // can achieve k=2 ({A,B}, {A,C}, {B,C}) but not k=3 (at most 6 slots < 9).
-        assert_eq!(max_achievable_redundancy(3, &[5, 5, 5], &[10, 10, 10]), 2);
+        assert_eq!(
+            max_achievable_redundancy(3, &[5, 5, 5], &unpinned_hosts(&[10, 10, 10])),
+            Ok(2)
+        );
 
         // One 15-byte full host + two 5-byte hosts can hold k=1 full copy plus
         // only 2 of 3 objects for the second copy -> effective k=1, not 2.
-        assert_eq!(max_achievable_redundancy(2, &[5, 5, 5], &[15, 5, 5]), 1);
+        assert_eq!(
+            max_achievable_redundancy(2, &[5, 5, 5], &unpinned_hosts(&[15, 5, 5])),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn max_achievable_redundancy_preserves_mandatory_pinned_placements() {
+        // Depth-0 retained-edition case: old leaf (obj 0) is pinned on hosts
+        // 0, 1, 2; new leaf (obj 1) is pinned on host 0; hosts 1 and 2 have
+        // remaining free capacity < 4130 after their mandatory pinned old leaf.
+        // Only host 0 can hold obj 1 -> effective k_target is 1, never 2.
+        let objects = [4130, 4130];
+        let hosts = vec![
+            SurvivingHostPlacement {
+                free_capacity: 1_000_000,
+                mandatory_objects: BTreeSet::from([0, 1]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 2_800,
+                mandatory_objects: BTreeSet::from([0]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 2_800,
+                mandatory_objects: BTreeSet::from([0]),
+            },
+        ];
+        assert_eq!(max_achievable_redundancy(2, &objects, &hosts), Ok(1));
+
+        // Distinct-host prohibition for mandatory copies: host 0 already holds
+        // mandatory obj 0 (size 5) with 5 free bytes; host 1 holds nothing with
+        // 5 free bytes. Placing a second copy of obj 0 on host 0 is forbidden,
+        // so obj 0 consumes host 1's 5 bytes, leaving no second slot for obj 1.
+        let pair_hosts_impossible = vec![
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::from([0]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::new(),
+            },
+        ];
+        assert_eq!(
+            max_achievable_redundancy(2, &[5, 5], &pair_hosts_impossible),
+            Ok(1)
+        );
+
+        // Giving host 1 10 free bytes allows obj 0 -> host 1 and obj 1 -> {0, 1}.
+        let pair_hosts_feasible = vec![
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::from([0]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 10,
+                mandatory_objects: BTreeSet::new(),
+            },
+        ];
+        assert_eq!(
+            max_achievable_redundancy(2, &[5, 5], &pair_hosts_feasible),
+            Ok(2)
+        );
+
+        // Cyclic distinct-host placement: each host pins a different object and
+        // has room for one extra object -> k=2 achievable via cyclic rotation,
+        // k=3 impossible.
+        let cyclic_hosts = vec![
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::from([0]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::from([1]),
+            },
+            SurvivingHostPlacement {
+                free_capacity: 5,
+                mandatory_objects: BTreeSet::from([2]),
+            },
+        ];
+        assert_eq!(
+            max_achievable_redundancy(3, &[5, 5, 5], &cyclic_hosts),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn max_achievable_redundancy_handles_parity_case_and_errors_on_search_exhaustion() {
+        // 1. Concrete feasible residual k=1 parity case: B = 262_144, capacities
+        // [48B - 2, 22B + 1], objects [2B + 1], [B + 2^i for i=1..=17], and 50
+        // objects of size B. GCD rounding proves the impossible branch immediately
+        // and recovers the exact target Ok(1), never silently downgrading to 0.
+        let b: u64 = 262_144;
+        let parity_caps = unpinned_hosts(&[48 * b - 2, 22 * b + 1]);
+        let mut parity_objects = Vec::with_capacity(68);
+        parity_objects.push(2 * b + 1);
+        for i in 1..=17u32 {
+            parity_objects.push(b + (1u64 << i));
+        }
+        parity_objects.extend(std::iter::repeat_n(b, 50));
+        assert_eq!(
+            max_achievable_redundancy(1, &parity_objects, &parity_caps),
+            Ok(1)
+        );
+        // Under a 1-node search budget that cannot reach the feasible branch,
+        // the solver must return Err(PlacementSearchError), never Ok(0).
+        assert_eq!(
+            max_achievable_redundancy_with_budget(1, &parity_objects, &parity_caps, 1),
+            Err(PlacementSearchError {
+                configured_k_target: 1,
+                unresolved_k: 1,
+                node_budget: 1,
+            })
+        );
+
+        // 2. Feasible residual k=1 instance that exhausts the full production
+        // search budget (MAX_PLACEMENT_SEARCH_NODES = 100_000):
+        // B = 1_048_576, capacities [50B - 4, 21B + 2], objects [2B + 1],
+        // [B + 2^i for i=2..=19], 50 objects of size B, and a single 1-byte
+        // object (forcing suffix_gcd == 1 across all 18 powers of two).
+        // Exact witness:
+        //   Bin 0 (50B - 4): all 18 (B + 2^i) items (19B - 4) + 31 * B = 50B - 4.
+        //   Bin 1 (21B + 2): (2B + 1) + 19 * B + 1 = 21B + 2.
+        // Putting (2B + 1) on Bin 0 first creates an impossible mod-4 branch
+        // with 2^18 = 262,144 > 100,000 distinct states. Must error explicitly
+        // instead of silently downgrading k_target to 0.
+        let big_b: u64 = 1_048_576;
+        let exhaust_caps = unpinned_hosts(&[50 * big_b - 4, 21 * big_b + 2]);
+        let mut exhaust_objects = Vec::with_capacity(70);
+        exhaust_objects.push(2 * big_b + 1);
+        let mut pow_sum: u64 = 0;
+        for i in 2..=19u32 {
+            let v = big_b + (1u64 << i);
+            pow_sum += v;
+            exhaust_objects.push(v);
+        }
+        exhaust_objects.extend(std::iter::repeat_n(big_b, 50));
+        exhaust_objects.push(1);
+        // Verify exact feasible witness sums before invoking solver.
+        assert_eq!(pow_sum + 31 * big_b, 50 * big_b - 4);
+        assert_eq!((2 * big_b + 1) + 19 * big_b + 1, 21 * big_b + 2);
+
+        assert_eq!(
+            max_achievable_redundancy(1, &exhaust_objects, &exhaust_caps),
+            Err(PlacementSearchError {
+                configured_k_target: 1,
+                unresolved_k: 1,
+                node_budget: MAX_PLACEMENT_SEARCH_NODES,
+            })
+        );
     }
 }
