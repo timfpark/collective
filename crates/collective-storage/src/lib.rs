@@ -1,6 +1,7 @@
 //! Runtime-neutral local storage contract, capacity-budget accounting,
-//! link-graph completeness evaluator, and deterministic in-memory test double
-//! for Collective (ADRs 0001, 0003, 0005, 0006, 0007, 0008, and 0010).
+//! link-graph completeness evaluator, blind shard verification claims, and
+//! deterministic in-memory test double for Collective (ADRs 0001, 0003, 0005,
+//! 0006, 0007, 0008, 0010, and 0014).
 //!
 //! `collective-storage` (`kind = "contract"`, `runtime = "deterministic"`)
 //! depends strictly on `collective-object` and `collective-runtime` — never on
@@ -14,6 +15,7 @@ pub mod contract;
 pub mod error;
 pub mod memory;
 pub mod metadata;
+pub mod shard;
 
 pub use budget::{
     CapacityBudget, EvictionCandidate, EvictionPlan, StorageUsage, len_to_u64,
@@ -28,3 +30,13 @@ pub use contract::LocalStore;
 pub use error::LocalStoreError;
 pub use memory::MemoryLocalStore;
 pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
+pub use shard::{
+    EditionCoverageError, EditionCoverageReport, FnRawObjectLookup, RawObjectLookup,
+    ShardInventoryReport, ShardInventoryStatus, ShardStructuralReport, ShardStructuralStatus,
+    ShardVerificationError, ShardVerificationFault, verify_edition_coverage,
+    verify_edition_coverage_with_policy, verify_shard_inventory, verify_shard_inventory_in_store,
+    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
+    verify_shard_link_graph, verify_shard_link_graph_with_policy, verify_shard_structural,
+    verify_shard_structural_in_store, verify_shard_structural_in_store_with_policy,
+    verify_shard_structural_with_policy,
+};
