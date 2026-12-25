@@ -47,6 +47,22 @@ randomness, async runtimes, or application entity schemas:
   and locked by
   [`spec/vectors/draft-commit-v0/`](../../spec/vectors/draft-commit-v0/README.md)
   ([ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
+- **Living collection identity, policy chains, and signed heads
+  (`collection`):** Self-certifying `CollectionId` (`col-` text prefix,
+  domain-separated raw-byte genesis hash), authenticated `GenesisCidFormat` and
+  `PolicyFormatSpec` supporting two-epoch `H1 -> H2` hash migrations
+  (`draft-sha256` `0x81` to `draft-sha512` `0x84`) and distinguishing
+  `NonCanonicalFormat` from `UnsupportedFormat`, signature-free immutable
+  `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead` with
+  epoch-pinned `HeadHash` and lexicographic `(policy_seq, seq)` ordering, pure
+  clock-free verifiers (`verify_policy_chain`, `verify_signed_head`) with
+  key-role-separated callbacks (`GovernancePublicKey` vs.
+  `PublisherPublicKey`), and separate injected-timestamp
+  `evaluate_head_freshness` surfacing soft `STALE HEAD WARNING`, implementing
+  [`spec/formats/draft-collection-v0.md`](../../spec/formats/draft-collection-v0.md)
+  and locked by
+  [`spec/vectors/draft-collection-v0/`](../../spec/vectors/draft-collection-v0/README.md)
+  ([ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
 - **Typed fault attribution (`ObjectError`):** Separates Step 1 raw-byte peer
   faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
   post-CID writer, codec, permission, key-in-plaintext, signature, and link

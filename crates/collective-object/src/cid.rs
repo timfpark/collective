@@ -20,7 +20,7 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::str::FromStr;
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use subtle::ConstantTimeEq;
 
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
@@ -39,6 +39,9 @@ pub const MAX_DIGEST_LEN: usize = u8::MAX as usize;
 
 /// Canonical digest length in bytes for SHA-256.
 pub const SHA256_DIGEST_LEN: usize = 32;
+
+/// Canonical digest length in bytes for SHA-512.
+pub const SHA512_DIGEST_LEN: usize = 64;
 
 /// Self-describing CID format version identifier (ADR 0009).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -103,6 +106,15 @@ impl HashAlgorithm {
     /// Rejected by durable readers and never promoted in place to a durable ID.
     pub const DRAFT_SHA256: Self = Self(0x81);
 
+    /// Unstable Stage 2 simulation SHA-512 (64-byte digest; draft namespace).
+    ///
+    /// Assigned `0x84` (leaving `0x82` and `0x83` unrecognized for foreign-hash
+    /// and un-upgraded-host conformance tests) to support real cryptographic
+    /// mixed-hash linking and two-epoch `H1 -> H2` policy hash migrations
+    /// (ADR 0009, ADR 0013). Rejected by durable readers and never promoted in
+    /// place.
+    pub const DRAFT_SHA512: Self = Self(0x84);
+
     /// Wraps a raw numeric hash algorithm identifier.
     #[must_use]
     pub const fn from_u8(raw: u8) -> Self {
@@ -121,6 +133,7 @@ impl HashAlgorithm {
     pub const fn digest_len(self) -> Option<usize> {
         match self {
             Self::DRAFT_SHA256 => Some(SHA256_DIGEST_LEN),
+            Self::DRAFT_SHA512 => Some(SHA512_DIGEST_LEN),
             _ => None,
         }
     }
@@ -140,7 +153,7 @@ impl HashAlgorithm {
     /// Returns `true` if this build implements hashing for this algorithm.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_SHA256)
+        matches!(self, Self::DRAFT_SHA256 | Self::DRAFT_SHA512)
     }
 }
 
@@ -148,6 +161,7 @@ impl fmt::Debug for HashAlgorithm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::DRAFT_SHA256 => f.write_str("HashAlgorithm::DRAFT_SHA256"),
+            Self::DRAFT_SHA512 => f.write_str("HashAlgorithm::DRAFT_SHA512"),
             Self(raw) => write!(f, "HashAlgorithm(0x{raw:02x})"),
         }
     }
@@ -195,6 +209,17 @@ impl Cid {
         Self::from_validated_parts(
             CidVersion::DRAFT_V1,
             HashAlgorithm::DRAFT_SHA256,
+            digest.as_slice(),
+        )
+    }
+
+    /// Computes a Stage 2 draft SHA-512 [`Cid`] over `raw_bytes`.
+    #[must_use]
+    pub fn from_draft_sha512(raw_bytes: &[u8]) -> Self {
+        let digest = Sha512::digest(raw_bytes);
+        Self::from_validated_parts(
+            CidVersion::DRAFT_V1,
+            HashAlgorithm::DRAFT_SHA512,
             digest.as_slice(),
         )
     }
@@ -498,11 +523,31 @@ fn validate_cid_parts(
     Ok(())
 }
 
-fn compute_digest(algorithm: HashAlgorithm, raw_bytes: &[u8]) -> Result<Vec<u8>, ObjectError> {
+pub(crate) fn compute_digest_parts(
+    algorithm: HashAlgorithm,
+    parts: &[&[u8]],
+) -> Result<Vec<u8>, ObjectError> {
     match algorithm {
-        HashAlgorithm::DRAFT_SHA256 => Ok(Sha256::digest(raw_bytes).to_vec()),
+        HashAlgorithm::DRAFT_SHA256 => {
+            let mut hasher = Sha256::new();
+            for part in parts {
+                hasher.update(part);
+            }
+            Ok(hasher.finalize().to_vec())
+        }
+        HashAlgorithm::DRAFT_SHA512 => {
+            let mut hasher = Sha512::new();
+            for part in parts {
+                hasher.update(part);
+            }
+            Ok(hasher.finalize().to_vec())
+        }
         _ => Err(ObjectError::UnsupportedHashAlgorithm { algorithm }),
     }
+}
+
+fn compute_digest(algorithm: HashAlgorithm, raw_bytes: &[u8]) -> Result<Vec<u8>, ObjectError> {
+    compute_digest_parts(algorithm, &[raw_bytes])
 }
 
 impl PartialEq for Cid {

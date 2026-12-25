@@ -57,6 +57,7 @@ namespace partitioning rule:
 | --- | --- | --- | --- |
 | CID version (`cid_version`) | `draft-cid-v1` | `0x81` | Unstable draft |
 | Hash algorithm (`hash_algorithm`) | `draft-sha256` (SHA-256, 32-byte digest) | `0x81` | Unstable draft |
+| Hash algorithm (`hash_algorithm`) | `draft-sha512` (SHA-512, 64-byte digest) | `0x84` | Unstable draft |
 | Envelope version (`envelope_version`) | `draft-envelope-v1` | `0x81` | Unstable draft |
 | Payload codec version (`payload_codec_version`) | `draft-codec-v1` | `0x81` | Unstable draft |
 | Serialization (`serialization`) | `draft-canonical-v1` | `0x81` | Unstable draft |
@@ -138,7 +139,10 @@ Normative rules:
 4. Every recognized `hash_algorithm` fixes exactly **one** canonical
    `digest_len` regardless of `cid_version`. For `draft-sha256` (`0x81`),
    `digest_len` must be `32` (`0x20`), and `digest = SHA-256(raw_object_bytes)`
-   per FIPS 180-4.
+   per FIPS 180-4. For `draft-sha512` (`0x84`), `digest_len` must be `64`
+   (`0x40`), and `digest = SHA-512(raw_object_bytes)` per FIPS 180-4 (leaving
+   `0x82` and `0x83` unassigned for foreign-hash and un-upgraded-host
+   conformance tests).
 5. **Self-delimiting forward compatibility:** Because `digest_len` appears at
    byte offset 2, any parser reading a sequence of CIDs (such as visible
    object `links`) reads `3 + digest_len` bytes even when `cid_version` or
