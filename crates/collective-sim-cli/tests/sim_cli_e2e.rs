@@ -2321,3 +2321,169 @@ fn stage2_durability_and_hosting_cost_canonical_json_and_daily_rate() {
         8_192u128 * 21_600_000_000_000u128
     );
 }
+
+#[test]
+fn stage2_shared_dag_separate_process_determinism_and_invalid_sharing_rejection() {
+    let dir = TempTestDir::new("stage2-shared-dag-e2e");
+    let profile_path = dir.write_file("direct.json", direct_profile_json());
+
+    let shared_scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-shared-dag-e2e",
+  "windows": {
+    "warmup_ms": 4000,
+    "measurement_ms": 22000,
+    "read_timeout_ms": 3000
+  },
+  "hosts": {
+    "count": 5,
+    "storage_budget_bytes": 10485760,
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 1500,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "leaf_count": 32,
+    "min_leaf_bytes": 4096,
+    "max_leaf_bytes": 8192,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0],
+    "sharing": {
+      "shared_subtrees": [
+        { "source": [0, 1], "targets": [[1, 0]] }
+      ],
+      "shared_leaves": [
+        { "source": 0, "targets": [28] }
+      ],
+      "subtree_share_bps": 2500,
+      "subtree_depth": 2,
+      "leaf_share_bps": 5000,
+      "max_fan_in": 4
+    }
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 1200,
+    "initial_jitter_max_ms": 300,
+    "wake_jitter_max_ms": 100,
+    "warmup_convergence_ms": 4000
+  },
+  "edits": [
+    {
+      "at_ms": 6000,
+      "convergence_deadline_ms": 6000,
+      "editor_host": 0,
+      "leaf_index": 0,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 13000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 0
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 15000,
+      "repair_horizon_ms": 10000,
+      "hosts": [0]
+    }
+  ]
+}"#;
+    let scenario_path = dir.write_file("shared-dag.json", shared_scenario);
+    let out1 = dir.path("shared-proc1.json");
+    let out2 = dir.path("shared-proc2.json");
+
+    let proc1 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+        "--output",
+        out1.to_str().unwrap(),
+    ]);
+    let proc2 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+        "--output",
+        out2.to_str().unwrap(),
+    ]);
+    assert!(
+        proc1.status.success(),
+        "shared DAG proc1 failed:\nstderr={}",
+        String::from_utf8_lossy(&proc1.stderr)
+    );
+    assert!(proc2.status.success());
+
+    let raw1 = fs::read_to_string(&out1).expect("read out1");
+    let raw2 = fs::read_to_string(&out2).expect("read out2");
+    assert_eq!(
+        raw1, raw2,
+        "separate OS processes must produce bit-identical canonical JSON for shared DAGs"
+    );
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(&raw1);
+    let dims = parsed.obj()["scenarios"].obj()["stage2-shared-dag-e2e"].obj()["direct"].obj()
+        ["dimensions"]
+        .obj();
+    assert_eq!(
+        dims["durability"].obj()["metrics"].obj()["data_loss_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+    assert!(dims["durability"].obj()["recovery_completed"].as_bool());
+    // Physical deduplication keeps time-weighted storage_gb_per_useful_gb well below k_target (3.0).
+    let storage_ratio = dims["hosting_cost"].obj()["metrics"].obj()["storage_gb_per_useful_gb"]
+        .obj()["median"]
+        .as_f64();
+    assert!(
+        storage_ratio > 0.0 && storage_ratio < 2.2,
+        "expected shared DAG deduplication to hold storage_gb_per_useful_gb < 2.2 at k_target=3, got {storage_ratio}"
+    );
+
+    // Invalid sharing manifest fails explicitly with non-zero exit code.
+    let bad_scenario = r#"{
+  "schema_version": 1,
+  "name": "bad-sharing-e2e",
+  "windows": { "warmup_ms": 1000, "measurement_ms": 5000 },
+  "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+  "dag": {
+    "depth": 2,
+    "fan_out": 2,
+    "leaf_bytes": 1024,
+    "sharing": {
+      "shared_leaves": [{ "source": 0, "targets": [1] }]
+    }
+  },
+  "replication": { "enabled": false, "k_target": 2 }
+}"#;
+    let bad_path = dir.write_file("bad-sharing.json", bad_scenario);
+    let bad_res = run_cli(&[
+        "run",
+        "--scenario",
+        bad_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+    ]);
+    assert!(!bad_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_res.stderr).contains("distinct parent branches"),
+        "expected explicit sharing validation error on stderr, got: {}",
+        String::from_utf8_lossy(&bad_res.stderr)
+    );
+}
