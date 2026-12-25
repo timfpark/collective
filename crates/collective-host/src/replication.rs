@@ -65,9 +65,19 @@ pub const MAX_TRACKED_ROOTS_LIMIT: usize = MAX_LIST_ROOTS_ENTRIES;
 /// state.
 pub const DEFAULT_MAX_TRACKED_ROOTS: usize = MAX_TRACKED_ROOTS_LIMIT;
 
+/// Default hard cap on the number of deliberately retired bare root [`Cid`]s
+/// remembered locally to suppress automatic re-admission from peer lists and
+/// inbound announcements until an explicit local opt-in.
+pub const DEFAULT_MAX_RETIRED_ROOTS: usize = 1024;
+
 /// Fixed per-root bookkeeping bytes charged in
 /// [`HostProtocolStateDiagnostics::state_bytes`] (1-byte volunteer flag).
 const TRACKED_ROOT_FLAG_BYTES: u64 = 1;
+
+/// Fixed per-entry bookkeeping bytes charged in
+/// [`HostProtocolStateDiagnostics::state_bytes`] for each locally suppressed
+/// retired root (`u64` deterministic eviction-order key).
+const RETIRED_ROOT_ORDER_BYTES: u64 = 8;
 
 /// Configuration for the naive Stage 2 background Merkle DAG replication and
 /// repair loop (ADR 0008).
@@ -109,17 +119,26 @@ pub struct ReplicationConfig {
     /// background reconciliation loop (never touching [`LocalStore`];
     /// default: `true`).
     pub accept_announced_roots: bool,
-    /// When `true`, [`crate::Host::publish_dag`] and
-    /// [`crate::Host::publish_access_envelope`] automatically add the
-    /// published root (or outer `AccessEnvelope` root, which visibly links to
-    /// the edition root) to `tracked_roots` after `LocalStore::flush()`
+    /// When `true`, explicit publication APIs ([`crate::Host::publish_dag`]
+    /// and [`crate::Host::publish_access_envelope`]) automatically add only
+    /// the intended outer target root (outer `AccessEnvelope` if wrapped, else
+    /// `root_ref.cid()`) to `tracked_roots` after `LocalStore::flush()`
     /// succeeds (default: `true`).
+    ///
+    /// Per ADR 0013, local offline edits (`Host::edit_dag*`) and offline
+    /// commits (`Host::commit_edition`) never reserve or populate
+    /// `tracked_roots` regardless of this setting.
     pub auto_track_published_roots: bool,
     /// Hard ceiling on tracked roots held in protocol state (default and
     /// maximum: [`MAX_TRACKED_ROOTS_LIMIT`] = `256`, matching
     /// [`MAX_LIST_ROOTS_ENTRIES`] so every accepted root is discoverable via
     /// `OP_LIST_ROOTS`).
     pub max_tracked_roots: usize,
+    /// Hard ceiling on deliberately retired bare root [`Cid`]s held in the
+    /// host's local re-admission suppression table (default:
+    /// [`DEFAULT_MAX_RETIRED_ROOTS`] = `1024`). When full, the least-recently
+    /// retired entry is evicted deterministically.
+    pub max_retired_roots: usize,
 }
 
 impl Default for ReplicationConfig {
@@ -146,6 +165,7 @@ impl ReplicationConfig {
             accept_announced_roots: true,
             auto_track_published_roots: true,
             max_tracked_roots: DEFAULT_MAX_TRACKED_ROOTS,
+            max_retired_roots: DEFAULT_MAX_RETIRED_ROOTS,
         }
     }
 
@@ -269,6 +289,16 @@ impl ReplicationConfig {
             self.max_tracked_roots
         }
     }
+
+    /// Configure the hard ceiling on deliberately retired bare root [`Cid`]s
+    /// remembered locally to suppress automatic re-admission from peer lists
+    /// and inbound announcements (evicting least-recently retired entries when
+    /// exceeded).
+    #[must_use]
+    pub const fn with_max_retired_roots(mut self, max_roots: usize) -> Self {
+        self.max_retired_roots = max_roots;
+        self
+    }
 }
 
 /// Exact deterministic snapshot of per-host in-memory protocol state for
@@ -281,11 +311,11 @@ impl ReplicationConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostProtocolStateDiagnostics {
     /// Total canonical byte size of this host's in-memory protocol state
-    /// across its known-peer table, tracked/volunteered root table, and
-    /// unflushed-object durability set.
+    /// across its known-peer table, tracked/volunteered root table, local
+    /// retirement-suppression table, and unflushed-object durability set.
     pub state_bytes: u64,
     /// Total number of in-memory protocol index entries
-    /// (`known_peers_count + tracked_roots_count + unflushed_objects_count`).
+    /// (`known_peers_count + tracked_roots_count + retired_roots_count + unflushed_objects_count`).
     pub index_entries: u64,
     /// Number of remote peers currently in this host's known-peer table.
     pub known_peers_count: u64,
@@ -294,6 +324,9 @@ pub struct HostProtocolStateDiagnostics {
     /// Number of tracked root [`Cid`]s for which this host volunteered spare
     /// capacity.
     pub volunteered_roots_count: u64,
+    /// Number of deliberately retired bare root [`Cid`]s currently held in
+    /// this host's bounded local re-admission suppression table.
+    pub retired_roots_count: u64,
     /// Number of locally written objects currently tracked as unflushed
     /// (volatile until [`LocalStore::flush`]).
     pub unflushed_objects_count: u64,
@@ -488,30 +521,48 @@ impl std::error::Error for ReplicationError {
 
 #[derive(Debug, Default)]
 struct ControlStateInner {
-    tracked_roots: BTreeSet<Cid>,
+    /// Active tracked bare root CIDs mapped to their monotonic insertion
+    /// generation (`track_gen`) so stale in-flight reconciliation passes abort
+    /// immediately if a root is untracked, retired, or re-tracked concurrently.
+    tracked_roots: BTreeMap<Cid, u64>,
     /// Per-CID active publication reservations so untracking a root mid-publish
     /// cannot release its reserved capacity prematurely before commit/rollback.
     ///
-    /// Invariant: `|tracked_roots ∪ reserved_roots.keys()| <= max_tracked_roots`.
+    /// Invariant: `|tracked_roots.keys() ∪ reserved_roots.keys()| <= max_tracked_roots`.
     reserved_roots: BTreeMap<Cid, usize>,
     volunteered_roots: BTreeSet<Cid>,
+    /// Bounded local retirement-suppression table mapping deliberately retired
+    /// bare root [`Cid`]s to their monotonic recency sequence number for
+    /// deterministic oldest-first eviction at `max_retired_roots`.
+    ///
+    /// Invariants:
+    /// - Strictly disjoint from `tracked_roots`.
+    /// - `retired_roots.len() == retired_roots_order.len() <= max_retired_roots`.
+    retired_roots: BTreeMap<Cid, u64>,
+    retired_roots_order: BTreeMap<u64, Cid>,
+    next_seq: u64,
     unflushed_objects: BTreeSet<Cid>,
     stats: ReplicationStats,
     last_error: Option<ReplicationError>,
 }
 
 impl ControlStateInner {
+    fn next_monotonic_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_seq
+    }
+
     fn occupied_root_slots(&self) -> usize {
         let untracked_reserved = self
             .reserved_roots
             .keys()
-            .filter(|cid| !self.tracked_roots.contains(*cid))
+            .filter(|cid| !self.tracked_roots.contains_key(*cid))
             .count();
         self.tracked_roots.len().saturating_add(untracked_reserved)
     }
 
     fn can_accommodate_root(&self, cid: &Cid, max_tracked_roots: usize) -> bool {
-        self.tracked_roots.contains(cid)
+        self.tracked_roots.contains_key(cid)
             || self.reserved_roots.contains_key(cid)
             || self.occupied_root_slots() < max_tracked_roots
     }
@@ -524,6 +575,55 @@ impl ControlStateInner {
                 *count -= 1;
             }
         }
+    }
+
+    fn clear_retired_root(&mut self, cid: &Cid) -> bool {
+        if let Some(seq) = self.retired_roots.remove(cid) {
+            let removed = self.retired_roots_order.remove(&seq);
+            debug_assert_eq!(removed.as_ref(), Some(cid));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Insert `cid` into `tracked_roots` (preserving existing generation if
+    /// already tracked) and clear any prior local retirement suppression.
+    /// Returns `true` if `cid` was newly inserted.
+    fn insert_tracked_root(&mut self, cid: Cid) -> bool {
+        self.clear_retired_root(&cid);
+        if self.tracked_roots.contains_key(&cid) {
+            false
+        } else {
+            let track_gen = self.next_monotonic_seq();
+            self.tracked_roots.insert(cid, track_gen);
+            true
+        }
+    }
+
+    /// Remove `cid` from `tracked_roots` and `volunteered_roots`, and record
+    /// `cid` in the bounded local `retired_roots` suppression table.
+    /// Returns `true` if `cid` was previously tracked.
+    fn record_retired_root(&mut self, cid: Cid, max_retired_roots: usize) -> bool {
+        self.volunteered_roots.remove(&cid);
+        let was_tracked = self.tracked_roots.remove(&cid).is_some();
+        if max_retired_roots == 0 {
+            return was_tracked;
+        }
+        self.clear_retired_root(&cid);
+        while self.retired_roots.len() >= max_retired_roots {
+            if let Some((_, oldest_cid)) = self.retired_roots_order.pop_first() {
+                self.retired_roots.remove(&oldest_cid);
+            } else {
+                break;
+            }
+        }
+        let seq = self.next_monotonic_seq();
+        self.retired_roots.insert(cid.clone(), seq);
+        self.retired_roots_order.insert(seq, cid);
+        debug_assert_eq!(self.retired_roots.len(), self.retired_roots_order.len());
+        debug_assert!(self.retired_roots.len() <= max_retired_roots);
+        was_tracked
     }
 }
 
@@ -608,7 +708,7 @@ impl TrackedRootReservation<'_> {
                 inner.release_root_reservation(&self.root_cid);
                 self.active = false;
             }
-            let inserted = inner.tracked_roots.insert(self.root_cid.clone());
+            let inserted = inner.insert_tracked_root(self.root_cid.clone());
             debug_assert!(inner.tracked_roots.len() <= self.state.max_tracked_roots);
             inserted
         };
@@ -639,6 +739,7 @@ impl Drop for TrackedRootReservation<'_> {
 pub(crate) struct HostControlState {
     inner: Mutex<ControlStateInner>,
     max_tracked_roots: usize,
+    max_retired_roots: usize,
     accept_announced_roots: bool,
     policy: FormatPolicy,
     wake_tx: Option<Sender<()>>,
@@ -650,8 +751,10 @@ impl fmt::Debug for HostControlState {
         f.debug_struct("HostControlState")
             .field("tracked_roots", &inner.tracked_roots.len())
             .field("volunteered_roots", &inner.volunteered_roots.len())
+            .field("retired_roots", &inner.retired_roots.len())
             .field("unflushed_objects", &inner.unflushed_objects.len())
             .field("max_tracked_roots", &self.max_tracked_roots)
+            .field("max_retired_roots", &self.max_retired_roots)
             .field("accept_announced_roots", &self.accept_announced_roots)
             .finish()
     }
@@ -664,32 +767,34 @@ impl HostControlState {
         wake_tx: Option<Sender<()>>,
     ) -> Self {
         let mut inner = ControlStateInner::default();
-        let (max_tracked_roots, accept_announced_roots) = match replication {
+        let (max_tracked_roots, max_retired_roots, accept_announced_roots) = match replication {
             Some(cfg) => {
                 let cap = cfg.effective_max_tracked_roots();
                 for root in &cfg.tracked_roots {
                     if inner.tracked_roots.len() < cap
                         && validate_cid_verifiable(root, policy).is_ok()
                     {
-                        inner.tracked_roots.insert(root.clone());
+                        inner.insert_tracked_root(root.clone());
                     }
                 }
                 for root in &cfg.volunteered_roots {
                     if validate_cid_verifiable(root, policy).is_ok()
-                        && (inner.tracked_roots.contains(root) || inner.tracked_roots.len() < cap)
+                        && (inner.tracked_roots.contains_key(root)
+                            || inner.tracked_roots.len() < cap)
                     {
-                        inner.tracked_roots.insert(root.clone());
+                        inner.insert_tracked_root(root.clone());
                         inner.volunteered_roots.insert(root.clone());
                     }
                 }
-                (cap, cfg.accept_announced_roots)
+                (cap, cfg.max_retired_roots, cfg.accept_announced_roots)
             }
-            None => (DEFAULT_MAX_TRACKED_ROOTS, false),
+            None => (DEFAULT_MAX_TRACKED_ROOTS, DEFAULT_MAX_RETIRED_ROOTS, false),
         };
 
         Self {
             inner: Mutex::new(inner),
             max_tracked_roots,
+            max_retired_roots,
             accept_announced_roots,
             policy,
             wake_tx,
@@ -698,6 +803,10 @@ impl HostControlState {
 
     pub(crate) const fn max_tracked_roots(&self) -> usize {
         self.max_tracked_roots
+    }
+
+    pub(crate) const fn max_retired_roots(&self) -> usize {
+        self.max_retired_roots
     }
 
     pub(crate) fn accepts_announced_roots(&self) -> bool {
@@ -747,18 +856,20 @@ impl HostControlState {
         }
     }
 
+    /// Explicit local opt-in to track `root_cid` (clears any prior local
+    /// retirement suppression for `root_cid` only when accepted).
     pub(crate) fn track_root(&self, root_cid: Cid, notify: bool) -> bool {
         if validate_cid_verifiable(&root_cid, self.policy).is_err() {
             return false;
         }
         let (accepted, newly_inserted) = {
             let mut inner = self.inner.lock().expect("host control state lock poisoned");
-            if inner.tracked_roots.contains(&root_cid) {
+            if inner.tracked_roots.contains_key(&root_cid) {
                 (true, false)
             } else if inner.can_accommodate_root(&root_cid, self.max_tracked_roots) {
-                inner.tracked_roots.insert(root_cid);
+                let inserted = inner.insert_tracked_root(root_cid);
                 debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
-                (true, true)
+                (true, inserted)
             } else {
                 (false, false)
             }
@@ -769,12 +880,39 @@ impl HostControlState {
         accepted
     }
 
+    /// Plain one-time untrack without recording local retirement suppression.
     pub(crate) fn untrack_root(&self, root_cid: &Cid) -> bool {
         let mut inner = self.inner.lock().expect("host control state lock poisoned");
         inner.volunteered_roots.remove(root_cid);
-        inner.tracked_roots.remove(root_cid)
+        inner.tracked_roots.remove(root_cid).is_some()
     }
 
+    /// Commit deliberate local retirement for canonically sorted `root_cids`:
+    /// clears tracking and volunteering, releases tracked-root slots,
+    /// invalidates any in-flight reconciliation passes for those roots, and
+    /// records each verifiable CID in the bounded local suppression table.
+    ///
+    /// Returns the canonically sorted subset of `root_cids` that were actively
+    /// tracked prior to this call.
+    pub(crate) fn retire_roots(&self, root_cids: &[Cid]) -> Vec<Cid> {
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        let mut untracked = Vec::new();
+        for cid in root_cids {
+            let was_tracked = if validate_cid_verifiable(cid, self.policy).is_ok() {
+                inner.record_retired_root(cid.clone(), self.max_retired_roots)
+            } else {
+                inner.volunteered_roots.remove(cid);
+                inner.tracked_roots.remove(cid).is_some()
+            };
+            if was_tracked {
+                untracked.push(cid.clone());
+            }
+        }
+        untracked
+    }
+
+    /// Explicit local opt-in to volunteer spare capacity for `root_cid`
+    /// (clears any prior local retirement suppression only when accepted).
     pub(crate) fn volunteer_root(&self, root_cid: Cid, notify: bool) -> bool {
         if validate_cid_verifiable(&root_cid, self.policy).is_err() {
             return false;
@@ -784,7 +922,7 @@ impl HostControlState {
             if !inner.can_accommodate_root(&root_cid, self.max_tracked_roots) {
                 (false, false)
             } else {
-                let t = inner.tracked_roots.insert(root_cid.clone());
+                let t = inner.insert_tracked_root(root_cid.clone());
                 let v = inner.volunteered_roots.insert(root_cid);
                 debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
                 (true, t || v)
@@ -803,13 +941,32 @@ impl HostControlState {
 
     pub(crate) fn tracked_roots_snapshot(&self) -> Vec<Cid> {
         let inner = self.inner.lock().expect("host control state lock poisoned");
-        inner.tracked_roots.iter().cloned().collect()
+        inner.tracked_roots.keys().cloned().collect()
+    }
+
+    pub(crate) fn tracked_roots_with_gen_snapshot(&self) -> Vec<(Cid, u64)> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner
+            .tracked_roots
+            .iter()
+            .map(|(cid, &track_gen)| (cid.clone(), track_gen))
+            .collect()
+    }
+
+    pub(crate) fn is_tracked_at_gen(&self, root_cid: &Cid, expected_gen: u64) -> bool {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.tracked_roots.get(root_cid) == Some(&expected_gen)
+    }
+
+    pub(crate) fn retired_roots_snapshot(&self) -> Vec<Cid> {
+        let inner = self.inner.lock().expect("host control state lock poisoned");
+        inner.retired_roots.keys().cloned().collect()
     }
 
     pub(crate) fn advertised_roots_for_wire(&self) -> Vec<Cid> {
         let inner = self.inner.lock().expect("host control state lock poisoned");
         debug_assert!(inner.tracked_roots.len() <= MAX_LIST_ROOTS_ENTRIES);
-        inner.tracked_roots.iter().cloned().collect()
+        inner.tracked_roots.keys().cloned().collect()
     }
 
     pub(crate) fn volunteered_roots_snapshot(&self) -> Vec<Cid> {
@@ -822,11 +979,63 @@ impl HostControlState {
         inner.volunteered_roots.contains(root_cid)
     }
 
+    /// Admit a root learned from a peer's `OP_LIST_ROOTS` response.
+    ///
+    /// Rejects unverifiable CIDs, deliberately retired (locally suppressed)
+    /// roots, roots currently reserved for an unflushed local publish, already
+    /// tracked roots, and overflows beyond `max_tracked_roots`. Returns `true`
+    /// only when newly inserted into `tracked_roots`.
+    pub(crate) fn admit_discovered_root(&self, root_cid: Cid) -> bool {
+        if validate_cid_verifiable(&root_cid, self.policy).is_err() {
+            return false;
+        }
+        let mut inner = self.inner.lock().expect("host control state lock poisoned");
+        if inner.retired_roots.contains_key(&root_cid)
+            || inner.tracked_roots.contains_key(&root_cid)
+            || inner.reserved_roots.contains_key(&root_cid)
+        {
+            return false;
+        }
+        if inner.occupied_root_slots() >= self.max_tracked_roots {
+            return false;
+        }
+        let inserted = inner.insert_tracked_root(root_cid);
+        debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
+        inserted
+    }
+
+    /// Process an inbound `OP_ANNOUNCE_ROOT` hint from a remote peer.
+    ///
+    /// Rejects deliberately retired (locally suppressed) roots and roots
+    /// reserved for an unflushed local publish without waking replication or
+    /// re-admitting them.
     pub(crate) fn receive_remote_announcement(&self, root_cid: Cid) -> bool {
         if !self.accept_announced_roots {
             return false;
         }
-        self.track_root(root_cid, true)
+        if validate_cid_verifiable(&root_cid, self.policy).is_err() {
+            return false;
+        }
+        let (accepted, newly_inserted) = {
+            let mut inner = self.inner.lock().expect("host control state lock poisoned");
+            if inner.retired_roots.contains_key(&root_cid) {
+                (false, false)
+            } else if inner.tracked_roots.contains_key(&root_cid) {
+                (true, false)
+            } else if inner.reserved_roots.contains_key(&root_cid)
+                || inner.occupied_root_slots() >= self.max_tracked_roots
+            {
+                (false, false)
+            } else {
+                let inserted = inner.insert_tracked_root(root_cid);
+                debug_assert!(inner.occupied_root_slots() <= self.max_tracked_roots);
+                (true, inserted)
+            }
+        };
+        if newly_inserted {
+            self.wake_replication();
+        }
+        accepted
     }
 
     fn accumulate_work_locked(stats: &mut ReplicationStats, work: &PassWork) {
@@ -900,9 +1109,15 @@ impl HostControlState {
 
         let tracked_roots_count = inner.tracked_roots.len() as u64;
         let volunteered_roots_count = inner.volunteered_roots.len() as u64;
-        let root_bytes: u64 = inner.tracked_roots.iter().fold(0u64, |acc, cid| {
+        let root_bytes: u64 = inner.tracked_roots.keys().fold(0u64, |acc, cid| {
             acc.saturating_add(cid.as_canonical_bytes().len() as u64)
                 .saturating_add(TRACKED_ROOT_FLAG_BYTES)
+        });
+
+        let retired_roots_count = inner.retired_roots.len() as u64;
+        let retired_bytes: u64 = inner.retired_roots.keys().fold(0u64, |acc, cid| {
+            acc.saturating_add(cid.as_canonical_bytes().len() as u64)
+                .saturating_add(RETIRED_ROOT_ORDER_BYTES)
         });
 
         let unflushed_objects_count = inner.unflushed_objects.len() as u64;
@@ -912,10 +1127,12 @@ impl HostControlState {
 
         let state_bytes = peer_bytes
             .saturating_add(root_bytes)
+            .saturating_add(retired_bytes)
             .saturating_add(unflushed_bytes);
 
         let index_entries = known_peers_count
             .saturating_add(tracked_roots_count)
+            .saturating_add(retired_roots_count)
             .saturating_add(unflushed_objects_count);
 
         HostProtocolStateDiagnostics {
@@ -924,6 +1141,7 @@ impl HostControlState {
             known_peers_count,
             tracked_roots_count,
             volunteered_roots_count,
+            retired_roots_count,
             unflushed_objects_count,
         }
     }
@@ -1156,9 +1374,10 @@ enum PulledObject {
 }
 
 enum StorePullOutcome {
-    Stored,
+    Stored { newly_inserted: bool },
     AlreadyDurable,
     BudgetExhausted,
+    RootStale,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1438,20 +1657,33 @@ impl ReplicationEngine {
                 .await?;
         }
 
-        let tracked_roots = self.control_state.tracked_roots_snapshot();
+        let tracked_roots = self.control_state.tracked_roots_with_gen_snapshot();
         let mut report = ReconciliationReport {
             roots_discovered,
             roots: Vec::with_capacity(tracked_roots.len()),
             ..ReconciliationReport::default()
         };
 
-        for root_cid in tracked_roots {
+        for (root_cid, track_gen) in tracked_roots {
             if cancel.is_cancelled() {
                 return Err(ReplicationError::Cancelled);
             }
-            let root_report = self
-                .reconcile_single_root(&root_cid, &ordered_peers, &mut tainted_peers, work, cancel)
-                .await?;
+            if !self.control_state.is_tracked_at_gen(&root_cid, track_gen) {
+                continue;
+            }
+            let Some(root_report) = self
+                .reconcile_single_root(
+                    &root_cid,
+                    track_gen,
+                    &ordered_peers,
+                    &mut tainted_peers,
+                    work,
+                    cancel,
+                )
+                .await?
+            else {
+                continue;
+            };
             report.total_objects_pulled = report
                 .total_objects_pulled
                 .saturating_add(root_report.objects_pulled);
@@ -1518,7 +1750,7 @@ impl ReplicationEngine {
                     for cid in peer_roots {
                         if !before.contains(&cid)
                             && !newly_discovered.contains(&cid)
-                            && self.control_state.track_root(cid.clone(), false)
+                            && self.control_state.admit_discovered_root(cid.clone())
                         {
                             newly_discovered.insert(cid);
                             work.roots_discovered = work.roots_discovered.saturating_add(1);
@@ -1541,17 +1773,25 @@ impl ReplicationEngine {
     async fn reconcile_single_root(
         &self,
         root_cid: &Cid,
+        track_gen: u64,
         ordered_peers: &[PeerId],
         tainted_peers: &mut BTreeSet<PeerId>,
         work: &mut PassWork,
         cancel: &ReplicationCancel,
-    ) -> Result<RootReconciliationReport, ReplicationError> {
+    ) -> Result<Option<RootReconciliationReport>, ReplicationError> {
+        if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+            return Ok(None);
+        }
+
         let initial_local_status = self.eval_local_completeness(root_cid, cancel).await?;
+        if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+            return Ok(None);
+        }
 
         // If this host already holds a complete durable copy of root_cid, it
         // has nothing left to pull or repair for this root.
         if initial_local_status.is_complete_copy() {
-            return Ok(RootReconciliationReport {
+            return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
                 peer_complete_copies: 0,
@@ -1563,14 +1803,14 @@ impl ReplicationEngine {
                 budget_exhausted: false,
                 unknown_envelope_cids: Vec::new(),
                 skipped_healthy: true,
-            });
+            }));
         }
 
         let volunteered =
             self.config.volunteer_all_tracked_roots || self.control_state.is_volunteered(root_cid);
 
         if !volunteered && self.config.k_target == 0 {
-            return Ok(RootReconciliationReport {
+            return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
                 peer_complete_copies: 0,
@@ -1582,7 +1822,7 @@ impl ReplicationEngine {
                 budget_exhausted: false,
                 unknown_envelope_cids: Vec::new(),
                 skipped_healthy: true,
-            });
+            }));
         }
 
         let initial_usage = self.read_storage_usage(cancel).await?;
@@ -1600,7 +1840,7 @@ impl ReplicationEngine {
                 }
                 _ => Vec::new(),
             };
-            return Ok(RootReconciliationReport {
+            return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
                 peer_complete_copies: 0,
@@ -1612,7 +1852,7 @@ impl ReplicationEngine {
                 budget_exhausted: false,
                 unknown_envelope_cids,
                 skipped_healthy: false,
-            });
+            }));
         }
 
         // Fast-path root probe: check how many reachable peers hold a complete
@@ -1620,9 +1860,12 @@ impl ReplicationEngine {
         let root_probe = self
             .probe_peers_for_object(root_cid, ordered_peers, tainted_peers, cancel)
             .await?;
+        if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+            return Ok(None);
+        }
 
         if !volunteered && root_probe.complete_copy_count >= self.config.k_target {
-            return Ok(RootReconciliationReport {
+            return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
                 peer_complete_copies: root_probe.complete_copy_count,
@@ -1634,7 +1877,7 @@ impl ReplicationEngine {
                 budget_exhausted: false,
                 unknown_envelope_cids: Vec::new(),
                 skipped_healthy: true,
-            });
+            }));
         }
 
         // If local store has zero available headroom and no volatile local
@@ -1654,7 +1897,7 @@ impl ReplicationEngine {
             };
             if root_locally_missing && !can_traverse_root_without_storing {
                 work.budget_exhausted = true;
-                return Ok(RootReconciliationReport {
+                return Ok(Some(RootReconciliationReport {
                     root_cid: root_cid.clone(),
                     local_status: initial_local_status,
                     peer_complete_copies: root_probe.complete_copy_count,
@@ -1666,7 +1909,7 @@ impl ReplicationEngine {
                     budget_exhausted: true,
                     unknown_envelope_cids: Vec::new(),
                     skipped_healthy: false,
-                });
+                }));
             }
         }
 
@@ -1681,6 +1924,7 @@ impl ReplicationEngine {
         let mut bytes_pulled: u64 = 0;
         let mut corrupt_rejections: u64 = 0;
         let mut needs_flush = false;
+        let mut pass_volatile_writes: Vec<Cid> = Vec::new();
         // Separate budget-exhaustion reporting from write gating so an
         // oversized optional volunteered copy failing capacity does not block
         // smaller under-replicated descendant repairs when positive headroom
@@ -1694,6 +1938,11 @@ impl ReplicationEngine {
         while let Some(cid) = queue.pop_front() {
             if cancel.is_cancelled() {
                 return Err(ReplicationError::Cancelled);
+            }
+            if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+                self.cleanup_stale_volatile_writes(&pass_volatile_writes, cancel)
+                    .await;
+                return Ok(None);
             }
 
             if validate_cid_verifiable(&cid, self.policy).is_err() {
@@ -1840,6 +2089,12 @@ impl ReplicationEngine {
                 }
             };
 
+            if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+                self.cleanup_stale_volatile_writes(&pass_volatile_writes, cancel)
+                    .await;
+                return Ok(None);
+            }
+
             let pulled = self
                 .fetch_verified_object_for_replication(
                     &cid,
@@ -1857,10 +2112,17 @@ impl ReplicationEngine {
                     raw_bytes,
                     envelope,
                 } => {
+                    if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+                        self.cleanup_stale_volatile_writes(&pass_volatile_writes, cancel)
+                            .await;
+                        return Ok(None);
+                    }
                     if store_intent != FetchStoreIntent::InspectLinksOnly {
                         let raw_len = raw_bytes.len() as u64;
                         match self
                             .store_pulled_object(
+                                root_cid,
+                                track_gen,
                                 &cid,
                                 raw_bytes,
                                 store_intent == FetchStoreIntent::RepairCorruptInPlace,
@@ -1868,7 +2130,10 @@ impl ReplicationEngine {
                             )
                             .await?
                         {
-                            StorePullOutcome::Stored => {
+                            StorePullOutcome::Stored { newly_inserted } => {
+                                if newly_inserted {
+                                    pass_volatile_writes.push(cid.clone());
+                                }
                                 objects_pulled = objects_pulled.saturating_add(1);
                                 bytes_pulled = bytes_pulled.saturating_add(raw_len);
                                 work.objects_pulled = work.objects_pulled.saturating_add(1);
@@ -1876,6 +2141,11 @@ impl ReplicationEngine {
                                 needs_flush = true;
                             }
                             StorePullOutcome::AlreadyDurable => {}
+                            StorePullOutcome::RootStale => {
+                                self.cleanup_stale_volatile_writes(&pass_volatile_writes, cancel)
+                                    .await;
+                                return Ok(None);
+                            }
                             StorePullOutcome::BudgetExhausted => {
                                 budget_exhausted = true;
                                 work.budget_exhausted = true;
@@ -1943,10 +2213,19 @@ impl ReplicationEngine {
         // Flush verified objects stored during this root pass so replicas
         // become crash-durable before peers count them (ADR 0003, ADR 0005).
         let flushed = if needs_flush {
-            self.flush_local_store(cancel).await?;
-            work.flushes_completed = work.flushes_completed.saturating_add(1);
-            true
+            if self
+                .flush_local_store_for_root(root_cid, track_gen, &pass_volatile_writes, cancel)
+                .await?
+            {
+                work.flushes_completed = work.flushes_completed.saturating_add(1);
+                true
+            } else {
+                return Ok(None);
+            }
         } else {
+            if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+                return Ok(None);
+            }
             false
         };
 
@@ -1961,7 +2240,7 @@ impl ReplicationEngine {
         let self_complete = usize::from(final_local_status.is_complete_copy());
         let total_complete_copies = peer_complete_copies_for_root.saturating_add(self_complete);
 
-        Ok(RootReconciliationReport {
+        Ok(Some(RootReconciliationReport {
             root_cid: root_cid.clone(),
             local_status: final_local_status,
             peer_complete_copies: peer_complete_copies_for_root,
@@ -1973,7 +2252,7 @@ impl ReplicationEngine {
             budget_exhausted,
             unknown_envelope_cids,
             skipped_healthy: false,
-        })
+        }))
     }
 
     async fn probe_peers_for_object(
@@ -2167,6 +2446,8 @@ impl ReplicationEngine {
 
     async fn store_pulled_object(
         &self,
+        root_cid: &Cid,
+        track_gen: u64,
         cid: &Cid,
         raw_bytes: Bytes,
         was_locally_corrupt: bool,
@@ -2190,8 +2471,13 @@ impl ReplicationEngine {
         if cancel.is_cancelled() {
             return Err(ReplicationError::Cancelled);
         }
+        if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+            return Ok(StorePullOutcome::RootStale);
+        }
 
-        if !was_locally_corrupt {
+        let existed_before = if was_locally_corrupt {
+            true
+        } else {
             match select_biased(
                 pin!(cancel.cancelled()),
                 pin!(self.store.is_object_durable(cid)),
@@ -2206,7 +2492,19 @@ impl ReplicationEngine {
                 ) => {}
                 Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
             }
-        }
+
+            match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.store.contains_object(cid)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(present)) => present,
+                Either::Second(Err(LocalStoreError::CorruptLocalData(_))) => true,
+                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+            }
+        };
 
         // Mark unflushed BEFORE put_object for protocol-state diagnostics.
         self.control_state.mark_unflushed(cid.clone());
@@ -2222,7 +2520,9 @@ impl ReplicationEngine {
         };
 
         match put_result {
-            Ok(()) => Ok(StorePullOutcome::Stored),
+            Ok(()) => Ok(StorePullOutcome::Stored {
+                newly_inserted: !existed_before,
+            }),
             Err(LocalStoreError::CapacityExceeded { .. }) => {
                 self.control_state.unmark_unflushed(cid);
                 Ok(StorePullOutcome::BudgetExhausted)
@@ -2234,7 +2534,13 @@ impl ReplicationEngine {
         }
     }
 
-    async fn flush_local_store(&self, cancel: &ReplicationCancel) -> Result<(), ReplicationError> {
+    async fn flush_local_store_for_root(
+        &self,
+        root_cid: &Cid,
+        track_gen: u64,
+        pass_volatile_writes: &[Cid],
+        cancel: &ReplicationCancel,
+    ) -> Result<bool, ReplicationError> {
         if cancel.is_cancelled() {
             return Err(ReplicationError::Cancelled);
         }
@@ -2254,13 +2560,82 @@ impl ReplicationEngine {
             return Err(ReplicationError::Cancelled);
         }
 
+        if !self.control_state.is_tracked_at_gen(root_cid, track_gen) {
+            self.cleanup_stale_volatile_writes_locked(pass_volatile_writes, cancel)
+                .await;
+            return Ok(false);
+        }
+
         match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
             Either::First(()) => Err(ReplicationError::Cancelled),
             Either::Second(Ok(())) => {
                 self.control_state.clear_unflushed();
-                Ok(())
+                Ok(true)
             }
             Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
+        }
+    }
+
+    async fn cleanup_stale_volatile_writes(&self, cids: &[Cid], cancel: &ReplicationCancel) {
+        if cids.is_empty() || cancel.is_cancelled() {
+            return;
+        }
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => return,
+            Either::Second(Ok(permit)) => permit,
+        };
+        self.cleanup_stale_volatile_writes_locked(cids, cancel)
+            .await;
+    }
+
+    async fn cleanup_stale_volatile_writes_locked(&self, cids: &[Cid], cancel: &ReplicationCancel) {
+        for cid in cids.iter().rev() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let is_durable = match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.store.is_object_durable(cid)),
+            )
+            .await
+            {
+                Either::First(()) => break,
+                Either::Second(Ok(durable)) => durable,
+                Either::Second(Err(_)) => false,
+            };
+            if is_durable {
+                continue;
+            }
+            let is_pinned = match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.store.is_pinned(cid)),
+            )
+            .await
+            {
+                Either::First(()) => break,
+                Either::Second(Ok(pinned)) => pinned,
+                Either::Second(Err(_)) => true,
+            };
+            if is_pinned {
+                continue;
+            }
+            match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.store.delete_object(cid)),
+            )
+            .await
+            {
+                Either::First(()) => break,
+                Either::Second(Ok(()) | Err(LocalStoreError::UnavailableLocally)) => {
+                    self.control_state.unmark_unflushed(cid);
+                }
+                Either::Second(Err(_)) => {}
+            }
         }
     }
 

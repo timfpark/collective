@@ -1702,9 +1702,13 @@ impl Host {
     // Stage 2 generic Merkle DAG replication, root tracking, and diagnostics
     // -----------------------------------------------------------------------
 
-    /// Track bare `root_cid` for Stage 2 replication, repair, and
+    /// Explicitly track bare `root_cid` for Stage 2 replication, repair, and
     /// `OP_LIST_ROOTS` advertisement, waking the background reconciliation loop
     /// when newly added.
+    ///
+    /// Acts as an explicit local opt-in: when accepted, clears any prior local
+    /// retirement suppression recorded for `root_cid` (leaving suppression
+    /// intact if rejected due to full capacity or an unverifiable CID).
     ///
     /// Returns `true` if `root_cid` is now tracked (or was already tracked),
     /// or `false` if `root_cid` is unverifiable under the active
@@ -1713,7 +1717,12 @@ impl Host {
         self.control_state.track_root(root_cid, true)
     }
 
-    /// Stop tracking bare `root_cid` (and clear any volunteer flag for it).
+    /// Stop tracking bare `root_cid` (and clear any volunteer flag for it)
+    /// without adding a local retirement-suppression entry.
+    ///
+    /// To both release tracking and suppress automatic re-admission from peer
+    /// lists and inbound announcements, retire the root via
+    /// [`Self::retire_root`] / [`Self::retire_roots`].
     ///
     /// Returns `true` if `root_cid` was previously tracked.
     pub fn untrack_root(&self, root_cid: &Cid) -> bool {
@@ -1735,8 +1744,29 @@ impl Host {
         self.control_state.max_tracked_roots()
     }
 
-    /// Volunteer spare local storage capacity for bare `root_cid` (also adding
-    /// `root_cid` to [`Self::tracked_roots`] and waking the background
+    /// Return all deliberately retired bare root [`Cid`]s currently held in
+    /// this host's bounded local re-admission suppression table in canonical
+    /// sorted unsigned-byte lexicographic order.
+    ///
+    /// Suppressed roots are ignored during peer `OP_LIST_ROOTS` discovery and
+    /// rejected on inbound `OP_ANNOUNCE_ROOT` hints until an explicit local
+    /// opt-in (`track_root`, `volunteer_root`, `announce_root`, or
+    /// auto-tracked publication) or bounded oldest-first eviction.
+    #[must_use]
+    pub fn retired_roots(&self) -> Vec<Cid> {
+        self.control_state.retired_roots_snapshot()
+    }
+
+    /// Return the enforced capacity ceiling for this host's local
+    /// retirement-suppression table.
+    #[must_use]
+    pub fn max_retired_roots(&self) -> usize {
+        self.control_state.max_retired_roots()
+    }
+
+    /// Explicitly volunteer spare local storage capacity for bare `root_cid`
+    /// (also adding `root_cid` to [`Self::tracked_roots`], clearing any prior
+    /// local retirement suppression when accepted, and waking the background
     /// reconciliation loop).
     ///
     /// Volunteered roots are pulled and flushed to durable storage within
@@ -1762,17 +1792,20 @@ impl Host {
         self.control_state.volunteered_roots_snapshot()
     }
 
-    /// Track bare `root_cid` locally and broadcast advisory
+    /// Explicitly track bare `root_cid` locally (clearing any prior local
+    /// retirement suppression when accepted) and broadcast advisory
     /// `OP_ANNOUNCE_ROOT(root_cid)` notifications to all configured remote
-    /// peers so online hosts promptly discover new editions (e.g. `R2`) and
-    /// pull only missing objects (ADR 0006, ADR 0008).
+    /// peers so online hosts promptly discover flushed new editions (e.g.
+    /// `R2`, `C2`, or outer `E2`) and pull only missing objects (ADR 0006,
+    /// ADR 0008, ADR 0013).
     ///
     /// # Errors
     ///
     /// Returns [`ReplicationError::ShutDown`] if the host is shut down,
     /// [`ReplicationError::Object`] if `root_cid` is unverifiable under the
-    /// active [`FormatPolicy`], or [`ReplicationError::Cancelled`] on
-    /// cancellation.
+    /// active [`FormatPolicy`], [`ReplicationError::TrackedRootsFull`] if the
+    /// tracked-root table is full (without clearing retirement suppression or
+    /// broadcasting), or [`ReplicationError::Cancelled`] on cancellation.
     pub async fn announce_root(
         &self,
         root_cid: &Cid,
@@ -2050,16 +2083,26 @@ impl Host {
         })
     }
 
-    /// Local-first DAG root publish: validate a batch of pre-encoded DAG
-    /// objects against this host's [`ObjectBounds`] and [`FormatPolicy`]
-    /// (keeping non-root payloads opaque), verify that `root_ref` refers to an
-    /// object either in `objects` or already retained in [`LocalStore`] and
-    /// passes ADR 0009/0010 decoding (`decode_object_for_ref`) before building
+    /// Local-first explicit DAG root publication: validate a batch of
+    /// pre-encoded DAG objects against this host's [`ObjectBounds`] and
+    /// [`FormatPolicy`] (keeping non-root payloads opaque), verify that
+    /// `root_ref` refers to an object either in `objects` or already retained
+    /// in [`LocalStore`] (such as a previously saved offline edit or commit
+    /// from [`Self::edit_dag`] / [`Self::commit_edition`]) and passes
+    /// ADR 0009/0010 decoding (`decode_object_for_ref`) before building
     /// grants, optionally wrap a keyed `root_ref` in a recipient-anonymous
     /// [`AccessEnvelope`] via [`AccessGrantBuilder`], persist all distinct
     /// objects into [`LocalStore`], pin published roots if configured, and
     /// call [`LocalStore::flush`] before returning the trusted
-    /// [`PublishedDag`] (ADRs 0001, 0002, 0003, 0005, 0009, and 0010).
+    /// [`PublishedDag`] (ADRs 0001, 0002, 0003, 0005, 0009, 0010, and 0013).
+    ///
+    /// When [`ReplicationConfig::auto_track_published_roots`] is enabled,
+    /// reserves a tracked-root slot for **only** the intended outer target
+    /// root (the outer [`AccessEnvelope`] CID when wrapped, otherwise
+    /// `root_ref.cid()`) before writing and commits it into `tracked_roots`
+    /// (clearing any prior local retirement suppression for that root)
+    /// strictly after `LocalStore::flush()` succeeds — never advertising
+    /// unflushed state on capacity or storage failure.
     ///
     /// When `root_ref` is not included in `objects`, the [`LocalStore`] lookup
     /// is coordinated under the host's write serialization gate so a
@@ -2068,6 +2111,10 @@ impl Host {
     /// # Errors
     ///
     /// - [`PublishError::ShutDown`] if the host has been shut down.
+    /// - [`PublishError::TrackedRootsFull`] if `auto_track_published_roots` is
+    ///   enabled and the tracked-root table cannot accommodate the outer
+    ///   published root (leaves [`LocalStore`] and suppression state
+    ///   untouched).
     /// - [`PublishError::Object`] if any object or access envelope violates
     ///   [`ObjectBounds`] or [`FormatPolicy`], if `root_ref` fails
     ///   ADR 0009/0010 decoding against the root object's bytes (such as a
@@ -2201,7 +2248,13 @@ impl Host {
     }
 
     /// Local control API: encode, store, optionally pin, and flush a
-    /// standalone [`AccessEnvelope`] object (ADR 0010).
+    /// standalone [`AccessEnvelope`] object (ADR 0010, ADR 0013).
+    ///
+    /// When [`ReplicationConfig::auto_track_published_roots`] is enabled,
+    /// reserves a tracked-root slot for the envelope CID before writing and
+    /// commits it into `tracked_roots` (clearing any prior local retirement
+    /// suppression) strictly after `LocalStore::flush()` succeeds — never
+    /// advertising unflushed state on capacity or storage failure.
     ///
     /// # Errors
     ///

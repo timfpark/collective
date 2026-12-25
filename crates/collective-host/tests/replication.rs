@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
-    CachePolicy, DraftAccessGrantResolver, HasObjectResponse, Host, HostCapabilities, HostConfig,
-    MAX_TRACKED_ROOTS_LIMIT, OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS,
-    ObjectEncryption, PeerOrder, PublishAccessEnvelope, PublishError, PublishOptions,
-    ReplicationConfig, ReplicationError, is_control_operation,
+    CachePolicy, CommitOptions, DagNode, DagNodeEdit, DraftAccessGrantResolver, EditOptions,
+    HasObjectResponse, Host, HostCapabilities, HostConfig, MAX_TRACKED_ROOTS_LIMIT,
+    OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS, ObjectEncryption, PeerOrder,
+    PublishAccessEnvelope, PublishError, PublishOptions, ReplicationConfig, ReplicationError,
+    RetireError, RetireMode, RetireOptions, is_control_operation,
 };
 use collective_object::{
-    AccessEnvelope, Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, ObjectKey,
-    ObjectRef, canonical_links_from_refs, decode_object_ref_prefix, encode_object_ref_into,
+    AccessEnvelope, Cid, CompressionCodec, EncodedObject, EnvelopeVersion, FormatPolicy,
+    ObjectBounds, ObjectKey, ObjectRef, canonical_links_from_refs, decode_object_ref_prefix,
+    encode_object_ref_into,
 };
 use collective_runtime::{
     BoxFuture, ChaCha20RngSource, Clock, DurationNs, ManualClock, RngSource, SpawnError,
@@ -2835,4 +2837,1433 @@ fn dropped_reconciliation_future_preserves_completed_work_accounting() {
         block_on_ready(manual_host.root_completeness(&root_cid)).unwrap(),
         CompletenessStatus::CompleteCopy
     );
+}
+
+// ---------------------------------------------------------------------------
+// Issue #75: Offline edits/commits vs explicit publication, and deliberate
+// local retirement suppression (ADR 0013)
+// ---------------------------------------------------------------------------
+
+struct GatedOpTransport {
+    inner: Arc<dyn PeerTransport>,
+    gates: Mutex<VecDeque<(OperationId, ManualGate)>>,
+}
+
+impl GatedOpTransport {
+    fn new(inner: Arc<dyn PeerTransport>) -> Self {
+        Self {
+            inner,
+            gates: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn gate_next_op(&self, op: OperationId) -> ManualGate {
+        let gate = ManualGate::new();
+        self.gates.lock().unwrap().push_back((op, gate.clone()));
+        gate
+    }
+}
+
+impl PeerTransport for GatedOpTransport {
+    fn request<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        let maybe_gate = {
+            let mut gates = self.gates.lock().unwrap();
+            gates
+                .iter()
+                .position(|(g_op, _)| *g_op == op)
+                .map(|pos| gates.remove(pos).unwrap().1)
+        };
+        Box::pin(async move {
+            let resp = self.inner.request(peer, op, payload, opts).await;
+            if let Some(gate) = maybe_gate {
+                let _ = gate.wait().await;
+            }
+            resp
+        })
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: StreamOptions,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.inner.open_stream(peer, op, payload, opts)
+    }
+}
+
+struct SampleDagNodeTree {
+    root_ref: ObjectRef,
+    envelope_cid: Option<Cid>,
+    branch_a: ObjectRef,
+    branch_b: ObjectRef,
+    a_slot_0: ObjectRef,
+    a_slot_1: ObjectRef,
+    b_slot_0: ObjectRef,
+}
+
+fn build_and_publish_dag_node_tree(
+    host: &Host,
+    encryption: ObjectEncryption,
+    publish_opts: &PublishOptions,
+) -> SampleDagNodeTree {
+    let (a0_enc, a_slot_0) = host
+        .encode_dag_node(
+            &DagNode::leaf(b"leaf-a0-v1".to_vec()),
+            CompressionCodec::NONE,
+            encryption,
+        )
+        .unwrap();
+    let (a1_enc, a_slot_1) = host
+        .encode_dag_node(
+            &DagNode::leaf(b"leaf-a1-v1".to_vec()),
+            CompressionCodec::NONE,
+            encryption,
+        )
+        .unwrap();
+    let (b0_enc, b_slot_0) = host
+        .encode_dag_node(
+            &DagNode::leaf(b"leaf-b0-v1".to_vec()),
+            CompressionCodec::NONE,
+            encryption,
+        )
+        .unwrap();
+
+    let mut map_a = BTreeMap::new();
+    map_a.insert(b"slot-0".to_vec(), a_slot_0.clone());
+    map_a.insert(b"slot-1".to_vec(), a_slot_1.clone());
+    let (ba_enc, branch_a) = host
+        .encode_dag_node(&DagNode::Branch(map_a), CompressionCodec::NONE, encryption)
+        .unwrap();
+
+    let mut map_b = BTreeMap::new();
+    map_b.insert(b"slot-0".to_vec(), b_slot_0.clone());
+    let (bb_enc, branch_b) = host
+        .encode_dag_node(&DagNode::Branch(map_b), CompressionCodec::NONE, encryption)
+        .unwrap();
+
+    let mut map_root = BTreeMap::new();
+    map_root.insert(b"branch-a".to_vec(), branch_a.clone());
+    map_root.insert(b"branch-b".to_vec(), branch_b.clone());
+    let (root_enc, root_ref) = host
+        .encode_dag_node(
+            &DagNode::Branch(map_root),
+            CompressionCodec::NONE,
+            encryption,
+        )
+        .unwrap();
+
+    let published = block_on_ready(host.publish_dag(
+        [a0_enc, a1_enc, b0_enc, ba_enc, bb_enc, root_enc],
+        root_ref.clone(),
+        publish_opts,
+    ))
+    .unwrap();
+
+    SampleDagNodeTree {
+        root_ref,
+        envelope_cid: published.access_envelope.map(|e| e.cid),
+        branch_a,
+        branch_b,
+        a_slot_0,
+        a_slot_1,
+        b_slot_0,
+    }
+}
+
+#[test]
+fn offline_edits_and_commits_stay_undiscoverable_until_explicit_publication_wrapped_and_unwrapped()
+{
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let wire = Arc::new(RecordingTransport::new(Arc::clone(&loopback)));
+
+    // -----------------------------------------------------------------------
+    // Part A: Unwrapped data-root edits & public commits with full table (1/1)
+    // -----------------------------------------------------------------------
+    let editor_id = PeerId::from_static(b"pub-editor-unwrapped");
+    let peer_id = PeerId::from_static(b"peer-unwrapped");
+
+    let editor_mem = Arc::new(MemoryLocalStore::unlimited());
+    let editor_store = Arc::new(FaultInjectStore::new(Arc::clone(&editor_mem)));
+    let editor = Host::new(
+        HostConfig::new(editor_id.clone())
+            .with_known_peers([peer_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true)
+                    .with_auto_track_published_roots(true)
+                    .with_max_tracked_roots(1),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2100)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&wire) as Arc<dyn PeerTransport>,
+            Arc::clone(&editor_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(editor_id.clone(), editor.peer_handler());
+
+    let peer_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer = Host::new(
+        HostConfig::new(peer_id.clone())
+            .with_known_peers([editor_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2101)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&wire) as Arc<dyn PeerTransport>,
+            Arc::clone(&peer_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(peer_id.clone(), peer.peer_handler());
+
+    // Build initial tree R1 locally (untracked via write_objects? Use publish_dag
+    // with auto_track disabled? Here max_tracked_roots = 1, so we write R1 then
+    // commit C1 and explicitly publish ONLY C1 to fill the 1/1 tracked table).
+    let r1_tree = build_and_publish_dag_node_tree(
+        &editor,
+        ObjectEncryption::Public,
+        &PublishOptions::new().with_pin_roots(true),
+    );
+    // Switch tracking from R1 to public commit C1 so C1 occupies the 1/1 slot.
+    let c1 = block_on_ready(editor.commit_edition(
+        None,
+        r1_tree.root_ref.clone(),
+        &CommitOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    // Before untrack + publish_dag, C1 is NOT tracked even though it is pinned & flushed.
+    assert_eq!(editor.tracked_roots(), vec![r1_tree.root_ref.cid().clone()]);
+    assert!(editor.untrack_root(r1_tree.root_ref.cid()));
+    block_on_ready(editor.publish_dag(
+        [],
+        c1.commit_ref.clone(),
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    assert_eq!(editor.tracked_roots(), vec![c1.commit_ref.cid().clone()]);
+
+    // Peer replicates C1 -> R1 completely.
+    let init_rep = block_on_ready(peer.reconcile_once()).unwrap();
+    assert_eq!(init_rep.roots_discovered, 1);
+    assert_eq!(
+        block_on_ready(peer.root_completeness(c1.commit_ref.cid())).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+
+    // Save local edit R2 and local commit C2 while editor's tracking table is FULL (1/1).
+    wire.clear_calls();
+    let r2_edit = block_on_ready(editor.edit_dag_node(
+        &r1_tree.root_ref,
+        DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"leaf-a0-v2"),
+        &EditOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    let c2 = block_on_ready(editor.commit_edition(
+        Some(c1.commit_ref.cid().clone()),
+        r2_edit.root_ref.clone(),
+        &CommitOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    // Local edit + local commit issued ZERO peer calls, succeeded despite full
+    // tracking table, pinned & flushed locally, and remain undiscoverable.
+    assert!(wire.calls().is_empty());
+    assert!(editor_mem.contains_durable_object(r2_edit.root_ref.cid()));
+    assert!(editor_mem.contains_durable_object(c2.commit_ref.cid()));
+    assert!(block_on_ready(editor_mem.is_pinned(r2_edit.root_ref.cid())).unwrap());
+    assert!(block_on_ready(editor_mem.is_pinned(c2.commit_ref.cid())).unwrap());
+    assert_eq!(editor.tracked_roots(), vec![c1.commit_ref.cid().clone()]);
+
+    assert_eq!(
+        block_on_ready(peer.peer_client().list_roots(&editor_id)).unwrap(),
+        vec![c1.commit_ref.cid().clone()]
+    );
+    let pre_pub_editor_rep = block_on_ready(editor.reconcile_once()).unwrap();
+    assert_eq!(pre_pub_editor_rep.roots_discovered, 0);
+    let pre_pub_peer_rep = block_on_ready(peer.reconcile_once()).unwrap();
+    assert_eq!(pre_pub_peer_rep.roots_discovered, 0);
+    assert!(!peer_store.contains_durable_object(r2_edit.root_ref.cid()));
+    assert!(!peer_store.contains_durable_object(c2.commit_ref.cid()));
+
+    // Explicit publication while tracking table is full surfaces TrackedRootsFull
+    // without advertising C2.
+    assert_eq!(
+        block_on_ready(editor.publish_dag(
+            [],
+            c2.commit_ref.clone(),
+            &PublishOptions::new().with_pin_roots(true),
+        )),
+        Err(PublishError::TrackedRootsFull {
+            root_cid: c2.commit_ref.cid().clone(),
+            limit: 1,
+        })
+    );
+    assert_eq!(
+        block_on_ready(editor.announce_root(c2.commit_ref.cid())),
+        Err(ReplicationError::TrackedRootsFull {
+            root_cid: c2.commit_ref.cid().clone(),
+            limit: 1,
+        })
+    );
+    assert_eq!(
+        block_on_ready(peer.peer_client().list_roots(&editor_id)).unwrap(),
+        vec![c1.commit_ref.cid().clone()]
+    );
+
+    // Free the slot, then verify flush failure surfaces cleanly WITHOUT advertising C2.
+    assert!(editor.untrack_root(c1.commit_ref.cid()));
+    editor_store.fail_next_flush(LocalStoreError::Io("injected publish flush failure".into()));
+    assert!(matches!(
+        block_on_ready(editor.publish_dag(
+            [],
+            c2.commit_ref.clone(),
+            &PublishOptions::new().with_pin_roots(true),
+        )),
+        Err(PublishError::LocalStore(LocalStoreError::Io(_)))
+    ));
+    assert!(editor.tracked_roots().is_empty());
+    assert!(
+        block_on_ready(peer.peer_client().list_roots(&editor_id))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Explicit publication after flush advertises ONLY C2 (not R2 separately),
+    // and peer pulls ONLY the missing delta (C2 + 3 changed DAG objects).
+    block_on_ready(editor.publish_dag(
+        [],
+        c2.commit_ref.clone(),
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on_ready(peer.peer_client().list_roots(&editor_id)).unwrap(),
+        vec![c2.commit_ref.cid().clone()]
+    );
+
+    wire.clear_calls();
+    let pub_rep = block_on_ready(peer.reconcile_once()).unwrap();
+    assert_eq!(pub_rep.roots_discovered, 1);
+    assert_eq!(pub_rep.total_objects_pulled, 4); // C2 + R2 + branch-a' + slot-0'
+    assert_eq!(
+        block_on_ready(peer.root_completeness(c2.commit_ref.cid())).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+    let fetched_cids: BTreeSet<Cid> = wire
+        .calls()
+        .into_iter()
+        .filter(|c| c.op == OP_GET_OBJECT)
+        .map(|c| {
+            collective_host::decode_get_object_request(&c.payload)
+                .unwrap()
+                .into_cid()
+        })
+        .collect();
+    let mut expected_delta: BTreeSet<Cid> = r2_edit
+        .diff
+        .exact_new_cids()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+    expected_delta.insert(c2.commit_ref.cid().clone());
+    assert_eq!(fetched_cids, expected_delta);
+    assert!(!fetched_cids.contains(r1_tree.branch_b.cid()));
+    assert!(!fetched_cids.contains(r1_tree.a_slot_1.cid()));
+    assert!(!fetched_cids.contains(r1_tree.b_slot_0.cid()));
+
+    // Remote-assisted edit preparation (allow_remote_fetch = true) still fetches
+    // missing ancestors from peers, yet keeps the newly saved edit undiscoverable.
+    let shard_id = PeerId::from_static(b"shard-remote-editor");
+    let shard_store = Arc::new(MemoryLocalStore::unlimited());
+    let shard_host = Host::new(
+        HostConfig::new(shard_id.clone())
+            .with_known_peers([editor_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_auto_track_published_roots(true),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2102)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&wire) as Arc<dyn PeerTransport>,
+            Arc::clone(&shard_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(shard_id.clone(), shard_host.peer_handler());
+
+    wire.clear_calls();
+    let remote_edit = block_on_ready(
+        shard_host.edit_dag_node(
+            &r2_edit.root_ref,
+            DagNodeEdit::set_leaf(["branch-b", "slot-0"], b"leaf-b0-remote-v3"),
+            &EditOptions::new()
+                .with_allow_remote_fetch(true)
+                .with_pin_roots(true),
+        ),
+    )
+    .unwrap();
+    assert!(remote_edit.read_telemetry.remote_fetches > 0);
+    assert!(shard_store.contains_durable_object(remote_edit.root_ref.cid()));
+    assert!(shard_host.tracked_roots().is_empty());
+    assert!(
+        block_on_ready(peer.peer_client().list_roots(&shard_id))
+            .unwrap()
+            .is_empty()
+    );
+    // Explicitly publishing the commitless bare data root makes only R3 discoverable.
+    block_on_ready(shard_host.publish_dag(
+        [],
+        remote_edit.root_ref.clone(),
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on_ready(peer.peer_client().list_roots(&shard_id)).unwrap(),
+        vec![remote_edit.root_ref.cid().clone()]
+    );
+
+    // -----------------------------------------------------------------------
+    // Part B: Wrapped (keyed + AccessEnvelope) edit & commit + capacity/flush failures
+    // -----------------------------------------------------------------------
+    let alice_key = ObjectKey::from_array([0x51; 32]);
+    let w_editor_id = PeerId::from_static(b"pub-editor-wrapped");
+    let w_peer_id = PeerId::from_static(b"peer-wrapped");
+
+    let w_editor_mem = Arc::new(MemoryLocalStore::unlimited());
+    let w_editor_store = Arc::new(FaultInjectStore::new(Arc::clone(&w_editor_mem)));
+    let w_editor = Host::new(
+        HostConfig::new(w_editor_id.clone())
+            .with_known_peers([w_peer_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true)
+                    .with_auto_track_published_roots(true)
+                    .with_max_tracked_roots(1),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2110)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&wire) as Arc<dyn PeerTransport>,
+            Arc::clone(&w_editor_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(w_editor_id.clone(), w_editor.peer_handler());
+
+    let w_peer_store = Arc::new(MemoryLocalStore::unlimited());
+    let w_peer = Host::new(
+        HostConfig::new(w_peer_id.clone())
+            .with_known_peers([w_editor_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2111)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&wire) as Arc<dyn PeerTransport>,
+            Arc::clone(&w_peer_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(w_peer_id, w_peer.peer_handler());
+
+    // Initial keyed tree wrapped in E1 (fills 1/1 tracked_roots slot).
+    let w_r1 = build_and_publish_dag_node_tree(
+        &w_editor,
+        ObjectEncryption::Keyed,
+        &PublishOptions::new()
+            .with_pin_roots(true)
+            .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+                alice_key.clone()
+            ])),
+    );
+    let e1_cid = w_r1.envelope_cid.clone().unwrap();
+    assert_eq!(w_editor.tracked_roots(), vec![e1_cid.clone()]);
+    let w_init = block_on_ready(w_peer.reconcile_once()).unwrap();
+    assert_eq!(w_init.roots_discovered, 1);
+    assert_eq!(
+        block_on_ready(w_peer.root_completeness(&e1_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+
+    // Save local keyed edit R2 (with local E2_edit) and local keyed commit C2
+    // (and local wrapped commit C2_w) while tracking table is FULL (1/1).
+    wire.clear_calls();
+    let w_r2 = block_on_ready(
+        w_editor.edit_dag_node(
+            &w_r1.root_ref,
+            DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"keyed-a0-v2"),
+            &EditOptions::new()
+                .with_pin_roots(true)
+                .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+                    alice_key.clone()
+                ])),
+        ),
+    )
+    .unwrap();
+    let w_c2 = block_on_ready(w_editor.commit_edition(
+        None,
+        w_r2.root_ref.clone(),
+        &CommitOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    let w_c2_wrapped = block_on_ready(
+        w_editor.commit_edition(
+            None,
+            w_r2.root_ref.clone(),
+            &CommitOptions::new()
+                .with_pin_roots(true)
+                .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+                    alice_key.clone()
+                ])),
+        ),
+    )
+    .unwrap();
+    assert!(wire.calls().is_empty());
+    assert_eq!(w_editor.tracked_roots(), vec![e1_cid.clone()]);
+    assert_eq!(
+        block_on_ready(w_peer.peer_client().list_roots(&w_editor_id)).unwrap(),
+        vec![e1_cid.clone()]
+    );
+    assert_eq!(
+        block_on_ready(w_peer.reconcile_once())
+            .unwrap()
+            .roots_discovered,
+        0
+    );
+
+    // Wrapped publication failures: TrackedRootsFull, CapacityExceeded, and flush Io.
+    let e2_edit_env = w_r2.access_envelope.as_ref().unwrap();
+    let e2_commit_env = w_c2_wrapped.access_envelope.as_ref().unwrap();
+    assert!(matches!(
+        block_on_ready(w_editor.publish_access_envelope(&e2_edit_env.envelope, true)),
+        Err(PublishError::TrackedRootsFull { limit: 1, .. })
+    ));
+    assert!(matches!(
+        block_on_ready(
+            w_editor.publish_dag(
+                [],
+                w_c2.commit_ref.clone(),
+                &PublishOptions::new()
+                    .with_pin_roots(true)
+                    .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+                        alice_key.clone()
+                    ])),
+            )
+        ),
+        Err(PublishError::TrackedRootsFull { limit: 1, .. })
+    ));
+
+    // Free E1's slot; test LocalStore CapacityExceeded on writing a new wrapped envelope.
+    assert!(w_editor.untrack_root(&e1_cid));
+    let usage_before = w_editor_mem.usage_snapshot();
+    w_editor_mem
+        .set_budget(usage_before.durable_bytes())
+        .unwrap();
+    assert!(matches!(
+        block_on_ready(
+            w_editor.publish_dag(
+                [],
+                w_c2.commit_ref.clone(),
+                &PublishOptions::new()
+                    .with_pin_roots(true)
+                    .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+                        alice_key.clone()
+                    ])),
+            )
+        ),
+        Err(PublishError::LocalStore(
+            LocalStoreError::CapacityExceeded { .. }
+        ))
+    ));
+    assert!(w_editor.tracked_roots().is_empty());
+    assert!(
+        block_on_ready(w_peer.peer_client().list_roots(&w_editor_id))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Restore budget; test flush failure on publish_access_envelope and wrapped publish_dag.
+    w_editor_mem
+        .set_budget(usage_before.durable_bytes() + 1024 * 1024)
+        .unwrap();
+    w_editor_store.fail_next_flush(LocalStoreError::Io("wrapped env flush failed".into()));
+    assert!(matches!(
+        block_on_ready(w_editor.publish_access_envelope(&e2_commit_env.envelope, true)),
+        Err(PublishError::LocalStore(LocalStoreError::Io(_)))
+    ));
+    assert!(w_editor.tracked_roots().is_empty());
+
+    // Explicit wrapped publication after flush advertises ONLY the outer AccessEnvelope E2,
+    // never the inner commit or data root, and peer pulls only the missing delta.
+    let published_wrapped = block_on_ready(
+        w_editor.publish_dag(
+            [],
+            w_c2.commit_ref.clone(),
+            &PublishOptions::new()
+                .with_pin_roots(true)
+                .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([alice_key])),
+        ),
+    )
+    .unwrap();
+    let e2_cid = published_wrapped.access_envelope.unwrap().cid;
+    assert_eq!(w_editor.tracked_roots(), vec![e2_cid.clone()]);
+    assert_eq!(
+        block_on_ready(w_peer.peer_client().list_roots(&w_editor_id)).unwrap(),
+        vec![e2_cid.clone()]
+    );
+
+    wire.clear_calls();
+    let w_rep = block_on_ready(w_peer.reconcile_once()).unwrap();
+    assert_eq!(w_rep.roots_discovered, 1);
+    assert_eq!(w_rep.total_objects_pulled, 5); // E2 + C2 + R2 + branch-a' + slot-0'
+    assert_eq!(
+        block_on_ready(w_peer.root_completeness(&e2_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+    let w_fetched: BTreeSet<Cid> = wire
+        .calls()
+        .into_iter()
+        .filter(|c| c.op == OP_GET_OBJECT)
+        .map(|c| {
+            collective_host::decode_get_object_request(&c.payload)
+                .unwrap()
+                .into_cid()
+        })
+        .collect();
+    assert!(w_fetched.contains(&e2_cid));
+    assert!(w_fetched.contains(w_c2.commit_ref.cid()));
+    assert!(!w_fetched.contains(w_r1.branch_b.cid()));
+    assert!(!w_fetched.contains(w_r1.a_slot_1.cid()));
+    assert!(!w_fetched.contains(w_r1.b_slot_0.cid()));
+}
+
+#[test]
+fn deliberate_retirement_suppresses_peer_lists_and_announcements_frees_slots_and_supports_opt_in() {
+    let mut cluster = TestCluster::new();
+    let keeper_id = PeerId::from_static(b"keeper-peer");
+    let retirer_id = PeerId::from_static(b"retirer-peer");
+
+    let (_, keeper, _keeper_store) = cluster.add_host(
+        HostConfig::new(keeper_id.clone())
+            .with_known_peers([retirer_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true),
+            ),
+        2200,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let (_, retirer, retirer_store) = cluster.add_host(
+        HostConfig::new(retirer_id.clone())
+            .with_known_peers([keeper_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true)
+                    .with_max_tracked_roots(2),
+            ),
+        2201,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+
+    // Publish R1 and R2 on keeper; replicate both onto retirer (filling 2/2 slots).
+    let r1 = publish_test_dag(&keeper, ObjectEncryption::Public, None);
+    let r1_cid = r1.root_ref.cid().clone();
+    let (r2_enc, r2_ref) = keeper
+        .encode_object(
+            &[],
+            b"independent-edition-r2",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r2_cid = r2_ref.cid().clone();
+    block_on_ready(keeper.publish_dag(
+        [r2_enc],
+        r2_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        block_on_ready(retirer.reconcile_once())
+            .unwrap()
+            .roots_discovered,
+        2
+    );
+    // Pin R1 and R2 on retirer and volunteer R1 so we also test unvolunteering.
+    block_on_ready(retirer_store.pin_object(&r1_cid)).unwrap();
+    block_on_ready(retirer_store.pin_object(&r2_cid)).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+    assert!(retirer.volunteer_root(r1_cid.clone()));
+    assert_eq!(retirer.tracked_roots().len(), 2);
+    assert_eq!(retirer.volunteered_roots(), vec![r1_cid.clone()]);
+
+    // 1. Mere unpinning (Host::unpin_root) is distinct from deliberate retirement:
+    //    removes pin while keeping tracking, volunteering, and empty retired_roots.
+    let mere_unpin = block_on_ready(retirer.unpin_root(&r1_cid)).unwrap();
+    assert_eq!(mere_unpin.unpinned_roots, vec![r1_cid.clone()]);
+    assert!(mere_unpin.untracked_roots.is_empty());
+    assert!(retirer.tracked_roots().contains(&r1_cid));
+    assert!(retirer.volunteered_roots().contains(&r1_cid));
+    assert!(retirer.retired_roots().is_empty());
+
+    // 2. Explicit keep-tracking request (with_untrack_roots(false)) is preserved.
+    block_on_ready(retirer_store.pin_object(&r1_cid)).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+    let keep_track = block_on_ready(retirer.retire_root(
+        &r1_cid,
+        &RetireOptions::unpin_only().with_untrack_roots(false),
+    ))
+    .unwrap();
+    assert_eq!(keep_track.unpinned_roots, vec![r1_cid.clone()]);
+    assert!(keep_track.untracked_roots.is_empty());
+    assert!(retirer.tracked_roots().contains(&r1_cid));
+    assert!(retirer.volunteered_roots().contains(&r1_cid));
+    assert!(retirer.retired_roots().is_empty());
+
+    // 3. Deliberate local retirement clears tracking & volunteering, releases slot,
+    //    reclaims unreferenced objects, and suppresses re-admission.
+    block_on_ready(retirer_store.pin_object(&r1_cid)).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+    let retired =
+        block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert_eq!(retired.unpinned_roots, vec![r1_cid.clone()]);
+    assert_eq!(retired.untracked_roots, vec![r1_cid.clone()]);
+    assert_eq!(retired.deleted_cids.len(), r1.all_cids.len());
+    assert_eq!(retirer.tracked_roots(), vec![r2_cid.clone()]);
+    assert!(retirer.volunteered_roots().is_empty());
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+    assert_eq!(
+        block_on_ready(keeper.peer_client().list_roots(&retirer_id)).unwrap(),
+        vec![r2_cid.clone()]
+    );
+
+    // Keeper publishes R3 while continuing to list & announce R1 across 3 passes.
+    let (r3_enc, r3_ref) = keeper
+        .encode_object(
+            &[],
+            b"new-edition-r3-uses-freed-slot",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r3_cid = r3_ref.cid().clone();
+    block_on_ready(keeper.publish_dag(
+        [r3_enc],
+        r3_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    assert!(keeper.tracked_roots().contains(&r1_cid));
+    assert!(keeper.tracked_roots().contains(&r3_cid));
+
+    for pass in 0..3 {
+        // Inbound announcement for retired R1 is rejected (accepted = false).
+        assert!(
+            !block_on_ready(keeper.peer_client().announce_root(&retirer_id, &r1_cid)).unwrap(),
+            "pass {pass}: retired R1 announcement must be rejected"
+        );
+        let rep = block_on_ready(retirer.reconcile_once()).unwrap();
+        if pass == 0 {
+            // Freed slot is reused to discover and replicate R3!
+            assert_eq!(rep.roots_discovered, 1);
+            assert_eq!(rep.total_objects_pulled, 1);
+        } else {
+            assert_eq!(rep.roots_discovered, 0);
+            assert_eq!(rep.total_objects_pulled, 0);
+        }
+        assert!(!retirer.tracked_roots().contains(&r1_cid));
+        assert!(retirer.tracked_roots().contains(&r2_cid));
+        assert!(retirer.tracked_roots().contains(&r3_cid));
+        assert!(
+            !block_on_ready(keeper.peer_client().list_roots(&retirer_id))
+                .unwrap()
+                .contains(&r1_cid)
+        );
+        for cid in &r1.all_cids {
+            assert!(!retirer_store.contains_durable_object(cid));
+        }
+        assert_eq!(
+            block_on_ready(retirer.root_completeness(&r3_cid)).unwrap(),
+            CompletenessStatus::CompleteCopy
+        );
+    }
+
+    // 4. Failed opt-in while table is full (2/2) does NOT clear suppression!
+    assert!(!retirer.track_root(r1_cid.clone()));
+    assert!(!retirer.volunteer_root(r1_cid.clone()));
+    assert_eq!(
+        block_on_ready(retirer.announce_root(&r1_cid)),
+        Err(ReplicationError::TrackedRootsFull {
+            root_cid: r1_cid.clone(),
+            limit: 2,
+        })
+    );
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+
+    // Untracking R3 frees a slot: R1 STILL stays suppressed from peer lists,
+    // while plain-untracked R3 is re-discovered normally.
+    assert!(retirer.untrack_root(&r3_cid));
+    let rediscover = block_on_ready(retirer.reconcile_once()).unwrap();
+    assert_eq!(rediscover.roots_discovered, 1);
+    assert!(retirer.tracked_roots().contains(&r3_cid));
+    assert!(!retirer.tracked_roots().contains(&r1_cid));
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+
+    // 5. Explicit local opt-in via track_root lifts suppression and replicates R1 again!
+    assert!(retirer.untrack_root(&r3_cid));
+    assert!(retirer.track_root(r1_cid.clone()));
+    assert!(retirer.retired_roots().is_empty());
+    assert!(retirer.tracked_roots().contains(&r1_cid));
+    let opt_in_rep = block_on_ready(retirer.reconcile_once()).unwrap();
+    assert_eq!(opt_in_rep.total_objects_pulled as usize, r1.all_cids.len());
+    assert_eq!(
+        block_on_ready(retirer.root_completeness(&r1_cid)).unwrap(),
+        CompletenessStatus::CompleteCopy
+    );
+
+    // 6. Explicit opt-in also works via volunteer_root, announce_root, and publish_dag.
+    block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+    assert!(retirer.volunteer_root(r1_cid.clone()));
+    assert!(retirer.retired_roots().is_empty());
+    assert!(retirer.volunteered_roots().contains(&r1_cid));
+
+    block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+    block_on_ready(retirer.announce_root(&r1_cid)).unwrap();
+    assert!(retirer.retired_roots().is_empty());
+    assert!(retirer.tracked_roots().contains(&r1_cid));
+
+    block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+    let (r1_repub_enc, r1_repub_ref) = retirer
+        .encode_object(
+            &[],
+            b"independent-repub",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let repub_cid = r1_repub_ref.cid().clone();
+    block_on_ready(retirer.publish_dag(
+        [r1_repub_enc.clone()],
+        r1_repub_ref.clone(),
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    block_on_ready(retirer.retire_root(&repub_cid, &RetireOptions::collect_unreferenced()))
+        .unwrap();
+    assert!(retirer.retired_roots().contains(&repub_cid));
+    block_on_ready(retirer.publish_dag(
+        [r1_repub_enc],
+        r1_repub_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    assert!(!retirer.retired_roots().contains(&repub_cid));
+    assert!(retirer.tracked_roots().contains(&repub_cid));
+}
+
+#[test]
+fn stale_reconciliation_work_aborts_cleanly_on_concurrent_retirement() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let gated_transport = Arc::new(GatedOpTransport::new(
+        Arc::clone(&loopback) as Arc<dyn PeerTransport>
+    ));
+
+    let keeper_id = PeerId::from_static(b"keeper-stale");
+    let keeper2_id = PeerId::from_static(b"keeper2-stale");
+    let retirer_id = PeerId::from_static(b"retirer-stale");
+
+    let keeper_store = Arc::new(MemoryLocalStore::unlimited());
+    let keeper = Host::new(
+        HostConfig::new(keeper_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2300)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&keeper_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(keeper_id.clone(), keeper.peer_handler());
+
+    let keeper2_store = Arc::new(MemoryLocalStore::unlimited());
+    let keeper2 = Host::new(
+        HostConfig::new(keeper2_id.clone())
+            .with_replication(ReplicationConfig::new().with_k_target(2)),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2301)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+            Arc::clone(&keeper2_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(keeper2_id.clone(), keeper2.peer_handler());
+
+    let retirer_store = Arc::new(MemoryLocalStore::unlimited());
+    let retirer = Host::new(
+        HostConfig::new(retirer_id.clone())
+            .with_known_peers([keeper_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(true)
+                    .with_accept_announced_roots(true),
+            ),
+        HostCapabilities::new(
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::new(ChaCha20RngSource::new(2302)),
+            TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+            Arc::clone(&gated_transport) as Arc<dyn PeerTransport>,
+            Arc::clone(&retirer_store) as Arc<dyn LocalStore>,
+        ),
+    );
+    loopback.register_peer(retirer_id, retirer.peer_handler());
+
+    // Build two roots on keeper: R1 (2 children: leaf_a, leaf_b) and R2 (1 leaf).
+    let (la_enc, la_ref) = keeper
+        .encode_object(
+            &[],
+            b"stale-leaf-a",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (lb_enc, lb_ref) = keeper
+        .encode_object(
+            &[],
+            b"stale-leaf-b",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r1_links = canonical_links_from_refs([&la_ref, &lb_ref]);
+    let (r1_enc, r1_ref) = keeper
+        .encode_object(
+            &r1_links,
+            b"stale-root-r1",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r1_cid = r1_ref.cid().clone();
+    block_on_ready(keeper.publish_dag(
+        [la_enc.clone(), lb_enc.clone(), r1_enc.clone()],
+        r1_ref.clone(),
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    let (r2_enc, r2_ref) = keeper
+        .encode_object(
+            &[],
+            b"surviving-root-r2",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r2_cid = r2_ref.cid().clone();
+    block_on_ready(keeper.publish_dag(
+        [r2_enc],
+        r2_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // 1. Stale OP_LIST_ROOTS response race: retire R1 while OP_LIST_ROOTS is in flight.
+    let list_gate = gated_transport.gate_next_op(OP_LIST_ROOTS);
+    let mut pass1 = pin!(retirer.reconcile_once());
+    assert!(pass1.as_mut().poll(&mut cx).is_pending());
+    assert!(list_gate.is_entered());
+
+    block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(retirer.retired_roots(), vec![r1_cid.clone()]);
+
+    list_gate.release_ok();
+    let rep1 = match pass1.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass1 Ok, got {other:?}"),
+    };
+    assert_eq!(rep1.roots_discovered, 1); // only R2, NOT retired R1
+    assert_eq!(retirer.tracked_roots(), vec![r2_cid.clone()]);
+    assert!(!retirer_store.contains_durable_object(&r1_cid));
+    assert!(retirer_store.contains_durable_object(&r2_cid));
+
+    // 2. Stale OP_GET_OBJECT race mid-BFS after a volatile write to R1:
+    //    Opt back into R1, start reconcile_once (pulls R1 volatile, then suspends on
+    //    OP_GET_OBJECT for first child), retire R1 mid-flight, then release gate.
+    assert!(retirer.track_root(r1_cid.clone()));
+    // Let the first OP_GET_OBJECT (for R1 itself) succeed and gate the second (first leaf).
+    let gate_r1 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let gate_leaf = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass2 = pin!(retirer.reconcile_once());
+    assert!(pass2.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_r1.is_entered());
+    gate_r1.release_ok();
+    assert!(pass2.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_leaf.is_entered());
+    // R1 is currently volatile in retirer_store (not yet flushed).
+    assert!(block_on_ready(retirer_store.contains_object(&r1_cid)).unwrap());
+    assert!(!retirer_store.contains_durable_object(&r1_cid));
+
+    // Deliberately retire R1 while OP_GET_OBJECT(leaf) is still in flight!
+    block_on_ready(retirer.retire_root(&r1_cid, &RetireOptions::collect_unreferenced())).unwrap();
+    assert!(!block_on_ready(retirer_store.contains_object(&r1_cid)).unwrap());
+    assert!(!retirer.tracked_roots().contains(&r1_cid));
+
+    gate_leaf.release_ok();
+    let rep2 = match pass2.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass2 Ok, got {other:?}"),
+    };
+    assert_eq!(rep2.flushes_completed, 0);
+    assert!(!block_on_ready(retirer_store.contains_object(&r1_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(la_ref.cid())).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(lb_ref.cid())).unwrap());
+    assert!(retirer_store.contains_durable_object(&r2_cid));
+
+    // 3. Stale InspectLinksOnly BFS where R1_three itself is NOT in LocalStore
+    //    (present_count == 2 >= k_target, complete_copy_count == 1 < k_target)
+    //    and the pass already wrote volatile child_a BEFORE suspending on child_b:
+    //    retire_root(&R1_three) cannot walk R1_three -> child_a, so the stale pass
+    //    must clean up its own uncommitted volatile child_a without flushing and
+    //    without touching durable pinned shared_leaf!
+    let (lc_enc, lc_ref) = keeper
+        .encode_object(
+            &[],
+            b"stale-leaf-c-second-under-replicated",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r1_three_links = canonical_links_from_refs([&la_ref, &lb_ref, &lc_ref]);
+    let (r1_three_enc, r1_three_ref) = keeper
+        .encode_object(
+            &r1_three_links,
+            b"stale-root-r1-three",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let r1_three_cid = r1_three_ref.cid().clone();
+    block_on_ready(keeper.publish_dag(
+        [la_enc, lb_enc.clone(), lc_enc, r1_three_enc.clone()],
+        r1_three_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    block_on_ready(keeper2_store.put_object(&r1_three_cid, Arc::from(r1_three_enc.raw_bytes())))
+        .unwrap();
+    block_on_ready(keeper2_store.put_object(lb_ref.cid(), Arc::from(lb_enc.raw_bytes()))).unwrap();
+    block_on_ready(keeper2_store.flush()).unwrap();
+    // Pin and flush lb_ref on retirer as a durable shared descendant of another root.
+    block_on_ready(retirer_store.put_object(lb_ref.cid(), Arc::from(lb_enc.raw_bytes()))).unwrap();
+    block_on_ready(retirer_store.pin_object(lb_ref.cid())).unwrap();
+    block_on_ready(retirer_store.flush()).unwrap();
+
+    retirer.set_known_peers([keeper_id, keeper2_id]);
+    assert!(retirer.track_root(r1_three_cid.clone()));
+
+    // First OP_GET_OBJECT is R1_three (InspectLinksOnly in memory); second pulls
+    // the first missing child into volatile storage; third pulls the second missing
+    // child and suspends so we can retire R1_three mid-flight!
+    let gate_inspect_r1 = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let gate_first_child = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let gate_second_child = gated_transport.gate_next_op(OP_GET_OBJECT);
+    let mut pass3 = pin!(retirer.reconcile_once());
+    assert!(pass3.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_inspect_r1.is_entered());
+    gate_inspect_r1.release_ok();
+    assert!(pass3.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_first_child.is_entered());
+    gate_first_child.release_ok();
+    assert!(pass3.as_mut().poll(&mut cx).is_pending());
+    assert!(gate_second_child.is_entered());
+
+    // Confirm R1_three is NOT in retirer_store while one child IS volatile!
+    assert!(!block_on_ready(retirer_store.contains_object(&r1_three_cid)).unwrap());
+    let la_volatile = block_on_ready(retirer_store.contains_object(la_ref.cid())).unwrap();
+    let lc_volatile = block_on_ready(retirer_store.contains_object(lc_ref.cid())).unwrap();
+    assert!(la_volatile ^ lc_volatile);
+
+    // Retire R1_three while OP_GET_OBJECT for the second child is in flight.
+    block_on_ready(retirer.retire_root(&r1_three_cid, &RetireOptions::collect_unreferenced()))
+        .unwrap();
+
+    gate_second_child.release_ok();
+    let rep3 = match pass3.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(r)) => r,
+        other => panic!("expected pass3 Ok, got {other:?}"),
+    };
+    assert_eq!(rep3.flushes_completed, 0);
+    assert!(!block_on_ready(retirer_store.contains_object(&r1_three_cid)).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(la_ref.cid())).unwrap());
+    assert!(!block_on_ready(retirer_store.contains_object(lc_ref.cid())).unwrap());
+    assert_eq!(
+        retirer.protocol_state_diagnostics().unflushed_objects_count,
+        0
+    );
+    // Durable pinned shared descendant lb_ref and surviving root R2 remain untouched.
+    assert!(retirer_store.contains_durable_object(lb_ref.cid()));
+    assert!(block_on_ready(retirer_store.is_pinned(lb_ref.cid())).unwrap());
+    assert!(retirer_store.contains_durable_object(&r2_cid));
+}
+
+#[test]
+fn retirement_suppression_is_bounded_and_accounted_in_protocol_state_diagnostics() {
+    let mut cluster = TestCluster::new();
+    let host_id = PeerId::from_static(b"bounded-retirer");
+    let (_, host, _) = cluster.add_host(
+        HostConfig::new(host_id).with_replication(
+            ReplicationConfig::new()
+                .with_max_tracked_roots(4)
+                .with_max_retired_roots(2),
+        ),
+        2400,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    assert_eq!(host.max_retired_roots(), 2);
+
+    let d0 = host.protocol_state_diagnostics();
+    assert_eq!(d0.retired_roots_count, 0);
+    assert_eq!(d0.tracked_roots_count, 0);
+
+    let mut roots = Vec::new();
+    for i in 0..3 {
+        let (enc, obj_ref) = host
+            .encode_object(
+                &[],
+                format!("bounded-retire-root-{i}").as_bytes(),
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+            )
+            .unwrap();
+        let cid = obj_ref.cid().clone();
+        block_on_ready(host.publish_dag(
+            [enc],
+            obj_ref,
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        roots.push(cid);
+    }
+
+    // Retire R0 and R1: fills the 2-entry local suppression budget.
+    block_on_ready(host.retire_root(&roots[0], &RetireOptions::collect_unreferenced())).unwrap();
+    block_on_ready(host.retire_root(&roots[1], &RetireOptions::collect_unreferenced())).unwrap();
+    let mut expected_01 = vec![roots[0].clone(), roots[1].clone()];
+    expected_01.sort();
+    assert_eq!(host.retired_roots(), expected_01);
+
+    let d_two = host.protocol_state_diagnostics();
+    assert_eq!(d_two.tracked_roots_count, 1); // only roots[2]
+    assert_eq!(d_two.retired_roots_count, 2);
+    assert_eq!(
+        d_two.index_entries,
+        d_two.known_peers_count
+            + d_two.tracked_roots_count
+            + d_two.retired_roots_count
+            + d_two.unflushed_objects_count
+    );
+    let expected_retired_bytes: u64 = expected_01
+        .iter()
+        .map(|cid| cid.as_canonical_bytes().len() as u64 + 8)
+        .sum();
+    let expected_tracked_bytes: u64 = roots[2].as_canonical_bytes().len() as u64 + 1;
+    assert_eq!(
+        d_two.state_bytes,
+        expected_retired_bytes + expected_tracked_bytes
+    );
+
+    // Re-retiring roots[0] refreshes its recency ahead of roots[1]; retiring
+    // roots[2] then deterministically evicts oldest roots[1] while keeping cap == 2.
+    block_on_ready(host.retire_root(&roots[0], &RetireOptions::collect_unreferenced())).unwrap();
+    block_on_ready(host.retire_root(&roots[2], &RetireOptions::collect_unreferenced())).unwrap();
+    let mut expected_02 = vec![roots[0].clone(), roots[2].clone()];
+    expected_02.sort();
+    assert_eq!(host.retired_roots(), expected_02);
+    assert_eq!(host.protocol_state_diagnostics().retired_roots_count, 2);
+
+    // Explicit opt-in on roots[0] removes it from retired_roots and updates diagnostics.
+    assert!(host.track_root(roots[0].clone()));
+    assert_eq!(host.retired_roots(), vec![roots[2].clone()]);
+    let d_after = host.protocol_state_diagnostics();
+    assert_eq!(d_after.tracked_roots_count, 1);
+    assert_eq!(d_after.retired_roots_count, 1);
+
+    // Zero suppression budget (max_retired_roots = 0) works cleanly without panicking.
+    let (_, zero_host, _) = cluster.add_host(
+        HostConfig::new(PeerId::from_static(b"zero-budget-retirer"))
+            .with_replication(ReplicationConfig::new().with_max_retired_roots(0)),
+        2401,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    assert_eq!(zero_host.max_retired_roots(), 0);
+    let (z_enc, z_ref) = zero_host
+        .encode_object(
+            &[],
+            b"zero-cap",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let z_cid = z_ref.cid().clone();
+    block_on_ready(zero_host.publish_dag(
+        [z_enc],
+        z_ref,
+        &PublishOptions::new().with_pin_roots(true),
+    ))
+    .unwrap();
+    let z_ret =
+        block_on_ready(zero_host.retire_root(&z_cid, &RetireOptions::collect_unreferenced()))
+            .unwrap();
+    assert_eq!(z_ret.untracked_roots, vec![z_cid]);
+    assert!(zero_host.tracked_roots().is_empty());
+    assert!(zero_host.retired_roots().is_empty());
+}
+
+#[test]
+fn retirement_modes_preserve_shared_and_pinned_state_and_roll_back_tracking_on_failure() {
+    let clock = Arc::new(ManualClock::new());
+    let spawner = Arc::new(TestSpawner::new());
+    let loopback = Arc::new(LoopbackPeerTransport::new(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+
+    let run_mode_and_rollback_check = |mode: RetireMode, seed: u64, peer_name: &'static [u8]| {
+        let host_id = PeerId::from_static(peer_name);
+        let mem = Arc::new(MemoryLocalStore::unlimited());
+        let fault_store = Arc::new(FaultInjectStore::new(Arc::clone(&mem)));
+        let host = Host::new(
+            HostConfig::new(host_id.clone()).with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_auto_track_published_roots(true),
+            ),
+            HostCapabilities::new(
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                Arc::new(ChaCha20RngSource::new(seed)),
+                TaskGroup::new(Arc::clone(&spawner) as Arc<dyn TaskSpawner>),
+                Arc::clone(&loopback) as Arc<dyn PeerTransport>,
+                Arc::clone(&fault_store) as Arc<dyn LocalStore>,
+            ),
+        );
+        loopback.register_peer(host_id.clone(), host.peer_handler());
+
+        // Publish R1, edit to R2 (sharing branch-b, a/slot-1, b/slot-0), publish R2,
+        // and separately pin a/slot-0-like leaf? Pin R1's a_slot_0 separately so we
+        // verify explicit pin preservation in addition to R2's shared descendants!
+        let r1 = build_and_publish_dag_node_tree(
+            &host,
+            ObjectEncryption::Public,
+            &PublishOptions::new().with_pin_roots(true),
+        );
+        let r1_cid = r1.root_ref.cid().clone();
+        assert!(host.volunteer_root(r1_cid.clone()));
+
+        let r2 = block_on_ready(host.edit_dag_node(
+            &r1.root_ref,
+            DagNodeEdit::set_leaf(["branch-a", "slot-0"], b"leaf-a0-v2-mode-test"),
+            &EditOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+        let r2_cid = r2.root_ref.cid().clone();
+        block_on_ready(host.publish_dag(
+            [],
+            r2.root_ref.clone(),
+            &PublishOptions::new().with_pin_roots(true),
+        ))
+        .unwrap();
+
+        // Also pin R1's old a_slot_0 explicitly so only R1 and branch_a are orphans!
+        block_on_ready(mem.pin_object(r1.a_slot_0.cid())).unwrap();
+        block_on_ready(mem.flush()).unwrap();
+
+        let pre_tracked = host.tracked_roots();
+        let pre_volunteered = host.volunteered_roots();
+        let pre_usage = mem.usage_snapshot();
+        assert!(pre_tracked.contains(&r1_cid));
+        assert!(pre_tracked.contains(&r2_cid));
+        assert_eq!(pre_volunteered, vec![r1_cid.clone()]);
+
+        // 1. Flush failure rolls back storage AND preserves tracking, volunteering,
+        //    suppression, and wire advertisement untouched!
+        fault_store.fail_next_flush(LocalStoreError::Io("injected retire flush failure".into()));
+        let flush_err =
+            block_on_ready(host.retire_root(&r1_cid, &RetireOptions::new().with_mode(mode)))
+                .unwrap_err();
+        assert!(matches!(
+            flush_err,
+            RetireError::LocalStore(LocalStoreError::Io(_))
+        ));
+        assert_eq!(host.tracked_roots(), pre_tracked);
+        assert_eq!(host.volunteered_roots(), pre_volunteered);
+        assert!(host.retired_roots().is_empty());
+        assert!(block_on_ready(mem.is_pinned(&r1_cid)).unwrap());
+        assert_eq!(mem.usage_snapshot(), pre_usage);
+
+        // 2. Under CollectUnreferenced, incomplete retained reachability (unavailable
+        //    retained root or unknown envelope version) also fails closed without
+        //    altering tracking, volunteering, pins, or suppression.
+        if mode == RetireMode::CollectUnreferenced {
+            let missing_retained = Cid::from_draft_sha256(b"unavailable-retained-root");
+            let missing_err = block_on_ready(
+                host.retire_root(
+                    &r1_cid,
+                    &RetireOptions::collect_unreferenced()
+                        .with_retained_roots([missing_retained.clone()]),
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(
+                missing_err,
+                RetireError::UnavailableRetainedObject {
+                    at: missing_retained,
+                }
+            );
+            assert_eq!(host.tracked_roots(), pre_tracked);
+            assert_eq!(host.volunteered_roots(), pre_volunteered);
+            assert!(host.retired_roots().is_empty());
+            assert!(block_on_ready(mem.is_pinned(&r1_cid)).unwrap());
+
+            let mut future_raw = vec![0x82, 0x00];
+            future_raw.extend_from_slice(b"future-retained");
+            let future_cid = Cid::from_draft_sha256(&future_raw);
+            block_on_ready(mem.put_object(&future_cid, Arc::from(future_raw))).unwrap();
+            block_on_ready(mem.pin_object(&future_cid)).unwrap();
+            block_on_ready(mem.flush()).unwrap();
+
+            let unk_err =
+                block_on_ready(host.retire_root(&r1_cid, &RetireOptions::collect_unreferenced()))
+                    .unwrap_err();
+            assert_eq!(
+                unk_err,
+                RetireError::UnknownRetainedChildren {
+                    at: future_cid.clone(),
+                    version: EnvelopeVersion::from_u8(0x82),
+                }
+            );
+            assert_eq!(host.tracked_roots(), pre_tracked);
+            assert_eq!(host.volunteered_roots(), pre_volunteered);
+            assert!(host.retired_roots().is_empty());
+            assert!(block_on_ready(mem.is_pinned(&r1_cid)).unwrap());
+
+            // Clean up future_cid pin before testing successful retirement.
+            block_on_ready(mem.unpin_object(&future_cid)).unwrap();
+            block_on_ready(mem.delete_object(&future_cid)).unwrap();
+            block_on_ready(mem.flush()).unwrap();
+        }
+
+        // 3. Successful deliberate retirement clears tracking/volunteering, suppresses R1,
+        //    preserves R2, shared descendants, and separately pinned a_slot_0, and
+        //    differs strictly on orphan reclamation between modes.
+        let outcome =
+            block_on_ready(host.retire_root(&r1_cid, &RetireOptions::new().with_mode(mode)))
+                .unwrap();
+        assert_eq!(outcome.unpinned_roots, vec![r1_cid.clone()]);
+        assert_eq!(outcome.untracked_roots, vec![r1_cid.clone()]);
+        assert_eq!(host.tracked_roots(), vec![r2_cid.clone()]);
+        assert!(host.volunteered_roots().is_empty());
+        assert_eq!(host.retired_roots(), vec![r1_cid.clone()]);
+
+        let mut expected_orphans = vec![r1_cid.clone(), r1.branch_a.cid().clone()];
+        expected_orphans.sort();
+        let mut expected_shared = vec![
+            r1.a_slot_0.cid().clone(), // separately pinned
+            r1.a_slot_1.cid().clone(),
+            r1.branch_b.cid().clone(),
+            r1.b_slot_0.cid().clone(),
+        ];
+        expected_shared.sort();
+        assert_eq!(outcome.shared_retained_cids, expected_shared);
+
+        // Shared descendants, R2, and separately pinned leaf are preserved in BOTH modes.
+        assert_eq!(
+            block_on_ready(host.root_completeness(&r2_cid)).unwrap(),
+            CompletenessStatus::CompleteCopy
+        );
+        assert!(block_on_ready(mem.is_pinned(r1.a_slot_0.cid())).unwrap());
+        for shared_cid in &expected_shared {
+            assert!(mem.contains_durable_object(shared_cid));
+        }
+
+        match mode {
+            RetireMode::UnpinOnly => {
+                assert!(outcome.deleted_cids.is_empty());
+                assert_eq!(outcome.reclaimed_bytes, 0);
+                assert_eq!(outcome.remaining_orphaned_cids, expected_orphans);
+                assert!(outcome.remaining_orphaned_bytes > 0);
+                for orphan in &expected_orphans {
+                    assert!(mem.contains_durable_object(orphan));
+                }
+            }
+            RetireMode::CollectUnreferenced => {
+                assert_eq!(outcome.deleted_cids, expected_orphans);
+                assert!(outcome.reclaimed_bytes > 0);
+                assert!(outcome.remaining_orphaned_cids.is_empty());
+                assert_eq!(outcome.remaining_orphaned_bytes, 0);
+                for orphan in &expected_orphans {
+                    assert!(!mem.contains_durable_object(orphan));
+                }
+            }
+        }
+    };
+
+    run_mode_and_rollback_check(RetireMode::UnpinOnly, 2500, b"mode-unpin-only");
+    run_mode_and_rollback_check(RetireMode::CollectUnreferenced, 2501, b"mode-collect-gc");
 }

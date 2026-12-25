@@ -1530,6 +1530,14 @@ impl Host {
     ///   on failure, and returns the exact changed-object set
     ///   (`|Objects(R2) \ Objects(R1)|`, `new_cids`, `new_bytes`).
     ///
+    /// Per ADR 0013, this operation is a **strictly local save**: it never
+    /// reserves a tracked-root slot, never adds `R2` or `E2` to
+    /// `tracked_roots` / `OP_LIST_ROOTS`, and never advances a mutable head.
+    /// Use explicit publication ([`Self::publish_dag`],
+    /// [`Self::publish_access_envelope`], or [`Self::track_root`] /
+    /// [`Self::announce_root`] after flush) to make only the intended outer
+    /// root discoverable through replication.
+    ///
     /// # Errors
     ///
     /// Returns [`EditError`] on shutdown, empty/no-op edit, conflicting paths,
@@ -1649,7 +1657,7 @@ impl Host {
             .await
     }
 
-    /// Local-first offline immutable commit publish (`0` peer bytes): verifies
+    /// Local-first offline immutable commit save (`0` peer bytes): verifies
     /// that `root` exists locally in `LocalStore` and decodes cleanly under
     /// `root`, encodes a canonical draft [`Commit`] linking `root` (keeping
     /// any optional historical `parent` commit CID strictly outside visible
@@ -1657,6 +1665,14 @@ impl Host {
     /// recipient-anonymous [`AccessEnvelope`], writes and optionally pins the
     /// commit in `LocalStore`, and calls `LocalStore::flush()` atomically with
     /// rollback on failure.
+    ///
+    /// Per ADR 0013, saving a commit locally is **distinct from publication**:
+    /// this method never reserves a tracked-root slot, never adds the commit
+    /// or its access envelope to `tracked_roots` / `OP_LIST_ROOTS`, and never
+    /// advances a mutable head. Explicitly publish the flushed commit (or its
+    /// outer access envelope) via [`Self::publish_dag`],
+    /// [`Self::publish_access_envelope`], or [`Self::track_root`] /
+    /// [`Self::announce_root`] when ready to advertise it to peers.
     ///
     /// # Errors
     ///

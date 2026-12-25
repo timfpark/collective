@@ -1,19 +1,31 @@
 //! Edition retirement, root unpinning, and safe blind visible-link garbage
 //! collection over [`collective_storage::LocalStore`] (ADRs 0001, 0002, 0003,
-//! 0008, 0009, and 0010).
+//! 0008, 0009, 0010, and 0013).
 //!
 //! Retirement operates strictly on bare [`Cid`] values and host-visible
 //! [`collective_object::ObjectEnvelope::links`] — zero decryption keys and
 //! zero application entity schemas.
 //!
-//! Two explicit modes support ADR 0008 Stage 2 Hosting Cost measurement:
-//! - [`RetireMode::UnpinOnly`] (also exposed as [`Host::unpin_root`]): removes
-//!   the root pin, flushes, and leaves newly orphaned objects intact while
-//!   reporting exact `remaining_orphaned_cids` and `remaining_orphaned_bytes`.
+//! Two explicit garbage-collection modes support ADR 0008 Stage 2 Hosting Cost
+//! measurement:
+//! - [`RetireMode::UnpinOnly`]: removes the root pin, flushes, and leaves newly
+//!   orphaned objects intact while reporting exact `remaining_orphaned_cids`
+//!   and `remaining_orphaned_bytes`.
 //! - [`RetireMode::CollectUnreferenced`]: unpins the retired root(s), deletes
 //!   every locally held object reachable from them that is not reachable from
 //!   any surviving pinned CID or explicit `retained_roots`, and flushes
 //!   atomically with rollback on failure.
+//!
+//! Deliberate local retirement ([`Host::retire_root`] / [`Host::retire_roots`]
+//! with default [`RetireOptions::untrack_roots`] = `true`) is distinct from
+//! mere unpinning ([`Host::unpin_root`] or `with_untrack_roots(false)`): after
+//! durable `LocalStore::flush()`, deliberate retirement also clears tracking
+//! and volunteering for the retired roots, releases their tracked-root slots,
+//! aborts stale in-flight reconciliation work for them, and records them in the
+//! host's bounded local retirement-suppression table so peer `OP_LIST_ROOTS`
+//! polls and inbound `OP_ANNOUNCE_ROOT` hints cannot automatically re-admit or
+//! resurrect them until an explicit local opt-in (`Host::track_root`,
+//! `Host::volunteer_root`, `Host::announce_root`, or auto-tracked publication).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -43,7 +55,7 @@ pub enum RetireMode {
 }
 
 /// Options controlling [`Host::retire_root`] and [`Host::retire_roots`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetireOptions {
     /// Whether to keep orphaned objects (`UnpinOnly`) or reclaim unreferenced
     /// local objects (`CollectUnreferenced`).
@@ -52,30 +64,53 @@ pub struct RetireOptions {
     /// preserved even if they are not currently pinned in `LocalStore` (for
     /// example, when [`crate::HostConfig::pin_published_roots`] is `false`).
     pub retained_roots: Vec<Cid>,
+    /// When `true` (default for deliberate local retirement), clearing storage
+    /// and flushing also removes the retired root(s) from `tracked_roots` and
+    /// `volunteered_roots`, releases their tracked-root slots, aborts stale
+    /// in-flight reconciliation work for them, and records them in the host's
+    /// bounded local retirement-suppression table to block automatic
+    /// re-admission from peer lists and inbound announcements until an explicit
+    /// local opt-in.
+    ///
+    /// Set to `false` (as used by [`Host::unpin_root`]) to perform mere
+    /// unpinning or an explicit keep-tracking retirement without mutating
+    /// tracking, volunteering, or local suppression state.
+    pub untrack_roots: bool,
+}
+
+impl Default for RetireOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RetireOptions {
     /// Construct default [`RetireOptions`] ([`RetireMode::CollectUnreferenced`],
-    /// protecting all remaining pinned roots).
+    /// `untrack_roots = true`, protecting all remaining pinned roots).
     #[must_use]
     pub const fn new() -> Self {
         Self {
             mode: RetireMode::CollectUnreferenced,
             retained_roots: Vec::new(),
+            untrack_roots: true,
         }
     }
 
-    /// Construct [`RetireOptions`] configured for [`RetireMode::UnpinOnly`].
+    /// Construct [`RetireOptions`] configured for [`RetireMode::UnpinOnly`]
+    /// with deliberate retirement untracking/suppression enabled
+    /// (`untrack_roots = true`).
     #[must_use]
     pub const fn unpin_only() -> Self {
         Self {
             mode: RetireMode::UnpinOnly,
             retained_roots: Vec::new(),
+            untrack_roots: true,
         }
     }
 
     /// Construct [`RetireOptions`] configured for
-    /// [`RetireMode::CollectUnreferenced`].
+    /// [`RetireMode::CollectUnreferenced`] with deliberate retirement
+    /// untracking/suppression enabled (`untrack_roots = true`).
     #[must_use]
     pub const fn collect_unreferenced() -> Self {
         Self::new()
@@ -85,6 +120,15 @@ impl RetireOptions {
     #[must_use]
     pub const fn with_mode(mut self, mode: RetireMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Configure whether successful retirement clears tracking/volunteering
+    /// and suppresses automatic re-admission (`true`, default) or preserves
+    /// existing tracking/volunteering state (`false`).
+    #[must_use]
+    pub const fn with_untrack_roots(mut self, untrack: bool) -> Self {
+        self.untrack_roots = untrack;
         self
     }
 
@@ -106,6 +150,11 @@ pub struct RetiredEdition {
     pub retired_roots: Vec<Cid>,
     /// Subset of `retired_roots` whose active pin was removed by this call.
     pub unpinned_roots: Vec<Cid>,
+    /// Canonically sorted subset of `retired_roots` that were actively tracked
+    /// and cleared from `tracked_roots` (and `volunteered_roots`) by this call
+    /// (always empty when [`RetireOptions::untrack_roots`] is `false`, such as
+    /// on [`Host::unpin_root`]).
+    pub untracked_roots: Vec<Cid>,
     /// Canonically sorted locally held object CIDs reachable from
     /// `retired_roots` that remain referenced by surviving pinned roots or
     /// `retained_roots` and were preserved untouched.
@@ -296,32 +345,45 @@ impl std::error::Error for RetireError {
 }
 
 impl Host {
-    /// Local-first edition unpin: removes pin protection from `root_cid` and
+    /// Local-first mere unpinning: removes pin protection from `root_cid` and
     /// flushes `LocalStore` while leaving newly orphaned objects intact and
     /// reporting exact `remaining_orphaned_cids` and
     /// `remaining_orphaned_bytes` (ADR 0008 Stage 2 Hosting Cost).
     ///
+    /// Distinct from deliberate retirement ([`Self::retire_root`] /
+    /// [`Self::retire_roots`]): mere unpinning does **not** untrack,
+    /// unvolunteer, or locally suppress `root_cid` from peer discovery or
+    /// announcements.
+    ///
     /// Equivalent to calling [`Self::retire_root`] with
-    /// [`RetireOptions::unpin_only`].
+    /// `RetireOptions::unpin_only().with_untrack_roots(false)`.
     ///
     /// # Errors
     ///
     /// Returns [`RetireError`] on shutdown, local storage failure, or corrupt
     /// local envelope data.
     pub async fn unpin_root(&self, root_cid: &Cid) -> Result<RetiredEdition, RetireError> {
-        self.retire_root(root_cid, &RetireOptions::unpin_only())
-            .await
+        self.retire_root(
+            root_cid,
+            &RetireOptions::unpin_only().with_untrack_roots(false),
+        )
+        .await
     }
 
-    /// Local-first edition retirement for one obsolete root `root_cid`
-    /// (ADR 0002, ADR 0003, ADR 0008, ADR 0010).
+    /// Local-first deliberate edition retirement for one obsolete root
+    /// `root_cid` (ADR 0002, ADR 0003, ADR 0008, ADR 0010, ADR 0013).
     ///
-    /// Serializes with concurrent local publishes, edits, commits, and cache
-    /// writes via the host's storage write gate, operates strictly offline on
-    /// bare [`Cid`] visible links without decryption keys, never disturbs
-    /// objects still reachable from remaining pinned roots or
-    /// `options.retained_roots`, and rolls back volatile mutations if
-    /// `LocalStore` fails.
+    /// Serializes with concurrent local publishes, edits, commits, replication
+    /// writes/flushes, and cache writes via the host's storage write gate,
+    /// operates strictly offline on bare [`Cid`] visible links without
+    /// decryption keys, never disturbs objects still reachable from remaining
+    /// pinned roots or `options.retained_roots`, rolls back volatile mutations
+    /// if `LocalStore` fails (preserving prior tracking, volunteering,
+    /// suppression, and publication state on any failure), and — when
+    /// `options.untrack_roots` is `true` (the default) — clears tracking and
+    /// volunteering, releases the tracked-root slot, aborts stale in-flight
+    /// reconciliation work, and locally suppresses automatic re-admission from
+    /// peer lists and inbound announcements until an explicit local opt-in.
     ///
     /// # Errors
     ///
@@ -345,7 +407,10 @@ impl Host {
     /// Retiring `[E1, C1, R1]` together ensures `E1`/`C1` no longer keep `R1`
     /// pinned during reachability evaluation while preserving every object
     /// still reachable from surviving pinned roots (such as `E2`, `C2`, `R2`)
-    /// or `options.retained_roots`.
+    /// or `options.retained_roots`. When `options.untrack_roots` is `true`,
+    /// tracking/volunteering clearance and bounded local re-admission
+    /// suppression are applied strictly after `LocalStore::flush()` succeeds
+    /// (and never on rollback or validation failure).
     ///
     /// # Errors
     ///
@@ -364,6 +429,7 @@ impl Host {
             return Ok(RetiredEdition {
                 retired_roots: Vec::new(),
                 unpinned_roots: Vec::new(),
+                untracked_roots: Vec::new(),
                 shared_retained_cids: Vec::new(),
                 deleted_cids: Vec::new(),
                 reclaimed_bytes: 0,
@@ -508,9 +574,16 @@ impl Host {
             self.remove_reachability_cids(&deleted_cids);
         }
 
+        let untracked_roots = if options.untrack_roots {
+            self.control_state.retire_roots(&retired_roots)
+        } else {
+            Vec::new()
+        };
+
         Ok(RetiredEdition {
             retired_roots,
             unpinned_roots: newly_unpinned,
+            untracked_roots,
             shared_retained_cids,
             deleted_cids,
             reclaimed_bytes,
