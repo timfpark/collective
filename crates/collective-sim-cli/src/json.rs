@@ -34,10 +34,12 @@ impl fmt::Display for JsonError {
 
 impl std::error::Error for JsonError {}
 
-/// Numeric JSON value preserving exact 64-bit integers alongside finite floats.
+/// Numeric JSON value preserving exact 64-bit and 128-bit unsigned integers
+/// alongside signed integers and finite floats.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JsonNumber {
     Uint(u64),
+    Uint128(u128),
     Int(i64),
     Float(f64),
 }
@@ -47,7 +49,18 @@ impl JsonNumber {
     pub fn as_u64(self) -> Option<u64> {
         match self {
             Self::Uint(v) => Some(v),
+            Self::Uint128(v) => u64::try_from(v).ok(),
             Self::Int(v) => u64::try_from(v).ok(),
+            Self::Float(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_u128(self) -> Option<u128> {
+        match self {
+            Self::Uint(v) => Some(u128::from(v)),
+            Self::Uint128(v) => Some(v),
+            Self::Int(v) => u128::try_from(v).ok(),
             Self::Float(_) => None,
         }
     }
@@ -56,6 +69,7 @@ impl JsonNumber {
     pub const fn as_f64(self) -> f64 {
         match self {
             Self::Uint(v) => v as f64,
+            Self::Uint128(v) => v as f64,
             Self::Int(v) => v as f64,
             Self::Float(v) => v,
         }
@@ -64,6 +78,9 @@ impl JsonNumber {
     fn write_canonical(self, out: &mut String) -> Result<(), JsonError> {
         match self {
             Self::Uint(v) => {
+                let _ = write!(out, "{v}");
+            }
+            Self::Uint128(v) => {
                 let _ = write!(out, "{v}");
             }
             Self::Int(v) => {
@@ -102,6 +119,14 @@ impl JsonValue {
     #[must_use]
     pub const fn uint(v: u64) -> Self {
         Self::Number(JsonNumber::Uint(v))
+    }
+
+    #[must_use]
+    pub fn uint128(v: u128) -> Self {
+        match u64::try_from(v) {
+            Ok(small) => Self::Number(JsonNumber::Uint(small)),
+            Err(_) => Self::Number(JsonNumber::Uint128(v)),
+        }
     }
 
     #[must_use]
@@ -147,6 +172,14 @@ impl JsonValue {
     pub fn as_u64(&self) -> Option<u64> {
         match *self {
             Self::Number(n) => n.as_u64(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_u128(&self) -> Option<u128> {
+        match *self {
+            Self::Number(n) => n.as_u128(),
             _ => None,
         }
     }
@@ -627,6 +660,8 @@ impl<'a> Parser<'a> {
                 }
             } else if let Ok(v) = token.parse::<u64>() {
                 return Ok(JsonNumber::Uint(v));
+            } else if let Ok(v) = token.parse::<u128>() {
+                return Ok(JsonNumber::Uint128(v));
             }
         }
 
@@ -722,6 +757,24 @@ mod tests {
         let pretty = parsed.to_canonical_pretty().expect("canonical pretty");
         let reparsed = JsonValue::parse(&pretty).expect("pretty roundtrip");
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn canonical_json_preserves_exact_u128_byte_ns_integrals() {
+        let large: u128 = 86_400_000_000_000u128 * 100_000_000u128; // > u64::MAX
+        assert!(large > u128::from(u64::MAX));
+        let mut obj = BTreeMap::new();
+        obj.insert("big".to_owned(), JsonValue::uint128(large));
+        obj.insert("small".to_owned(), JsonValue::uint128(42));
+        let val = JsonValue::Object(obj);
+        let serialized = val.to_canonical_pretty().expect("serialize u128");
+        let reparsed = JsonValue::parse(&serialized).expect("reparse u128");
+        assert_eq!(val, reparsed);
+        let map = reparsed.as_object().unwrap();
+        assert_eq!(map["big"].as_u128(), Some(large));
+        assert_eq!(map["big"].as_u64(), None);
+        assert_eq!(map["small"].as_u64(), Some(42));
+        assert_eq!(map["small"].as_u128(), Some(42));
     }
 
     #[test]

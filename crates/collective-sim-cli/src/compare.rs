@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::json::{JsonError, JsonValue};
 use crate::scorecard::{
-    RatioMetricSummary, RatioPair, SCORECARD_SCHEMA_VERSION, nanos_to_ms, nearest_rank_index,
+    RatioMetricSummary, RatioPair, RatioPairU128, SCORECARD_SCHEMA_VERSION, WideRatioMetricSummary,
+    nanos_to_ms, nanos_to_secs, nearest_rank_index,
 };
 
 /// Default ADR 0008 bootstrap resample count for 95% paired confidence intervals.
@@ -1169,14 +1170,52 @@ fn parse_metric_data(
                 )));
             }
         }
-        let per_seed_ms: Vec<Option<f64>> =
-            raw_ns.into_iter().map(|v| v.map(nanos_to_ms)).collect();
+        let convert_ns: fn(u64) -> f64 = if metric_name.ends_with("_s") {
+            nanos_to_secs
+        } else {
+            nanos_to_ms
+        };
+        let per_seed_display: Vec<Option<f64>> =
+            raw_ns.into_iter().map(|v| v.map(convert_ns)).collect();
         (
-            per_seed_ms,
-            exp_med_ns.map(nanos_to_ms),
-            exp_p25_ns.map(nanos_to_ms),
-            exp_p75_ns.map(nanos_to_ms),
-            exp_worst_ns.map(nanos_to_ms),
+            per_seed_display,
+            exp_med_ns.map(convert_ns),
+            exp_p25_ns.map(convert_ns),
+            exp_p75_ns.map(convert_ns),
+            exp_worst_ns.map(convert_ns),
+        )
+    } else if let Some(pair_val) = obj.get("per_seed_byte_ns") {
+        let arr = require_array(pair_val, &format!("{ctx}.per_seed_byte_ns"))?;
+        if arr.len() != seed_count {
+            return Err(CompareError::invalid(format!(
+                "{ctx}.per_seed_byte_ns: length {} does not match provenance seed count {seed_count}",
+                arr.len()
+            )));
+        }
+        let mut pairs = Vec::with_capacity(seed_count);
+        for (idx, item) in arr.iter().enumerate() {
+            let pair = require_array(item, &format!("{ctx}.per_seed_byte_ns[{idx}]"))?;
+            if pair.len() != 2 {
+                return Err(CompareError::invalid(format!(
+                    "{ctx}.per_seed_byte_ns[{idx}]: expected [numerator, denominator] pair"
+                )));
+            }
+            let num = pair[0].as_u128().ok_or_else(|| {
+                CompareError::invalid(format!("{ctx}.per_seed_byte_ns[{idx}][0]: expected u128"))
+            })?;
+            let den = pair[1].as_u128().ok_or_else(|| {
+                CompareError::invalid(format!("{ctx}.per_seed_byte_ns[{idx}][1]: expected u128"))
+            })?;
+            pairs.push(RatioPairU128::new(num, den));
+        }
+        let summary = WideRatioMetricSummary::lower_is_better(pairs.clone());
+        let per_seed_f: Vec<Option<f64>> = pairs.into_iter().map(RatioPairU128::as_f64).collect();
+        (
+            per_seed_f,
+            summary.median,
+            summary.p25,
+            summary.p75,
+            summary.worst,
         )
     } else if let Some(pair_val) = obj
         .get("per_seed_counts")

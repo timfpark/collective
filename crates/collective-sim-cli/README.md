@@ -26,7 +26,8 @@ manifests and network link profiles (`direct`, `tor`, and mixed `dual`), drives
 Stage 2 lifecycles (`replication`, `departures`, `sleep_outages`, `edits`,
 `edition_retirements`) with zero-timer continuous durable-storage sampling and
 per-`OperationId` control-vs.-payload wire telemetry (`src/stage2.rs`), runs
-deterministic multi-seed evaluations, computes Stage 1 Opening Speed scorecard
+deterministic multi-seed evaluations, computes ADR 0008 Dimension 1 (Opening
+Speed), Dimension 2 (Durability), and Dimension 3 (Hosting Cost) scorecard
 metrics, enforces zero-tolerance safety invariants, and emits canonical
 sorted-key JSON.
 
@@ -103,22 +104,137 @@ ChaCha20 bootstrap CIs, prints a Markdown comparison table (never collapsing
 dimensions into a composite number), and exits non-zero on any provenance,
 invariant, or floor failure.
 
-## Stage 1 scorecard and safety invariants
+## Stage 1 and Stage 2 scorecard metrics and safety invariants
 
-For every seed, `collective-sim-cli` evaluates ADR 0008 Dimension 1 (**Opening
-Speed**) strictly over honest hosts and eligible read attempts initiated during
-`[t_warm, t_end - T_read_max]`:
+For every seed, `collective-sim-cli` evaluates active ADR 0008 dimensions
+strictly over honest hosts using exact integer raw counters alongside derived
+display units:
 
-- `read_success_rate`: verified complete reads divided by eligible attempts.
-- `ttfp_p50_ms` and `ttfp_p95_ms`: exact integer-nanosecond nearest-rank
-  percentiles across verified complete reads, flagged `censored: true` whenever
-  `read_success_rate < X / 100` and emitted as `null` (`UNMEASURABLE`) when
-  zero reads complete.
-- `read_bandwidth_amplification`: total honest reader `PeerTransport` wire
-  bytes (`tx + rx`) across eligible remote read attempts (including retries,
-  corrupt responses, and failed/aborted attempts) divided by delivered
-  plaintext bytes of completed remote reads (`null` / `UNMEASURABLE` when zero
-  remote reads complete).
+- **Dimension 1 (Opening Speed)** across eligible read attempts initiated
+  during `[t_warm, t_end - T_read_max]`:
+  - `read_success_rate`: verified complete reads divided by eligible attempts.
+  - `ttfp_p50_ms` and `ttfp_p95_ms`: exact integer-nanosecond nearest-rank
+    percentiles across verified complete reads, flagged `censored: true`
+    whenever `read_success_rate < X / 100` and emitted as `null`
+    (`UNMEASURABLE`) when zero reads complete.
+  - `read_bandwidth_amplification`: total honest reader `PeerTransport` wire
+    bytes (`tx + rx`) across eligible remote read attempts (including retries,
+    corrupt responses, and failed/aborted attempts) divided by delivered
+    plaintext bytes of completed remote reads (`null` / `UNMEASURABLE` when
+    zero remote reads complete).
+- **Dimension 2 (Durability)** on scenarios declaring `departures`:
+  - `data_loss_fraction = 1 - (verifiable_surviving_bytes / pre_depart_bytes)`
+    evaluated at `t_depart + W_repair` strictly over CID-verified flushed
+    durable `LocalStore` objects across surviving honest hosts with full
+    Merkle-path verifiability from each retained edition's declared root down
+    to every leaf (rejecting `pre_depart_bytes == 0`).
+  - `recovery_time_s = t_restored - t_depart` (`null`,
+    `recovery_completed = false`, and diagnostic `unrestored_object_fraction`
+    if unrecovered) and `time_below_k2_s = t_safe_k2 - t_depart` (`0` if no
+    surviving recoverable object fell to 1 copy; `null` if unrecovered),
+    evaluated over the horizon's exact surviving verifiable object subset and
+    tagged `recovery_scope = "partial_after_loss"` whenever
+    `data_loss_fraction > 0`.
+- **Dimension 3 (Hosting Cost)** on Stage 2 scenarios:
+  - `storage_gb_per_useful_gb`: exact piecewise-constant time-weighted mean
+    honest durable bytes over `[t_warm, t_end]` (including corrupt physical
+    bytes until repaired/reclaimed and unreclaimed orphans) divided by
+    deduplicated active retained `U_corpus` (rejecting `U_corpus == 0`).
+  - `traffic_gb_per_useful_gb = sum_h(tx_h + rx_h) / U_corpus` (with separate
+    `egress` and `ingress` breakdowns in JSON), plus
+    `traffic_gb_per_useful_gb_per_day` whenever `window_days >= 0.25`.
+  - Diagnostics: isolated `repair_window_traffic` and `steady_state_traffic`
+    wire breakdowns (unioned across overlapping departure waves so bytes are
+    never charged twice), `control_traffic_fraction`, `state_bytes_per_host`,
+    and `index_entries_per_host` (with decimal gigabytes `1 GB = 10^9 bytes`).
+
+### Raw JSON contract (Dimensions 2 and 3)
+
+All `per_seed_*` and `*_per_seed` arrays follow the exact order of
+`provenance.seeds`. Across-seed `median`, `p25`, `p75`, and `worst` summaries
+are exact nearest-rank percentiles ordered using lossless integer comparisons
+(`u64` / `u128` cross-multiplied without floating-point rounding); `null`
+durations and zero-denominator ratios sort as worst (`+infinity` for
+lower-is-better, `-infinity` for higher-is-better) and set `unmeasurable: true`
+when the median is undefined.
+
+- **`dimensions.durability`:**
+  - Dimension-level fields: `status: "active"`, `recovery_completed` (`true`
+    iff every seed completed recovery), `recovery_scope` (`"partial_after_loss"`
+    if any seed had `data_loss_fraction > 0`, otherwise `"full"`).
+  - `metrics.data_loss_fraction`: display floats (`median`/`p25`/`p75`/`worst`)
+    plus `per_seed_bytes: [[lost_bytes, pre_depart_bytes], ...]` (`u64` logical
+    plaintext bytes across retained editions, `pre_depart_bytes > 0`).
+  - `metrics.recovery_time_s`: display virtual seconds (`median`/`p25`/`p75`/
+    `worst`, nullable `null` if unrecovered) paired with exact integer
+    nanoseconds (`median_ns`, `p25_ns`, `p75_ns`, `worst_ns`,
+    `per_seed_ns: [u64 | null, ...]`), `unmeasurable`, `recovery_completed`,
+    `per_seed_recovery_completed`, `recovery_scope`, and
+    `per_seed_recovery_scope`.
+  - `metrics.time_below_k2_s`: same virtual-second + nullable integer-nanosecond
+    layout (`0` if no surviving recoverable object dropped below 2 copies;
+    `null` if unrecovered by `t_depart + W_repair`), plus `recovery_scope` and
+    `per_seed_recovery_scope`.
+  - `diagnostics`: `unrestored_object_fraction` (`per_seed_counts:
+    [[unrestored_objects_at_deadline, recoverable_objects], ...]`),
+    `pre_depart_bytes_per_seed`, `verifiable_surviving_bytes_per_seed`,
+    `recoverable_objects_per_seed`, `permanently_lost_objects_per_seed`,
+    `unrestored_objects_per_seed`, `configured_k_target_per_seed`,
+    `effective_k_target_per_seed`, `departed_host_count_per_seed`,
+    `departed_original_publisher_per_seed`, and `departure_waves_per_seed`.
+- **`dimensions.hosting_cost`:**
+  - Exact `u128` ratio pairs use `per_seed_byte_ns: [[numerator, denominator],
+    ...]` where **every** pair shares the exact piecewise-constant corpus
+    integral denominator `window_u_corpus_byte_ns = sum(u_corpus_bytes * dt_ns)`
+    over `[t_warm, t_end]` (`u128`, strictly `> 0`), while the numerator depends
+    on the metric:
+    - `metrics.storage_gb_per_useful_gb.per_seed_byte_ns`:
+      `[window_durable_byte_ns, window_u_corpus_byte_ns]`, where
+      `window_durable_byte_ns = sum(total_honest_durable_bytes * dt_ns)` over
+      `[t_warm, t_end]` (`u128` byte-nanoseconds).
+    - `metrics.traffic_gb_per_useful_gb.per_seed_byte_ns` (and nested
+      `.egress.per_seed_byte_ns`, `.ingress.per_seed_byte_ns`):
+      `[wire_bytes * window_duration_ns, window_u_corpus_byte_ns]` (`u128`),
+      scaling raw `[t_warm, t_end]` honest wire bytes (`tx + rx`, `tx`, or `rx`)
+      by `window_duration_ns` so `numerator / denominator` equals
+      `wire_bytes / mean_u_corpus_bytes`. Exact raw `u64` byte arrays are also
+      emitted as `per_seed_wire_bytes`, `egress.per_seed_bytes`, and
+      `ingress.per_seed_bytes`.
+    - `metrics.traffic_gb_per_useful_gb_per_day` (and nested `.egress`,
+      `.ingress`): **omitted** from `metrics` when
+      `window_duration_ns < 21_600_000_000_000` (`window_days < 0.25`,
+      `diagnostics.steady_state_daily_rate_applicable: false`); **present**
+      when `window_days >= 0.25` (`steady_state_daily_rate_applicable: true`).
+      Its `per_seed_byte_ns` pairs are
+      `[wire_bytes * 86_400_000_000_000, window_u_corpus_byte_ns]` (`u128`,
+      scaling by `NANOS_PER_DAY = 86_400 * 10^9` so `numerator / denominator`
+      equals `(wire_bytes / mean_u_corpus_bytes) / window_days`).
+  - Repair-window vs. steady-state wire isolation under `diagnostics`:
+    - `diagnostics.repair_window_traffic`: deduplicated union of honest host
+      wire traffic accrued during active departure repair windows intersected
+      with `[t_warm, t_end]` (same `per_seed_byte_ns`, `per_seed_wire_bytes`,
+      `egress`, and `ingress` layout as `traffic_gb_per_useful_gb`, plus
+      `per_seed_control_bytes`, `per_seed_payload_bytes`, and `per_seed_waves`
+      recording each wave's individual `[t_depart, min(deadline, t_end)]` raw
+      `control_tx_bytes`/`control_rx_bytes`/`payload_tx_bytes`/
+      `payload_rx_bytes`/`egress_bytes`/`ingress_bytes`/`total_wire_bytes`).
+      Overlapping waves are unioned so overlap bytes are never charged twice.
+    - `diagnostics.steady_state_traffic`: exact non-repair wire traffic within
+      `[t_warm, t_end]` (same layout plus `per_seed_control_bytes` and
+      `per_seed_payload_bytes`), conserving
+      `repair_window_traffic + steady_state_traffic == traffic_gb_per_useful_gb`
+      exactly on `total`, `egress`, `ingress`, `control`, and `payload` bytes.
+  - Additional `diagnostics`: `control_traffic_fraction` (`per_seed_bytes:
+    [[control_bytes, total_wire_bytes], ...]`), `state_bytes_per_host` and
+    `index_entries_per_host` (`per_seed_counts: [[total, surviving_honest_hosts],
+    ...]`, `per_seed_p50`, `per_seed_max`), `window_duration_ns` (`u64`),
+    `window_days` (`f64`), `steady_state_daily_rate_applicable` (`bool`),
+    `u_corpus_at_warm_bytes_per_seed`, `u_corpus_at_end_bytes_per_seed`,
+    `u_corpus_mean_gb_per_seed`, `mean_durable_gb_per_seed`,
+    `window_egress_bytes_per_seed`, `window_ingress_bytes_per_seed`,
+    `window_egress_gb_per_seed`, `window_ingress_gb_per_seed`,
+    `window_control_bytes_per_seed`, `window_payload_bytes_per_seed`, and
+    `durable_storage_samples_per_seed` (`1 GB = 10^9 bytes`).
 
 Zero-tolerance safety invariants are verified on 100% of seeds, exiting
 non-zero on any violation:
