@@ -2766,6 +2766,8 @@ fn parse_dag(val: &JsonValue, honest_count: usize) -> Result<DagSpec, ConfigErro
             depth,
             fan_out,
             leaf_count,
+            min_leaf_bytes,
+            max_leaf_bytes,
             publish_mode,
         )?),
     };
@@ -2862,6 +2864,8 @@ fn parse_dag_sharing(
     depth: usize,
     fan_out: usize,
     leaf_count: usize,
+    min_leaf_bytes: usize,
+    max_leaf_bytes: usize,
     publish_mode: FixturePublishMode,
 ) -> Result<DagSharingSpec, ConfigError> {
     let ctx = "dag.sharing";
@@ -3274,10 +3278,13 @@ fn parse_dag_sharing(
     }
 
     if publish_mode == FixturePublishMode::Public {
-        validate_public_branch_uniqueness(
+        validate_public_sharing_invariants(
             depth,
             fan_out,
             leaf_count,
+            min_leaf_bytes,
+            max_leaf_bytes,
+            max_fan_in,
             &shared_leaves,
             &shared_subtrees,
             subtree_share_bps,
@@ -3328,17 +3335,24 @@ fn level_node_count_cfg(level: usize, depth: usize, fan_out: usize, leaf_count: 
     (leaf_count as u128).div_ceil(span) as usize
 }
 
-/// In unencrypted `public` mode, `DagNode::Branch` encoding is deterministic
-/// content addressing (`WriteEncryption::None`). Reject explicit sharing rules
-/// that make two distinct canonical branches encode identical child tuples
-/// (which would collapse them into one `Cid`, silently dropping distinct parent
-/// branches or pushing visible-link fan-in above `max_fan_in`), and verify at
-/// least one non-collapsing cross-branch pair exists for parameterized sharing.
+/// In unencrypted `public` mode, both `DagNode::Leaf` and `DagNode::Branch`
+/// encodings are deterministic content addressing (`WriteEncryption::None`).
+///
+/// Enforce canonical branch uniqueness and physical visible-link `max_fan_in`
+/// against the actual deterministic leaf payload equivalence classes (for fixed
+/// leaf sizes, where every leaf's `Cid` equivalence class is fixed at parse
+/// time; variable-size public manifests are additionally checked against actual
+/// encoded `Cid`s in `dag_workload::build_shared_synthetic_dag`), and verify at
+/// least one non-collapsing, fan-in-safe cross-branch pair exists for
+/// parameterized sharing.
 #[allow(clippy::too_many_arguments)]
-fn validate_public_branch_uniqueness(
+fn validate_public_sharing_invariants(
     depth: usize,
     fan_out: usize,
     leaf_count: usize,
+    min_leaf_bytes: usize,
+    max_leaf_bytes: usize,
+    max_fan_in: usize,
     shared_leaves: &[SharedLeafRule],
     shared_subtrees: &[SharedSubtreeRule],
     subtree_share_bps: u64,
@@ -3380,25 +3394,91 @@ fn validate_public_branch_uniqueness(
         }
     }
 
+    let fixed_leaf_classes = (min_leaf_bytes == max_leaf_bytes).then(|| {
+        crate::dag_workload::public_fixed_leaf_equivalence_classes(leaf_count, min_leaf_bytes)
+    });
+
+    if let Some(classes) = &fixed_leaf_classes {
+        let leaf_parent_count = level_node_count_cfg(depth - 1, depth, fan_out, leaf_count);
+        let base_canonical_leaf_parents = (0..leaf_parent_count)
+            .filter(|&p| {
+                !is_under_target(depth - 1, p)
+                    && !subtree_aliases_by_level
+                        .get(&(depth - 1))
+                        .is_some_and(|m| m.contains_key(&p))
+            })
+            .count();
+
+        let min_canonical_leaf_parents = if subtree_share_bps > 0
+            && let Some(sub_d) = subtree_depth
+            && !eligible_param_subtrees.is_empty()
+        {
+            let desired_sub =
+                ((((eligible_param_subtrees.len() as u128) * u128::from(subtree_share_bps) + 5_000)
+                    / 10_000) as usize)
+                    .clamp(1, eligible_param_subtrees.len().saturating_sub(1));
+            let mut sub_parent_counts: BTreeMap<usize, usize> = BTreeMap::new();
+            for &node_idx in eligible_param_subtrees {
+                *sub_parent_counts.entry(node_idx / fan_out).or_insert(0) += 1;
+            }
+            let max_in_one_parent = sub_parent_counts.values().copied().max().unwrap_or(0);
+            let min_canonical_subtrees = eligible_param_subtrees
+                .len()
+                .saturating_sub(desired_sub)
+                .max(max_in_one_parent)
+                .max(eligible_param_subtrees.len().div_ceil(max_fan_in));
+            let max_aliased_subtrees = eligible_param_subtrees
+                .len()
+                .saturating_sub(min_canonical_subtrees);
+            let mut leaf_parents_per_sub = 1usize;
+            for _ in sub_d..(depth - 1) {
+                leaf_parents_per_sub = leaf_parents_per_sub.saturating_mul(fan_out);
+            }
+            base_canonical_leaf_parents
+                .saturating_sub(max_aliased_subtrees.saturating_mul(leaf_parents_per_sub))
+        } else {
+            base_canonical_leaf_parents
+        };
+
+        let distinct_leaf_classes: BTreeSet<usize> = (0..leaf_count)
+            .filter(|&i| !is_under_target(depth, i) && !leaf_aliases.contains_key(&i))
+            .map(|i| classes[i])
+            .collect();
+        let max_supported_leaf_parents = distinct_leaf_classes.len().saturating_mul(max_fan_in);
+        if min_canonical_leaf_parents > max_supported_leaf_parents {
+            return Err(ConfigError::new(format!(
+                "dag.sharing: in 'public' mode with leaf_bytes={min_leaf_bytes}, at least {min_canonical_leaf_parents} canonical leaf parent branches cannot be satisfied by only {} distinct generated leaf CIDs under max_fan_in={max_fan_in} (at most {max_supported_leaf_parents} parent-leaf links without collapsing canonical branches or exceeding max_fan_in; increase leaf_bytes or switch to 'keyed'/'keyed_envelope' mode)",
+                distinct_leaf_classes.len(),
+            )));
+        }
+    }
+
     // Bottom-up equivalence-class simulation across levels depth -> 1.
     let mut child_ids: Vec<Option<usize>> = (0..leaf_count)
         .map(|i| {
             if is_under_target(depth, i) {
                 None
             } else {
-                Some(leaf_aliases.get(&i).copied().unwrap_or(i))
+                let canon = leaf_aliases.get(&i).copied().unwrap_or(i);
+                Some(fixed_leaf_classes.as_ref().map_or(canon, |c| c[canon]))
             }
         })
         .collect();
 
     let mut parent_tuples_by_child_level: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> =
         BTreeMap::new();
+    let mut child_classes_by_level: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
 
     for level in (1..depth).rev() {
+        child_classes_by_level.insert(
+            level + 1,
+            child_ids.iter().map(|id| id.unwrap_or(0)).collect(),
+        );
         let level_count = level_node_count_cfg(level, depth, fan_out, leaf_count);
         let child_count = child_ids.len();
         let mut seen_tuples: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
         let mut tuples_at_level: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut child_parent_counts: BTreeMap<usize, usize> = BTreeMap::new();
         let mut next_ids: Vec<Option<usize>> = vec![None; level_count];
 
         for (node_idx, slot) in next_ids.iter_mut().enumerate() {
@@ -3418,8 +3498,20 @@ fn validate_public_branch_uniqueness(
                 let prev_prefix = node_idx_to_prefix(prev_idx, level, fan_out);
                 let cur_prefix = node_idx_to_prefix(node_idx, level, fan_out);
                 return Err(ConfigError::new(format!(
-                    "dag.sharing: in 'public' mode, explicit sharing makes canonical branches {prev_prefix:?} and {cur_prefix:?} at depth {level} encode identical child tuples and collapse to the same CID (keep at least one child distinct, use 'shared_subtrees', or switch to 'keyed'/'keyed_envelope' mode)"
+                    "dag.sharing: in 'public' mode, canonical branches {prev_prefix:?} and {cur_prefix:?} at depth {level} encode identical child CID tuples and collapse to the same CID (keep at least one child distinct, increase leaf_bytes, use 'shared_subtrees', or switch to 'keyed'/'keyed_envelope' mode)"
                 )));
+            }
+            let unique_children: BTreeSet<usize> = tuple.iter().copied().collect();
+            for child_cls in unique_children {
+                let count = child_parent_counts.entry(child_cls).or_insert(0);
+                *count += 1;
+                if *count > max_fan_in {
+                    let child_kind = if level + 1 == depth { "leaf" } else { "branch" };
+                    return Err(ConfigError::new(format!(
+                        "dag.sharing: in 'public' mode, generated physical {child_kind} CID (canonical index {child_cls}) at depth {} has {count} distinct parent branches, exceeding max_fan_in ({max_fan_in}); increase leaf_bytes, raise max_fan_in, or switch to 'keyed'/'keyed_envelope' mode",
+                        level + 1,
+                    )));
+                }
             }
             seen_tuples.insert(tuple.clone(), node_idx);
             tuples_at_level.insert(node_idx, tuple);
@@ -3438,54 +3530,87 @@ fn validate_public_branch_uniqueness(
         child_ids = next_ids;
     }
 
-    // Verify parameterized subtree_share_bps has at least one non-collapsing
-    // cross-branch pair in `public` mode.
+    // Verify parameterized subtree_share_bps has at least one non-collapsing,
+    // fan-in-safe cross-branch pair in `public` mode.
     if subtree_share_bps > 0
         && let Some(sub_d) = subtree_depth
         && let Some(parent_tuples) = parent_tuples_by_child_level.get(&sub_d)
-        && !has_non_collapsing_pair(eligible_param_subtrees, fan_out, parent_tuples)
+        && let Some(sub_classes) = child_classes_by_level.get(&sub_d)
+        && !has_valid_public_sharing_pair(
+            eligible_param_subtrees,
+            fan_out,
+            max_fan_in,
+            sub_classes,
+            parent_tuples,
+        )
     {
         return Err(ConfigError::new(format!(
-            "dag.sharing.subtree_share_bps > 0 in 'public' mode has no cross-branch subtree pair at depth {sub_d} that avoids collapsing two canonical parent branches to the same CID"
+            "dag.sharing.subtree_share_bps > 0 in 'public' mode has no cross-branch subtree pair at depth {sub_d} that satisfies max_fan_in ({max_fan_in}) without collapsing two canonical parent branches to the same CID"
         )));
     }
 
-    // Verify parameterized leaf_share_bps has at least one non-collapsing
-    // cross-branch pair in `public` mode.
+    // Verify parameterized leaf_share_bps has at least one non-collapsing,
+    // fan-in-safe cross-branch pair in `public` mode.
     if leaf_share_bps > 0 {
         let eligible_leaves: Vec<usize> = (0..leaf_count)
             .filter(|&i| !explicit_leaves.contains(&i) && !is_under_target(depth, i))
             .collect();
         if let Some(parent_tuples) = parent_tuples_by_child_level.get(&depth)
-            && !has_non_collapsing_pair(&eligible_leaves, fan_out, parent_tuples)
+            && let Some(leaf_classes) = child_classes_by_level.get(&depth)
+            && !has_valid_public_sharing_pair(
+                &eligible_leaves,
+                fan_out,
+                max_fan_in,
+                leaf_classes,
+                parent_tuples,
+            )
         {
-            return Err(ConfigError::new(
-                "dag.sharing.leaf_share_bps > 0 in 'public' mode has no cross-branch leaf pair that avoids collapsing two canonical parent branches to the same CID",
-            ));
+            return Err(ConfigError::new(format!(
+                "dag.sharing.leaf_share_bps > 0 in 'public' mode has no cross-branch leaf pair that satisfies max_fan_in ({max_fan_in}) without collapsing two canonical parent branches to the same CID"
+            )));
         }
     }
 
     Ok(())
 }
 
-fn has_non_collapsing_pair(
+fn has_valid_public_sharing_pair(
     eligible: &[usize],
     fan_out: usize,
+    max_fan_in: usize,
+    child_classes: &[usize],
     parent_tuples: &BTreeMap<usize, Vec<usize>>,
 ) -> bool {
     let used: BTreeSet<&Vec<usize>> = parent_tuples.values().collect();
+    let mut class_parents: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&parent_idx, tuple) in parent_tuples {
+        for &cls in tuple {
+            class_parents.entry(cls).or_default().insert(parent_idx);
+        }
+    }
     for &cand in eligible {
         let cand_parent = cand / fan_out;
         let cand_slot = cand % fan_out;
         let Some(base_tuple) = parent_tuples.get(&cand_parent) else {
             continue;
         };
+        let cand_cls = base_tuple[cand_slot];
         for &src in eligible {
             if src / fan_out == cand_parent {
                 continue;
             }
+            let src_cls = child_classes[src];
+            if src_cls == cand_cls {
+                continue;
+            }
+            let Some(src_parents) = class_parents.get(&src_cls) else {
+                continue;
+            };
+            if src_parents.contains(&cand_parent) || src_parents.len() >= max_fan_in {
+                continue;
+            }
             let mut updated = base_tuple.clone();
-            updated[cand_slot] = src;
+            updated[cand_slot] = src_cls;
             if !used.contains(&updated) {
                 return true;
             }
@@ -5083,6 +5208,15 @@ mod tests {
                        "leaf_share_bps": 5000
                    }"#,
             ),
+            (
+                "public mode short 1-byte leaf payloads cannot satisfy 729 leaf parents under max_fan_in 2",
+                r#""depth": 7, "fan_out": 3, "leaf_bytes": 1,
+                   "publish_mode": "public",
+                   "sharing": {
+                       "leaf_share_bps": 5000,
+                       "max_fan_in": 2
+                   }"#,
+            ),
         ];
 
         for (label, dag_body) in invalid_cases {
@@ -5091,6 +5225,28 @@ mod tests {
                 "expected invalid sharing config '{label}' to fail explicitly"
             );
         }
+
+        // The same short 1-byte payload shape IS valid in `keyed` mode (every
+        // canonical leaf receives a distinct random ObjectKey and Cid) and in
+        // unshared `public` mode (where sharing invariants are opt-in).
+        assert!(
+            ScenarioManifest::parse_str(&wrap(
+                r#""depth": 7, "fan_out": 3, "leaf_bytes": 1,
+                   "publish_mode": "keyed",
+                   "sharing": {
+                       "leaf_share_bps": 5000,
+                       "max_fan_in": 2
+                   }"#,
+            ))
+            .is_ok()
+        );
+        assert!(
+            ScenarioManifest::parse_str(&wrap(
+                r#""depth": 7, "fan_out": 3, "leaf_bytes": 1,
+                   "publish_mode": "public""#,
+            ))
+            .is_ok()
+        );
 
         // The same pure-leaf diamond IS valid in `keyed` mode because each
         // canonical branch receives a distinct random ObjectKey and Cid.

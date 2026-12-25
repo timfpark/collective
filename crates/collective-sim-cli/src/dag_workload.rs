@@ -3,16 +3,50 @@
 //! APIs (ADRs 0002, 0003, 0008, 0009, and 0010).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use collective_host::{
     AccessGrantResolver, DagNode, DagNodeNavError, DagTraversalError, Host, ObjectEncryption,
     PublishAccessEnvelope, PublishError, PublishOptions, PublishedAccessEnvelope, ReadTelemetry,
 };
-use collective_object::{Cid, CompressionCodec, EncodedObject, ObjectRef};
+use collective_object::{Cid, CompressionCodec, EncodedObject, ObjectError, ObjectRef};
 use collective_runtime::{CancellationToken, ChaCha20Rng, DeterministicRng};
 use sha2::{Digest, Sha256};
 
 use crate::config::{DagSpec, EditMutationSpec, FixturePublishMode};
+
+/// Typed error returned when building or publishing a synthetic Merkle DAG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DagPublishError {
+    /// Underlying [`Host`] publish error.
+    Publish(PublishError),
+    /// Resolved shared DAG violated canonical branch uniqueness or physical
+    /// `max_fan_in` against actual generated [`Cid`]s.
+    SharingInvariantViolation(String),
+}
+
+impl fmt::Display for DagPublishError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Publish(err) => write!(f, "{err}"),
+            Self::SharingInvariantViolation(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for DagPublishError {}
+
+impl From<PublishError> for DagPublishError {
+    fn from(err: PublishError) -> Self {
+        Self::Publish(err)
+    }
+}
+
+impl From<ObjectError> for DagPublishError {
+    fn from(err: ObjectError) -> Self {
+        Self::Publish(PublishError::Object(err))
+    }
+}
 
 /// Format one branch-level child digit into a fixed-width canonical byte key
 /// whose unsigned-byte lexicographic order matches numeric order for all
@@ -77,6 +111,18 @@ pub fn dag_prefix_node_index(prefix: &[usize], fan_out: usize) -> usize {
         idx = idx.saturating_mul(fan_out).saturating_add(digit);
     }
     idx
+}
+
+/// Convert a dense horizontal `node_idx` at `level` back to its branch-digit
+/// prefix.
+#[must_use]
+pub fn dag_node_index_to_prefix(mut node_idx: usize, level: usize, fan_out: usize) -> Vec<usize> {
+    let mut digits = vec![0usize; level];
+    for slot in digits.iter_mut().rev() {
+        *slot = node_idx % fan_out;
+        node_idx /= fan_out;
+    }
+    digits
 }
 
 /// Return the number of existing nodes at `level` (`0..=depth`) in a synthetic
@@ -167,28 +213,30 @@ impl ResolvedDagSharing {
     }
 }
 
-/// Tracks canonical parent-branch child-ID tuples in unencrypted `public` mode
-/// so parameterized sharing never makes two distinct canonical branches encode
-/// identical `DagNode::Branch` bytes and collapse to the same `Cid`.
-struct PublicBranchTupleGuard {
+/// Tracks canonical parent-branch physical child-class tuples and exact
+/// physical parent-slot counts per child class in unencrypted `public` mode so
+/// parameterized sharing never collapses two distinct canonical branches into
+/// one `Cid` or pushes any physical child `Cid` above `max_fan_in`.
+struct PublicSharingGuard {
     parent_tuples: BTreeMap<usize, Vec<usize>>,
     used_tuples: BTreeSet<Vec<usize>>,
+    class_parent_slots: BTreeMap<usize, BTreeMap<usize, usize>>,
 }
 
-impl PublicBranchTupleGuard {
+impl PublicSharingGuard {
     fn for_child_level(
         child_level: usize,
         spec: &DagSpec,
         resolved: &ResolvedDagSharing,
-        existing_child_aliases: &BTreeMap<usize, usize>,
+        child_classes: &[usize],
     ) -> Self {
         let parent_level = child_level - 1;
         let parent_count =
             dag_level_node_count(parent_level, spec.depth, spec.fan_out, spec.leaf_count);
-        let child_count =
-            dag_level_node_count(child_level, spec.depth, spec.fan_out, spec.leaf_count);
+        let child_count = child_classes.len();
         let mut parent_tuples = BTreeMap::new();
         let mut used_tuples = BTreeSet::new();
+        let mut class_parent_slots: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
 
         for parent_idx in 0..parent_count {
             if resolved.is_under_subtree_target(parent_level, parent_idx, spec.fan_out)
@@ -198,9 +246,14 @@ impl PublicBranchTupleGuard {
             }
             let start = parent_idx * spec.fan_out;
             let end = (start + spec.fan_out).min(child_count);
-            let tuple: Vec<usize> = (start..end)
-                .map(|c| existing_child_aliases.get(&c).copied().unwrap_or(c))
-                .collect();
+            let tuple: Vec<usize> = child_classes[start..end].to_vec();
+            for &cls in &tuple {
+                *class_parent_slots
+                    .entry(cls)
+                    .or_default()
+                    .entry(parent_idx)
+                    .or_insert(0) += 1;
+            }
             used_tuples.insert(tuple.clone());
             parent_tuples.insert(parent_idx, tuple);
         }
@@ -208,29 +261,123 @@ impl PublicBranchTupleGuard {
         Self {
             parent_tuples,
             used_tuples,
+            class_parent_slots,
         }
     }
 
-    fn would_collapse(&self, cand: usize, src: usize, fan_out: usize) -> bool {
+    fn physical_fan_in(&self, class_id: usize) -> usize {
+        self.class_parent_slots
+            .get(&class_id)
+            .map_or(0, BTreeMap::len)
+    }
+
+    fn parent_already_holds(&self, class_id: usize, parent_idx: usize) -> bool {
+        self.class_parent_slots
+            .get(&class_id)
+            .is_some_and(|m| m.contains_key(&parent_idx))
+    }
+
+    fn can_alias(&self, cand: usize, src_class: usize, fan_out: usize, max_fan_in: usize) -> bool {
         let cand_parent = cand / fan_out;
         let cand_slot = cand % fan_out;
         let Some(base) = self.parent_tuples.get(&cand_parent) else {
             return false;
         };
+        if base[cand_slot] == src_class {
+            return false;
+        }
+        if self.parent_already_holds(src_class, cand_parent) {
+            return false;
+        }
+        if self.physical_fan_in(src_class) >= max_fan_in {
+            return false;
+        }
         let mut updated = base.clone();
-        updated[cand_slot] = src;
-        self.used_tuples.contains(&updated)
+        updated[cand_slot] = src_class;
+        !self.used_tuples.contains(&updated)
     }
 
-    fn commit(&mut self, cand: usize, src: usize, fan_out: usize) {
+    fn commit(&mut self, cand: usize, src_class: usize, fan_out: usize) {
         let cand_parent = cand / fan_out;
         let cand_slot = cand % fan_out;
         if let Some(tuple) = self.parent_tuples.get_mut(&cand_parent) {
+            let old_class = tuple[cand_slot];
             self.used_tuples.remove(tuple);
-            tuple[cand_slot] = src;
+            tuple[cand_slot] = src_class;
             self.used_tuples.insert(tuple.clone());
+
+            if let Some(parents) = self.class_parent_slots.get_mut(&old_class) {
+                if let Some(count) = parents.get_mut(&cand_parent) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        parents.remove(&cand_parent);
+                    }
+                }
+                if parents.is_empty() {
+                    self.class_parent_slots.remove(&old_class);
+                }
+            }
+            *self
+                .class_parent_slots
+                .entry(src_class)
+                .or_default()
+                .entry(cand_parent)
+                .or_insert(0) += 1;
         }
     }
+}
+
+fn compute_physical_node_classes_at_level(
+    target_level: usize,
+    spec: &DagSpec,
+    resolved: &ResolvedDagSharing,
+    fixed_leaf_classes: Option<&[usize]>,
+) -> Vec<usize> {
+    let mut cur_classes: Vec<usize> = (0..spec.leaf_count)
+        .map(|i| {
+            if resolved.is_under_subtree_target(spec.depth, i, spec.fan_out) {
+                0
+            } else {
+                let canon = resolved.leaf_aliases.get(&i).copied().unwrap_or(i);
+                fixed_leaf_classes.map_or(canon, |classes| classes[canon])
+            }
+        })
+        .collect();
+
+    if target_level >= spec.depth {
+        return cur_classes;
+    }
+
+    for level in (target_level..spec.depth).rev() {
+        let level_count = dag_level_node_count(level, spec.depth, spec.fan_out, spec.leaf_count);
+        let child_count = cur_classes.len();
+        let mut seen_tuples: BTreeMap<Vec<usize>, usize> = BTreeMap::new();
+        let mut next_classes = vec![0usize; level_count];
+
+        for (node_idx, slot) in next_classes.iter_mut().enumerate() {
+            if resolved.is_under_subtree_target(level, node_idx, spec.fan_out)
+                || resolved.subtree_source(level, node_idx).is_some()
+            {
+                continue;
+            }
+            let start = node_idx * spec.fan_out;
+            let end = (start + spec.fan_out).min(child_count);
+            let tuple = cur_classes[start..end].to_vec();
+            let cls = *seen_tuples.entry(tuple).or_insert(node_idx);
+            *slot = cls;
+        }
+
+        if let Some(level_aliases) = resolved.subtree_aliases_by_level.get(&level) {
+            for (&tgt, &src) in level_aliases {
+                if !resolved.is_under_subtree_target(level, tgt, spec.fan_out) {
+                    next_classes[tgt] = next_classes[src];
+                }
+            }
+        }
+        cur_classes = next_classes;
+    }
+
+    cur_classes
 }
 
 fn assign_parameterized_cross_branch_aliases(
@@ -238,7 +385,8 @@ fn assign_parameterized_cross_branch_aliases(
     fan_out: usize,
     share_bps: u64,
     max_fan_in: usize,
-    mut public_guard: Option<PublicBranchTupleGuard>,
+    child_classes: &[usize],
+    mut public_guard: Option<PublicSharingGuard>,
     rng: &mut ChaCha20Rng,
 ) -> BTreeMap<usize, usize> {
     if eligible.len() < 2 || share_bps == 0 || max_fan_in < 2 {
@@ -275,13 +423,20 @@ fn assign_parameterized_cross_branch_aliases(
         let mut best_load = usize::MAX;
         let mut compatible = Vec::new();
         for (s_pos, bucket) in sources.iter().enumerate() {
-            let load = bucket.used_parents.len();
-            if load < max_fan_in
-                && !bucket.used_parents.contains(&cand_parent)
-                && !public_guard
-                    .as_ref()
-                    .is_some_and(|g| g.would_collapse(cand, bucket.source_idx, fan_out))
-            {
+            let (is_ok, load) = if let Some(guard) = public_guard.as_ref() {
+                let src_class = child_classes[bucket.source_idx];
+                (
+                    guard.can_alias(cand, src_class, fan_out, max_fan_in),
+                    guard.physical_fan_in(src_class),
+                )
+            } else {
+                let load = bucket.used_parents.len();
+                (
+                    load < max_fan_in && !bucket.used_parents.contains(&cand_parent),
+                    load,
+                )
+            };
+            if is_ok {
                 match load.cmp(&best_load) {
                     std::cmp::Ordering::Less => {
                         best_load = load;
@@ -301,7 +456,7 @@ fn assign_parameterized_cross_branch_aliases(
             let chosen_src = sources[pick].source_idx;
             sources[pick].used_parents.insert(cand_parent);
             if let Some(guard) = public_guard.as_mut() {
-                guard.commit(cand, chosen_src, fan_out);
+                guard.commit(cand, child_classes[chosen_src], fan_out);
             }
             aliases.insert(cand, chosen_src);
         } else {
@@ -356,6 +511,11 @@ pub fn resolve_dag_sharing(
         }
     }
 
+    let fixed_leaf_classes = (spec.publish_mode == FixturePublishMode::Public
+        && spec.min_leaf_bytes == spec.max_leaf_bytes
+        && sharing.uses_rng())
+    .then(|| public_fixed_leaf_equivalence_classes(spec.leaf_count, spec.min_leaf_bytes));
+
     if sharing.subtree_share_bps > 0 {
         let rng = sharing_rng
             .as_deref_mut()
@@ -381,19 +541,20 @@ pub fn resolve_dag_sharing(
                 eligible_subtrees.push(node_idx);
             }
         }
-        let public_guard = (spec.publish_mode == FixturePublishMode::Public).then(|| {
-            let existing = resolved
-                .subtree_aliases_by_level
-                .get(&level)
-                .cloned()
-                .unwrap_or_default();
-            PublicBranchTupleGuard::for_child_level(level, spec, &resolved, &existing)
-        });
+        let child_classes = compute_physical_node_classes_at_level(
+            level,
+            spec,
+            &resolved,
+            fixed_leaf_classes.as_deref(),
+        );
+        let public_guard = (spec.publish_mode == FixturePublishMode::Public)
+            .then(|| PublicSharingGuard::for_child_level(level, spec, &resolved, &child_classes));
         let param_sub = assign_parameterized_cross_branch_aliases(
             &eligible_subtrees,
             spec.fan_out,
             sharing.subtree_share_bps,
             sharing.max_fan_in,
+            &child_classes,
             public_guard,
             rng,
         );
@@ -415,19 +576,21 @@ pub fn resolve_dag_sharing(
             }
             eligible_leaves.push(leaf_idx);
         }
+        let child_classes = compute_physical_node_classes_at_level(
+            spec.depth,
+            spec,
+            &resolved,
+            fixed_leaf_classes.as_deref(),
+        );
         let public_guard = (spec.publish_mode == FixturePublishMode::Public).then(|| {
-            PublicBranchTupleGuard::for_child_level(
-                spec.depth,
-                spec,
-                &resolved,
-                &resolved.leaf_aliases,
-            )
+            PublicSharingGuard::for_child_level(spec.depth, spec, &resolved, &child_classes)
         });
         let param_leaves = assign_parameterized_cross_branch_aliases(
             &eligible_leaves,
             spec.fan_out,
             sharing.leaf_share_bps,
             sharing.max_fan_in,
+            &child_classes,
             public_guard,
             rng,
         );
@@ -437,6 +600,66 @@ pub fn resolve_dag_sharing(
     }
 
     resolved
+}
+
+/// Compute the first `min(byte_len, 32)` bytes of [`generate_dag_leaf_payload`],
+/// which equals the complete payload whenever `byte_len <= 32` and serves as a
+/// deterministic fast fingerprint for larger payloads.
+#[must_use]
+fn dag_leaf_payload_prefix(leaf_index: usize, revision: u64, byte_len: usize) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"collective-sim-cli:synthetic-dag-leaf:v1\0");
+    hasher.update((leaf_index as u64).to_le_bytes());
+    hasher.update(revision.to_le_bytes());
+    hasher.update((byte_len as u64).to_le_bytes());
+    hasher.update(0u64.to_le_bytes());
+    let digest = hasher.finalize();
+    digest[..byte_len.min(digest.len())].to_vec()
+}
+
+/// Partition fixed-length `public`-mode leaves `0..leaf_count` (at revision 0)
+/// into exact physical-`Cid` equivalence classes.
+///
+/// Because `DagNode::Leaf` objects in unencrypted `public` mode share uniform
+/// `leaf_compression` and zero links, two leaves encode to the exact same `Cid`
+/// if and only if their generated payloads are identical. Returns a `Vec<usize>`
+/// mapping each leaf index to the smallest leaf index sharing its exact payload.
+#[must_use]
+pub fn public_fixed_leaf_equivalence_classes(leaf_count: usize, leaf_bytes: usize) -> Vec<usize> {
+    let mut by_prefix: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+    for leaf_idx in 0..leaf_count {
+        by_prefix
+            .entry(dag_leaf_payload_prefix(leaf_idx, 0, leaf_bytes))
+            .or_default()
+            .push(leaf_idx);
+    }
+
+    let mut classes = vec![0usize; leaf_count];
+    for indices in by_prefix.into_values() {
+        if indices.len() == 1 {
+            classes[indices[0]] = indices[0];
+        } else if leaf_bytes <= 32 {
+            let rep = indices[0];
+            for idx in indices {
+                classes[idx] = rep;
+            }
+        } else {
+            let mut by_full: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+            for idx in indices {
+                by_full
+                    .entry(generate_dag_leaf_payload(idx, 0, leaf_bytes))
+                    .or_default()
+                    .push(idx);
+            }
+            for group in by_full.into_values() {
+                let rep = group[0];
+                for idx in group {
+                    classes[idx] = rep;
+                }
+            }
+        }
+    }
+    classes
 }
 
 /// Deterministically generate `byte_len` opaque synthetic leaf bytes keyed by
@@ -536,7 +759,7 @@ pub async fn publish_synthetic_dag(
     spec: &DagSpec,
     size_rng: &mut ChaCha20Rng,
     access_envelope: Option<PublishAccessEnvelope>,
-) -> Result<PublishedSyntheticDag, PublishError> {
+) -> Result<PublishedSyntheticDag, DagPublishError> {
     let encryption = match spec.publish_mode {
         FixturePublishMode::Public => ObjectEncryption::Public,
         FixturePublishMode::Keyed | FixturePublishMode::KeyedEnvelope => ObjectEncryption::Keyed,
@@ -667,7 +890,12 @@ fn build_shared_synthetic_dag(
     size_rng: &mut ChaCha20Rng,
     encryption: ObjectEncryption,
     resolved: &ResolvedDagSharing,
-) -> Result<BuiltSyntheticDagParts, PublishError> {
+) -> Result<BuiltSyntheticDagParts, DagPublishError> {
+    let max_fan_in = spec
+        .sharing
+        .as_ref()
+        .expect("build_shared_synthetic_dag requires spec.sharing")
+        .max_fan_in;
     let mut all_objects: Vec<EncodedObject> = Vec::new();
     let mut member_cids = BTreeSet::new();
 
@@ -706,11 +934,15 @@ fn build_shared_synthetic_dag(
         }
     }
 
-    // 2. Build interior branch levels bottom-up from depth - 1 down to root (0).
+    // 2. Build interior branch levels bottom-up from depth - 1 down to root (0),
+    //    enforcing canonical branch uniqueness and physical visible-link fan-in
+    //    against the actual encoded CIDs at every level.
     for level in (0..spec.depth).rev() {
         let level_count = dag_level_node_count(level, spec.depth, spec.fan_out, spec.leaf_count);
         let child_count = child_refs.len();
         let mut next_refs: Vec<Option<ObjectRef>> = vec![None; level_count];
+        let mut seen_branch_cids: BTreeMap<Cid, usize> = BTreeMap::new();
+        let mut child_parents: BTreeMap<Cid, BTreeSet<Cid>> = BTreeMap::new();
 
         for (node_idx, slot) in next_refs.iter_mut().enumerate() {
             if resolved.is_under_subtree_target(level, node_idx, spec.fan_out)
@@ -729,12 +961,38 @@ fn build_shared_synthetic_dag(
             }
             // ADR 0010 writer default: compression = none on interior metadata
             // objects carrying capabilities.
-            let (encoded, branch_ref) = host.encode_dag_node(
-                &DagNode::Branch(children),
-                CompressionCodec::NONE,
-                encryption,
-            )?;
-            member_cids.insert(branch_ref.cid().clone());
+            let branch_node = DagNode::Branch(children);
+            let (encoded, branch_ref) =
+                host.encode_dag_node(&branch_node, CompressionCodec::NONE, encryption)?;
+            let branch_cid = branch_ref.cid().clone();
+            if level >= 1
+                && let Some(&prev_idx) = seen_branch_cids.get(&branch_cid)
+            {
+                return Err(DagPublishError::SharingInvariantViolation(format!(
+                    "dag.sharing: canonical branches {:?} and {:?} at depth {level} encoded to identical CID {branch_cid} (duplicate leaf payloads or sharing collapsed distinct branches)",
+                    dag_node_index_to_prefix(prev_idx, level, spec.fan_out),
+                    dag_node_index_to_prefix(node_idx, level, spec.fan_out),
+                )));
+            }
+            seen_branch_cids.insert(branch_cid.clone(), node_idx);
+            for child_cid in branch_node.required_links() {
+                let parents = child_parents.entry(child_cid.clone()).or_default();
+                parents.insert(branch_cid.clone());
+                if parents.len() > max_fan_in {
+                    let child_kind = if level + 1 == spec.depth {
+                        "leaf"
+                    } else {
+                        "branch"
+                    };
+                    return Err(DagPublishError::SharingInvariantViolation(format!(
+                        "dag.sharing: physical {child_kind} CID {child_cid} at depth {} has {} distinct parent branches, exceeding max_fan_in ({max_fan_in})",
+                        level + 1,
+                        parents.len(),
+                    )));
+                }
+            }
+
+            member_cids.insert(branch_cid);
             all_objects.push(encoded);
             *slot = Some(branch_ref);
         }

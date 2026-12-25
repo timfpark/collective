@@ -273,9 +273,10 @@ into bounded cross-branch sharing via `dag.sharing`:
   canonical source's exact `ObjectRef` (identical `Cid` and `ObjectKey` in
   `keyed` and `keyed_envelope` modes) without emitting unreachable orphan
   objects, keeping the DAG acyclic and leaf path addressing deterministic. In
-  unencrypted `public` mode, validation and parameterized sharing additionally
-  prevent distinct canonical branches from collapsing to identical child tuples
-  and `Cid`s.
+  unencrypted `public` mode, validation, parameterized sharing, and DAG
+  construction enforce canonical branch uniqueness and `max_fan_in` against
+  actual generated `Cid`s, explicitly rejecting short-payload configurations or
+  resolved graphs that cannot satisfy those invariants.
 - **Separate logical vs. physical accounting:**
   - *Path-specific survival:* The Stage 2 observer verifies every declared
     `(edition_index, leaf_position)` occurrence along its own fixture

@@ -8499,6 +8499,395 @@ mod tests {
     }
 
     #[test]
+    fn public_short_leaf_sharing_enforces_cid_branch_uniqueness_and_max_fan_in_while_preserving_unshared()
+     {
+        use crate::config::{DagSharingSpec, DagSpec, SharedLeafRule};
+        use crate::dag_workload::{DagPublishError, public_fixed_leaf_equivalence_classes};
+
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "ideal-direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 1. Reviewer counterexample: depth=7, fan_out=3, leaf_bytes=1, public,
+        // leaf_share_bps=5000, max_fan_in=2 has 729 canonical leaf parents but
+        // at most 256 physical 1-byte leaf CIDs, making canonical branch
+        // uniqueness + max_fan_in=2 impossible. Must fail both at parse time
+        // and if constructed directly via DagSpec.
+        let impossible_manifest = r#"{
+            "schema_version": 1,
+            "name": "public-1byte-impossible",
+            "windows": { "warmup_ms": 1000, "measurement_ms": 2000 },
+            "hosts": { "count": 2, "storage_budget_bytes": 10485760 },
+            "dag": {
+                "depth": 7,
+                "fan_out": 3,
+                "leaf_bytes": 1,
+                "publish_mode": "public",
+                "publisher_hosts": [0],
+                "sharing": {
+                    "leaf_share_bps": 5000,
+                    "max_fan_in": 2
+                }
+            },
+            "replication": { "enabled": false, "k_target": 2 }
+        }"#;
+        let parse_err = ScenarioManifest::parse_str(impossible_manifest)
+            .expect_err("impossible 1-byte public sharing manifest must be rejected");
+        assert!(
+            parse_err.message.contains("max_fan_in"),
+            "unexpected error: {}",
+            parse_err.message
+        );
+
+        let direct_publish = |dag_spec: DagSpec, seed: u64| -> Result<(), DagPublishError> {
+            let mut sim = Simulator::new(SimConfig::new(seed));
+            let ctx = sim
+                .add_host_with_id(HostId::new(0), SimHostConfig::new(64 * 1024 * 1024))
+                .expect("add host");
+            let pub_host = Host::new(
+                CoreHostConfig::new(ctx.peer_id().clone()),
+                HostCapabilities::new(
+                    ctx.clock_arc(),
+                    ctx.rng_source_arc(),
+                    ctx.tasks().child_group(),
+                    ctx.transport_arc(),
+                    ctx.store_arc(),
+                ),
+            );
+            let mut size_rng = sim.scenario_rng().derive_chacha("dag-workload-gen");
+            sim.block_on(async move {
+                publish_synthetic_dag(&pub_host, &dag_spec, &mut size_rng, None).await
+            })
+            .expect("sim block_on")
+            .map(|_| ())
+        };
+
+        let impossible_direct = direct_publish(
+            DagSpec {
+                depth: 7,
+                fan_out: 3,
+                leaf_count: 2187,
+                min_leaf_bytes: 1,
+                max_leaf_bytes: 1,
+                publish_mode: FixturePublishMode::Public,
+                leaf_compression: collective_object::CompressionCodec::NONE,
+                pin_published_roots: true,
+                publisher_hosts: vec![0],
+                initial_replica_hosts: vec![],
+                sharing: Some(DagSharingSpec {
+                    shared_leaves: vec![],
+                    shared_subtrees: vec![],
+                    leaf_share_bps: 5000,
+                    subtree_share_bps: 0,
+                    subtree_depth: None,
+                    max_fan_in: 2,
+                }),
+            },
+            9101,
+        );
+        assert!(
+            matches!(
+                impossible_direct,
+                Err(DagPublishError::SharingInvariantViolation(_))
+            ),
+            "expected SharingInvariantViolation for direct 1-byte depth-7 build, got {impossible_direct:?}"
+        );
+
+        // 2. Find a deterministic colliding 1-byte leaf pair (a, b) with the
+        // same slot parity (a % 2 == b % 2) in distinct parents (a / 2 != b / 2)
+        // inside a small fan_out=2 public DAG, ensuring no 3-way collision
+        // exists in 0..leaf_count so the ONLY failure is the specific invariant
+        // under test.
+        let classes_64 = public_fixed_leaf_equivalence_classes(64, 1);
+        let mut same_slot_pair: Option<(usize, usize)> = None;
+        let mut any_cross_parent_pair: Option<(usize, usize)> = None;
+        'outer: for b in 2..64 {
+            for a in 0..b {
+                if classes_64[a] == classes_64[b] && a / 2 != b / 2 {
+                    if any_cross_parent_pair.is_none() {
+                        any_cross_parent_pair = Some((a, b));
+                    }
+                    if a % 2 == b % 2 {
+                        same_slot_pair = Some((a, b));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        let (col_a, col_b) = same_slot_pair.expect(
+            "64 deterministic 1-byte leaves must contain a same-slot cross-parent collision",
+        );
+        let leaf_count_collapse = (col_b / 2 + 1) * 2;
+        let other_a = col_a ^ 1;
+        let other_b = col_b ^ 1;
+
+        // 2a. Explicit sharing on the sibling slot collapses canonical branches
+        // col_a/2 and col_b/2 because col_a and col_b share the same 1-byte CID.
+        let collapse_manifest = format!(
+            r#"{{
+                "schema_version": 1,
+                "name": "public-1byte-branch-collapse",
+                "windows": {{ "warmup_ms": 1000, "measurement_ms": 2000 }},
+                "hosts": {{ "count": 2, "storage_budget_bytes": 10485760 }},
+                "dag": {{
+                    "depth": 6,
+                    "fan_out": 2,
+                    "leaf_count": {leaf_count_collapse},
+                    "leaf_bytes": 1,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0],
+                    "sharing": {{
+                        "shared_leaves": [{{ "source": {other_a}, "targets": [{other_b}] }}],
+                        "max_fan_in": 4
+                    }}
+                }},
+                "replication": {{ "enabled": false, "k_target": 2 }}
+            }}"#
+        );
+        assert!(
+            ScenarioManifest::parse_str(&collapse_manifest).is_err(),
+            "colliding 1-byte leaf + sibling alias must be rejected at parse time"
+        );
+        let collapse_direct = direct_publish(
+            DagSpec {
+                depth: 6,
+                fan_out: 2,
+                leaf_count: leaf_count_collapse,
+                min_leaf_bytes: 1,
+                max_leaf_bytes: 1,
+                publish_mode: FixturePublishMode::Public,
+                leaf_compression: collective_object::CompressionCodec::NONE,
+                pin_published_roots: true,
+                publisher_hosts: vec![0],
+                initial_replica_hosts: vec![],
+                sharing: Some(DagSharingSpec {
+                    shared_leaves: vec![SharedLeafRule {
+                        source: other_a,
+                        targets: vec![other_b],
+                    }],
+                    shared_subtrees: vec![],
+                    leaf_share_bps: 0,
+                    subtree_share_bps: 0,
+                    subtree_depth: None,
+                    max_fan_in: 4,
+                }),
+            },
+            9102,
+        );
+        assert!(
+            matches!(
+                collapse_direct,
+                Err(DagPublishError::SharingInvariantViolation(ref msg)) if msg.contains("identical CID")
+            ),
+            "expected branch-collapse SharingInvariantViolation, got {collapse_direct:?}"
+        );
+
+        // 2b. Aliasing col_a into a 3rd distinct parent branch pushes the
+        // colliding 1-byte leaf CID to 3 distinct parents > max_fan_in=2.
+        let (fan_a, fan_b) =
+            any_cross_parent_pair.expect("cross-parent 1-byte collision exists in 0..64");
+        let leaf_count_fanin = ((fan_b / 2 + 2) * 2).max(6);
+        let third_parent_leaf = (0..leaf_count_fanin)
+            .find(|&idx| idx / 2 != fan_a / 2 && idx / 2 != fan_b / 2)
+            .expect("third parent branch exists");
+        let fanin_manifest = format!(
+            r#"{{
+                "schema_version": 1,
+                "name": "public-1byte-fanin-exceeded",
+                "windows": {{ "warmup_ms": 1000, "measurement_ms": 2000 }},
+                "hosts": {{ "count": 2, "storage_budget_bytes": 10485760 }},
+                "dag": {{
+                    "depth": 6,
+                    "fan_out": 2,
+                    "leaf_count": {leaf_count_fanin},
+                    "leaf_bytes": 1,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0],
+                    "sharing": {{
+                        "shared_leaves": [{{ "source": {fan_a}, "targets": [{third_parent_leaf}] }}],
+                        "max_fan_in": 2
+                    }}
+                }},
+                "replication": {{ "enabled": false, "k_target": 2 }}
+            }}"#
+        );
+        let fanin_err = ScenarioManifest::parse_str(&fanin_manifest)
+            .expect_err("3rd parent sharing a colliding 1-byte leaf CID must exceed max_fan_in=2");
+        assert!(
+            fanin_err.message.contains("max_fan_in"),
+            "unexpected fan-in error: {}",
+            fanin_err.message
+        );
+        let fanin_direct = direct_publish(
+            DagSpec {
+                depth: 6,
+                fan_out: 2,
+                leaf_count: leaf_count_fanin,
+                min_leaf_bytes: 1,
+                max_leaf_bytes: 1,
+                publish_mode: FixturePublishMode::Public,
+                leaf_compression: collective_object::CompressionCodec::NONE,
+                pin_published_roots: true,
+                publisher_hosts: vec![0],
+                initial_replica_hosts: vec![],
+                sharing: Some(DagSharingSpec {
+                    shared_leaves: vec![SharedLeafRule {
+                        source: fan_a,
+                        targets: vec![third_parent_leaf],
+                    }],
+                    shared_subtrees: vec![],
+                    leaf_share_bps: 0,
+                    subtree_share_bps: 0,
+                    subtree_depth: None,
+                    max_fan_in: 2,
+                }),
+            },
+            9103,
+        );
+        assert!(
+            matches!(
+                fanin_direct,
+                Err(DagPublishError::SharingInvariantViolation(ref msg)) if msg.contains("max_fan_in")
+            ),
+            "expected fan-in SharingInvariantViolation, got {fanin_direct:?}"
+        );
+
+        // 2c. Valid parameterized public sharing with a genuine 2-way 1-byte
+        // leaf CID collision and tight max_fan_in=2: PublicSharingGuard must
+        // respect the physical collision so every seed keeps canonical branches
+        // unique and every physical CID's fan-in <= 2.
+        let param_leaf_count = ((fan_b / 2 + 1) * 2).max(8);
+        let param_1byte = ScenarioManifest::parse_str(&format!(
+            r#"{{
+                "schema_version": 1,
+                "name": "public-1byte-valid-param-max-fan-in-2",
+                "windows": {{ "warmup_ms": 1000, "measurement_ms": 2000 }},
+                "hosts": {{ "count": 2, "storage_budget_bytes": 10485760 }},
+                "dag": {{
+                    "depth": 6,
+                    "fan_out": 2,
+                    "leaf_count": {param_leaf_count},
+                    "leaf_bytes": 1,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0],
+                    "sharing": {{
+                        "leaf_share_bps": 5000,
+                        "max_fan_in": 2
+                    }}
+                }},
+                "replication": {{ "enabled": false, "k_target": 2 }}
+            }}"#
+        ))
+        .expect("1-byte public manifest with 2-way collision and max_fan_in=2 is valid");
+
+        for seed in 9110..9118 {
+            let res = run_single_seed(&param_1byte, &profile, seed)
+                .expect("CID-aware public parameterized sharing must satisfy max_fan_in=2");
+            let ed = &res.stage2.editions[0];
+            assert!(
+                ed.unique_leaf_cids < param_leaf_count as u64,
+                "expected physical leaf sharing on 1-byte public workload"
+            );
+            let mut parents_map: BTreeMap<Cid, BTreeSet<Cid>> = BTreeMap::new();
+            let mut level_cids: Vec<BTreeSet<Cid>> = vec![BTreeSet::new(); 7];
+            for path in &ed.occurrence_paths {
+                for (lvl, cid) in path.iter().enumerate() {
+                    level_cids[lvl].insert(cid.clone());
+                }
+                for hop in path.windows(2) {
+                    parents_map
+                        .entry(hop[1].clone())
+                        .or_default()
+                        .insert(hop[0].clone());
+                }
+            }
+            assert_eq!(
+                level_cids[5].len(),
+                param_leaf_count.div_ceil(2),
+                "seed {seed}: all canonical leaf-parent branches must retain distinct CIDs"
+            );
+            for (cid, parents) in &parents_map {
+                assert!(
+                    parents.len() <= 2,
+                    "seed {seed}: object {cid} exceeded max_fan_in=2 with {} parents",
+                    parents.len()
+                );
+            }
+        }
+
+        // 3. Variable-length short public payloads (1..=2 bytes) cannot be
+        // proven colliding at parse time because lengths depend on the seed,
+        // but runtime actual-CID verification must explicitly reject resolved
+        // graphs whose drawn 1-byte leaves violate max_fan_in or branch
+        // uniqueness.
+        let var_short_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "public-var-short-runtime-reject",
+                "windows": { "warmup_ms": 1000, "measurement_ms": 2000 },
+                "hosts": { "count": 2, "storage_budget_bytes": 10485760 },
+                "dag": {
+                    "depth": 6,
+                    "fan_out": 3,
+                    "leaf_count": 729,
+                    "min_leaf_bytes": 1,
+                    "max_leaf_bytes": 2,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0],
+                    "sharing": {
+                        "leaf_share_bps": 5000,
+                        "max_fan_in": 2
+                    }
+                },
+                "replication": { "enabled": false, "k_target": 2 }
+            }"#,
+        )
+        .expect("variable-size short manifest parses before seed draws");
+        let runtime_err = run_single_seed(&var_short_manifest, &profile, 9120).expect_err(
+            "variable 1..2-byte public sharing collision must fail explicitly at runtime",
+        );
+        assert!(
+            runtime_err.message.contains("max_fan_in")
+                || runtime_err.message.contains("identical CID"),
+            "unexpected runtime error: {}",
+            runtime_err.message
+        );
+
+        // 4. Manifests WITHOUT `sharing` continue to allow duplicate short
+        // public leaf CIDs unchanged.
+        let unshared_1byte = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "public-1byte-unshared-preserved",
+                "windows": { "warmup_ms": 1000, "measurement_ms": 2000 },
+                "hosts": { "count": 2, "storage_budget_bytes": 10485760 },
+                "dag": {
+                    "depth": 4,
+                    "fan_out": 4,
+                    "leaf_count": 256,
+                    "leaf_bytes": 1,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0]
+                },
+                "replication": { "enabled": false, "k_target": 2 }
+            }"#,
+        )
+        .expect("unshared 1-byte public manifest remains valid");
+        let unshared_res = run_single_seed(&unshared_1byte, &profile, 9130)
+            .expect("unshared 1-byte public manifest runs unchanged");
+        assert!(
+            unshared_res.stage2.editions[0].unique_leaf_cids < 256,
+            "unshared 256 1-byte public leaves naturally deduplicate duplicate payloads"
+        );
+    }
+
+    #[test]
     fn stage2_partial_retirement_prevents_rediscovery_reuses_slots_and_preserves_runner_options() {
         let profile = LinkProfileConfig::parse_str(
             r#"{
