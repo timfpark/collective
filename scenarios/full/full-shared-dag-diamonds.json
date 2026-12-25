@@ -1,0 +1,191 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "initial_replica_hosts": [1, 12, 13],
+    "leaf_compression": "none",
+    "leaf_count": 64,
+    "max_leaf_bytes": 24576,
+    "min_leaf_bytes": 8192,
+    "pin_published_roots": true,
+    "publish_mode": "keyed_envelope",
+    "publisher_hosts": [0],
+    "sharing": {
+      "leaf_share_bps": 3500,
+      "max_fan_in": 6,
+      "shared_leaves": [
+        {
+          "source": 0,
+          "targets": [20, 32, 48]
+        },
+        {
+          "source": 12,
+          "targets": [36, 60]
+        }
+      ],
+      "shared_subtrees": [
+        {
+          "source": [0, 1],
+          "targets": [
+            [1, 0],
+            [2, 3]
+          ]
+        },
+        {
+          "source": [1, 2],
+          "targets": [[3, 1]]
+        }
+      ],
+      "subtree_depth": 2,
+      "subtree_share_bps": 2500
+    }
+  },
+  "departures": [
+    {
+      "at_ms": 10800000,
+      "fraction_bps": 2500,
+      "include_original_publisher": true,
+      "repair_horizon_ms": 27000000
+    }
+  ],
+  "description": "ADR 0008 Stage 2 Full ADR highly shared Merkle DAG scenario with real interior subtree diamonds and leaf diamonds over encrypted keyed_envelope objects: 120-host cluster across fiber, broadband, NAT-restricted broadband, and mobile cohorts measuring deduplication-aware storage, diamond-path Opening Speed, quiet in-place and prepend-insert edits over shared paths, edition retirement preserving shared children, and path-specific Merkle survival after permanent departure. Paired shared-DAG input for ADR 0014 partitioning (#79) and redundancy (#78) studies.",
+  "edition_retirements": [
+    {
+      "at_ms": 9600000,
+      "edition": 0,
+      "grace_period_ms": 600000,
+      "mode": "collect_unreferenced",
+      "remove_from_u_corpus": true,
+      "untrack_root": true
+    }
+  ],
+  "edits": [
+    {
+      "announce": true,
+      "at_ms": 3600000,
+      "convergence_deadline_ms": 2400000,
+      "editor_host": 0,
+      "leaf_index": 0,
+      "mutation": "in_place"
+    },
+    {
+      "announce": true,
+      "at_ms": 6600000,
+      "convergence_deadline_ms": 2400000,
+      "editor_host": 0,
+      "insert_bytes": 64,
+      "leaf_index": 12,
+      "mutation": "prepend_insert"
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 12
+      },
+      {
+        "cohort": "broadband",
+        "count": 48
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 36
+      },
+      {
+        "cohort": "mobile",
+        "count": 24
+      }
+    ],
+    "count": 120,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 10485760
+  },
+  "name": "full-shared-dag-diamonds",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": true,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "initial_jitter_max_ms": 1800000,
+    "k_target": 4,
+    "participating_hosts": [
+      0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 60, 61, 62, 96, 97, 98
+    ],
+    "reconcile_interval_ms": 7200000,
+    "volunteer_hosts": [0, 1, 12, 13],
+    "wake_jitter_max_ms": 300000,
+    "warmup_convergence_ms": 1800000
+  },
+  "schema_version": 1,
+  "seed_set_id": "full-adr-v1",
+  "seeds": [
+    10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10010,
+    10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019
+  ],
+  "sources": [
+    "Collective ADR 0008 Stage 2 Full ADR specification: n = 20 paired seeds (10000..=10019) across direct, tor, and dual link profiles with per-occurrence Merkle-path survival verification",
+    "Collective ADR 0010 and ADR 0014 shared-DAG diamond workload (explicit plus parameterized interior subtree and leaf diamonds with bounded max_fan_in = 6 over keyed_envelope encrypted objects) for #79 partitioning and #78 redundancy comparisons",
+    "FCC Measuring Broadband America, Internet2 campus fiber, Opensignal/Ookla mobile, and Tor OnionPerf cohort mix via scenarios/profiles/{direct,tor,dual}.json"
+  ],
+  "suite": "full_adr",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 36000000,
+    "read_timeout_ms": 150000,
+    "warmup_ms": 1800000
+  },
+  "workload": {
+    "random": {
+      "count": 16,
+      "end_ms": 3300000,
+      "start_ms": 1800000
+    },
+    "requests": [
+      {
+        "at_ms": 1900000,
+        "leaf_index": 0,
+        "reader_host": 20
+      },
+      {
+        "at_ms": 2050000,
+        "leaf_index": 20,
+        "reader_host": 21
+      },
+      {
+        "at_ms": 2200000,
+        "leaf_index": 32,
+        "reader_host": 65
+      },
+      {
+        "at_ms": 2350000,
+        "leaf_index": 48,
+        "reader_host": 100
+      },
+      {
+        "at_ms": 2500000,
+        "leaf_index": 4,
+        "reader_host": 22
+      },
+      {
+        "at_ms": 2650000,
+        "leaf_index": 16,
+        "reader_host": 66
+      },
+      {
+        "at_ms": 2800000,
+        "leaf_index": 44,
+        "reader_host": 101
+      },
+      {
+        "at_ms": 2950000,
+        "leaf_index": 52,
+        "reader_host": 5
+      }
+    ]
+  }
+}

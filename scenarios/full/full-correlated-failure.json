@@ -1,0 +1,116 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "initial_replica_hosts": [1, 4],
+    "leaf_compression": "none",
+    "leaf_count": 64,
+    "max_leaf_bytes": 16384,
+    "min_leaf_bytes": 8192,
+    "pin_published_roots": true,
+    "publish_mode": "keyed",
+    "publisher_hosts": [0]
+  },
+  "departures": [
+    {
+      "at_ms": 10800000,
+      "hosts": [
+        0, 1, 2, 3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 80, 81, 82,
+        83, 84, 85, 86, 87, 88, 89, 128, 129, 130, 131, 132, 133
+      ],
+      "repair_horizon_ms": 25200000
+    },
+    {
+      "at_ms": 39600000,
+      "hosts": [
+        8, 9, 10, 11, 48, 49, 50, 51, 52, 53, 54, 55, 104, 105, 106, 107, 108,
+        109, 110, 111, 144, 145, 146, 147
+      ],
+      "repair_horizon_ms": 27000000
+    }
+  ],
+  "description": "ADR 0008 Stage 2 Full ADR correlated failure scenario: 160-host cluster organized into four regional host groups that first executes an ordinary temporary sleep/wake comparison period (captured strictly in steady_state_traffic), then suffers Wave 1 removing an explicit 32-host Region A cohort (20%, including original publisher host 0 and Region A replica host 1, forcing single-copy exposure time_below_k2_s), followed after a quiet inter-wave gap by Wave 2 removing an explicit 24-host Region C cohort (15%), cleanly separating per-wave post-departure repair_window_traffic from steady_state_traffic.",
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 16
+      },
+      {
+        "cohort": "broadband",
+        "count": 64
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 48
+      },
+      {
+        "cohort": "mobile",
+        "count": 32
+      }
+    ],
+    "count": 160,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 10485760
+  },
+  "name": "full-correlated-failure",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": true,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "initial_jitter_max_ms": 1800000,
+    "k_target": 3,
+    "participating_hosts": [
+      0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 32, 33, 48, 49, 64, 65, 80, 92, 104,
+      116, 128, 136, 144, 152
+    ],
+    "reconcile_interval_ms": 10800000,
+    "wake_jitter_max_ms": 120000,
+    "warmup_convergence_ms": 1800000
+  },
+  "schema_version": 1,
+  "seed_set_id": "full-adr-v1",
+  "seeds": [
+    10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10010,
+    10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019
+  ],
+  "sleep_outages": [
+    {
+      "duration_ms": 3600000,
+      "hosts": [
+        64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 116, 117, 118, 119, 120,
+        121, 122, 123, 152, 153, 154, 155
+      ],
+      "sleep_at_ms": 3600000,
+      "stagger_max_ms": 600000
+    }
+  ],
+  "sources": [
+    "Collective ADR 0008 Stage 2 Full ADR correlated-failure specification: explicit documented host-group departure waves (removing the original publisher in Wave 1), ordinary sleep/wake comparison baseline, and isolated repair_window_traffic vs. steady_state_traffic accounting",
+    "Ford et al. (OSDI 2010, Availability in Globally Distributed Storage Systems) correlated regional/provider failure-domain modeling motivating non-uniform group departure waves alongside independent churn",
+    "FCC Measuring Broadband America, Internet2 campus fiber, Opensignal/Ookla mobile, and Tor OnionPerf cohort mix via scenarios/profiles/{direct,tor,dual}.json"
+  ],
+  "suite": "full_adr",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 64800000,
+    "read_timeout_ms": 180000,
+    "warmup_ms": 1800000
+  },
+  "workload": {
+    "random": {
+      "count": 24,
+      "end_ms": 65400000,
+      "reader_hosts": [
+        5, 6, 12, 13, 34, 35, 36, 37, 76, 77, 94, 95, 124, 125, 138, 139, 156,
+        157
+      ],
+      "start_ms": 1800000
+    }
+  }
+}

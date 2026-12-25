@@ -1,0 +1,120 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 8,
+    "initial_replica_hosts": [1, 2, 15, 16],
+    "leaf_bytes": 4096,
+    "leaf_compression": "none",
+    "leaf_count": 128,
+    "pin_published_roots": true,
+    "publish_mode": "public",
+    "publisher_hosts": [0]
+  },
+  "departures": [
+    {
+      "at_ms": 10800000,
+      "fraction_bps": 3000,
+      "include_original_publisher": true,
+      "repair_horizon_ms": 43200000
+    }
+  ],
+  "description": "ADR 0008 Stage 2 Full ADR churn, edit, retirement, and many-small-objects (4 KiB leaves) scenario: 150-host cluster across fiber, broadband, NAT-restricted broadband, and mobile cohorts publishing an unshared 128-leaf (4 KiB) Merkle DAG, serving cold reads, applying quiet in-place and byte-shifting prepend-insert edits, retiring Edition 0, and surviving a simultaneous 30% permanent departure including the original publisher. Paired unshared baseline alongside full-shared-dag-diamonds for ADR 0014 partitioning and redundancy studies.",
+  "edition_retirements": [
+    {
+      "at_ms": 9600000,
+      "edition": 0,
+      "grace_period_ms": 600000,
+      "mode": "collect_unreferenced",
+      "remove_from_u_corpus": true,
+      "untrack_root": true
+    }
+  ],
+  "edits": [
+    {
+      "announce": true,
+      "at_ms": 3600000,
+      "convergence_deadline_ms": 2400000,
+      "editor_host": 0,
+      "leaf_index": 12,
+      "mutation": "in_place"
+    },
+    {
+      "announce": true,
+      "at_ms": 6600000,
+      "convergence_deadline_ms": 2400000,
+      "editor_host": 0,
+      "insert_bytes": 64,
+      "leaf_index": 96,
+      "mutation": "prepend_insert"
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 15
+      },
+      {
+        "cohort": "broadband",
+        "count": 60
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 45
+      },
+      {
+        "cohort": "mobile",
+        "count": 30
+      }
+    ],
+    "count": 150,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 10485760
+  },
+  "name": "full-churn-edits-small-objects",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": true,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "initial_jitter_max_ms": 1800000,
+    "k_target": 5,
+    "participating_hosts": [
+      0, 1, 2, 3, 4, 5, 15, 16, 17, 18, 19, 20, 21, 22, 75, 76, 77, 120, 121,
+      122
+    ],
+    "reconcile_interval_ms": 14400000,
+    "volunteer_hosts": [0, 1, 2, 15, 16],
+    "wake_jitter_max_ms": 480000,
+    "warmup_convergence_ms": 1800000
+  },
+  "schema_version": 1,
+  "seed_set_id": "full-adr-v1",
+  "seeds": [
+    10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10010,
+    10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019
+  ],
+  "sources": [
+    "Collective ADR 0008 Stage 2 Full ADR specification: 100-250 host cluster, n = 20 paired seeds (10000..=10019), 30% simultaneous permanent departure including original publisher, quiet in_place and byte-shifting prepend_insert edits, and edition retirement across direct, tor, and dual link profiles",
+    "Collective ADR 0014 many-small-objects (4 KiB leaf) Merkle DAG comparison baseline for follow-up partitioning (#79) and redundancy/erasure-coding (#78) evaluations",
+    "FCC Measuring Broadband America, Internet2 campus fiber, Opensignal/Ookla mobile, and Tor OnionPerf cohort mix via scenarios/profiles/{direct,tor,dual}.json"
+  ],
+  "suite": "full_adr",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 52200000,
+    "read_timeout_ms": 150000,
+    "warmup_ms": 1800000
+  },
+  "workload": {
+    "random": {
+      "count": 24,
+      "end_ms": 3300000,
+      "start_ms": 1800000
+    }
+  }
+}
