@@ -7,7 +7,9 @@
 //!   `max_concurrent_head_conflict_bytes`, and
 //!   `max_governance_fork_conflict_bytes` bounds (including equivalent merges,
 //!   disjoint intermediate states, and subsequent escalation to equivocation).
-//! - Variable-length publisher and governance public keys and signatures under
+//! - Variable-length publisher and governance public keys and signatures
+//!   (including same-key variable-length signature alternatives where a longer
+//!   signature is lexicographically smaller than a shorter one) under
 //!   individual-record and combined-proof byte bounds, verifying delivery-order
 //!   independence across all batch permutations and incremental arrival orders.
 
@@ -1631,4 +1633,1046 @@ fn variable_length_governance_equivocation_selects_fitting_quorum_order_independ
         panic!("expected Equivocation");
     };
     assert_eq!(sig_proof, sref_proof);
+}
+
+fn sign_variant_bytes(
+    domain: &[u8],
+    pk_bytes: &[u8],
+    transcript: &[u8],
+    prefix: u8,
+    total_len: usize,
+) -> SignatureBytes {
+    assert!(total_len >= 32);
+    let mut h1 = Sha256::new();
+    h1.update(domain);
+    h1.update(pk_bytes);
+    h1.update(transcript);
+    h1.update([prefix, total_len as u8, 0x01]);
+    let d1 = h1.finalize();
+
+    let mut out = Vec::with_capacity(total_len);
+    out.push(prefix);
+    out.extend_from_slice(&d1[..31]);
+    if total_len > 32 {
+        let mut h2 = Sha256::new();
+        h2.update(domain);
+        h2.update(pk_bytes);
+        h2.update(transcript);
+        h2.update([prefix, total_len as u8, 0x02]);
+        let d2 = h2.finalize();
+        while out.len() < total_len {
+            let need = (total_len - out.len()).min(d2.len());
+            out.extend_from_slice(&d2[..need]);
+        }
+    }
+    SignatureBytes::from_slice(&out, &CollectionBounds::DRAFT_DEFAULT).expect("valid variant sig")
+}
+
+fn verify_variant_bytes(domain: &[u8], pk_bytes: &[u8], transcript: &[u8], sig: &[u8]) -> bool {
+    const ALLOWED: [(u8, usize); 3] = [(0x00, 64), (0x80, 32), (0xFF, 32)];
+    ALLOWED.iter().any(|&(prefix, len)| {
+        sig.len() == len
+            && sign_variant_bytes(domain, pk_bytes, transcript, prefix, len).as_bytes() == sig
+    })
+}
+
+fn make_head_with_sigs(
+    chain: &VerifiedPolicyChain,
+    target_cid: Cid,
+    sigs: Vec<PublisherSignature>,
+) -> SignedHead {
+    let entry = chain.entry_at(0).expect("genesis epoch");
+    SignedHead::new(
+        SignedHeadParams {
+            head_version: HeadVersion::DRAFT_V1,
+            collection_id: chain.collection_id().clone(),
+            policy_seq: 0,
+            policy_cid: entry.policy_cid.clone(),
+            seq: 1,
+            target_cid,
+            prev_head_hash: None,
+            history_index: None,
+            issued_at: None,
+            valid_until: None,
+            publisher_signatures: canonicalize_publisher_signatures(sigs),
+        },
+        &CollectionBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("signed head")
+}
+
+#[test]
+fn same_key_variable_length_publisher_signatures_prefer_shortest_for_equivalent_and_equivocation() {
+    let g1 = gov_key(0x10, 32);
+    let p1 = pub_key(0xA1, 32);
+    let p2 = pub_key(0xB2, 32);
+
+    let (_, chain) = make_genesis(0xA1, 1, vec![g1], 2, vec![p1.clone(), p2.clone()]);
+    let target_a = test_cid(b"same-key-varlen-pub-a");
+    let target_b = test_cid(b"same-key-varlen-pub-b");
+
+    let verify_var_pub = |pk: &PublisherPublicKey, transcript: &[u8], sig: &[u8]| -> bool {
+        verify_variant_bytes(PUB_SIG_DOMAIN, pk.as_bytes(), transcript, sig)
+    };
+
+    let transcript_a = signed_head_signing_transcript(&make_head(&chain, target_a.clone(), &[&p1]));
+    let transcript_b = signed_head_signing_transcript(&make_head(&chain, target_b.clone(), &[&p1]));
+
+    let p1_long = sign_variant_bytes(PUB_SIG_DOMAIN, p1.as_bytes(), &transcript_a, 0x00, 64);
+    let p1_short_lo = sign_variant_bytes(PUB_SIG_DOMAIN, p1.as_bytes(), &transcript_a, 0x80, 32);
+    let p1_short_hi = sign_variant_bytes(PUB_SIG_DOMAIN, p1.as_bytes(), &transcript_a, 0xFF, 32);
+    let p2_long = sign_variant_bytes(PUB_SIG_DOMAIN, p2.as_bytes(), &transcript_a, 0x00, 64);
+    let p2_short_lo = sign_variant_bytes(PUB_SIG_DOMAIN, p2.as_bytes(), &transcript_a, 0x80, 32);
+    let p2_short_hi = sign_variant_bytes(PUB_SIG_DOMAIN, p2.as_bytes(), &transcript_a, 0xFF, 32);
+
+    // Longer signature is strictly lexicographically smaller than both shorter alternatives.
+    assert!(p1_long.as_bytes() < p1_short_lo.as_bytes());
+    assert!(p1_short_lo.as_bytes() < p1_short_hi.as_bytes());
+    assert!(p2_long.as_bytes() < p2_short_lo.as_bytes());
+    assert!(p2_short_lo.as_bytes() < p2_short_hi.as_bytes());
+
+    let h_a1 = make_head_with_sigs(
+        &chain,
+        target_a.clone(),
+        vec![
+            PublisherSignature {
+                public_key: p1.clone(),
+                signature: p1_long.clone(),
+            },
+            PublisherSignature {
+                public_key: p2.clone(),
+                signature: p2_short_hi.clone(),
+            },
+        ],
+    );
+    let h_a2 = make_head_with_sigs(
+        &chain,
+        target_a.clone(),
+        vec![
+            PublisherSignature {
+                public_key: p1.clone(),
+                signature: p1_short_hi.clone(),
+            },
+            PublisherSignature {
+                public_key: p2.clone(),
+                signature: p2_long.clone(),
+            },
+        ],
+    );
+    let h_a3 = make_head_with_sigs(
+        &chain,
+        target_a.clone(),
+        vec![
+            PublisherSignature {
+                public_key: p1.clone(),
+                signature: p1_short_lo.clone(),
+            },
+            PublisherSignature {
+                public_key: p2.clone(),
+                signature: p2_short_lo.clone(),
+            },
+        ],
+    );
+    let h_a_short_hi = make_head_with_sigs(
+        &chain,
+        target_a,
+        vec![
+            PublisherSignature {
+                public_key: p1.clone(),
+                signature: p1_short_hi.clone(),
+            },
+            PublisherSignature {
+                public_key: p2.clone(),
+                signature: p2_short_hi.clone(),
+            },
+        ],
+    );
+    let h_b = make_head_with_sigs(
+        &chain,
+        target_b,
+        vec![
+            PublisherSignature {
+                public_key: p1.clone(),
+                signature: sign_variant_bytes(
+                    PUB_SIG_DOMAIN,
+                    p1.as_bytes(),
+                    &transcript_b,
+                    0xFF,
+                    32,
+                ),
+            },
+            PublisherSignature {
+                public_key: p2.clone(),
+                signature: sign_variant_bytes(
+                    PUB_SIG_DOMAIN,
+                    p2.as_bytes(),
+                    &transcript_b,
+                    0xFF,
+                    32,
+                ),
+            },
+        ],
+    );
+
+    // Fits (64, 32) and (32, 64) (96 sig bytes + framing), but rejects (64, 64).
+    let len_96 = encode_signed_head(
+        &h_a1,
+        &CollectionBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode h_a1")
+    .len();
+    assert_eq!(
+        len_96,
+        encode_signed_head(
+            &h_a2,
+            &CollectionBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft
+        )
+        .expect("encode h_a2")
+        .len()
+    );
+    let tight_coll = CollectionBounds {
+        max_signed_head_bytes: len_96,
+        ..CollectionBounds::DRAFT_DEFAULT
+    };
+
+    // 1. Equivalent-body merging across both batch orders and both incremental orders.
+    let eq_12 = classify_head_conflict(
+        &[h_a1.clone(), h_a2.clone()],
+        &chain,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("merging (64,32) and (32,64) must retain (32,32) and fit tight limit");
+    let eq_21 = classify_head_conflict(
+        &[h_a2.clone(), h_a1.clone()],
+        &chain,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("reversed batch order");
+    assert_eq!(eq_12, eq_21);
+    let HeadConflictClassification::Equivalent { candidate } = &eq_12 else {
+        panic!("expected Equivalent");
+    };
+    assert_eq!(candidate.head, h_a_short_hi);
+    assert_eq!(candidate.verified_signatures.get(&p1), Some(&p1_short_hi));
+    assert_eq!(candidate.verified_signatures.get(&p2), Some(&p2_short_hi));
+
+    for (first, second) in [(&h_a1, &h_a2), (&h_a2, &h_a1)] {
+        let step1 = classify_head_conflict(
+            std::slice::from_ref(first),
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("step1");
+        let step2 = classify_head_conflict_incremental(
+            step1.candidates(),
+            std::slice::from_ref(second),
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("incremental equivalent merge must succeed");
+        assert_eq!(step2, eq_12);
+    }
+
+    // 2. Equal-length lexicographic tie-breaking across all 6 batch permutations and incremental.
+    let tie_inputs = [&h_a1, &h_a2, &h_a3];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut expected_tie = None;
+    for perm in perms {
+        let batch: Vec<SignedHead> = perm.iter().map(|&i| tie_inputs[i].clone()).collect();
+        let res = classify_head_conflict(
+            &batch,
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("tie-break merge");
+        let HeadConflictClassification::Equivalent { candidate } = &res else {
+            panic!("expected Equivalent");
+        };
+        assert_eq!(candidate.head, h_a3);
+        assert_eq!(candidate.verified_signatures.get(&p1), Some(&p1_short_lo));
+        assert_eq!(candidate.verified_signatures.get(&p2), Some(&p2_short_lo));
+        if let Some(prev) = &expected_tie {
+            assert_eq!(prev, &res);
+        } else {
+            expected_tie = Some(res);
+        }
+    }
+    let expected_tie = expected_tie.expect("tie result");
+    for perm in [[0, 1, 2], [2, 0, 1]] {
+        let s1 = classify_head_conflict(
+            std::slice::from_ref(tie_inputs[perm[0]]),
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("s1");
+        let s2 = classify_head_conflict_incremental(
+            s1.candidates(),
+            std::slice::from_ref(tie_inputs[perm[1]]),
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("s2");
+        let s3 = classify_head_conflict_incremental(
+            s2.candidates(),
+            std::slice::from_ref(tie_inputs[perm[2]]),
+            &chain,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("s3");
+        assert_eq!(s3, expected_tie);
+    }
+
+    // 3. Subsequent equivocation under tight proof limits across batch and incremental orders.
+    let (ref_a, ref_b) = if encode_signed_head_body(&h_a_short_hi) < encode_signed_head_body(&h_b) {
+        (h_a_short_hi.clone(), h_b.clone())
+    } else {
+        (h_b.clone(), h_a_short_hi.clone())
+    };
+    let expected_proof = EquivocationProof::new(
+        ConflictVersion::DRAFT_V1,
+        ref_a,
+        ref_b,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("expected short proof");
+    let min_proof_len = encode_equivocation_proof(
+        &expected_proof,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode expected proof")
+    .len();
+
+    let (one_long_a, one_long_b) = if encode_signed_head_body(&h_a1) < encode_signed_head_body(&h_b)
+    {
+        (h_a1.clone(), h_b.clone())
+    } else {
+        (h_b.clone(), h_a1.clone())
+    };
+    let one_long_proof = EquivocationProof::new(
+        ConflictVersion::DRAFT_V1,
+        one_long_a,
+        one_long_b,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("one-long proof");
+    let one_long_proof_len = encode_equivocation_proof(
+        &one_long_proof,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode one-long proof")
+    .len();
+    assert!(min_proof_len < one_long_proof_len);
+
+    // 3a. Ultra-tight proof limit fitting ONLY A(32,32) + B(32,32): all 6 batch
+    // permutations and duplicate-first incremental produce expected_proof.
+    let ultra_tight_conflict = ConflictBounds {
+        max_equivocation_proof_bytes: min_proof_len,
+        ..ConflictBounds::DRAFT_DEFAULT
+    };
+    let eq_inputs = [&h_a1, &h_a2, &h_b];
+    for perm in perms {
+        let batch: Vec<SignedHead> = perm.iter().map(|&i| eq_inputs[i].clone()).collect();
+        let res = classify_head_conflict(
+            &batch,
+            &chain,
+            &tight_coll,
+            &ultra_tight_conflict,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("batch equivocation must fit ultra-tight proof bound");
+        let HeadConflictClassification::Equivocation {
+            proof,
+            offending_keys,
+            ..
+        } = res
+        else {
+            panic!("expected Equivocation");
+        };
+        assert_eq!(proof, expected_proof);
+        assert_eq!(offending_keys, BTreeSet::from([p1.clone(), p2.clone()]));
+        verify_equivocation_proof(
+            &proof,
+            &chain,
+            &tight_coll,
+            &ultra_tight_conflict,
+            FormatPolicy::AllowDraft,
+            verify_var_pub,
+        )
+        .expect("proof verifies under ultra-tight bounds");
+    }
+
+    let dup1 = classify_head_conflict(
+        std::slice::from_ref(&h_a1),
+        &chain,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("dup1");
+    let dup2 = classify_head_conflict_incremental(
+        dup1.candidates(),
+        std::slice::from_ref(&h_a2),
+        &chain,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("dup2");
+    let dup3 = classify_head_conflict_incremental(
+        dup2.candidates(),
+        std::slice::from_ref(&h_b),
+        &chain,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("dup3");
+    let HeadConflictClassification::Equivocation {
+        proof: dup_proof, ..
+    } = dup3
+    else {
+        panic!("expected Equivocation");
+    };
+    assert_eq!(dup_proof, expected_proof);
+
+    // 3b. Rival-first incremental under limit fitting A(64,32)+B(32,32) but rejecting
+    // A(64,64)+B(32,32) converges to the exact same canonical expected_proof.
+    let mid_tight_conflict = ConflictBounds {
+        max_equivocation_proof_bytes: one_long_proof_len,
+        ..ConflictBounds::DRAFT_DEFAULT
+    };
+    let riv1 = classify_head_conflict(
+        std::slice::from_ref(&h_a1),
+        &chain,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("riv1");
+    let riv2 = classify_head_conflict_incremental(
+        riv1.candidates(),
+        std::slice::from_ref(&h_b),
+        &chain,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("riv2");
+    let riv3 = classify_head_conflict_incremental(
+        riv2.candidates(),
+        std::slice::from_ref(&h_a2),
+        &chain,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("riv3 must converge to shortest signatures without BoundsExceeded");
+    let HeadConflictClassification::Equivocation {
+        proof: riv_proof, ..
+    } = riv3
+    else {
+        panic!("expected Equivocation");
+    };
+    assert_eq!(riv_proof, expected_proof);
+    verify_equivocation_proof(
+        &riv_proof,
+        &chain,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_pub,
+    )
+    .expect("rival-first proof verifies");
+}
+
+#[test]
+fn same_key_variable_length_governance_signatures_prefer_shortest_for_equivalent_and_equivocation()
+{
+    let g1 = gov_key(0x11, 32);
+    let g2 = gov_key(0x22, 32);
+    let p1 = pub_key(0xA1, 32);
+
+    let (gen_enc, chain) = make_genesis(0xB2, 2, vec![g1.clone(), g2.clone()], 1, vec![p1.clone()]);
+    let (pa_enc, _) = make_successor(
+        &gen_enc,
+        2,
+        vec![g1.clone(), g2.clone()],
+        vec![p1.clone()],
+        1,
+        &[&g1, &g2],
+    );
+    let (pb_enc, _) = make_successor(
+        &gen_enc,
+        2,
+        vec![g1.clone(), g2.clone()],
+        vec![p1],
+        2,
+        &[&g1, &g2],
+    );
+
+    let verify_var_gov = |pk: &GovernancePublicKey, transcript: &[u8], sig: &[u8]| -> bool {
+        verify_variant_bytes(GOV_SIG_DOMAIN, pk.as_bytes(), transcript, sig)
+    };
+    let make_endorsement =
+        |policy_cid: &Cid, sigs: Vec<GovernanceSignature>| -> PolicyEndorsement {
+            PolicyEndorsement::new(
+                EndorsementVersion::DRAFT_V1,
+                gen_enc.collection_id.clone(),
+                1,
+                policy_cid.clone(),
+                canonicalize_governance_signatures(sigs),
+                &CollectionBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("endorsement")
+        };
+
+    let transcript_a =
+        policy_endorsement_signing_transcript(&gen_enc.collection_id, 1, &pa_enc.policy_cid);
+    let transcript_b =
+        policy_endorsement_signing_transcript(&gen_enc.collection_id, 1, &pb_enc.policy_cid);
+
+    let g1_long = sign_variant_bytes(GOV_SIG_DOMAIN, g1.as_bytes(), &transcript_a, 0x00, 64);
+    let g1_short_lo = sign_variant_bytes(GOV_SIG_DOMAIN, g1.as_bytes(), &transcript_a, 0x80, 32);
+    let g1_short_hi = sign_variant_bytes(GOV_SIG_DOMAIN, g1.as_bytes(), &transcript_a, 0xFF, 32);
+    let g2_long = sign_variant_bytes(GOV_SIG_DOMAIN, g2.as_bytes(), &transcript_a, 0x00, 64);
+    let g2_short_lo = sign_variant_bytes(GOV_SIG_DOMAIN, g2.as_bytes(), &transcript_a, 0x80, 32);
+    let g2_short_hi = sign_variant_bytes(GOV_SIG_DOMAIN, g2.as_bytes(), &transcript_a, 0xFF, 32);
+
+    assert!(g1_long.as_bytes() < g1_short_lo.as_bytes());
+    assert!(g1_short_lo.as_bytes() < g1_short_hi.as_bytes());
+    assert!(g2_long.as_bytes() < g2_short_lo.as_bytes());
+    assert!(g2_short_lo.as_bytes() < g2_short_hi.as_bytes());
+
+    let end_a1 = make_endorsement(
+        &pa_enc.policy_cid,
+        vec![
+            GovernanceSignature {
+                public_key: g1.clone(),
+                signature: g1_long.clone(),
+            },
+            GovernanceSignature {
+                public_key: g2.clone(),
+                signature: g2_short_hi.clone(),
+            },
+        ],
+    );
+    let end_a2 = make_endorsement(
+        &pa_enc.policy_cid,
+        vec![
+            GovernanceSignature {
+                public_key: g1.clone(),
+                signature: g1_short_hi.clone(),
+            },
+            GovernanceSignature {
+                public_key: g2.clone(),
+                signature: g2_long.clone(),
+            },
+        ],
+    );
+    let end_a3 = make_endorsement(
+        &pa_enc.policy_cid,
+        vec![
+            GovernanceSignature {
+                public_key: g1.clone(),
+                signature: g1_short_lo.clone(),
+            },
+            GovernanceSignature {
+                public_key: g2.clone(),
+                signature: g2_short_lo.clone(),
+            },
+        ],
+    );
+    let end_a_short_hi = make_endorsement(
+        &pa_enc.policy_cid,
+        vec![
+            GovernanceSignature {
+                public_key: g1.clone(),
+                signature: g1_short_hi.clone(),
+            },
+            GovernanceSignature {
+                public_key: g2.clone(),
+                signature: g2_short_hi.clone(),
+            },
+        ],
+    );
+    let end_b = make_endorsement(
+        &pb_enc.policy_cid,
+        vec![
+            GovernanceSignature {
+                public_key: g1.clone(),
+                signature: sign_variant_bytes(
+                    GOV_SIG_DOMAIN,
+                    g1.as_bytes(),
+                    &transcript_b,
+                    0xFF,
+                    32,
+                ),
+            },
+            GovernanceSignature {
+                public_key: g2.clone(),
+                signature: sign_variant_bytes(
+                    GOV_SIG_DOMAIN,
+                    g2.as_bytes(),
+                    &transcript_b,
+                    0xFF,
+                    32,
+                ),
+            },
+        ],
+    );
+
+    let step_a1 = PolicyChainStep {
+        raw_policy_bytes: &pa_enc.raw_bytes,
+        endorsement: &end_a1,
+    };
+    let step_a2 = PolicyChainStep {
+        raw_policy_bytes: &pa_enc.raw_bytes,
+        endorsement: &end_a2,
+    };
+    let step_a3 = PolicyChainStep {
+        raw_policy_bytes: &pa_enc.raw_bytes,
+        endorsement: &end_a3,
+    };
+    let step_b = PolicyChainStep {
+        raw_policy_bytes: &pb_enc.raw_bytes,
+        endorsement: &end_b,
+    };
+    let raw_by_cid = |cid: &Cid| -> &[u8] {
+        if cid == &pa_enc.policy_cid {
+            &pa_enc.raw_bytes
+        } else {
+            &pb_enc.raw_bytes
+        }
+    };
+
+    // Fits (64, 32) and (32, 64) (96 sig bytes + framing), but rejects (64, 64).
+    let len_96 = encode_policy_endorsement(
+        &end_a1,
+        &CollectionBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode end_a1")
+    .len();
+    assert_eq!(
+        len_96,
+        encode_policy_endorsement(
+            &end_a2,
+            &CollectionBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .expect("encode end_a2")
+        .len()
+    );
+    let tight_coll = CollectionBounds {
+        max_endorsement_bytes: len_96,
+        ..CollectionBounds::DRAFT_DEFAULT
+    };
+
+    // 1. Equivalent-body merging across both batch orders and both incremental orders.
+    let eq_12 = classify_policy_conflict(
+        1,
+        &[step_a1, step_a2],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("merging (64,32) and (32,64) endorsements must retain (32,32)");
+    let eq_21 = classify_policy_conflict(
+        1,
+        &[step_a2, step_a1],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("reversed batch order");
+    assert_eq!(eq_12, eq_21);
+    let PolicyConflictClassification::Equivalent { candidate } = &eq_12 else {
+        panic!("expected Equivalent");
+    };
+    assert_eq!(candidate.endorsement, end_a_short_hi);
+    assert_eq!(candidate.verified_signatures.get(&g1), Some(&g1_short_hi));
+    assert_eq!(candidate.verified_signatures.get(&g2), Some(&g2_short_hi));
+
+    for (first, second) in [(step_a1, step_a2), (step_a2, step_a1)] {
+        let s1 = classify_policy_conflict(
+            1,
+            &[first],
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("s1");
+        let s2 = classify_policy_conflict_incremental(
+            1,
+            &[RetainedPolicyCandidate {
+                raw_policy_bytes: &pa_enc.raw_bytes,
+                candidate: &s1.candidates()[0],
+            }],
+            &[second],
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("incremental equivalent governance merge must succeed");
+        assert_eq!(s2, eq_12);
+    }
+
+    // 2. Equal-length lexicographic tie-breaking across all 6 batch permutations and incremental.
+    let tie_steps = [step_a1, step_a2, step_a3];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let mut expected_tie = None;
+    for perm in perms {
+        let batch = [tie_steps[perm[0]], tie_steps[perm[1]], tie_steps[perm[2]]];
+        let res = classify_policy_conflict(
+            1,
+            &batch,
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("governance tie-break merge");
+        let PolicyConflictClassification::Equivalent { candidate } = &res else {
+            panic!("expected Equivalent");
+        };
+        assert_eq!(candidate.endorsement, end_a3);
+        assert_eq!(candidate.verified_signatures.get(&g1), Some(&g1_short_lo));
+        assert_eq!(candidate.verified_signatures.get(&g2), Some(&g2_short_lo));
+        if let Some(prev) = &expected_tie {
+            assert_eq!(prev, &res);
+        } else {
+            expected_tie = Some(res);
+        }
+    }
+    let expected_tie = expected_tie.expect("tie result");
+    for perm in [[0, 1, 2], [2, 0, 1]] {
+        let s1 = classify_policy_conflict(
+            1,
+            &[tie_steps[perm[0]]],
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("s1");
+        let s2 = classify_policy_conflict_incremental(
+            1,
+            &[RetainedPolicyCandidate {
+                raw_policy_bytes: &pa_enc.raw_bytes,
+                candidate: &s1.candidates()[0],
+            }],
+            &[tie_steps[perm[1]]],
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("s2");
+        let s3 = classify_policy_conflict_incremental(
+            1,
+            &[RetainedPolicyCandidate {
+                raw_policy_bytes: &pa_enc.raw_bytes,
+                candidate: &s2.candidates()[0],
+            }],
+            &[tie_steps[perm[2]]],
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ConflictBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("s3");
+        assert_eq!(s3, expected_tie);
+    }
+
+    // 3. Subsequent governance equivocation under tight proof limits across batch and incremental.
+    let (ref_a, ref_b) = if pa_enc.policy_cid < pb_enc.policy_cid {
+        (end_a_short_hi.clone(), end_b.clone())
+    } else {
+        (end_b.clone(), end_a_short_hi.clone())
+    };
+    let expected_proof = PolicyEquivocationProof::new(
+        ConflictVersion::DRAFT_V1,
+        gen_enc.policy_cid.clone(),
+        ref_a,
+        ref_b,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("expected short policy proof");
+    let min_proof_len = encode_policy_equivocation_proof(
+        &expected_proof,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode expected policy proof")
+    .len();
+
+    let (one_long_a, one_long_b) = if pa_enc.policy_cid < pb_enc.policy_cid {
+        (end_a1.clone(), end_b.clone())
+    } else {
+        (end_b.clone(), end_a1.clone())
+    };
+    let one_long_proof = PolicyEquivocationProof::new(
+        ConflictVersion::DRAFT_V1,
+        gen_enc.policy_cid.clone(),
+        one_long_a,
+        one_long_b,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("one-long policy proof");
+    let one_long_proof_len = encode_policy_equivocation_proof(
+        &one_long_proof,
+        &tight_coll,
+        &ConflictBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .expect("encode one-long policy proof")
+    .len();
+    assert!(min_proof_len < one_long_proof_len);
+
+    // 3a. Ultra-tight proof limit fitting ONLY A(32,32) + B(32,32): all 6 batch
+    // permutations and duplicate-first incremental produce expected_proof.
+    let ultra_tight_conflict = ConflictBounds {
+        max_policy_equivocation_proof_bytes: min_proof_len,
+        ..ConflictBounds::DRAFT_DEFAULT
+    };
+    let eq_steps = [step_a1, step_a2, step_b];
+    for perm in perms {
+        let batch = [eq_steps[perm[0]], eq_steps[perm[1]], eq_steps[perm[2]]];
+        let res = classify_policy_conflict(
+            1,
+            &batch,
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ultra_tight_conflict,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("batch governance equivocation must fit ultra-tight proof bound");
+        let PolicyConflictClassification::Equivocation {
+            proof,
+            offending_keys,
+            ..
+        } = res
+        else {
+            panic!("expected Equivocation");
+        };
+        assert_eq!(proof, expected_proof);
+        assert_eq!(offending_keys, BTreeSet::from([g1.clone(), g2.clone()]));
+        verify_policy_equivocation_proof(
+            &proof,
+            raw_by_cid(proof.endorsement_a().policy_cid()),
+            raw_by_cid(proof.endorsement_b().policy_cid()),
+            &chain,
+            &ObjectBounds::DRAFT_DEFAULT,
+            &tight_coll,
+            &ultra_tight_conflict,
+            FormatPolicy::AllowDraft,
+            verify_var_gov,
+        )
+        .expect("policy proof verifies under ultra-tight bounds");
+    }
+
+    let g_dup1 = classify_policy_conflict(
+        1,
+        &[step_a1],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_dup1");
+    let g_dup2 = classify_policy_conflict_incremental(
+        1,
+        &[RetainedPolicyCandidate {
+            raw_policy_bytes: &pa_enc.raw_bytes,
+            candidate: &g_dup1.candidates()[0],
+        }],
+        &[step_a2],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_dup2");
+    let g_dup3 = classify_policy_conflict_incremental(
+        1,
+        &[RetainedPolicyCandidate {
+            raw_policy_bytes: &pa_enc.raw_bytes,
+            candidate: &g_dup2.candidates()[0],
+        }],
+        &[step_b],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &ultra_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_dup3");
+    let PolicyConflictClassification::Equivocation {
+        proof: g_dup_proof, ..
+    } = g_dup3
+    else {
+        panic!("expected Equivocation");
+    };
+    assert_eq!(g_dup_proof, expected_proof);
+
+    // 3b. Rival-first incremental under limit fitting A(64,32)+B(32,32) but rejecting
+    // A(64,64)+B(32,32) converges to the exact same canonical expected_proof.
+    let mid_tight_conflict = ConflictBounds {
+        max_policy_equivocation_proof_bytes: one_long_proof_len,
+        ..ConflictBounds::DRAFT_DEFAULT
+    };
+    let g_riv1 = classify_policy_conflict(
+        1,
+        &[step_a1],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_riv1");
+    let g_riv2 = classify_policy_conflict_incremental(
+        1,
+        &[RetainedPolicyCandidate {
+            raw_policy_bytes: &pa_enc.raw_bytes,
+            candidate: &g_riv1.candidates()[0],
+        }],
+        &[step_b],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_riv2");
+    let g_riv2_ret: Vec<RetainedPolicyCandidate<'_>> = g_riv2
+        .candidates()
+        .iter()
+        .map(|c| RetainedPolicyCandidate {
+            raw_policy_bytes: raw_by_cid(&c.policy_cid),
+            candidate: c,
+        })
+        .collect();
+    let g_riv3 = classify_policy_conflict_incremental(
+        1,
+        &g_riv2_ret,
+        &[step_a2],
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("g_riv3 must converge to shortest signatures without BoundsExceeded");
+    let PolicyConflictClassification::Equivocation {
+        proof: g_riv_proof, ..
+    } = g_riv3
+    else {
+        panic!("expected Equivocation");
+    };
+    assert_eq!(g_riv_proof, expected_proof);
+    verify_policy_equivocation_proof(
+        &g_riv_proof,
+        raw_by_cid(g_riv_proof.endorsement_a().policy_cid()),
+        raw_by_cid(g_riv_proof.endorsement_b().policy_cid()),
+        &chain,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &tight_coll,
+        &mid_tight_conflict,
+        FormatPolicy::AllowDraft,
+        verify_var_gov,
+    )
+    .expect("rival-first policy proof verifies");
 }

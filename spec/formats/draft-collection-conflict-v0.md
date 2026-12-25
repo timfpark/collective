@@ -301,8 +301,9 @@ PolicyEndorsement)]`, `VerifiedPolicyChain`, bounds, `FormatPolicy`, and
      quorum `>= P_{d-1}.governance_threshold` (`InsufficientQuorum`).
 4. Group verified steps by canonical `policy_cid` (sorted ascending) and merge
    verified `(GovernancePublicKey, SignatureBytes)` pairs commutatively and
-   associatively (retaining the lexicographically smallest signature when the
-   same key signs the same `policy_cid` twice). Accumulated verified
+   associatively (retaining the shortest verified signature, breaking
+   equal-length ties lexicographically, when the same key signs the same
+   `policy_cid` multiple times). Accumulated verified
    `(key, signature)` evidence is maintained separately from the bounded wire
    `PolicyEndorsement` representation so incremental classifications never drop
    verified signatures when a merged union exceeds `max_endorsement_bytes` or a
@@ -346,8 +347,10 @@ candidates during incremental classification), `VerifiedPolicyChain`, bounds,
    (`ConflictPositionMismatch`).
 3. Group verified heads by canonical `signed_head_body` bytes (sorted
    ascending) and merge verified `(PublisherPublicKey, SignatureBytes)` pairs
-   commutatively and associatively (retaining complete verified
-   `(key, signature)` evidence independently of `max_signed_head_bytes`):
+   commutatively and associatively (retaining the shortest verified signature
+   per key, breaking equal-length ties lexicographically, and keeping complete
+   verified `(key, signature)` evidence independently of
+   `max_signed_head_bytes`):
    - `1` distinct body -> `Equivalent` (idempotent signer-union merge; never a
      false conflict; bounded wire `SignedHead` uses full union when it fits, or
      canonical minimal `publisher_threshold` subset ordered by ascending
@@ -373,14 +376,20 @@ bounded wire records deterministically from the canonical accumulated
 `(key, signature)` maps (so output is 100% delivery-order independent across
 batch and incremental arrivals):
 
-1. **Per-signature encoded weight:** Define
+1. **Per-key canonical signature merge:** When multiple verified signatures are
+   observed for the same `(canonical_body, key)`, retain the signature
+   minimizing `(len(s), s)` (shortest verified signature first, breaking
+   equal-length ties by ascending raw unsigned bytes). Because `uvarint` length
+   is monotonically non-decreasing in `len(s)`, each retained key carries its
+   minimum-size verified encoding independently of arrival order.
+2. **Per-signature encoded weight:** Define
    `w(k, s) = len(uvarint(len(k))) + len(k) + len(uvarint(len(s))) + len(s)`
    (the exact canonical `key_sig_bytes` wire length).
-2. **Single-record minimal subset (no required shared key):** When a full
+3. **Single-record minimal subset (no required shared key):** When a full
    signature union exceeds its single-record byte/key bound (or a combined
    disjoint-conflict byte/key bound), select the first `threshold` entries
    sorted strictly ascending by `(w(k, s), k)`.
-3. **Equivocation proof selection (preserving a shared signer):** Scan
+4. **Equivocation proof selection (preserving a shared signer):** Scan
    overlapping candidate pairs `(i, j)` in ascending canonical candidate order
    (`i < j`) and emit the proof for the first pair that admits a fitting proof:
    - **Full-union fast path:** If both full signature unions satisfy individual
@@ -394,9 +403,10 @@ batch and incremental arrivals):
      `a` (resp. `b`) sorted strictly ascending by `(w(k, s), k)`. Filter to
      shared keys whose `(sub_a, sub_b)` satisfy **both** individual record
      bounds and the combined proof byte bound, and select the fitting pair
-     minimizing `(combined_proof_len, k_shared)`. Because `sub_a` and `sub_b`
-     independently minimize encoded entry length for any fixed `k_shared`, a
-     fitting self-proving proof is guaranteed to be found whenever one exists.
+     minimizing `(combined_proof_len, k_shared)`. Because every key retains its
+     shortest verified signature and `sub_a` and `sub_b` independently minimize
+     encoded entry length for any fixed `k_shared`, a fitting self-proving proof
+     is guaranteed to be found whenever one exists.
 
 ### 8.3 Direct verification of gossiped conflict proofs
 

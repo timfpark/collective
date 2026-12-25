@@ -60,8 +60,9 @@ impl KeyBytesLen for GovernancePublicKey {
 }
 
 /// Commutative, associative, idempotent merge of verified `(key, signature)`
-/// evidence (retaining the lexicographically smallest signature when the same
-/// key signs the same canonical body twice under a randomized signature scheme).
+/// evidence (retaining the shortest verified signature, breaking equal-length
+/// ties lexicographically, when the same key signs the same canonical body
+/// multiple times).
 pub(super) fn merge_signature<K: Ord + Clone>(
     map: &mut BTreeMap<K, SignatureBytes>,
     key: &K,
@@ -69,7 +70,7 @@ pub(super) fn merge_signature<K: Ord + Clone>(
 ) {
     map.entry(key.clone())
         .and_modify(|existing| {
-            if sig.as_bytes() < existing.as_bytes() {
+            if (sig.len(), sig.as_bytes()) < (existing.len(), existing.as_bytes()) {
                 *existing = sig.clone();
             }
         })
