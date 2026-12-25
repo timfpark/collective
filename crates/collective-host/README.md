@@ -90,6 +90,20 @@ identically inside the deterministic simulator and production binaries.
     subtree fetches), keeping per-read peer quarantine, telemetry, cycle/key
     consistency checks, pre-cache Step 6 writer-fault rejection, and single
     durable cache flushes intact across the entire traversal.
+  - Internal module layout (`src/host/`):
+    - `mod.rs`: `Host` construction, capability accessors, task lifecycle, and
+      re-exports for `collective_host::host` and the crate root.
+    - `types.rs`: configuration, injected capabilities, options, outcomes, and
+      errors shared by the host APIs.
+    - `access.rs`: grant builders and resolvers, access envelope encoding,
+      publication, and unwrapping.
+    - `publish.rs`: object encoding and validation, DAG publication, and
+      transactional object, pin, and metadata writes with rollback.
+    - `read.rs`: verified reads, cancellation, peer failover, and read caching.
+    - `traversal.rs`: verified link index, DAG path and subtree traversal, and
+      blind subtree fetches.
+    - `control.rs`: root tracking, volunteering, retirement queries,
+      announcements, reconciliation, completeness, and diagnostics.
 - **Canonical draft `DagNode` codec (`dag`):**
   - `DagNode` (`Leaf` opaque bytes + `Branch` canonical `BTreeMap<Vec<u8>,
     ObjectRef>`) in the unstable draft namespace (`0x80..=0xFE`, explicit

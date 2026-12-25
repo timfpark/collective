@@ -1,0 +1,890 @@
+//! Local-first verified reads, deterministic peer failover, and opportunistic caching.
+
+use std::collections::BTreeSet;
+use std::pin::pin;
+use std::sync::Arc;
+
+use collective_object::{
+    Cid, DecodedObject, ObjectEnvelope, ObjectError, ObjectRef, decode_envelope,
+    decode_object_for_ref, verify_and_decode_envelope,
+};
+use collective_runtime::{
+    CancellationToken, DeterministicRng, DeterministicRngExt, DurationNs, Either, select_biased,
+    timeout,
+};
+use collective_storage::LocalStoreError;
+use collective_transport::{Bytes, CallOptions, PeerId, TransportError};
+
+use crate::peer::{PeerClientError, validate_cid_verifiable};
+
+use super::{
+    AccessGrantResolver, CachePolicy, DagTraversalError, FetchedObjectBytes, Host,
+    ObjectReadOutcome, PeerOrder, ReadError, ReadTelemetry, StepError,
+};
+
+#[derive(Default)]
+pub(crate) struct ReadState {
+    pub(crate) tainted_peers: BTreeSet<PeerId>,
+    pub(crate) last_taint_error: Option<PeerClientError>,
+    pub(crate) telemetry: ReadTelemetry,
+    pub(crate) cached_any: bool,
+    pub(crate) cache_reservations: Vec<crate::retire::CacheReservation>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReadCancel {
+    host: CancellationToken,
+    caller: Option<CancellationToken>,
+}
+
+impl ReadCancel {
+    pub(crate) fn host_only(host: CancellationToken) -> Self {
+        Self { host, caller: None }
+    }
+
+    pub(crate) fn combined(host: CancellationToken, caller: CancellationToken) -> Self {
+        Self {
+            host,
+            caller: Some(caller),
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.host.is_cancelled()
+            || self
+                .caller
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        match &self.caller {
+            Some(caller) => {
+                let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
+            }
+            None => self.host.cancelled().await,
+        }
+    }
+
+    fn call_token(&self) -> CancellationToken {
+        match &self.caller {
+            Some(caller) => caller.child_token(),
+            None => self.host.child_token(),
+        }
+    }
+}
+
+pub(crate) enum RawSource {
+    Local(Arc<[u8]>),
+    Remote(Bytes),
+}
+
+impl Host {
+    /// Host-level local-first verified raw object fetch for bare `cid`
+    /// (ADR 0001, ADR 0002, ADR 0003, ADR 0009 Steps 1–2 only).
+    ///
+    /// Checks [`collective_storage::LocalStore`] first (`0` peer bytes offline), fails over across
+    /// known peers with deterministic/seeded ordering, bounded retries on
+    /// `TimedOut`/`Overloaded`, immediate failover and per-read quarantine on
+    /// `IntegrityMismatch`/`MalformedResponse`, validates raw-byte CID and
+    /// host-visible [`ObjectEnvelope`] while keeping `payload_section`
+    /// strictly opaque, and opportunistically caches verified bytes within
+    /// budget without evicting pinned data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError`] on offline unavailability, peer exhaustion,
+    /// invalid/unfamiliar envelope or unverifiable CID, local storage failure,
+    /// or cancellation.
+    pub async fn fetch_object_bytes(&self, cid: &Cid) -> Result<FetchedObjectBytes, ReadError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.fetch_object_bytes_inner(cid, &cancel).await
+    }
+
+    /// Host-level local-first verified raw object fetch bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadError`] variants as [`Self::fetch_object_bytes`].
+    pub async fn fetch_object_bytes_with_cancel(
+        &self,
+        cid: &Cid,
+        caller_cancel: CancellationToken,
+    ) -> Result<FetchedObjectBytes, ReadError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.fetch_object_bytes_inner(cid, &cancel).await
+    }
+
+    /// Reader-level local-first verified object fetch and decode for
+    /// `reference` (`ObjectRef::Public` or `ObjectRef::Keyed`), executing
+    /// ADR 0009 / ADR 0010 Steps 1–5 (CID verification, envelope parse,
+    /// payload codec validation, `ObjectRef`/codec agreement, key-committing
+    /// AEAD decryption, and bounded decompression).
+    ///
+    /// Callers perform Step 6 entity deserialization and
+    /// [`DecodedObject::verify_required_links`] /
+    /// [`DecodedObject::verify_required_refs`] on the returned
+    /// [`ObjectReadOutcome::object`], or use [`Self::resolve_dag_path`] /
+    /// [`Self::traverse_dag_subtree`] to reject Step 6 writer faults before
+    /// opportunistic caching.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError`] on offline unavailability, peer exhaustion,
+    /// object/codec/decryption/permission failure, local storage failure, or
+    /// cancellation.
+    pub async fn read_object(&self, reference: &ObjectRef) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.read_object_inner(reference, &cancel).await
+    }
+
+    /// Reader-level local-first verified object fetch and decode bound to both
+    /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadError`] variants as [`Self::read_object`].
+    pub async fn read_object_with_cancel(
+        &self,
+        reference: &ObjectRef,
+        caller_cancel: CancellationToken,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.read_object_inner(reference, &cancel).await
+    }
+
+    /// Local-first verified object read starting from an [`collective_object::AccessEnvelope`]
+    /// CID: resolves and unwraps the envelope via `resolver` and then fetches
+    /// and decodes the target root object (Steps 1–5) within one shared
+    /// per-read session (sharing peer quarantine, telemetry, and durable cache
+    /// flush; ADR 0010).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadError`] on envelope or target-object failure, missing
+    /// permission, local storage error, or cancellation.
+    pub async fn read_object_via_envelope(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
+        self.read_object_via_envelope_inner(envelope_cid, resolver, &cancel)
+            .await
+    }
+
+    /// Local-first verified object read via an [`collective_object::AccessEnvelope`] CID bound to
+    /// both [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`ReadError`] variants as
+    /// [`Self::read_object_via_envelope`].
+    pub async fn read_object_via_envelope_with_cancel(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        caller_cancel: CancellationToken,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let cancel =
+            ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
+        self.read_object_via_envelope_inner(envelope_cid, resolver, &cancel)
+            .await
+    }
+
+    async fn fetch_object_bytes_inner(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+    ) -> Result<FetchedObjectBytes, ReadError> {
+        let mut state = ReadState::default();
+        let (raw_bytes, envelope) = self
+            .resolve_verified_envelope_bytes(cid, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(cid, cancel, &state).await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(FetchedObjectBytes {
+            cid: cid.clone(),
+            raw_bytes,
+            envelope,
+            telemetry: state.telemetry,
+        })
+    }
+
+    async fn read_object_inner(
+        &self,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let mut state = ReadState::default();
+        let object = self
+            .resolve_decoded_object(reference, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(reference.cid(), cancel, &state)
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(ObjectReadOutcome {
+            cid: reference.cid().clone(),
+            object,
+            telemetry: state.telemetry,
+        })
+    }
+
+    async fn read_object_via_envelope_inner(
+        &self,
+        envelope_cid: &Cid,
+        resolver: &dyn AccessGrantResolver,
+        cancel: &ReadCancel,
+    ) -> Result<ObjectReadOutcome, ReadError> {
+        let mut state = ReadState::default();
+        let (root_ref, _envelope) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
+            .await?;
+        let object = self
+            .resolve_decoded_object(&root_ref, cancel, &mut state)
+            .await?;
+        self.flush_cached_reads(root_ref.cid(), cancel, &state)
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        Ok(ObjectReadOutcome {
+            cid: root_ref.cid().clone(),
+            object,
+            telemetry: state.telemetry,
+        })
+    }
+
+    pub(super) async fn resolve_verified_envelope_bytes(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<(Arc<[u8]>, ObjectEnvelope), ReadError> {
+        match self.resolve_raw_object(cid, cancel, state).await? {
+            RawSource::Local(raw_bytes) => {
+                let envelope = verify_and_decode_envelope(
+                    cid,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                self.record_verified_links(cid.clone(), envelope.links());
+                Ok((raw_bytes, envelope))
+            }
+            RawSource::Remote(raw_bytes) => {
+                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                // PeerClient already verified CID and envelope under the same
+                // bounds/policy; parse the validated envelope without hashing twice.
+                let envelope = decode_envelope(&raw_arc, &self.config.bounds, self.config.policy)
+                    .map_err(|source| ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+                self.record_verified_links(cid.clone(), envelope.links());
+                self.cache_remote_arc(cid, Arc::clone(&raw_arc), cancel, state)
+                    .await?;
+                Ok((raw_arc, envelope))
+            }
+        }
+    }
+
+    async fn resolve_decoded_object(
+        &self,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<DecodedObject, ReadError> {
+        let cid = reference.cid();
+        match self.resolve_raw_object(cid, cancel, state).await? {
+            RawSource::Local(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                self.record_verified_links(cid.clone(), decoded.links());
+                Ok(decoded)
+            }
+            RawSource::Remote(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })?;
+                self.record_verified_links(cid.clone(), decoded.links());
+                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                self.cache_remote_arc(cid, raw_arc, cancel, state).await?;
+                Ok(decoded)
+            }
+        }
+    }
+
+    pub(crate) async fn resolve_and_run_step<Out, E, F>(
+        &self,
+        depth: usize,
+        reference: &ObjectRef,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+        step_fn: &mut F,
+    ) -> Result<Out, DagTraversalError<E>>
+    where
+        F: FnMut(usize, &ObjectRef, DecodedObject) -> Result<Out, StepError<E>>,
+    {
+        let cid = reference.cid();
+        let raw = self
+            .resolve_raw_object(cid, cancel, state)
+            .await
+            .map_err(|source| DagTraversalError::Read { depth, source })?;
+
+        let (decoded, remote_bytes) = match raw {
+            RawSource::Local(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| DagTraversalError::Read {
+                    depth,
+                    source: map_local_decode_error(cid, source, state.telemetry),
+                })?;
+                (decoded, None)
+            }
+            RawSource::Remote(raw_bytes) => {
+                let decoded = decode_object_for_ref(
+                    reference,
+                    &raw_bytes,
+                    &self.config.bounds,
+                    self.config.policy,
+                )
+                .map_err(|source| DagTraversalError::Read {
+                    depth,
+                    source: ReadError::Object {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    },
+                })?;
+                (decoded, Some(raw_bytes))
+            }
+        };
+
+        // Run caller Step 6 validation/navigation BEFORE opportunistic caching
+        // so writer-fault objects (StepError::InvalidObject) are never cached.
+        let verified_links: Arc<[Cid]> = Arc::from(decoded.links());
+        match step_fn(depth, reference, decoded) {
+            Ok(out) => {
+                self.record_verified_links(cid.clone(), &verified_links);
+                if let Some(raw_bytes) = remote_bytes {
+                    let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                    self.cache_remote_arc(cid, raw_arc, cancel, state)
+                        .await
+                        .map_err(|source| DagTraversalError::Read { depth, source })?;
+                }
+                Ok(out)
+            }
+            Err(StepError::InvalidObject(source)) => Err(DagTraversalError::Read {
+                depth,
+                source: ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                },
+            }),
+            Err(StepError::Application(error)) => {
+                self.record_verified_links(cid.clone(), &verified_links);
+                if let Some(raw_bytes) = remote_bytes {
+                    let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
+                    self.cache_remote_arc(cid, raw_arc, cancel, state)
+                        .await
+                        .map_err(|source| DagTraversalError::Read { depth, source })?;
+                }
+                Err(DagTraversalError::Callback {
+                    depth,
+                    cid: cid.clone(),
+                    error,
+                    telemetry: state.telemetry,
+                })
+            }
+        }
+    }
+
+    pub(crate) async fn cache_remote_arc(
+        &self,
+        cid: &Cid,
+        raw_bytes: Arc<[u8]>,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<(), ReadError> {
+        if self.config.cache_policy == CachePolicy::Disabled {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => {
+                return Err(ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(Ok(permit)) => permit,
+        };
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        // Respect active concurrent shard admission delta_bytes reservations so
+        // opportunistic read caching never steals reserved headroom (ADR 0014).
+        let reserved = self.shard_state.total_reserved_bytes();
+        if reserved > 0 {
+            let usage =
+                match select_biased(pin!(cancel.cancelled()), pin!(self.store.storage_usage()))
+                    .await
+                {
+                    Either::First(()) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Either::Second(Ok(usage)) => usage,
+                    Either::Second(Err(source)) => {
+                        return Err(ReadError::LocalStore {
+                            cid: cid.clone(),
+                            source,
+                            telemetry: state.telemetry,
+                        });
+                    }
+                };
+            let unreserved_available = usage.available_bytes().saturating_sub(reserved);
+            if (raw_bytes.len() as u64) > unreserved_available {
+                let already_present = match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(self.store.contains_object(cid)),
+                )
+                .await
+                {
+                    Either::First(()) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Either::Second(Ok(present)) => present,
+                    Either::Second(Err(_)) => false,
+                };
+                if !already_present {
+                    return Ok(());
+                }
+            }
+        }
+        // Track as unflushed BEFORE put_object so OP_HAS_OBJECT never claims
+        // durability for an opportunistic volatile cache entry (ADR 0005).
+        self.control_state.mark_unflushed(cid.clone());
+        let put_result = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.store.put_object(cid, raw_bytes)),
+        )
+        .await
+        {
+            Either::First(()) => {
+                return Err(ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(res) => res,
+        };
+        match put_result {
+            Ok(()) => {
+                state.cached_any = true;
+                state
+                    .cache_reservations
+                    .push(self.reserve_cache_cids_locked([cid.clone()]));
+                Ok(())
+            }
+            Err(LocalStoreError::CapacityExceeded { .. }) => {
+                self.control_state.unmark_unflushed(cid);
+                Ok(())
+            }
+            Err(source) => {
+                self.control_state.unmark_unflushed(cid);
+                Err(ReadError::LocalStore {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                })
+            }
+        }
+    }
+
+    pub(crate) async fn flush_cached_reads(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+        state: &ReadState,
+    ) -> Result<(), ReadError> {
+        if !(state.cached_any && self.config.cache_policy == CachePolicy::OpportunisticDurable) {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        let _write_permit = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(self.storage_write_gate.acquire()),
+        )
+        .await
+        {
+            Either::First(()) | Either::Second(Err(_)) => {
+                return Err(ReadError::Cancelled {
+                    telemetry: state.telemetry,
+                });
+            }
+            Either::Second(Ok(permit)) => permit,
+        };
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        match select_biased(pin!(cancel.cancelled()), pin!(self.store.flush())).await {
+            Either::First(()) => Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            }),
+            Either::Second(Ok(())) => {
+                self.control_state.clear_unflushed();
+                Ok(())
+            }
+            Either::Second(Err(source)) => Err(ReadError::LocalStore {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            }),
+        }
+    }
+
+    pub(crate) async fn resolve_raw_object(
+        &self,
+        cid: &Cid,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<RawSource, ReadError> {
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+
+        // Pre-flight CID verifiability check: unknown hash algorithms or
+        // policy-disallowed draft CIDs are unverifiable locally and remotely
+        // (ADR 0002, ADR 0009).
+        if let Err(source) = validate_cid_verifiable(cid, self.config.policy) {
+            return Err(ReadError::Object {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            });
+        }
+
+        // 1. Always check LocalStore first (ADR 0001), awaiting cancellation
+        // alongside the asynchronous storage lookup.
+        let local_lookup =
+            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+                Either::First(()) => {
+                    return Err(ReadError::Cancelled {
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(res) => res,
+            };
+        match local_lookup {
+            Ok(raw_bytes) => {
+                state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
+                return Ok(RawSource::Local(raw_bytes));
+            }
+            Err(LocalStoreError::UnavailableLocally) => {}
+            Err(source) => {
+                return Err(ReadError::LocalStore {
+                    cid: cid.clone(),
+                    source,
+                    telemetry: state.telemetry,
+                });
+            }
+        }
+
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+
+        // 2. Build ordered list of eligible untainted known peers.
+        let known = self.known_peers();
+        if known.is_empty() {
+            return Err(ReadError::UnavailableLocally {
+                cid: cid.clone(),
+                telemetry: state.telemetry,
+            });
+        }
+
+        let candidates = self.order_candidate_peers(&known, &state.tainted_peers);
+        if candidates.is_empty() {
+            return Err(ReadError::FetchFailed {
+                cid: cid.clone(),
+                last_error: state
+                    .last_taint_error
+                    .clone()
+                    .unwrap_or(PeerClientError::Transport(TransportError::Unreachable)),
+                telemetry: state.telemetry,
+            });
+        }
+
+        // 3. Fetch missing object one peer at a time.
+        let mut last_error: Option<PeerClientError> = None;
+        let mut all_unreachable = true;
+
+        for peer in candidates {
+            for attempt in 0..=self.config.max_retries_per_peer {
+                if cancel.is_cancelled() {
+                    return Err(ReadError::Cancelled {
+                        telemetry: state.telemetry,
+                    });
+                }
+
+                let call_token = cancel.call_token();
+                let _call_cancel_guard = call_token.drop_guard();
+                let opts = CallOptions::new(
+                    self.config.request_timeout,
+                    self.config.bounds.max_raw_object_bytes,
+                )
+                .with_idempotent(true)
+                .with_cancel(call_token);
+
+                let call_fut = self.peer_client.get_object_with_options(&peer, cid, opts);
+                let call_result = match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(timeout(&*self.clock, self.config.request_timeout, call_fut)),
+                )
+                .await
+                {
+                    Either::First(()) => Err(PeerClientError::Transport(TransportError::Cancelled)),
+                    Either::Second(Ok(res)) => res,
+                    Either::Second(Err(_)) => {
+                        Err(PeerClientError::Transport(TransportError::TimedOut))
+                    }
+                };
+
+                match call_result {
+                    Ok(raw_bytes) => {
+                        state.telemetry.remote_fetches =
+                            state.telemetry.remote_fetches.saturating_add(1);
+                        state.telemetry.bytes_fetched = state
+                            .telemetry
+                            .bytes_fetched
+                            .saturating_add(raw_bytes.len() as u64);
+                        return Ok(RawSource::Remote(raw_bytes));
+                    }
+                    Err(PeerClientError::Transport(TransportError::Cancelled)) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Err(err @ PeerClientError::IntegrityMismatch { .. }) => {
+                        all_unreachable = false;
+                        state.telemetry.corrupt_rejections =
+                            state.telemetry.corrupt_rejections.saturating_add(1);
+                        state.tainted_peers.insert(peer.clone());
+                        state.last_taint_error = Some(err.clone());
+                        last_error = Some(err);
+                        break;
+                    }
+                    Err(err @ PeerClientError::Transport(TransportError::MalformedResponse)) => {
+                        all_unreachable = false;
+                        state.tainted_peers.insert(peer.clone());
+                        state.last_taint_error = Some(err.clone());
+                        last_error = Some(err);
+                        break;
+                    }
+                    Err(err @ PeerClientError::Transport(TransportError::NotFound)) => {
+                        all_unreachable = false;
+                        last_error = Some(err);
+                        break;
+                    }
+                    Err(err @ PeerClientError::Transport(TransportError::Unreachable)) => {
+                        last_error = Some(err);
+                        break;
+                    }
+                    Err(
+                        err @ PeerClientError::Transport(
+                            TransportError::TimedOut | TransportError::Overloaded,
+                        ),
+                    ) => {
+                        all_unreachable = false;
+                        last_error = Some(err);
+                        if attempt < self.config.max_retries_per_peer {
+                            let delay = self.next_retry_backoff(attempt);
+                            if !delay.is_zero() {
+                                match select_biased(
+                                    pin!(cancel.cancelled()),
+                                    pin!(self.clock.sleep(delay)),
+                                )
+                                .await
+                                {
+                                    Either::First(()) => {
+                                        return Err(ReadError::Cancelled {
+                                            telemetry: state.telemetry,
+                                        });
+                                    }
+                                    Either::Second(()) => {}
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    Err(PeerClientError::UnverifiableCid(source)) => {
+                        return Err(ReadError::Object {
+                            cid: cid.clone(),
+                            source,
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Err(PeerClientError::UnknownEnvelopeVersion { version }) => {
+                        return Err(ReadError::Object {
+                            cid: cid.clone(),
+                            source: ObjectError::UnknownEnvelopeVersion { version },
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Err(PeerClientError::InvalidEnvelope(source)) => {
+                        return Err(ReadError::Object {
+                            cid: cid.clone(),
+                            source,
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Err(
+                        err @ (PeerClientError::Transport(TransportError::Rejected)
+                        | PeerClientError::IncompatibleResponseCap { .. }),
+                    ) => {
+                        return Err(ReadError::FetchFailed {
+                            cid: cid.clone(),
+                            last_error: err,
+                            telemetry: state.telemetry,
+                        });
+                    }
+                }
+            }
+        }
+
+        if all_unreachable && state.tainted_peers.is_empty() {
+            Err(ReadError::UnavailableLocally {
+                cid: cid.clone(),
+                telemetry: state.telemetry,
+            })
+        } else {
+            Err(ReadError::FetchFailed {
+                cid: cid.clone(),
+                last_error: last_error
+                    .or_else(|| state.last_taint_error.clone())
+                    .unwrap_or(PeerClientError::Transport(TransportError::Unreachable)),
+                telemetry: state.telemetry,
+            })
+        }
+    }
+
+    fn order_candidate_peers(
+        &self,
+        known: &[PeerId],
+        tainted_peers: &BTreeSet<PeerId>,
+    ) -> Vec<PeerId> {
+        let mut candidates: Vec<PeerId> = known
+            .iter()
+            .filter(|peer| !tainted_peers.contains(*peer))
+            .cloned()
+            .collect();
+
+        match self.config.peer_order {
+            PeerOrder::SeededShuffle => {
+                candidates.sort();
+                let mut rng = self
+                    .peer_order_rng
+                    .lock()
+                    .expect("host peer_order_rng lock poisoned");
+                rng.shuffle(&mut candidates);
+            }
+            PeerOrder::Configured => {}
+        }
+
+        candidates
+    }
+
+    fn next_retry_backoff(&self, attempt: u32) -> DurationNs {
+        let shift = attempt.min(31);
+        let exp = self.config.retry_backoff_base.saturating_mul(1u64 << shift);
+        let upper = exp.min(self.config.retry_backoff_max);
+        if upper.is_zero() {
+            return DurationNs::ZERO;
+        }
+        let lower = DurationNs::from_nanos(upper.as_nanos() / 2);
+        let mut rng = self
+            .retry_backoff_rng
+            .lock()
+            .expect("host retry_backoff_rng lock poisoned");
+        rng.gen_duration_ns(lower, upper)
+    }
+}
+
+pub(crate) fn map_local_decode_error(
+    cid: &Cid,
+    source: ObjectError,
+    telemetry: ReadTelemetry,
+) -> ReadError {
+    match source {
+        ObjectError::CidMismatch { expected, actual } => ReadError::LocalStore {
+            cid: cid.clone(),
+            source: LocalStoreError::CorruptLocalData(format!(
+                "local object CID mismatch: expected {expected}, actual {actual}"
+            )),
+            telemetry,
+        },
+        other => ReadError::Object {
+            cid: cid.clone(),
+            source: other,
+            telemetry,
+        },
+    }
+}
