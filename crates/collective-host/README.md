@@ -196,10 +196,11 @@ identically inside the deterministic simulator and production binaries.
     `Host::collect_garbage`) to reclaim orphans even outside a single
     retired-root walk while protecting every surviving pin, pending local
     commit tip (`collection.local_commits`), opt-in history pin
-    (`collection.history_pins`), active `CacheReservation` (including in-flight
-    read caches), surviving in-flight replication write, surviving tracked
-    root (including durably persisted partial-replica ownership across host
-    reconstruction), policy chain, retained subtree, per-retention bounded
+    (`collection.history_pins`), durably retained shard, active shard
+    admission, active `CacheReservation` / `CacheReservationGuard` (including
+    in-flight read caches), surviving in-flight replication write, surviving
+    tracked root (including durably persisted partial-replica ownership across
+    host reconstruction), policy chain, retained subtree, per-retention bounded
     partial replica, and exact verified retained CID set. Fails closed under
     `CollectUnreferenced` whenever retained reachability is incomplete
     (unavailable object, unverifiable CID, or unfamiliar envelope version per
@@ -211,6 +212,60 @@ identically inside the deterministic simulator and production binaries.
     slots, aborts stale in-flight reconciliation work, and records bounded
     local re-admission suppression against peer `OP_LIST_ROOTS` and inbound
     `OP_ANNOUNCE_ROOT` until explicit local opt-in.
+- **Local deduplicating shard admission, repair, quarantine & release (`shard`):**
+  - `Host::admit_shard`, `Host::admit_shard_with_cancel`, `Host::repair_shard`,
+    `Host::peer_object_fetch_source`, `Host::is_shard_quarantined`,
+    `Host::shard_quarantine_record`, `Host::quarantined_shards`,
+    `Host::flush_pending_quarantines`,
+    `Host::retained_shards`, `Host::is_shard_durably_retained`,
+    `Host::verify_retained_shard`, `Host::release_shard`,
+    `Host::release_shard_with_options`, `Host::release_shards`,
+    `Host::reserve_cached_object`, `Host::reserve_cached_objects`,
+    `Host::active_shard_reserved_bytes`, `ShardFetchSource`,
+    `PeerObjectShardFetchSource`, `ShardFetchRequest`, `FetchedShardRecord`,
+    `FetchedShardObject`, `FetchedShardObjectBatch`, `ShardAdmissionOptions`,
+    `ShardAcceptanceCaps`, `ShardAcceptanceCapKind`, `ShardIntakeCaps`,
+    `ShardAdmissionTelemetry`, `ShardAdmissionOutcome`, `ShardRetentionStatus`,
+    `ShardReleaseOptions`, `ShardReleaseOutcome`, `CacheReservationGuard`,
+    `RetainedShardRecord`, `RetainedShardKind`, `ShardQuarantineRecord`,
+    `ShardQuarantineReason`, `ShardAdmissionError`, `ShardFetchError`,
+    `ShardReleaseError`, `ShardRollbackOperation`, `ShardRollbackFailure`, and
+    namespaced `LocalStore` metadata constants (`SHARD_DESCRIPTORS_NAMESPACE`,
+    `SHARD_MANIFEST_PAGES_NAMESPACE`, `SHARD_RETENTION_NAMESPACE`,
+    `SHARD_QUARANTINE_NAMESPACE`): implements ADR 0014's five-stage blind local
+    admission and in-place repair pipeline strictly over bare `ShardId`s, bare
+    `Cid`s, and visible `ObjectEnvelope::links` (zero keys, zero application
+    schemas, zero signed-head requirement). Verifies `ShardId` raw bytes,
+    normative `ShardBounds`, and host-local `ShardAcceptanceCaps`; verifies
+    canonical paged Merkle manifests under bounded traversal; CID-verifies
+    local entries via `LocalStore::get_object` (never trusting unverified
+    `contains_object`/`object_size`), excluding intact length-matching entries
+    (`0` delta), quarantining intact length contradictions as publisher faults,
+    and queueing `CorruptLocalData` for in-place repair at net additional cost
+    `raw_byte_length.saturating_sub(corrupt_local_bytes)` (allowing zero-growth
+    same-length repair even at 100% capacity); atomically reserves exact
+    incremental `delta_bytes` (missing + net repair + exact net
+    `LocalStore::put_metadata` growth) against concurrent shard admissions and
+    opportunistic read caching; enforces normative `max_raw_object_bytes` wire
+    intake caps (never narrowed to untrusted manifest lengths or `delta_bytes`)
+    and separate cumulative wire/retry caps while rejecting unsolicited and
+    duplicate CIDs as peer `MalformedResponse`, discarding CID-valid length
+    lies pre-storage without penalizing honest serving peers, running
+    `collective-storage` structural link verification before writing
+    `SHARD_RETENTION_NAMESPACE` and calling `LocalStore::flush()`
+    (`UnknownChildren` is never quarantined and never claimed structurally
+    complete), auditing both `LocalStore::is_metadata_durable` and
+    `LocalStore::is_object_durable` under `storage_write_gate` before claiming
+    durable retention, persisting permanent publisher-fault quarantine under
+    `SHARD_QUARANTINE_NAMESPACE` while respecting active shard reservations
+    (with deferred persistence via `Host::flush_pending_quarantines`),
+    coordinating `CacheReservationGuard` acquisition (`Option<CacheReservationGuard>`)
+    with active release/retirement/rollback deletion sets, and releasing shards
+    safely by reclaiming metadata and owned objects only when unreferenced by
+    any surviving retained shard, independent pin, pending local commit tip,
+    opt-in history pin, `retained_roots`, active admission, or
+    `CacheReservation` / `CacheReservationGuard` while strictly respecting
+    `stop_boundaries`.
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw

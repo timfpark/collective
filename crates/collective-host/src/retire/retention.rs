@@ -3,10 +3,10 @@
 //! read-cache reservations (`CacheReservation`) feeding [`Host`] mark-and-sweep
 //! garbage collection (ADR 0013).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use collective_object::Cid;
 use collective_runtime::{CancellationToken, Either, select_biased};
@@ -18,6 +18,7 @@ use crate::commit::{
 use crate::host::{Host, MetadataMutation, PublishError};
 use crate::peer::validate_cid_verifiable;
 use crate::retire::RetireError;
+use crate::shard::state::ShardHostState;
 
 /// Standardized ADR 0013 [`MetadataNamespace`] storing opt-in archived history
 /// and `HistoryIndex` root pins (`collection.history_pins`, strictly bare
@@ -141,27 +142,16 @@ fn decode_history_pin(bytes: &[u8]) -> Result<Cid, LocalStoreError> {
 /// locally) and do not persist across crashes or count as
 /// [`collective_storage::LocalStore`] pins.
 pub struct CacheReservation {
-    reservations: Arc<Mutex<BTreeMap<Cid, usize>>>,
+    state: Arc<ShardHostState>,
     cids: Vec<Cid>,
 }
 
 impl CacheReservation {
-    pub(crate) fn new(
-        reservations: Arc<Mutex<BTreeMap<Cid, usize>>>,
-        cids: impl IntoIterator<Item = Cid>,
-    ) -> Self {
+    pub(crate) fn new(state: Arc<ShardHostState>, cids: impl IntoIterator<Item = Cid>) -> Self {
         let unique: BTreeSet<Cid> = cids.into_iter().collect();
         let cids: Vec<Cid> = unique.into_iter().collect();
-        if !cids.is_empty() {
-            let mut guard = reservations
-                .lock()
-                .expect("host cache_reservations lock poisoned");
-            for cid in &cids {
-                let count = guard.entry(cid.clone()).or_insert(0);
-                *count = count.saturating_add(1);
-            }
-        }
-        Self { reservations, cids }
+        state.add_cache_reservation_cids(&cids);
+        Self { state, cids }
     }
 
     /// Borrow the canonically sorted, deduplicated bare [`Cid`]s protected by
@@ -194,22 +184,7 @@ impl fmt::Debug for CacheReservation {
 
 impl Drop for CacheReservation {
     fn drop(&mut self) {
-        if self.cids.is_empty() {
-            return;
-        }
-        let mut guard = self
-            .reservations
-            .lock()
-            .expect("host cache_reservations lock poisoned");
-        for cid in &self.cids {
-            if let Some(count) = guard.get_mut(cid) {
-                if *count <= 1 {
-                    guard.remove(cid);
-                } else {
-                    *count -= 1;
-                }
-            }
-        }
+        self.state.remove_cache_reservation_cids(&self.cids);
     }
 }
 
@@ -286,27 +261,19 @@ impl Host {
         &self,
         cids: impl IntoIterator<Item = Cid>,
     ) -> CacheReservation {
-        CacheReservation::new(Arc::clone(&self.cache_reservations), cids)
+        CacheReservation::new(Arc::clone(&self.shard_state), cids)
     }
 
     /// Return all bare [`Cid`]s currently protected by active
-    /// [`CacheReservation`] guards in canonical unsigned-byte lexicographic
-    /// order.
+    /// [`CacheReservation`] or [`crate::CacheReservationGuard`] guards in
+    /// canonical unsigned-byte lexicographic order.
     #[must_use]
     pub fn reserved_cache_cids(&self) -> BTreeSet<Cid> {
-        self.cache_reservations
-            .lock()
-            .expect("host cache_reservations lock poisoned")
-            .keys()
-            .cloned()
-            .collect()
+        self.shard_state.reserved_cache_cids()
     }
 
     pub(crate) fn is_cache_reserved(&self, cid: &Cid) -> bool {
-        self.cache_reservations
-            .lock()
-            .expect("host cache_reservations lock poisoned")
-            .contains_key(cid)
+        self.shard_state.is_cache_reserved(cid)
     }
 
     /// Durably record an opt-in archived history or `HistoryIndex` root pin

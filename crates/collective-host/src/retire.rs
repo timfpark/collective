@@ -740,9 +740,17 @@ impl Host {
             retentions.push(GcRetention::root(hist_cid));
         }
 
-        let reserved_cache = self.reserved_cache_cids();
-        if !reserved_cache.is_empty() {
-            retentions.push(GcRetention::ExactCids(reserved_cache));
+        let fail_closed = options.mode == RetireMode::CollectUnreferenced;
+        let shard_protected = self
+            .collect_retained_shard_protected_refs(
+                &BTreeSet::new(),
+                None,
+                fail_closed,
+                &host_cancel,
+            )
+            .await?;
+        if !shard_protected.object_cids.is_empty() {
+            retentions.push(GcRetention::ExactCids(shard_protected.object_cids));
         }
 
         let excluded_in_flight: &[Cid] = if options.untrack_roots {
@@ -828,7 +836,6 @@ impl Host {
         //    (zero keys, zero peer I/O, zero payload-only commit parent walks).
         //    Fail closed under CollectUnreferenced on any blocker (unavailable
         //    retained object, unverifiable CID, or UnknownChildren).
-        let fail_closed = options.mode == RetireMode::CollectUnreferenced;
         let mut planner = GcSweepPlanner::new(
             &surviving_pins,
             &retentions,
@@ -950,7 +957,8 @@ impl Host {
         if fail_closed && let Some(blocker) = effective_blocker {
             return Err(retire_error_from_blocker(blocker));
         }
-        let reachability_complete = plan_can_sweep && effective_blocker.is_none();
+        let reachability_complete =
+            plan_can_sweep && effective_blocker.is_none() && shard_protected.complete;
 
         // 4.5 Under CollectUnreferenced, pre-read and verify restorable raw
         //     backups for every planned deletion before unpinning or deleting
@@ -969,10 +977,6 @@ impl Host {
                 debug_assert!(
                     !surviving_pins.contains(cid),
                     "GC sweep plan must never select a surviving pinned CID"
-                );
-                debug_assert!(
-                    !self.is_cache_reserved(cid),
-                    "storage_write_gate serializes cache reservation acquisition against GC sweeps"
                 );
                 let raw = if let Some(cached) = retired_local_objects.get(cid) {
                     Arc::clone(cached)
@@ -1006,6 +1010,22 @@ impl Host {
         if self.is_shut_down() {
             return Err(RetireError::ShutDown);
         }
+
+        // 4.6 Atomically re-check live cache reservations and active shard
+        //     admissions right before entering the mutation phase. Under
+        //     CollectUnreferenced, commit the final deletion set under
+        //     `_deletion_guard` so concurrent `reserve_cached_object(s)` calls
+        //     cannot acquire a guard for a CID committed to deletion while
+        //     deletes/flush/rollback execute.
+        let (planned_deletes, mut newly_preserved, _deletion_guard) = match options.mode {
+            RetireMode::CollectUnreferenced => {
+                let (committed, preserved, guard) =
+                    self.shard_state
+                        .begin_object_deletions(planned_deletes, |(cid, _)| cid, None);
+                (committed, preserved, Some(guard))
+            }
+            RetireMode::UnpinOnly => (planned_deletes, Vec::new(), None),
+        };
 
         // 5. Execute transactional unpin (+ optional delete + partial-holdings
         //    metadata cleanup) + flush with atomic rollback. Every mutated pin,
@@ -1041,11 +1061,20 @@ impl Host {
             uncertain_bytes,
         ) = match options.mode {
             RetireMode::UnpinOnly => {
-                let candidate_orphans = if plan_can_sweep {
+                let fresh_protected = self.shard_state.protected_object_cids(None);
+                let raw_candidates = if plan_can_sweep {
                     plan.sweep_cids
                 } else {
                     plan.uncertain_cids
                 };
+                let mut candidate_orphans = Vec::with_capacity(raw_candidates.len());
+                for cid in raw_candidates {
+                    if fresh_protected.contains(&cid) {
+                        newly_preserved.push(cid);
+                    } else {
+                        candidate_orphans.push(cid);
+                    }
+                }
                 let mut bytes: u64 = 0;
                 for cid in &candidate_orphans {
                     let size = match self
@@ -1139,6 +1168,7 @@ impl Host {
                     .await);
             }
             self.control_state.clear_unflushed();
+            self.shard_state.clear_unflushed();
         }
 
         if !deleted_cids.is_empty() {
@@ -1153,9 +1183,10 @@ impl Host {
             Vec::new()
         };
 
+        let newly_preserved_set: BTreeSet<Cid> = newly_preserved.into_iter().collect();
         let shared_retained_cids: Vec<Cid> = retired_local_objects
             .keys()
-            .filter(|cid| plan.live_cids.contains(*cid))
+            .filter(|cid| plan.live_cids.contains(*cid) || newly_preserved_set.contains(*cid))
             .cloned()
             .collect();
 
@@ -1171,6 +1202,78 @@ impl Host {
             uncertain_cids,
             uncertain_bytes,
         })
+    }
+
+    pub(crate) async fn collect_local_retained_cids(
+        &self,
+        roots: &BTreeSet<Cid>,
+        fail_closed_on_incomplete: bool,
+        host_cancel: &collective_runtime::CancellationToken,
+    ) -> Result<(BTreeSet<Cid>, bool), RetireError> {
+        let mut retained: BTreeSet<Cid> = BTreeSet::new();
+        let mut queue: VecDeque<Cid> = VecDeque::new();
+        let mut complete = true;
+        for root in roots {
+            if retained.insert(root.clone()) {
+                queue.push_back(root.clone());
+            }
+        }
+
+        while let Some(cid) = queue.pop_front() {
+            if let Err(source) = validate_cid_verifiable(&cid, self.config.policy) {
+                if fail_closed_on_incomplete {
+                    return Err(RetireError::UnverifiableRetainedCid { at: cid, source });
+                }
+                complete = false;
+                continue;
+            }
+            let raw_bytes = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.get_object(&cid)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(RetireError::ShutDown),
+                Either::Second(Ok(bytes)) => bytes,
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::UnavailableRetainedObject { at: cid.clone() });
+                    }
+                    complete = false;
+                    continue;
+                }
+                Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+            };
+
+            match verify_and_decode_envelope(
+                &cid,
+                &raw_bytes,
+                &self.config.bounds,
+                self.config.policy,
+            ) {
+                Ok(envelope) => {
+                    for link in envelope.links() {
+                        if retained.insert(link.clone()) {
+                            queue.push_back(link.clone());
+                        }
+                    }
+                }
+                Err(ObjectError::UnknownEnvelopeVersion { version }) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::UnknownRetainedChildren { at: cid, version });
+                    }
+                    complete = false;
+                }
+                Err(ObjectError::CidMismatch { expected, actual }) => {
+                    return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                        format!("local object CID mismatch: expected {expected}, actual {actual}"),
+                    )));
+                }
+                Err(source) => return Err(RetireError::Object { cid, source }),
+            }
+        }
+
+        Ok((retained, complete))
     }
 
     async fn lookup_candidate_size(

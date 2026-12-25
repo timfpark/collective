@@ -1384,6 +1384,22 @@ impl LocalStore for SamplingLocalStore {
         self.inner.get_metadata(namespace, key)
     }
 
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
+    }
+
     fn put_metadata<'a>(
         &'a self,
         namespace: &'a MetadataNamespace,

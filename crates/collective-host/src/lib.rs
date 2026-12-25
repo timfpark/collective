@@ -42,9 +42,18 @@
 //! - [`retire`]: local-first edition unpinning, opt-in history pins, active
 //!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
-//!   [`Host::retire_roots`], [`Host::collect_garbage`], [`Host::pin_history_root`],
-//!   [`Host::unpin_history_root`], [`Host::reserve_cache_cids`], [`RetireMode`],
-//!   [`SweepScope`], [`GcRetention`], [`RetiredEdition`]).
+//!   [`Host::retire_roots`], [`Host::collect_garbage`],
+//!   [`Host::pin_history_root`], [`Host::unpin_history_root`],
+//!   [`Host::reserve_cache_cids`], [`RetireMode`], [`SweepScope`],
+//!   [`GcRetention`], [`RetiredEdition`]).
+//! - [`shard`]: ADR 0014 local five-stage deduplicating shard admission,
+//!   CID-verified incremental `delta_bytes` reservation, in-place
+//!   `CorruptLocalData` repair, separate bounded wire/retry intake, durable
+//!   `ShardId` publisher-fault quarantine, four-claim durable retention
+//!   inspection, cache reservations, and shared-object-safe shard release
+//!   ([`Host::admit_shard`], [`Host::repair_shard`], [`Host::release_shard`],
+//!   [`Host::is_shard_quarantined`], [`Host::is_shard_durably_retained`],
+//!   [`ShardFetchSource`], [`CacheReservationGuard`]).
 //! - [`wire`]: canonical Stage 1/2 peer wire codecs for `GetObject(Cid)`
 //!   (data plane; responses carry raw unverified object bytes directly without
 //!   redundant outer framing) and distinct Stage 2 control-plane operations
@@ -68,6 +77,7 @@ pub mod host;
 pub mod peer;
 pub mod replication;
 pub mod retire;
+pub mod shard;
 pub mod wire;
 
 pub use commit::{
@@ -111,6 +121,19 @@ pub use replication::{
 pub use retire::{
     CacheReservation, GcRetention, HISTORY_PINS_NAMESPACE, RetireError, RetireMode, RetireOptions,
     RetireRollbackFailure, RetireRollbackOperation, RetiredEdition, SweepScope,
+};
+pub use shard::{
+    CacheReservationGuard, DEFAULT_SHARD_MAX_BATCH_ITEMS, DEFAULT_SHARD_MAX_RETRIES_PER_ITEM,
+    DEFAULT_SHARD_MAX_TOTAL_RETRIES, DEFAULT_SHARD_MAX_TOTAL_WIRE_BYTES, FetchedShardObject,
+    FetchedShardObjectBatch, FetchedShardRecord, PeerObjectShardFetchSource, QUARANTINE_RECORD_LEN,
+    QUARANTINE_RECORD_VERSION_DRAFT_V1, RETAINED_SHARD_RECORD_LEN,
+    RETAINED_SHARD_RECORD_VERSION_DRAFT_V1, RetainedShardKind, RetainedShardRecord,
+    SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_QUARANTINE_NAMESPACE,
+    SHARD_RETENTION_NAMESPACE, ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionError,
+    ShardAdmissionOptions, ShardAdmissionOutcome, ShardAdmissionTelemetry, ShardFetchError,
+    ShardFetchRequest, ShardFetchSource, ShardIntakeCaps, ShardQuarantineReason,
+    ShardQuarantineRecord, ShardReleaseError, ShardReleaseOptions, ShardReleaseOutcome,
+    ShardRetentionStatus, ShardRollbackFailure, ShardRollbackOperation,
 };
 pub use wire::{
     ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, GetObjectRequest,

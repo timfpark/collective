@@ -307,6 +307,20 @@ impl LocalStore for GcFaultStore {
     ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
         self.inner.list_metadata_keys(namespace)
     }
+    fn is_metadata_durable<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_metadata_durable(namespace, key)
+    }
+    fn metadata_size<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+        self.inner.metadata_size(namespace, key)
+    }
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         if let Some(err) = self.hooks.lock().unwrap().pin_errors.pop_front() {
             return Box::pin(async move { Err(err) });
@@ -1670,6 +1684,20 @@ fn cache_reservation_is_atomically_ordered_with_gc_flush_and_rollback() {
             namespace: &'a MetadataNamespace,
         ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
             self.inner.list_metadata_keys(namespace)
+        }
+        fn is_metadata_durable<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+            self.inner.is_metadata_durable(namespace, key)
+        }
+        fn metadata_size<'a>(
+            &'a self,
+            namespace: &'a MetadataNamespace,
+            key: &'a [u8],
+        ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
+            self.inner.metadata_size(namespace, key)
         }
         fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
             self.inner.pin_object(cid)

@@ -105,10 +105,12 @@ independent of peer networking) and keys immutable objects strictly by bare
   `pinned_eviction_count == 0`.
 - **Local storage contract (`contract`):** Object-safe `LocalStore` async trait
   (`Send + Sync`, boxed `Send` futures) separating bare-`Cid` immutable object
-  operations (including deterministic canonical `list_object_cids` live-view
-  enumeration), namespaced mutable local metadata, pinning and `storage_usage`
-  accounting hooks, and the explicit `flush` durability barrier separating
-  volatile writes from crash-durable state.
+  operations (including `is_object_durable`, `object_size`, and deterministic
+  canonical `list_object_cids` live-view enumeration), namespaced mutable local
+  metadata (including `is_metadata_durable` and `metadata_size` for per-entry
+  crash durability and exact corrupt-entry replacement delta accounting),
+  pinning and `storage_usage` accounting hooks, and the explicit `flush`
+  durability barrier separating volatile writes from crash-durable state.
 - **In-memory test double (`memory`):** Deterministic `BTreeMap`-backed
   `MemoryLocalStore` implementing `LocalStore` with volatile-vs.-durable
   snapshots, capacity-budget and pin-protection enforcement, crash simulation
