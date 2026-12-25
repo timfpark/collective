@@ -32,9 +32,12 @@
 //! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
 //!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit
 //!   integer counters.
-//! - `runner`: composition root wiring `collective-host::Host` instances into
-//!   `collective-sim::Simulator` capabilities, executing single scenarios with
-//!   runner-boundary no-op edit rejection.
+//! - `runner` (`src/runner/`): composition root wiring `collective-host::Host`
+//!   instances into `collective-sim::Simulator` capabilities (`mod.rs`),
+//!   per-read wire attribution (`wire.rs`), initial dataset publishing and
+//!   reader workload scheduling (`workload.rs`), Stage 2 lifecycle scheduling
+//!   (`lifecycle.rs`, including runner-boundary no-op edit rejection), and
+//!   separated runner unit tests (`tests/`).
 //! - `scorecard` (`src/scorecard/`): ADR 0008 Dimension 1 (`opening_speed`),
 //!   Dimension 2 (`durability`), Dimension 3 (`hosting_cost`, including
 //!   edition-retirement diagnostics), Dimension 4 (`edit_cost`), exact integer
