@@ -30,7 +30,7 @@ scenario manifests and network link profiles (`direct`, `tor`, and mixed
 `departures`, `sleep_outages`, `edits`, `edition_retirements`) with zero-timer
 continuous durable-storage sampling, per-occurrence Merkle-path survival
 verification, and per-`OperationId` control-vs.-payload wire telemetry
-(`src/stage2.rs`), runs deterministic multi-seed evaluations and multi-profile
+(`src/stage2/`), runs deterministic multi-seed evaluations and multi-profile
 ADR 0008 suite tiers (`smoke`, `full`, and `holdout` with bounded `--jobs`
 parallelism in `src/suite.rs`), computes ADR 0008 Dimension 1 (Opening Speed),
 Dimension 2 (Durability), Dimension 3 (Hosting Cost), and Dimension 4 (Edit
@@ -76,9 +76,25 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
   fixture (`Collection` -> `Book` -> `Page`) and its unit tests.
 - `src/dag_workload.rs` — Generic Stage 2 synthetic `DagNode` Merkle DAG
   generator (unshared trees and opt-in bounded DAG diamonds).
-- `src/stage2.rs` — Zero-timer continuous durable-storage timeline, logical
-  `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path survival
-  verification, and Stage 2 lifecycle telemetry.
+- `src/stage2/` — Zero-timer continuous durable-storage sampling, logical
+  `U_corpus` vs. physical CID accounting, Merkle-path survival verification,
+  exact post-departure placement search, and Stage 2 lifecycle telemetry:
+  - `src/stage2/mod.rs` — Public telemetry data models (`WireByteSplit`,
+    `DurableStorageTimeline`, `DepartureRepairTelemetry`,
+    `EditWindowTelemetry`, `EditionRetirementTelemetry`,
+    `SeedStage2Telemetry`), piecewise-constant storage integration, and facade
+    re-exports.
+  - `src/stage2/observer.rs` — Live zero-timer observer (`Stage2Observer`,
+    `WeakStage2Observer`, `Stage2ObserverState`), active edition state
+    (`LogicalLeafEntry`, `ActiveEdition`), and `SamplingLocalStore` wrapper.
+  - `src/stage2/survival.rs` — Flushed-durable object verification,
+    per-occurrence Merkle-path survival evaluation, post-departure replica
+    recovery replay, and retirement orphan folding/reconciliation.
+  - `src/stage2/placement.rs` — Bounded exact post-departure redundancy
+    placement solver (`DepartureWaveError`, `PlacementSearchError`,
+    `max_achievable_redundancy_with_budget`) and mandatory durable-pin capacity
+    accounting.
+  - `src/stage2/tests.rs` — Extracted unit tests for `src/stage2/`.
 - `src/runner/` — Composition root wiring `collective-host::Host` instances
   into `collective-sim::Simulator` capabilities and executing seeds:
   - `src/runner/mod.rs` — Runner public boundary (`RunError`, `run_scenario`,

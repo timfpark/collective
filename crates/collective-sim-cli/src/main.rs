@@ -45,10 +45,12 @@
 //!   summaries (`summaries`), multi-profile suite reporting (`suite_report`),
 //!   terminal summary rendering (`render`), and zero-tolerance safety-invariant
 //!   scoring with canonical sorted-key JSON output.
-//! - `stage2`: zero-timer continuous durable-storage sampling, logical
-//!   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path
-//!   survival verification, control-vs.-payload wire telemetry, and Stage 2
-//!   lifecycle timelines.
+//! - `stage2` (`src/stage2/`): public Stage 2 telemetry data models and
+//!   piecewise-constant storage integration (`mod.rs`), zero-timer live
+//!   observer and `SamplingLocalStore` (`observer.rs`), flushed-durable
+//!   Merkle-path survival verification and retirement orphan reconciliation
+//!   (`survival.rs`), bounded exact post-departure redundancy placement search
+//!   (`placement.rs`), and separated unit tests (`tests.rs`).
 //! - `suite`: ADR 0008 `smoke`, `full`, and `holdout` suite orchestration with
 //!   repeatable `--scenario` filtering, `--extra-seeds` holdout injection,
 //!   duplicate-seed trace repeatability checks, and bounded `--jobs` parallel
