@@ -134,11 +134,11 @@ EOF
         cargo test --locked
 
         if [ -d crates/collective-sim-cli ]; then
-            if [ ! -f scorecard/baselines/smoke-stage1.json ] \
+            if [ ! -f scorecard/baselines/smoke.json ] \
                 || [ ! -f scorecard/thresholds.json ] \
                 || [ ! -d scenarios/smoke ] \
                 || [ ! -d scenarios/profiles ]; then
-                printf 'error: missing Stage 1 PR smoke scenarios, baseline, or thresholds\n' >&2
+                printf 'error: missing Stage 2 PR smoke scenarios, baseline, or thresholds\n' >&2
                 exit 1
             fi
             smoke_candidate="$(mktemp "${TMPDIR:-/tmp}/collective-smoke.XXXXXX")"
@@ -146,27 +146,26 @@ EOF
                 rm -f "$smoke_candidate"
             }
             trap cleanup_smoke EXIT INT TERM
-            # Verify safety invariants, per-seed trace determinism, and the
-            # ADR 0008 <= 120s PR smoke runtime budget across all committed
-            # PR smoke scenarios (Stage 1 + Stage 2).
+            # Verify safety invariants, per-seed trace determinism, Dimensions
+            # 1-4 comparison against the authoritative Stage 2 PR smoke
+            # baseline, and the ADR 0008 <= 120s combined PR smoke + compare
+            # runtime budget across all committed PR smoke scenarios (Stage 1 +
+            # Stage 2).
             ./tools/run-within-budget \
                 --max-seconds 120 \
                 --label "PR smoke suite" \
                 -- \
-                cargo run --locked -q -p collective-sim-cli -- smoke \
-                    --scenarios-dir scenarios/smoke \
-                    --profiles-dir scenarios/profiles >/dev/null
-            # Bridge compare against the untouched Stage 1 baseline/thresholds
-            # until the standalone Stage 2 re-baseline PR (#64) lands.
-            cargo run --locked -q -p collective-sim-cli -- smoke \
-                --scenarios-dir scenarios/smoke \
-                --profiles-dir scenarios/profiles \
-                --scenario stage1-opening-speed \
-                --output "$smoke_candidate" >/dev/null
-            cargo run --locked -q -p collective-sim-cli -- compare \
-                --baseline scorecard/baselines/smoke-stage1.json \
-                --candidate "$smoke_candidate" \
-                --thresholds scorecard/thresholds.json
+                sh -eu -c '
+                    smoke_candidate="$1"
+                    cargo run --locked -q -p collective-sim-cli -- smoke \
+                        --scenarios-dir scenarios/smoke \
+                        --profiles-dir scenarios/profiles \
+                        --output "$smoke_candidate" >/dev/null
+                    cargo run --locked -q -p collective-sim-cli -- compare \
+                        --baseline scorecard/baselines/smoke.json \
+                        --candidate "$smoke_candidate" \
+                        --thresholds scorecard/thresholds.json
+                ' sh "$smoke_candidate"
             rm -f "$smoke_candidate"
             trap - EXIT INT TERM
         fi
