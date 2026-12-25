@@ -409,7 +409,7 @@ fn verify_genesis_step(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn verify_successor_step<F>(
+pub(crate) fn verify_successor_step<F>(
     expected_collection_id: &CollectionId,
     expected_seq: u64,
     prev: &VerifiedPolicyEntry,
@@ -664,48 +664,107 @@ where
         });
     }
 
-    if head.policy_cid().version() != active_entry.policy_cid.version() {
+    let (head_hash, verified_signers) = verify_signed_head_against_entry(
+        head,
+        verified_chain.collection_id(),
+        active_entry,
+        collection_bounds,
+        policy,
+        &mut verify_publisher,
+    )?;
+    let incoming = head.position();
+
+    let ordering = match local_head_pos {
+        Some(local_pos) if incoming < local_pos => {
+            return Err(CollectionError::HeadRollback {
+                incoming,
+                floor: local_pos,
+            });
+        }
+        Some(local_pos) if incoming == local_pos => HeadOrdering::Equal,
+        _ => HeadOrdering::Advances,
+    };
+
+    Ok(VerifiedSignedHead {
+        position: incoming,
+        ordering,
+        head_hash,
+        verified_publisher_signers: verified_signers,
+    })
+}
+
+/// Verifies a [`SignedHead`] against a specific already-verified policy epoch
+/// entry (without applying `local_head_pos` rollback rejection, so both
+/// `verify_signed_head` and direct conflict-proof / classifier verifiers share
+/// one exact validation pipeline).
+pub(crate) fn verify_signed_head_against_entry<F>(
+    head: &SignedHead,
+    expected_collection_id: &CollectionId,
+    entry: &VerifiedPolicyEntry,
+    collection_bounds: &CollectionBounds,
+    policy: FormatPolicy,
+    verify_publisher: &mut F,
+) -> Result<(HeadHash, BTreeSet<PublisherPublicKey>), CollectionError>
+where
+    F: FnMut(&PublisherPublicKey, &[u8], &[u8]) -> bool,
+{
+    head.validate(collection_bounds, policy)?;
+
+    if head.collection_id() != expected_collection_id {
+        return Err(CollectionError::CollectionIdMismatch {
+            expected: expected_collection_id.clone(),
+            actual: head.collection_id().clone(),
+        });
+    }
+    if head.policy_seq() != entry.record.policy_seq() {
+        return Err(CollectionError::PolicySequenceMismatch {
+            expected: entry.record.policy_seq(),
+            actual: head.policy_seq(),
+        });
+    }
+
+    if head.policy_cid().version() != entry.policy_cid.version() {
         return Err(CollectionError::NonCanonicalFormat {
             field: CollectionFormatField::CidVersion,
-            expected: active_entry.policy_cid.version().as_u8(),
+            expected: entry.policy_cid.version().as_u8(),
             actual: head.policy_cid().version().as_u8(),
         });
     }
-    if head.policy_cid().hash_algorithm() != active_entry.policy_cid.hash_algorithm() {
+    if head.policy_cid().hash_algorithm() != entry.policy_cid.hash_algorithm() {
         return Err(CollectionError::NonCanonicalFormat {
             field: CollectionFormatField::HashAlgorithm,
-            expected: active_entry.policy_cid.hash_algorithm().as_u8(),
+            expected: entry.policy_cid.hash_algorithm().as_u8(),
             actual: head.policy_cid().hash_algorithm().as_u8(),
         });
     }
-    if head.policy_cid() != &active_entry.policy_cid {
+    if head.policy_cid() != &entry.policy_cid {
         return Err(CollectionError::PolicyCidMismatch {
-            expected: active_entry.policy_cid.clone(),
+            expected: entry.policy_cid.clone(),
             actual: head.policy_cid().clone(),
         });
     }
 
     if let Some(prev_hash) = head.prev_head_hash()
-        && prev_hash.hash_algorithm() != active_entry.epoch_hash_algorithm
+        && prev_hash.hash_algorithm() != entry.epoch_hash_algorithm
     {
         return Err(CollectionError::NonCanonicalFormat {
             field: CollectionFormatField::PrevHeadHashAlgorithm,
-            expected: active_entry.epoch_hash_algorithm.as_u8(),
+            expected: entry.epoch_hash_algorithm.as_u8(),
             actual: prev_hash.hash_algorithm().as_u8(),
         });
     }
 
-    if head.seq() < active_entry.record.min_head_seq() {
+    if head.seq() < entry.record.min_head_seq() {
         return Err(CollectionError::HeadSeqBelowPolicyMin {
             seq: head.seq(),
-            min_head_seq: active_entry.record.min_head_seq(),
+            min_head_seq: entry.record.min_head_seq(),
         });
     }
 
-    // Verify publisher signatures before comparing against local_head_pos so
-    // forged signatures at lower seq are never misclassified as valid rollbacks.
+    // Verify publisher signatures before any downstream ordering/classification
+    // so forged signatures are never misclassified as valid rollbacks or forks.
     let transcript = signed_head_signing_transcript(head);
-    let authorized_keys = active_entry.record.publisher_keys();
+    let authorized_keys = entry.record.publisher_keys();
     let mut verified_signers = BTreeSet::new();
     for (sig_idx, pub_sig) in head.publisher_signatures().iter().enumerate() {
         if authorized_keys.binary_search(&pub_sig.public_key).is_err() {
@@ -727,7 +786,7 @@ where
         verified_signers.insert(pub_sig.public_key.clone());
     }
 
-    let required = usize::from(active_entry.record.publisher_threshold());
+    let required = usize::from(entry.record.publisher_threshold());
     if verified_signers.len() < required {
         return Err(CollectionError::InsufficientQuorum {
             role: ThresholdRole::Publisher,
@@ -736,26 +795,8 @@ where
         });
     }
 
-    let head_hash = compute_signed_head_hash(head, active_entry.epoch_hash_algorithm, policy)?;
-    let incoming = head.position();
-
-    let ordering = match local_head_pos {
-        Some(local_pos) if incoming < local_pos => {
-            return Err(CollectionError::HeadRollback {
-                incoming,
-                floor: local_pos,
-            });
-        }
-        Some(local_pos) if incoming == local_pos => HeadOrdering::Equal,
-        _ => HeadOrdering::Advances,
-    };
-
-    Ok(VerifiedSignedHead {
-        position: incoming,
-        ordering,
-        head_hash,
-        verified_publisher_signers: verified_signers,
-    })
+    let head_hash = compute_signed_head_hash(head, entry.epoch_hash_algorithm, policy)?;
+    Ok((head_hash, verified_signers))
 }
 
 fn map_step1_cid_err(err: ObjectError) -> CollectionError {

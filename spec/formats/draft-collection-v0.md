@@ -24,10 +24,12 @@ primitive encodings, `Cid`, `ObjectEnvelope`, and `PayloadCodecHeader` rules in
 [`draft-object-v0.md`](./draft-object-v0.md) and complementing the immutable
 commit and history-index entities in
 [`draft-commit-v0.md`](./draft-commit-v0.md). Conflict and equivocation proof
-codecs (`EquivocationProof`, `PolicyEquivocationProof`,
-`GovernanceForkConflict`, `ConcurrentHeadConflict`) are specified separately
-and compose directly over the canonical `policy_cid`, `head_hash`, and
-transcript encodings defined here.
+codecs (`EquivocationProof`, `ConcurrentHeadConflict`,
+`PolicyEquivocationProof`, `GovernanceForkConflict`) are specified in
+[`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) (using
+`record_kind` `0x83..=0x86` under the same `"COLCOLL"` domain prefix) and
+compose directly over the canonical `policy_cid`, `head_hash`, and transcript
+encodings defined here.
 
 Governing architecture decisions:
 
