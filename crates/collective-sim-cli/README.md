@@ -43,6 +43,21 @@ Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 `collective-http`, `collective-storage-fs`, `collective-tor`, or
 `collective-mount`).
 
+## Internal module layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main.rs`, `src/cli.rs` | Binary entrypoint, CLI argument parsing, seed-range expansion, and command dispatch (`run`, `smoke`, `full`, `holdout`, `compare`) |
+| `src/config.rs`, `src/json.rs` | Versioned JSON scenario manifest and link profile loader with SHA-256 provenance hashing, plus RFC 8259 parser and canonical sorted-key JSON serializer |
+| `src/fixture.rs`, `src/fixture_tests.rs`, `src/dag_workload.rs` | Stage 1 library collection fixture (`Collection` -> `Book` -> `Page`) and Stage 2 synthetic `DagNode` Merkle DAG generator (including opt-in bounded `dag.sharing`) |
+| `src/runner/mod.rs` | Runner public boundary (`RunError`, `run_scenario`, `run_scenario_with_jobs`, `run_single_seed`), host wiring, initial seeding, simulation stepping loop, and end-of-run safety-invariant verification |
+| `src/runner/wire.rs` | Zero-perturbation per-read-attempt `PeerTransport` wire attribution (`ActiveWireCounterGuard`, `WithWireCounter`, `AttemptScopedTransport`) |
+| `src/runner/workload.rs` | Initial dataset publishing, collection fixture builder, deterministic reader workload scheduling, read target execution, and `OpeningSpeedAccumulator` |
+| `src/runner/lifecycle.rs` | Stage 2 lifecycle event scheduling and helpers: sleep/wake outages, permanent departures and repair horizons, quiet-background DAG edits (with runner-boundary no-op rejection), and edition retirements |
+| `src/runner/tests/` | Runner unit and composition test suites split by domain (`opening_speed_and_wire.rs`, `departures.rs`, `durability.rs`, `edits.rs`, `hosting_and_retirements.rs`, `shared_dag.rs`) |
+| `src/stage2.rs` | Zero-timer continuous durable-storage sampling, logical `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path survival verification, and control-vs.-payload wire telemetry |
+| `src/scorecard.rs`, `src/suite.rs`, `src/compare.rs` | Exact integer ADR 0008 Dimensions 1–4 scorer, parallel `smoke`/`full`/`holdout` suite orchestration, and statistical scorecard comparator |
+
 ## Usage
 
 ### Run one scenario and profile
