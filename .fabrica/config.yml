@@ -106,6 +106,7 @@ merge:
     - .github/CODEOWNERS
     - .github/workflows/**
     - docs/adrs/**
+    - scenarios/holdout/**
     - "**/AGENTS.md"
 
 copilot:

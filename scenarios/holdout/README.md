@@ -11,6 +11,10 @@ Holdout scenarios exist to catch overfitting by humans and coding agents under
 unseen cohort mixes, departure waves, link conditions, and Merkle DAG shapes.
 Treat this directory as a protected acceptance gate:
 
+- **Protected by CODEOWNERS and human review:** `scenarios/holdout/**` is
+  listed in `.fabrica/config.yml` (`merge.require_human_paths`) and mirrored as
+  `/scenarios/holdout/` in `.github/CODEOWNERS`, so automated feature PRs cannot
+  modify Holdout workloads without mandatory human sign-off.
 - **Reserved strictly for acceptance and milestone gates:** Run Holdout only at
   dedicated ADR pre-acceptance gates, milestone checks, and the initial Stage 2
   baseline lock (`#64`). Never iterate on Holdout during routine feature
