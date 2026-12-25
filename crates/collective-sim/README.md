@@ -52,7 +52,8 @@ simulator and host code compile independently and are wired together inside
   fault/adversary hooks (`SimFaultAction`, `NetworkFaultHook`), and exact
   per-host and per-`OperationId` `tx_bytes`/`rx_bytes` telemetry
   (`HostNetworkTelemetry`, `OperationWireTelemetry`,
-  `NetworkTelemetrySnapshot`, `SimPeerTransport::telemetry`).
+  `NetworkTelemetrySnapshot`, `SimPeerTransport::telemetry`,
+  `SimPeerTransport::unscoped_per_operation_telemetry`).
 - **Crash-consistent simulated storage (`store`):** `SimLocalStore`
   implementing `collective_storage::LocalStore` with separate volatile
   (unflushed) and crash-durable (flushed) snapshots, exact `CapacityBudget`

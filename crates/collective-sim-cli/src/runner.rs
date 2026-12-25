@@ -53,8 +53,8 @@ use crate::fixture::{
 };
 use crate::scorecard::{
     DuplicateSeedTraceCheck, HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance,
-    ScorecardReport, SeedDuplicateTraceCheck, SeedDurability, SeedHostingCost, SeedOpeningSpeed,
-    SeedRunResult, SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
+    ScorecardReport, SeedDuplicateTraceCheck, SeedDurability, SeedEditCost, SeedHostingCost,
+    SeedOpeningSpeed, SeedRunResult, SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
 };
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, SamplingLocalStore,
@@ -212,9 +212,11 @@ pub fn run_smoke_suite(
             for first in &report.seed_results {
                 let dup = run_single_seed(&scenario.manifest, &profile.config, first.seed)?;
                 let dup_passed = dup.trace_fingerprint == first.trace_fingerprint
+                    && dup.opening_speed_scheduled == first.opening_speed_scheduled
                     && dup.opening_speed == first.opening_speed
                     && dup.durability == first.durability
                     && dup.hosting_cost == first.hosting_cost
+                    && dup.edit_cost == first.edit_cost
                     && dup.safety == first.safety
                     && dup.stage2 == first.stage2;
                 per_seed_checks.push(SeedDuplicateTraceCheck {
@@ -1043,7 +1045,14 @@ pub fn run_single_seed(
     profile: &LinkProfileConfig,
     seed: u64,
 ) -> Result<SeedRunResult, RunError> {
-    run_single_seed_inner(manifest, profile, seed, None)
+    run_single_seed_inner(
+        manifest,
+        profile,
+        seed,
+        None,
+        #[cfg(test)]
+        false,
+    )
 }
 
 fn run_single_seed_inner(
@@ -1051,6 +1060,7 @@ fn run_single_seed_inner(
     profile: &LinkProfileConfig,
     seed: u64,
     observer_weak_out: Option<&mut Option<WeakStage2Observer>>,
+    #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -1873,6 +1883,13 @@ fn run_single_seed_inner(
                 let mut updated_payloads = prev_edition.leaf_payloads.clone();
                 for &leaf_idx in &target_leaves {
                     let old_bytes = &prev_edition.leaf_payloads[leaf_idx];
+                    #[cfg(test)]
+                    let new_bytes = if force_noop_edit {
+                        old_bytes.clone()
+                    } else {
+                        mutate_dag_leaf_payload(old_bytes, leaf_idx, revision, edit_spec.mutation)
+                    };
+                    #[cfg(not(test))]
                     let new_bytes =
                         mutate_dag_leaf_payload(old_bytes, leaf_idx, revision, edit_spec.mutation);
                     updated_payloads[leaf_idx] = new_bytes.clone();
@@ -1916,6 +1933,15 @@ fn run_single_seed_inner(
                         // and any subsequent edits recorded as uncommitted.
                         break;
                     }
+                    Err(EditError::NoOpEdit { root_cid, .. }) => {
+                        record_fatal(
+                            &fatal_edits,
+                            RunError::new(format!(
+                                "invalid edit cost benchmark: scheduled edit[{edit_idx}] on host-{editor_idx} produced a no-op (R2 == R1 == {root_cid}; ADR 0008 forbids no-op edits)"
+                            )),
+                        );
+                        return;
+                    }
                     Err(err) => {
                         record_fatal(
                             &fatal_edits,
@@ -1944,7 +1970,7 @@ fn run_single_seed_inner(
                     );
                     return;
                 }
-                let wire_at_commit = obs_edits.snapshot_community_wire();
+                let wire_at_commit = obs_edits.snapshot_community_edit_wire();
                 let deadline_ns = commit_at_ns.saturating_add(edit_spec.convergence_deadline_ns);
 
                 let (exact_new_cids, exact_new_bytes) = match &outcome.diff {
@@ -1962,6 +1988,16 @@ fn run_single_seed_inner(
                         return;
                     }
                 };
+
+                if let Err(err) = validate_committed_edit_not_noop(
+                    edit_idx,
+                    prev_edition.root_ref.cid(),
+                    outcome.root_ref.cid(),
+                    &exact_new_cids,
+                ) {
+                    record_fatal(&fatal_edits, err);
+                    return;
+                }
 
                 if pin_new_root {
                     let mut new_pins = vec![outcome.root_ref.cid().clone()];
@@ -2715,6 +2751,15 @@ fn run_single_seed_inner(
         None
     };
 
+    let edit_cost = if manifest.has_stage2_edit_cost() {
+        Some(
+            SeedEditCost::from_edits(&stage2.edits)
+                .map_err(|err| RunError::new(err.to_string()))?,
+        )
+    } else {
+        None
+    };
+
     let safety = SeedSafetyInvariants {
         corrupt_accepted_count,
         storage_budget_violations,
@@ -2727,15 +2772,32 @@ fn run_single_seed_inner(
         seed,
         trace_fingerprint,
         trace_events,
+        opening_speed_scheduled: manifest.has_opening_speed(),
         opening_speed,
         durability,
         hosting_cost,
+        edit_cost,
         safety,
         total_honest_tx_bytes,
         total_honest_rx_bytes,
         total_honest_requests_sent,
         stage2,
     })
+}
+
+fn validate_committed_edit_not_noop(
+    edit_index: usize,
+    previous_root_cid: &Cid,
+    new_root_cid: &Cid,
+    exact_new_cids: &[Cid],
+) -> Result<(), RunError> {
+    if new_root_cid == previous_root_cid || exact_new_cids.is_empty() {
+        return Err(RunError::new(format!(
+            "invalid edit cost benchmark: scheduled edit[{edit_index}] committed a no-op (R2 == R1, changed_objects={}; ADR 0008 forbids no-op edits)",
+            exact_new_cids.len()
+        )));
+    }
+    Ok(())
 }
 
 fn record_fatal(slot: &Arc<Mutex<Option<RunError>>>, err: RunError) {
@@ -4107,7 +4169,7 @@ mod tests {
         .expect("valid manifest");
 
         let mut weak_ok = None;
-        let res = run_single_seed_inner(&ok_manifest, &profile, 101, Some(&mut weak_ok))
+        let res = run_single_seed_inner(&ok_manifest, &profile, 101, Some(&mut weak_ok), false)
             .expect("seed should succeed");
         assert!(res.safety.all_passed());
         assert!(
@@ -4133,7 +4195,7 @@ mod tests {
         .expect("valid manifest");
 
         let mut weak_err = None;
-        let err = run_single_seed_inner(&err_manifest, &profile, 101, Some(&mut weak_err))
+        let err = run_single_seed_inner(&err_manifest, &profile, 101, Some(&mut weak_err), false)
             .expect_err("edit on sleeping editor must error");
         assert!(err.to_string().contains("not running"));
         assert!(
@@ -7647,6 +7709,241 @@ mod tests {
     }
 
     #[test]
+    fn edit_cost_runner_multi_level_dag_mixed_unconverged_uncommitted_and_noop_rejection() {
+        let fast_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "institutional_fiber" }
+            }"#,
+        )
+        .expect("fast profile");
+
+        // 1. Multi-level generic DAG (depth 3, fan-out 2 -> 8 leaves):
+        //    - edit 0 (single leaf in_place): changes leaf + 2 branches + root = 4 objects
+        //    - edit 1 (single leaf prepend_insert): changes 4 objects
+        //    - edit 2 (subtree_prefix [0, 0] -> 2 sibling leaves): changes 2 leaves + 2 branches + root = 5 objects
+        //    Nearest-rank across 3 edits: p50 = 4, p95 = 5 (NOT summed to 13!).
+        let multi_level = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "edit-cost-multi-level-dag",
+                "windows": { "warmup_ms": 3000, "measurement_ms": 25000 },
+                "hosts": { "count": 4, "storage_budget_bytes": 10485760 },
+                "dag": {
+                    "depth": 3,
+                    "fan_out": 2,
+                    "leaf_bytes": 2048,
+                    "publish_mode": "public",
+                    "pin_published_roots": true,
+                    "publisher_hosts": [0]
+                },
+                "replication": {
+                    "k_target": 3,
+                    "reconcile_interval_ms": 800,
+                    "initial_jitter_max_ms": 100,
+                    "wake_jitter_max_ms": 50,
+                    "warmup_convergence_ms": 3000
+                },
+                "edits": [
+                    {
+                        "at_ms": 4000,
+                        "convergence_deadline_ms": 5000,
+                        "editor_host": 0,
+                        "leaf_index": 0,
+                        "mutation": "in_place"
+                    },
+                    {
+                        "at_ms": 10000,
+                        "convergence_deadline_ms": 5000,
+                        "editor_host": 0,
+                        "leaf_index": 5,
+                        "mutation": "prepend_insert",
+                        "insert_bytes": 64
+                    },
+                    {
+                        "at_ms": 16000,
+                        "convergence_deadline_ms": 5000,
+                        "editor_host": 0,
+                        "subtree_prefix": [0, 0],
+                        "mutation": "in_place"
+                    }
+                ]
+            }"#,
+        )
+        .expect("multi-level edit manifest");
+
+        let res = run_single_seed(&multi_level, &fast_profile, 7100).expect("multi-level run");
+        assert!(res.safety.all_passed());
+        assert!(!res.opening_speed_scheduled);
+        let ec = res.edit_cost.as_ref().expect("edit_cost active");
+        assert!(ec.edit_converged);
+        assert_eq!(ec.scheduled_edit_count, 3);
+        assert_eq!(ec.committed_edit_count, 3);
+        assert_eq!(ec.converged_edit_count, 3);
+        assert_eq!(ec.shards_changed_per_edit_p50, Some(4));
+        assert_eq!(ec.shards_changed_per_edit_p95, Some(5));
+        assert!(ec.bytes_sent_per_edit_p50.is_some_and(|b| b > 0));
+        assert!(ec.bytes_sent_per_edit_p95 >= ec.bytes_sent_per_edit_p50);
+        assert!(ec.edit_propagation_time_p50_ns.is_some_and(|t| t > 0));
+        assert!(ec.edit_propagation_time_p95_ns >= ec.edit_propagation_time_p50_ns);
+        // Verify exact honest-host tx bytes include both control & payload tx.
+        for rec in &ec.per_edit {
+            assert!(rec.committed && rec.converged);
+            assert_eq!(
+                rec.bytes_sent_per_edit,
+                Some(rec.observed_control_tx_bytes + rec.observed_payload_tx_bytes)
+            );
+            assert!(rec.observed_payload_tx_bytes > 0);
+        }
+
+        // 2. Mixed successful/failed edit seed: Edit 0 converges within generous
+        //    deadline; Edit 1 commits locally on host 0 without announcing and
+        //    with a 50ms deadline (shorter than reconcile_interval=2000ms),
+        //    failing to converge while Edit 0 succeeded.
+        let mixed_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "edit-cost-mixed-converged-unconverged",
+                "windows": { "warmup_ms": 2000, "measurement_ms": 12000 },
+                "hosts": { "count": 3, "storage_budget_bytes": 10485760 },
+                "dag": {
+                    "depth": 2,
+                    "fan_out": 2,
+                    "leaf_bytes": 2048,
+                    "publish_mode": "public",
+                    "publisher_hosts": [0]
+                },
+                "replication": {
+                    "k_target": 2,
+                    "reconcile_interval_ms": 2000,
+                    "initial_jitter_max_ms": 100,
+                    "wake_jitter_max_ms": 50,
+                    "warmup_convergence_ms": 2000
+                },
+                "edits": [
+                    {
+                        "at_ms": 3000,
+                        "convergence_deadline_ms": 4000,
+                        "editor_host": 0,
+                        "leaf_index": 0,
+                        "mutation": "in_place",
+                        "announce": true
+                    },
+                    {
+                        "at_ms": 8000,
+                        "convergence_deadline_ms": 1,
+                        "editor_host": 0,
+                        "leaf_index": 1,
+                        "mutation": "in_place",
+                        "announce": false
+                    }
+                ]
+            }"#,
+        )
+        .expect("mixed edit manifest");
+
+        let mixed_res = run_single_seed(&mixed_manifest, &fast_profile, 7101).expect("mixed run");
+        let mixed_ec = mixed_res.edit_cost.as_ref().expect("edit_cost active");
+        assert!(!mixed_ec.edit_converged);
+        assert_eq!(mixed_ec.committed_edit_count, 2);
+        assert_eq!(mixed_ec.converged_edit_count, 1);
+        assert_eq!(mixed_ec.shards_changed_per_edit_p50, Some(3));
+        assert_eq!(mixed_ec.shards_changed_per_edit_p95, Some(3));
+        assert_eq!(mixed_ec.bytes_sent_per_edit_p50, None);
+        assert_eq!(mixed_ec.bytes_sent_per_edit_p95, None);
+        assert_eq!(mixed_ec.edit_propagation_time_p50_ns, None);
+        assert_eq!(mixed_ec.edit_propagation_time_p95_ns, None);
+        assert!(mixed_ec.per_edit[0].converged);
+        assert!(mixed_ec.per_edit[0].propagation_duration_ns.is_some());
+        assert!(mixed_ec.per_edit[1].committed && !mixed_ec.per_edit[1].converged);
+        assert_eq!(mixed_ec.per_edit[1].objects_changed, Some(3));
+        assert_eq!(mixed_ec.per_edit[1].propagation_duration_ns, None);
+
+        // 3. Uncommitted edit (remote-fetching edit cancelled at t_end):
+        //    must NOT be rejected as a no-op; must set edit_converged=false and
+        //    null out all Edit Cost percentiles without inventing zeros.
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 1500
+                }
+            }"#,
+        )
+        .expect("slow profile");
+        let uncommitted_manifest = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "edit-cost-uncommitted-at-tend",
+                "windows": { "warmup_ms": 200, "measurement_ms": 1000, "read_timeout_ms": 1000 },
+                "hosts": {
+                    "count": 3,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty",
+                    "request_timeout_ms": 4000
+                },
+                "dag": { "depth": 1, "fan_out": 2, "leaf_bytes": 1024, "publisher_hosts": [0] },
+                "replication": { "enabled": false, "k_target": 2 },
+                "edits": [{
+                    "at_ms": 400,
+                    "convergence_deadline_ms": 500,
+                    "editor_host": 1,
+                    "leaf_index": 0,
+                    "allow_remote_fetch": true,
+                    "announce": false
+                }]
+            }"#,
+        )
+        .expect("uncommitted edit manifest");
+        let uncomm_res = run_single_seed(&uncommitted_manifest, &slow_profile, 7102)
+            .expect("uncommitted edit must succeed as convergence failure, not no-op error");
+        let uncomm_ec = uncomm_res.edit_cost.as_ref().expect("edit_cost active");
+        assert!(!uncomm_ec.edit_converged);
+        assert_eq!(uncomm_ec.committed_edit_count, 0);
+        assert_eq!(uncomm_ec.shards_changed_per_edit_p50, None);
+        assert_eq!(uncomm_ec.bytes_sent_per_edit_p50, None);
+        assert_eq!(uncomm_ec.edit_propagation_time_p50_ns, None);
+        assert!(!uncomm_ec.per_edit[0].committed);
+        assert_eq!(uncomm_ec.per_edit[0].objects_changed, None);
+
+        // 4. Runner-boundary no-op rejection (both direct validator check and
+        //    live run_single_seed_inner forcing identical leaf bytes).
+        let same_cid = Cid::from_draft_sha256(b"same-root");
+        let other_cid = Cid::from_draft_sha256(b"other-root");
+        assert!(
+            validate_committed_edit_not_noop(
+                0,
+                &same_cid,
+                &same_cid,
+                std::slice::from_ref(&other_cid)
+            )
+            .is_err()
+        );
+        assert!(validate_committed_edit_not_noop(0, &same_cid, &other_cid, &[]).is_err());
+        assert!(
+            validate_committed_edit_not_noop(
+                0,
+                &same_cid,
+                &other_cid,
+                std::slice::from_ref(&other_cid),
+            )
+            .is_ok()
+        );
+
+        let noop_err = run_single_seed_inner(&mixed_manifest, &fast_profile, 7101, None, true)
+            .expect_err("runner must reject committed no-op (R2 == R1) as invalid benchmark");
+        assert!(
+            noop_err.to_string().contains("no-op") && noop_err.to_string().contains("R2 == R1"),
+            "unexpected no-op error: {noop_err}"
+        );
+    }
+
+    #[test]
     fn shared_dag_leaf_and_subtree_sharing_edits_and_retirement_across_public_keyed_and_envelope() {
         let profile = LinkProfileConfig::parse_str(
             r#"{
@@ -9081,5 +9378,127 @@ mod tests {
             assert_eq!(diag.tracked_roots_count, 3);
             assert_eq!(diag.retired_roots_count, 0);
         }
+    }
+
+    #[test]
+    fn edit_window_excludes_overlapping_unrelated_remote_reads_when_concurrent_reads_allowed() {
+        let slow_profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "slow-direct",
+                "transport_mode": "direct",
+                "default_link": {
+                    "preset": "home_broadband",
+                    "base_rtt_ms": 200
+                }
+            }"#,
+        )
+        .expect("valid slow direct profile");
+
+        // Hosts 0 (publisher/editor) and 1 are replication volunteers; host 2 is
+        // an isolated cold reader (`reader_initial_cache = "empty"`, not a
+        // volunteer) that performs an unrelated remote read of leaf 1 right
+        // inside host-0 -> host-1 edit[0] propagation of leaf 0.
+        let build_manifest = |workload_json: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "edit-concurrent-read-isolation",
+                    "windows": {{
+                        "warmup_ms": 3000,
+                        "measurement_ms": 15000,
+                        "read_timeout_ms": 6000
+                    }},
+                    "hosts": {{
+                        "count": 3,
+                        "storage_budget_bytes": 10485760,
+                        "reader_initial_cache": "empty",
+                        "peer_order": "seeded_shuffle",
+                        "request_timeout_ms": 3000,
+                        "max_retries_per_peer": 1
+                    }},
+                    "dag": {{
+                        "depth": 1,
+                        "fan_out": 2,
+                        "leaf_bytes": 16384,
+                        "publish_mode": "public",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 2,
+                        "reconcile_interval_ms": 2000,
+                        "initial_jitter_max_ms": 100,
+                        "wake_jitter_max_ms": 50,
+                        "warmup_convergence_ms": 3000,
+                        "volunteer_hosts": [0, 1]
+                    }},
+                    "edits": [{{
+                        "at_ms": 5000,
+                        "convergence_deadline_ms": 8000,
+                        "editor_host": 0,
+                        "leaf_index": 0,
+                        "mutation": "in_place",
+                        "pin_new_root": true,
+                        "announce": true,
+                        "allow_concurrent_reads": true
+                    }}]{workload_json}
+                }}"#
+            ))
+            .expect("valid manifest")
+        };
+
+        let quiet_manifest = build_manifest("");
+        let overlap_manifest = build_manifest(
+            r#",
+            "workload": {
+                "requests": [{ "at_ms": 5050, "reader_host": 2, "leaf_index": 1 }]
+            }"#,
+        );
+
+        let quiet = run_single_seed(&quiet_manifest, &slow_profile, 7701).expect("quiet run");
+        let overlap = run_single_seed(&overlap_manifest, &slow_profile, 7701).expect("overlap run");
+
+        assert!(quiet.safety.all_passed());
+        assert!(overlap.safety.all_passed());
+
+        // Confirm the overlapping remote read completed during the edit window
+        // and transmitted > 16 KiB of real remote reader wire bytes on the community.
+        assert_eq!(overlap.opening_speed.completed_remote_reads, 1);
+        assert!(
+            overlap.opening_speed.total_honest_read_wire_bytes > 16_384,
+            "expected > 16 KiB remote read wire traffic, got {}",
+            overlap.opening_speed.total_honest_read_wire_bytes
+        );
+        assert!(
+            overlap.total_honest_tx_bytes > quiet.total_honest_tx_bytes + 16_384,
+            "total honest tx must reflect the overlapping reader response (> 16 KiB)"
+        );
+
+        // Confirm edit converged and occurred strictly overlapping the read at 5050ms.
+        let q_edit = &quiet.stage2.edits[0];
+        let o_edit = &overlap.stage2.edits[0];
+        assert!(q_edit.converged && o_edit.converged);
+        let o_prop_end = o_edit.t_propagated_ns.expect("propagated timestamp");
+        assert!(
+            o_prop_end > 5_050_000_000,
+            "edit propagation ({o_prop_end}ns) must overlap the 5050ms remote read"
+        );
+
+        // Edit-window byte accounting MUST exclude unrelated reader traffic
+        // (both reader request tx and honest responder response tx) while
+        // retaining normal control and edit payload traffic.
+        let q_ec = quiet.edit_cost.as_ref().expect("quiet edit cost");
+        let o_ec = overlap.edit_cost.as_ref().expect("overlap edit cost");
+        assert!(o_edit.window_wire.control_tx_bytes > 0);
+        assert!(o_edit.window_wire.payload_tx_bytes > 0);
+        assert_eq!(
+            o_ec.bytes_sent_per_edit_p50, q_ec.bytes_sent_per_edit_p50,
+            "overlapping unrelated remote read must not contaminate bytes_sent_per_edit_p50"
+        );
+        assert_eq!(
+            o_edit.bytes_sent_per_edit, q_edit.bytes_sent_per_edit,
+            "overlapping unrelated remote read must not contaminate EditWindowTelemetry bytes_sent_per_edit"
+        );
     }
 }

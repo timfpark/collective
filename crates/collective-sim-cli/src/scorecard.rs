@@ -1,6 +1,7 @@
 //! ADR 0008 scorecard metrics (Dimension 1 Opening Speed, Dimension 2
-//! Durability, Dimension 3 Hosting Cost), zero-tolerance safety-invariant
-//! scorer, and canonical sorted-key JSON serializer.
+//! Durability, Dimension 3 Hosting Cost, Dimension 4 Edit Cost),
+//! zero-tolerance safety-invariant scorer, and canonical sorted-key JSON
+//! serializer.
 //!
 //! All percentile indexing, censoring checks, and across-seed ordering use
 //! exact integer arithmetic (`u64`/`u128` with 256-bit cross-multiplication)
@@ -12,7 +13,9 @@ use std::fmt::{self, Write as _};
 
 use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
-use crate::stage2::{DepartureRepairTelemetry, SeedStage2Telemetry, WireByteSplit};
+use crate::stage2::{
+    DepartureRepairTelemetry, EditWindowTelemetry, SeedStage2Telemetry, WireByteSplit,
+};
 
 /// Scorecard schema version (ADR 0008).
 pub const SCORECARD_SCHEMA_VERSION: u64 = 1;
@@ -32,6 +35,10 @@ pub const MIN_STEADY_STATE_WINDOW_NS: u64 = NANOS_PER_DAY / 4;
 
 /// Decimal gigabyte divisor (`1 GB = 10^9 bytes`, ADR 0008).
 pub const BYTES_PER_DECIMAL_GB: f64 = 1_000_000_000.0;
+
+/// Pre-sharding Stage 2 unit label for `shards_changed_per_edit_*` counting
+/// `|Objects(R2) \ Objects(R1)|` before ADR 0014 sharding activates (ADR 0008).
+pub const PRE_SHARDING_OBJECTS_UNIT: &str = "objects_pre_sharding";
 
 /// Error returned when a scenario's raw measurements violate an ADR 0008
 /// scoring precondition (such as `pre_depart_bytes == 0` or `U_corpus == 0`).
@@ -871,15 +878,304 @@ impl SeedHostingCost {
     }
 }
 
+/// Exact integer per-edit outcome preserved as Dimension 4 diagnostics before
+/// per-seed and across-seed aggregation (ADR 0008).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditOutcomeRecord {
+    pub edit_index: usize,
+    pub scheduled_at_ns: u64,
+    pub committed: bool,
+    pub converged: bool,
+    pub k_target: u64,
+    /// Exact `|Objects(R2) \ Objects(R1)|` (`None` when uncommitted).
+    pub objects_changed: Option<u64>,
+    /// Exact raw bytes of newly created R2 objects (`None` when uncommitted).
+    pub new_object_bytes: Option<u64>,
+    /// Exact honest-host `PeerTransport` `tx` bytes observed during the edit
+    /// window (`[t_edit, t_propagated]` if converged, `[t_edit, min(deadline,
+    /// t_end)]` if committed & unconverged, `0` if uncommitted).
+    pub observed_tx_bytes: u64,
+    pub observed_control_tx_bytes: u64,
+    pub observed_payload_tx_bytes: u64,
+    /// Completed `bytes_sent_per_edit` (`Some(tx)` iff committed & converged;
+    /// `None` if uncommitted or unconverged so failed edits never masquerade
+    /// as completed or zero-byte edit costs).
+    pub bytes_sent_per_edit: Option<u64>,
+    /// Exact `t_propagated - t_edit` in nanoseconds (`Some` iff committed &
+    /// converged; `None` if uncommitted or unconverged).
+    pub propagation_duration_ns: Option<u64>,
+}
+
+impl EditOutcomeRecord {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = BTreeMap::new();
+        obj.insert(
+            "bytes_sent_per_edit".to_owned(),
+            JsonValue::opt_uint(self.bytes_sent_per_edit),
+        );
+        obj.insert("committed".to_owned(), JsonValue::Bool(self.committed));
+        obj.insert("converged".to_owned(), JsonValue::Bool(self.converged));
+        obj.insert(
+            "edit_index".to_owned(),
+            JsonValue::uint(self.edit_index as u64),
+        );
+        obj.insert("k_target".to_owned(), JsonValue::uint(self.k_target));
+        obj.insert(
+            "new_object_bytes".to_owned(),
+            JsonValue::opt_uint(self.new_object_bytes),
+        );
+        obj.insert(
+            "objects_changed".to_owned(),
+            JsonValue::opt_uint(self.objects_changed),
+        );
+        obj.insert(
+            "observed_control_tx_bytes".to_owned(),
+            JsonValue::uint(self.observed_control_tx_bytes),
+        );
+        obj.insert(
+            "observed_payload_tx_bytes".to_owned(),
+            JsonValue::uint(self.observed_payload_tx_bytes),
+        );
+        obj.insert(
+            "observed_tx_bytes".to_owned(),
+            JsonValue::uint(self.observed_tx_bytes),
+        );
+        obj.insert(
+            "propagation_duration_ns".to_owned(),
+            JsonValue::opt_uint(self.propagation_duration_ns),
+        );
+        obj.insert(
+            "scheduled_at_ns".to_owned(),
+            JsonValue::uint(self.scheduled_at_ns),
+        );
+        JsonValue::Object(obj)
+    }
+}
+
+/// Exact integer ADR 0008 Dimension 4 (Edit Cost) measurements for one seed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedEditCost {
+    /// Total scheduled edits in this seed (`>= 1`).
+    pub scheduled_edit_count: u64,
+    /// Number of scheduled edits that locally committed `R2 != R1`.
+    pub committed_edit_count: u64,
+    /// Number of scheduled edits that committed AND reached `k_target >= 2`
+    /// CID-verified flushed copies on distinct honest hosts within
+    /// `W_edit_max`.
+    pub converged_edit_count: u64,
+    /// `true` iff every scheduled edit in this seed committed AND converged.
+    pub edit_converged: bool,
+    /// Nearest-rank p50 of `|Objects(R2) \ Objects(R1)|` across scheduled
+    /// edits (`None` if any scheduled edit is uncommitted).
+    pub shards_changed_per_edit_p50: Option<u64>,
+    /// Nearest-rank p95 of `|Objects(R2) \ Objects(R1)|` across scheduled
+    /// edits (`None` if any scheduled edit is uncommitted).
+    pub shards_changed_per_edit_p95: Option<u64>,
+    /// Nearest-rank p50 of honest-host `PeerTransport` `tx` bytes from
+    /// `t_edit` to `t_propagated` across scheduled edits (`None` if any
+    /// scheduled edit is uncommitted or unconverged).
+    pub bytes_sent_per_edit_p50: Option<u64>,
+    /// Nearest-rank p95 of honest-host `PeerTransport` `tx` bytes from
+    /// `t_edit` to `t_propagated` across scheduled edits (`None` if any
+    /// scheduled edit is uncommitted or unconverged).
+    pub bytes_sent_per_edit_p95: Option<u64>,
+    /// Nearest-rank p50 of `t_propagated - t_edit` in exact nanoseconds
+    /// (`None` whenever `!edit_converged`).
+    pub edit_propagation_time_p50_ns: Option<u64>,
+    /// Nearest-rank p95 of `t_propagated - t_edit` in exact nanoseconds
+    /// (`None` whenever `!edit_converged`).
+    pub edit_propagation_time_p95_ns: Option<u64>,
+    /// Per-edit raw counts, bytes, nanoseconds, and outcomes preserved before
+    /// per-seed and across-seed aggregation.
+    pub per_edit: Vec<EditOutcomeRecord>,
+}
+
+impl SeedEditCost {
+    /// Compute per-seed Dimension 4 (Edit Cost) metrics from finalized
+    /// [`EditWindowTelemetry`] records.
+    ///
+    /// Rejects empty edit lists, `k_target < 2`, and any committed no-op edit
+    /// (`R2 == R1` or `objects_changed == 0`) per ADR 0008. Preserves
+    /// uncommitted edits as convergence failures (`edit_converged = false`),
+    /// never as no-ops, never dropping failed edits, and never inventing zeros.
+    pub fn from_edits(edits: &[EditWindowTelemetry]) -> Result<Self, ScorecardError> {
+        if edits.is_empty() {
+            return Err(ScorecardError::new(
+                "edit cost scoring requires at least one scheduled edit",
+            ));
+        }
+
+        let mut committed_edit_count = 0u64;
+        let mut converged_edit_count = 0u64;
+        let mut changed_samples = Vec::with_capacity(edits.len());
+        let mut bytes_sent_samples = Vec::with_capacity(edits.len());
+        let mut propagation_ns_samples = Vec::with_capacity(edits.len());
+        let mut per_edit = Vec::with_capacity(edits.len());
+
+        for edit in edits {
+            if edit.k_target < 2 {
+                return Err(ScorecardError::new(format!(
+                    "invalid edit cost benchmark: edit[{}] has k_target={} < 2 (ADR 0008)",
+                    edit.edit_index, edit.k_target
+                )));
+            }
+            if edit.bytes_sent_per_edit != edit.window_wire.total_tx_bytes() {
+                return Err(ScorecardError::new(format!(
+                    "inconsistent edit[{}] telemetry: bytes_sent_per_edit ({}) != window_wire.total_tx_bytes() ({})",
+                    edit.edit_index,
+                    edit.bytes_sent_per_edit,
+                    edit.window_wire.total_tx_bytes()
+                )));
+            }
+
+            if edit.committed {
+                let (Some(prev_cid), Some(new_cid)) = (&edit.previous_root_cid, &edit.new_root_cid)
+                else {
+                    return Err(ScorecardError::new(format!(
+                        "invalid edit cost telemetry: committed edit[{}] is missing previous_root_cid or new_root_cid",
+                        edit.edit_index
+                    )));
+                };
+                if prev_cid == new_cid || edit.objects_changed == 0 {
+                    return Err(ScorecardError::new(format!(
+                        "invalid edit cost benchmark: edit[{}] committed a no-op (R2 == R1, objects_changed={}; ADR 0008 requires R2 != R1)",
+                        edit.edit_index, edit.objects_changed
+                    )));
+                }
+                committed_edit_count = committed_edit_count.saturating_add(1);
+                changed_samples.push(edit.objects_changed);
+
+                if edit.converged {
+                    let Some(prop_ns) = edit.propagation_duration_ns else {
+                        return Err(ScorecardError::new(format!(
+                            "inconsistent edit[{}] telemetry: converged=true with missing propagation_duration_ns",
+                            edit.edit_index
+                        )));
+                    };
+                    converged_edit_count = converged_edit_count.saturating_add(1);
+                    bytes_sent_samples.push(edit.bytes_sent_per_edit);
+                    propagation_ns_samples.push(prop_ns);
+                    per_edit.push(EditOutcomeRecord {
+                        edit_index: edit.edit_index,
+                        scheduled_at_ns: edit.scheduled_at_ns,
+                        committed: true,
+                        converged: true,
+                        k_target: edit.k_target as u64,
+                        objects_changed: Some(edit.objects_changed),
+                        new_object_bytes: Some(edit.new_object_bytes),
+                        observed_tx_bytes: edit.bytes_sent_per_edit,
+                        observed_control_tx_bytes: edit.window_wire.control_tx_bytes,
+                        observed_payload_tx_bytes: edit.window_wire.payload_tx_bytes,
+                        bytes_sent_per_edit: Some(edit.bytes_sent_per_edit),
+                        propagation_duration_ns: Some(prop_ns),
+                    });
+                } else {
+                    if edit.propagation_duration_ns.is_some() {
+                        return Err(ScorecardError::new(format!(
+                            "inconsistent edit[{}] telemetry: converged=false with non-null propagation_duration_ns",
+                            edit.edit_index
+                        )));
+                    }
+                    per_edit.push(EditOutcomeRecord {
+                        edit_index: edit.edit_index,
+                        scheduled_at_ns: edit.scheduled_at_ns,
+                        committed: true,
+                        converged: false,
+                        k_target: edit.k_target as u64,
+                        objects_changed: Some(edit.objects_changed),
+                        new_object_bytes: Some(edit.new_object_bytes),
+                        observed_tx_bytes: edit.bytes_sent_per_edit,
+                        observed_control_tx_bytes: edit.window_wire.control_tx_bytes,
+                        observed_payload_tx_bytes: edit.window_wire.payload_tx_bytes,
+                        bytes_sent_per_edit: None,
+                        propagation_duration_ns: None,
+                    });
+                }
+            } else {
+                if edit.converged || edit.propagation_duration_ns.is_some() {
+                    return Err(ScorecardError::new(format!(
+                        "inconsistent edit[{}] telemetry: uncommitted edit cannot be converged",
+                        edit.edit_index
+                    )));
+                }
+                // Preserve uncommitted edits as convergence failures, never
+                // rejecting them as committed no-ops and never inventing zeros.
+                per_edit.push(EditOutcomeRecord {
+                    edit_index: edit.edit_index,
+                    scheduled_at_ns: edit.scheduled_at_ns,
+                    committed: false,
+                    converged: false,
+                    k_target: edit.k_target as u64,
+                    objects_changed: None,
+                    new_object_bytes: None,
+                    observed_tx_bytes: edit.bytes_sent_per_edit,
+                    observed_control_tx_bytes: edit.window_wire.control_tx_bytes,
+                    observed_payload_tx_bytes: edit.window_wire.payload_tx_bytes,
+                    bytes_sent_per_edit: None,
+                    propagation_duration_ns: None,
+                });
+            }
+        }
+
+        let scheduled_edit_count = edits.len() as u64;
+        let all_committed = committed_edit_count == scheduled_edit_count;
+        let edit_converged = converged_edit_count == scheduled_edit_count;
+
+        let (shards_changed_per_edit_p50, shards_changed_per_edit_p95) = if all_committed {
+            (
+                nearest_rank_u64(&changed_samples, 50),
+                nearest_rank_u64(&changed_samples, 95),
+            )
+        } else {
+            (None, None)
+        };
+
+        let (
+            bytes_sent_per_edit_p50,
+            bytes_sent_per_edit_p95,
+            edit_propagation_time_p50_ns,
+            edit_propagation_time_p95_ns,
+        ) = if edit_converged {
+            (
+                nearest_rank_u64(&bytes_sent_samples, 50),
+                nearest_rank_u64(&bytes_sent_samples, 95),
+                nearest_rank_u64(&propagation_ns_samples, 50),
+                nearest_rank_u64(&propagation_ns_samples, 95),
+            )
+        } else {
+            (None, None, None, None)
+        };
+
+        Ok(Self {
+            scheduled_edit_count,
+            committed_edit_count,
+            converged_edit_count,
+            edit_converged,
+            shards_changed_per_edit_p50,
+            shards_changed_per_edit_p95,
+            bytes_sent_per_edit_p50,
+            bytes_sent_per_edit_p95,
+            edit_propagation_time_p50_ns,
+            edit_propagation_time_p95_ns,
+            per_edit,
+        })
+    }
+}
+
 /// Complete deterministic outcome of running one seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeedRunResult {
     pub seed: u64,
     pub trace_fingerprint: String,
     pub trace_events: u64,
+    /// `true` iff the scenario manifest scheduled a reader workload, activating
+    /// Dimension 1 (`opening_speed`) in canonical JSON output.
+    pub opening_speed_scheduled: bool,
     pub opening_speed: SeedOpeningSpeed,
     pub durability: Option<SeedDurability>,
     pub hosting_cost: Option<SeedHostingCost>,
+    pub edit_cost: Option<SeedEditCost>,
     pub safety: SeedSafetyInvariants,
     pub total_honest_tx_bytes: u64,
     pub total_honest_rx_bytes: u64,
@@ -2527,11 +2823,279 @@ impl HostingCostReport {
     }
 }
 
+/// Across-seed summary for an exact lower-is-better integer count or byte
+/// metric (`shards_changed_per_edit_*`, `bytes_sent_per_edit_*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScalarU64MetricSummary {
+    pub median: Option<u64>,
+    pub p25: Option<u64>,
+    pub p75: Option<u64>,
+    pub worst: Option<u64>,
+    pub unmeasurable: bool,
+    pub per_seed: Vec<Option<u64>>,
+}
+
+impl ScalarU64MetricSummary {
+    /// Summarize lower-is-better per-seed `u64` values (`None` sorts as
+    /// `+infinity` so an unmeasurable/unconverged seed always surfaces in
+    /// `worst`).
+    #[must_use]
+    pub fn from_per_seed(per_seed: Vec<Option<u64>>) -> Self {
+        let mut sorted = per_seed.clone();
+        sorted.sort_by(|a, b| match (a, b) {
+            (Some(x), Some(y)) => x.cmp(y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+
+        let (p25, median, p75, worst) = if sorted.is_empty() {
+            (None, None, None, None)
+        } else {
+            let n = sorted.len();
+            (
+                sorted[nearest_rank_index(n, 25)],
+                sorted[nearest_rank_index(n, 50)],
+                sorted[nearest_rank_index(n, 75)],
+                sorted[n - 1],
+            )
+        };
+
+        Self {
+            median,
+            p25,
+            p75,
+            worst,
+            unmeasurable: median.is_none(),
+            per_seed,
+        }
+    }
+
+    #[must_use]
+    pub fn to_json_map(&self, per_seed_field: &str, unit: &str) -> BTreeMap<String, JsonValue> {
+        let mut obj = BTreeMap::new();
+        obj.insert("median".to_owned(), JsonValue::opt_uint(self.median));
+        obj.insert("p25".to_owned(), JsonValue::opt_uint(self.p25));
+        obj.insert("p75".to_owned(), JsonValue::opt_uint(self.p75));
+        obj.insert(
+            per_seed_field.to_owned(),
+            JsonValue::Array(
+                self.per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::opt_uint)
+                    .collect(),
+            ),
+        );
+        obj.insert("unit".to_owned(), JsonValue::string(unit));
+        obj.insert(
+            "unmeasurable".to_owned(),
+            JsonValue::Bool(self.unmeasurable),
+        );
+        obj.insert("worst".to_owned(), JsonValue::opt_uint(self.worst));
+        obj
+    }
+}
+
+/// Aggregated multi-seed ADR 0008 Dimension 4 (Edit Cost) report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditCostReport {
+    pub edit_converged: bool,
+    pub per_seed_edit_converged: Vec<bool>,
+    pub shards_changed_per_edit_p50: ScalarU64MetricSummary,
+    pub shards_changed_per_edit_p95: ScalarU64MetricSummary,
+    pub bytes_sent_per_edit_p50: ScalarU64MetricSummary,
+    pub bytes_sent_per_edit_p95: ScalarU64MetricSummary,
+    pub edit_propagation_time_p50_s: DurationSecondsMetricSummary,
+    pub edit_propagation_time_p95_s: DurationSecondsMetricSummary,
+    pub scheduled_edits_per_seed: Vec<u64>,
+    pub committed_edits_per_seed: Vec<u64>,
+    pub converged_edits_per_seed: Vec<u64>,
+    pub per_seed_edits: Vec<Vec<EditOutcomeRecord>>,
+}
+
+impl EditCostReport {
+    #[must_use]
+    pub fn from_per_seed(seeds: &[&SeedEditCost]) -> Self {
+        let per_seed_edit_converged: Vec<bool> = seeds.iter().map(|e| e.edit_converged).collect();
+        let edit_converged =
+            !per_seed_edit_converged.is_empty() && per_seed_edit_converged.iter().all(|&c| c);
+
+        let shards_changed_per_edit_p50 = ScalarU64MetricSummary::from_per_seed(
+            seeds
+                .iter()
+                .map(|e| e.shards_changed_per_edit_p50)
+                .collect(),
+        );
+        let shards_changed_per_edit_p95 = ScalarU64MetricSummary::from_per_seed(
+            seeds
+                .iter()
+                .map(|e| e.shards_changed_per_edit_p95)
+                .collect(),
+        );
+        let bytes_sent_per_edit_p50 = ScalarU64MetricSummary::from_per_seed(
+            seeds.iter().map(|e| e.bytes_sent_per_edit_p50).collect(),
+        );
+        let bytes_sent_per_edit_p95 = ScalarU64MetricSummary::from_per_seed(
+            seeds.iter().map(|e| e.bytes_sent_per_edit_p95).collect(),
+        );
+        let edit_propagation_time_p50_s = DurationSecondsMetricSummary::from_per_seed(
+            seeds
+                .iter()
+                .map(|e| e.edit_propagation_time_p50_ns)
+                .collect(),
+        );
+        let edit_propagation_time_p95_s = DurationSecondsMetricSummary::from_per_seed(
+            seeds
+                .iter()
+                .map(|e| e.edit_propagation_time_p95_ns)
+                .collect(),
+        );
+
+        Self {
+            edit_converged,
+            per_seed_edit_converged,
+            shards_changed_per_edit_p50,
+            shards_changed_per_edit_p95,
+            bytes_sent_per_edit_p50,
+            bytes_sent_per_edit_p95,
+            edit_propagation_time_p50_s,
+            edit_propagation_time_p95_s,
+            scheduled_edits_per_seed: seeds.iter().map(|e| e.scheduled_edit_count).collect(),
+            committed_edits_per_seed: seeds.iter().map(|e| e.committed_edit_count).collect(),
+            converged_edits_per_seed: seeds.iter().map(|e| e.converged_edit_count).collect(),
+            per_seed_edits: seeds.iter().map(|e| e.per_edit.clone()).collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let per_seed_conv_json = || {
+            JsonValue::Array(
+                self.per_seed_edit_converged
+                    .iter()
+                    .copied()
+                    .map(JsonValue::Bool)
+                    .collect(),
+            )
+        };
+
+        let mut prop_p50_map = self.edit_propagation_time_p50_s.to_json_map();
+        prop_p50_map.insert(
+            "edit_converged".to_owned(),
+            JsonValue::Bool(self.edit_converged),
+        );
+        prop_p50_map.insert("per_seed_edit_converged".to_owned(), per_seed_conv_json());
+        prop_p50_map.insert("unit".to_owned(), JsonValue::string("s"));
+
+        let mut prop_p95_map = self.edit_propagation_time_p95_s.to_json_map();
+        prop_p95_map.insert(
+            "edit_converged".to_owned(),
+            JsonValue::Bool(self.edit_converged),
+        );
+        prop_p95_map.insert("per_seed_edit_converged".to_owned(), per_seed_conv_json());
+        prop_p95_map.insert("unit".to_owned(), JsonValue::string("s"));
+
+        let mut metrics = BTreeMap::new();
+        metrics.insert(
+            "bytes_sent_per_edit_p50".to_owned(),
+            JsonValue::Object(
+                self.bytes_sent_per_edit_p50
+                    .to_json_map("per_seed_bytes", "bytes"),
+            ),
+        );
+        metrics.insert(
+            "bytes_sent_per_edit_p95".to_owned(),
+            JsonValue::Object(
+                self.bytes_sent_per_edit_p95
+                    .to_json_map("per_seed_bytes", "bytes"),
+            ),
+        );
+        metrics.insert(
+            "edit_propagation_time_p50_s".to_owned(),
+            JsonValue::Object(prop_p50_map),
+        );
+        metrics.insert(
+            "edit_propagation_time_p95_s".to_owned(),
+            JsonValue::Object(prop_p95_map),
+        );
+        metrics.insert(
+            "shards_changed_per_edit_p50".to_owned(),
+            JsonValue::Object(
+                self.shards_changed_per_edit_p50
+                    .to_json_map("per_seed_counts", PRE_SHARDING_OBJECTS_UNIT),
+            ),
+        );
+        metrics.insert(
+            "shards_changed_per_edit_p95".to_owned(),
+            JsonValue::Object(
+                self.shards_changed_per_edit_p95
+                    .to_json_map("per_seed_counts", PRE_SHARDING_OBJECTS_UNIT),
+            ),
+        );
+
+        let mut diagnostics = BTreeMap::new();
+        diagnostics.insert(
+            "committed_edits_per_seed".to_owned(),
+            JsonValue::Array(
+                self.committed_edits_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "converged_edits_per_seed".to_owned(),
+            JsonValue::Array(
+                self.converged_edits_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "per_seed_edits".to_owned(),
+            JsonValue::Array(
+                self.per_seed_edits
+                    .iter()
+                    .map(|edits| {
+                        JsonValue::Array(edits.iter().map(EditOutcomeRecord::to_json).collect())
+                    })
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "scheduled_edits_per_seed".to_owned(),
+            JsonValue::Array(
+                self.scheduled_edits_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+
+        let mut dim = BTreeMap::new();
+        dim.insert("diagnostics".to_owned(), JsonValue::Object(diagnostics));
+        dim.insert(
+            "edit_converged".to_owned(),
+            JsonValue::Bool(self.edit_converged),
+        );
+        dim.insert("metrics".to_owned(), JsonValue::Object(metrics));
+        dim.insert("per_seed_edit_converged".to_owned(), per_seed_conv_json());
+        dim.insert("status".to_owned(), JsonValue::string("active"));
+        JsonValue::Object(dim)
+    }
+}
+
 /// Aggregated multi-seed ADR 0008 scorecard report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScorecardReport {
     pub provenance: ScorecardProvenance,
     pub seed_results: Vec<SeedRunResult>,
+    pub opening_speed_active: bool,
     pub ttfp_p50_ms: LatencyMetricSummary,
     pub ttfp_p95_ms: LatencyMetricSummary,
     pub ttfp_p99_ms: LatencyMetricSummary,
@@ -2540,6 +3104,7 @@ pub struct ScorecardReport {
     pub local_hit_rate: RatioMetricSummary,
     pub durability: Option<DurabilityReport>,
     pub hosting_cost: Option<HostingCostReport>,
+    pub edit_cost: Option<EditCostReport>,
     pub all_safety_invariants_passed: bool,
 }
 
@@ -2550,6 +3115,8 @@ impl ScorecardReport {
         provenance: ScorecardProvenance,
         seed_results: Vec<SeedRunResult>,
     ) -> Self {
+        let opening_speed_active =
+            !seed_results.is_empty() && seed_results.iter().all(|r| r.opening_speed_scheduled);
         let ttfp_p50_ms = LatencyMetricSummary::from_per_seed(
             seed_results
                 .iter()
@@ -2643,11 +3210,23 @@ impl ScorecardReport {
                 None
             };
 
+        let edit_cost =
+            if !seed_results.is_empty() && seed_results.iter().all(|r| r.edit_cost.is_some()) {
+                let per_seed: Vec<&SeedEditCost> = seed_results
+                    .iter()
+                    .filter_map(|r| r.edit_cost.as_ref())
+                    .collect();
+                Some(EditCostReport::from_per_seed(&per_seed))
+            } else {
+                None
+            };
+
         let all_safety_invariants_passed = seed_results.iter().all(|r| r.safety.all_passed());
 
         Self {
             provenance,
             seed_results,
+            opening_speed_active,
             ttfp_p50_ms,
             ttfp_p95_ms,
             ttfp_p99_ms,
@@ -2656,6 +3235,7 @@ impl ScorecardReport {
             local_hit_rate,
             durability,
             hosting_cost,
+            edit_cost,
             all_safety_invariants_passed,
         }
     }
@@ -2768,7 +3348,12 @@ impl ScorecardReport {
                 .map_or_else(&not_yet_active, DurabilityReport::to_json),
         );
         dimensions.insert("ease_of_use".to_owned(), not_yet_active());
-        dimensions.insert("edit_cost".to_owned(), not_yet_active());
+        dimensions.insert(
+            "edit_cost".to_owned(),
+            self.edit_cost
+                .as_ref()
+                .map_or_else(&not_yet_active, EditCostReport::to_json),
+        );
         dimensions.insert("fairness".to_owned(), not_yet_active());
         dimensions.insert(
             "hosting_cost".to_owned(),
@@ -2778,7 +3363,11 @@ impl ScorecardReport {
         );
         dimensions.insert(
             "opening_speed".to_owned(),
-            JsonValue::Object(opening_speed_dim),
+            if self.opening_speed_active {
+                JsonValue::Object(opening_speed_dim)
+            } else {
+                not_yet_active()
+            },
         );
         dimensions.insert("privacy".to_owned(), not_yet_active());
 
@@ -2882,41 +3471,43 @@ impl ScorecardReport {
             &self.provenance.scenario_manifest_sha256[..16],
             &self.provenance.link_profile_sha256[..16],
         );
-        let _ = writeln!(out, "Dimension 1 (Opening Speed):");
-        let _ = writeln!(
-            out,
-            "  read_success_rate:            median={} p25={} p75={} worst={}",
-            fmt_opt_pct(self.read_success_rate.median),
-            fmt_opt_pct(self.read_success_rate.p25),
-            fmt_opt_pct(self.read_success_rate.p75),
-            fmt_opt_pct(self.read_success_rate.worst),
-        );
-        let _ = writeln!(
-            out,
-            "  ttfp_p50_ms:                  median={} p25={} p75={} worst={} censored={}",
-            fmt_opt_ms(self.ttfp_p50_ms.median_ns),
-            fmt_opt_ms(self.ttfp_p50_ms.p25_ns),
-            fmt_opt_ms(self.ttfp_p50_ms.p75_ns),
-            fmt_opt_ms(self.ttfp_p50_ms.worst_ns),
-            self.ttfp_p50_ms.censored,
-        );
-        let _ = writeln!(
-            out,
-            "  ttfp_p95_ms:                  median={} p25={} p75={} worst={} censored={}",
-            fmt_opt_ms(self.ttfp_p95_ms.median_ns),
-            fmt_opt_ms(self.ttfp_p95_ms.p25_ns),
-            fmt_opt_ms(self.ttfp_p95_ms.p75_ns),
-            fmt_opt_ms(self.ttfp_p95_ms.worst_ns),
-            self.ttfp_p95_ms.censored,
-        );
-        let _ = writeln!(
-            out,
-            "  read_bandwidth_amplification: median={} p25={} p75={} worst={}",
-            fmt_opt_ratio(self.read_bandwidth_amplification.median),
-            fmt_opt_ratio(self.read_bandwidth_amplification.p25),
-            fmt_opt_ratio(self.read_bandwidth_amplification.p75),
-            fmt_opt_ratio(self.read_bandwidth_amplification.worst),
-        );
+        if self.opening_speed_active {
+            let _ = writeln!(out, "Dimension 1 (Opening Speed):");
+            let _ = writeln!(
+                out,
+                "  read_success_rate:            median={} p25={} p75={} worst={}",
+                fmt_opt_pct(self.read_success_rate.median),
+                fmt_opt_pct(self.read_success_rate.p25),
+                fmt_opt_pct(self.read_success_rate.p75),
+                fmt_opt_pct(self.read_success_rate.worst),
+            );
+            let _ = writeln!(
+                out,
+                "  ttfp_p50_ms:                  median={} p25={} p75={} worst={} censored={}",
+                fmt_opt_ms(self.ttfp_p50_ms.median_ns),
+                fmt_opt_ms(self.ttfp_p50_ms.p25_ns),
+                fmt_opt_ms(self.ttfp_p50_ms.p75_ns),
+                fmt_opt_ms(self.ttfp_p50_ms.worst_ns),
+                self.ttfp_p50_ms.censored,
+            );
+            let _ = writeln!(
+                out,
+                "  ttfp_p95_ms:                  median={} p25={} p75={} worst={} censored={}",
+                fmt_opt_ms(self.ttfp_p95_ms.median_ns),
+                fmt_opt_ms(self.ttfp_p95_ms.p25_ns),
+                fmt_opt_ms(self.ttfp_p95_ms.p75_ns),
+                fmt_opt_ms(self.ttfp_p95_ms.worst_ns),
+                self.ttfp_p95_ms.censored,
+            );
+            let _ = writeln!(
+                out,
+                "  read_bandwidth_amplification: median={} p25={} p75={} worst={}",
+                fmt_opt_ratio(self.read_bandwidth_amplification.median),
+                fmt_opt_ratio(self.read_bandwidth_amplification.p25),
+                fmt_opt_ratio(self.read_bandwidth_amplification.p75),
+                fmt_opt_ratio(self.read_bandwidth_amplification.worst),
+            );
+        }
 
         if let Some(dur) = &self.durability {
             let _ = writeln!(out, "Dimension 2 (Durability):");
@@ -3002,6 +3593,62 @@ impl ScorecardReport {
                 "  index_entries_per_host:       median={} worst={}",
                 fmt_opt_scalar(hc.index_entries_per_host.summary.median, ""),
                 fmt_opt_scalar(hc.index_entries_per_host.summary.worst, ""),
+            );
+        }
+
+        if let Some(ec) = &self.edit_cost {
+            let _ = writeln!(
+                out,
+                "Dimension 4 (Edit Cost, converged={}):",
+                ec.edit_converged
+            );
+            let _ = writeln!(
+                out,
+                "  shards_changed_per_edit_p50:  median={} p25={} p75={} worst={} (unit={PRE_SHARDING_OBJECTS_UNIT})",
+                fmt_opt_u64(ec.shards_changed_per_edit_p50.median, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p50.p25, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p50.p75, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p50.worst, ""),
+            );
+            let _ = writeln!(
+                out,
+                "  shards_changed_per_edit_p95:  median={} p25={} p75={} worst={} (unit={PRE_SHARDING_OBJECTS_UNIT})",
+                fmt_opt_u64(ec.shards_changed_per_edit_p95.median, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p95.p25, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p95.p75, ""),
+                fmt_opt_u64(ec.shards_changed_per_edit_p95.worst, ""),
+            );
+            let _ = writeln!(
+                out,
+                "  bytes_sent_per_edit_p50:      median={} p25={} p75={} worst={}",
+                fmt_opt_u64(ec.bytes_sent_per_edit_p50.median, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p50.p25, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p50.p75, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p50.worst, "B"),
+            );
+            let _ = writeln!(
+                out,
+                "  bytes_sent_per_edit_p95:      median={} p25={} p75={} worst={}",
+                fmt_opt_u64(ec.bytes_sent_per_edit_p95.median, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p95.p25, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p95.p75, "B"),
+                fmt_opt_u64(ec.bytes_sent_per_edit_p95.worst, "B"),
+            );
+            let _ = writeln!(
+                out,
+                "  edit_propagation_time_p50_s:  median={} p25={} p75={} worst={}",
+                fmt_opt_secs(ec.edit_propagation_time_p50_s.median_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p50_s.p25_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p50_s.p75_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p50_s.worst_ns),
+            );
+            let _ = writeln!(
+                out,
+                "  edit_propagation_time_p95_s:  median={} p25={} p75={} worst={}",
+                fmt_opt_secs(ec.edit_propagation_time_p95_s.median_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p95_s.p25_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p95_s.p75_ns),
+                fmt_opt_secs(ec.edit_propagation_time_p95_s.worst_ns),
             );
         }
 
@@ -3220,6 +3867,14 @@ fn fmt_opt_scalar(val: Option<f64>, suffix: &str) -> String {
     }
 }
 
+fn fmt_opt_u64(val: Option<u64>, suffix: &str) -> String {
+    match val {
+        Some(v) if suffix.is_empty() => format!("{v}"),
+        Some(v) => format!("{v} {suffix}"),
+        None => "UNMEASURABLE".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3278,9 +3933,11 @@ mod tests {
                 seed: 1,
                 trace_fingerprint: "c".repeat(64),
                 trace_events: 10,
+                opening_speed_scheduled: true,
                 opening_speed: seed_os,
                 durability: None,
                 hosting_cost: None,
+                edit_cost: None,
                 safety: SeedSafetyInvariants {
                     corrupt_accepted_count: 0,
                     storage_budget_violations: 0,
@@ -3597,6 +4254,7 @@ mod tests {
                 seed: 1000,
                 trace_fingerprint: "c".repeat(64),
                 trace_events: 100,
+                opening_speed_scheduled: true,
                 opening_speed: SeedOpeningSpeed::from_raw(
                     1,
                     1,
@@ -3612,6 +4270,7 @@ mod tests {
                 ),
                 durability: Some(dur),
                 hosting_cost: Some(hc),
+                edit_cost: None,
                 safety: SeedSafetyInvariants {
                     corrupt_accepted_count: 0,
                     storage_budget_violations: 0,
@@ -3666,5 +4325,376 @@ mod tests {
                 .abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn edit_cost_scores_multi_edit_nearest_rank_rejects_noops_and_preserves_mixed_and_uncommitted_diagnostics()
+     {
+        use crate::compare::{MetricUnit, ParsedScorecardReport};
+        use collective_object::Cid;
+
+        let cid_r1 = Cid::from_draft_sha256(b"edition-r1");
+        let cid_r2 = Cid::from_draft_sha256(b"edition-r2");
+        let cid_r3 = Cid::from_draft_sha256(b"edition-r3");
+        let cid_r4 = Cid::from_draft_sha256(b"edition-r4");
+        let cid_r5 = Cid::from_draft_sha256(b"edition-r5");
+
+        let make_edit = |idx: usize,
+                         committed: bool,
+                         converged: bool,
+                         prev: Option<Cid>,
+                         next: Option<Cid>,
+                         objs: u64,
+                         ctrl_tx: u64,
+                         pay_tx: u64,
+                         prop_ns: Option<u64>,
+                         k_target: usize| EditWindowTelemetry {
+            edit_index: idx,
+            scheduled_at_ns: (idx as u64 + 1) * NANOS_PER_SEC,
+            committed,
+            edition_index: committed.then_some(idx + 1),
+            editor_host: 0,
+            t_edit_ns: committed.then_some((idx as u64 + 1) * NANOS_PER_SEC),
+            deadline_ns: committed.then_some((idx as u64 + 11) * NANOS_PER_SEC),
+            k_target,
+            previous_root_cid: prev,
+            new_root_cid: next,
+            new_envelope_cid: None,
+            mutated_leaf_indices: vec![idx],
+            objects_changed: objs,
+            new_object_bytes: objs * 1024,
+            propagation_target_objects: objs,
+            t_propagated_ns: prop_ns.map(|d| (idx as u64 + 1) * NANOS_PER_SEC + d),
+            propagation_duration_ns: prop_ns,
+            converged,
+            window_wire: WireByteSplit {
+                control_tx_bytes: ctrl_tx,
+                control_rx_bytes: 50,
+                payload_tx_bytes: pay_tx,
+                payload_rx_bytes: 500,
+            },
+            bytes_sent_per_edit: ctrl_tx + pay_tx,
+        };
+
+        // 1. Multi-edit converged seed: nearest-rank p50 & p95 across 4 edits
+        //    (must NOT sum edits!).
+        //    objects_changed: [3, 4, 4, 7] -> p50 = idx 1 = 4, p95 = idx 3 = 7
+        //    bytes_sent:      [1100, 2200, 3300, 9900] -> p50 = 2200, p95 = 9900
+        //    prop_ns:         [1s, 2s, 4s, 9s] -> p50 = 2s, p95 = 9s
+        let multi_ok = [
+            make_edit(
+                0,
+                true,
+                true,
+                Some(cid_r1.clone()),
+                Some(cid_r2.clone()),
+                4,
+                200,
+                2000,
+                Some(2 * NANOS_PER_SEC),
+                3,
+            ),
+            make_edit(
+                1,
+                true,
+                true,
+                Some(cid_r2.clone()),
+                Some(cid_r3.clone()),
+                7,
+                900,
+                9000,
+                Some(9 * NANOS_PER_SEC),
+                3,
+            ),
+            make_edit(
+                2,
+                true,
+                true,
+                Some(cid_r3.clone()),
+                Some(cid_r4.clone()),
+                3,
+                100,
+                1000,
+                Some(NANOS_PER_SEC),
+                3,
+            ),
+            make_edit(
+                3,
+                true,
+                true,
+                Some(cid_r4.clone()),
+                Some(cid_r5.clone()),
+                4,
+                300,
+                3000,
+                Some(4 * NANOS_PER_SEC),
+                3,
+            ),
+        ];
+        let scored_ok = SeedEditCost::from_edits(&multi_ok).expect("converged multi-edit");
+        assert!(scored_ok.edit_converged);
+        assert_eq!(scored_ok.scheduled_edit_count, 4);
+        assert_eq!(scored_ok.committed_edit_count, 4);
+        assert_eq!(scored_ok.converged_edit_count, 4);
+        assert_eq!(scored_ok.shards_changed_per_edit_p50, Some(4));
+        assert_eq!(scored_ok.shards_changed_per_edit_p95, Some(7));
+        assert_eq!(scored_ok.bytes_sent_per_edit_p50, Some(2200));
+        assert_eq!(scored_ok.bytes_sent_per_edit_p95, Some(9900));
+        assert_eq!(
+            scored_ok.edit_propagation_time_p50_ns,
+            Some(2 * NANOS_PER_SEC)
+        );
+        assert_eq!(
+            scored_ok.edit_propagation_time_p95_ns,
+            Some(9 * NANOS_PER_SEC)
+        );
+        assert_eq!(scored_ok.per_edit.len(), 4);
+
+        // 2. Mixed successful/failed edit seed (Edit 0 converged, Edit 1 committed
+        //    but unconverged within W_edit_max): sets edit_converged=false,
+        //    nulls propagation & completed bytes_sent percentiles, preserves
+        //    exact committed objects_changed across BOTH edits and preserves
+        //    observed partial tx & Edit 0 propagation in per_edit diagnostics.
+        let mixed_unconverged = [
+            make_edit(
+                0,
+                true,
+                true,
+                Some(cid_r1.clone()),
+                Some(cid_r2.clone()),
+                3,
+                150,
+                3000,
+                Some(1_500_000_000),
+                2,
+            ),
+            make_edit(
+                1,
+                true,
+                false,
+                Some(cid_r2.clone()),
+                Some(cid_r3.clone()),
+                5,
+                80,
+                400,
+                None,
+                2,
+            ),
+        ];
+        let scored_mixed =
+            SeedEditCost::from_edits(&mixed_unconverged).expect("mixed unconverged seed");
+        assert!(!scored_mixed.edit_converged);
+        assert_eq!(scored_mixed.scheduled_edit_count, 2);
+        assert_eq!(scored_mixed.committed_edit_count, 2);
+        assert_eq!(scored_mixed.converged_edit_count, 1);
+        assert_eq!(scored_mixed.shards_changed_per_edit_p50, Some(3));
+        assert_eq!(scored_mixed.shards_changed_per_edit_p95, Some(5));
+        assert_eq!(scored_mixed.bytes_sent_per_edit_p50, None);
+        assert_eq!(scored_mixed.bytes_sent_per_edit_p95, None);
+        assert_eq!(scored_mixed.edit_propagation_time_p50_ns, None);
+        assert_eq!(scored_mixed.edit_propagation_time_p95_ns, None);
+        assert_eq!(scored_mixed.per_edit[0].bytes_sent_per_edit, Some(3150));
+        assert_eq!(
+            scored_mixed.per_edit[0].propagation_duration_ns,
+            Some(1_500_000_000)
+        );
+        assert_eq!(scored_mixed.per_edit[1].objects_changed, Some(5));
+        assert_eq!(scored_mixed.per_edit[1].observed_tx_bytes, 480);
+        assert_eq!(scored_mixed.per_edit[1].bytes_sent_per_edit, None);
+        assert_eq!(scored_mixed.per_edit[1].propagation_duration_ns, None);
+
+        // 3. Uncommitted edit (both mixed and single): preserved as failure,
+        //    NOT rejected as a no-op; never drops failed edits or invents zeros.
+        let mixed_uncommitted = [
+            make_edit(
+                0,
+                true,
+                true,
+                Some(cid_r1.clone()),
+                Some(cid_r2.clone()),
+                3,
+                100,
+                2500,
+                Some(NANOS_PER_SEC),
+                2,
+            ),
+            make_edit(1, false, false, None, None, 0, 0, 0, None, 2),
+        ];
+        let scored_uncomm =
+            SeedEditCost::from_edits(&mixed_uncommitted).expect("uncommitted is failure not no-op");
+        assert!(!scored_uncomm.edit_converged);
+        assert_eq!(scored_uncomm.committed_edit_count, 1);
+        assert_eq!(scored_uncomm.shards_changed_per_edit_p50, None);
+        assert_eq!(scored_uncomm.shards_changed_per_edit_p95, None);
+        assert_eq!(scored_uncomm.bytes_sent_per_edit_p50, None);
+        assert_eq!(scored_uncomm.bytes_sent_per_edit_p95, None);
+        assert_eq!(scored_uncomm.edit_propagation_time_p50_ns, None);
+        assert_eq!(scored_uncomm.edit_propagation_time_p95_ns, None);
+        assert_eq!(scored_uncomm.per_edit[0].objects_changed, Some(3));
+        assert!(!scored_uncomm.per_edit[1].committed);
+        assert_eq!(scored_uncomm.per_edit[1].objects_changed, None);
+
+        let single_uncomm =
+            SeedEditCost::from_edits(&mixed_uncommitted[1..]).expect("single uncommitted valid");
+        assert!(!single_uncomm.edit_converged);
+        assert_eq!(single_uncomm.shards_changed_per_edit_p50, None);
+
+        // 4. Defensive no-op & precondition rejections.
+        assert!(SeedEditCost::from_edits(&[]).is_err());
+        let noop_same_root = make_edit(
+            0,
+            true,
+            true,
+            Some(cid_r1.clone()),
+            Some(cid_r1.clone()),
+            1,
+            10,
+            100,
+            Some(1000),
+            2,
+        );
+        let err_same = SeedEditCost::from_edits(&[noop_same_root])
+            .expect_err("R2 == R1 committed no-op must fail");
+        assert!(err_same.to_string().contains("no-op"));
+
+        let noop_zero_objs = make_edit(
+            0,
+            true,
+            true,
+            Some(cid_r1.clone()),
+            Some(cid_r2.clone()),
+            0,
+            10,
+            100,
+            Some(1000),
+            2,
+        );
+        let err_zero = SeedEditCost::from_edits(&[noop_zero_objs])
+            .expect_err("objects_changed == 0 committed no-op must fail");
+        assert!(err_zero.to_string().contains("no-op"));
+
+        let bad_k1 = make_edit(
+            0,
+            true,
+            true,
+            Some(cid_r1.clone()),
+            Some(cid_r2.clone()),
+            3,
+            10,
+            100,
+            Some(1000),
+            1,
+        );
+        assert!(SeedEditCost::from_edits(&[bad_k1]).is_err());
+
+        // 5. Across-seed aggregation and canonical JSON round-trip through
+        //    ParsedScorecardReport (including mixed converged + unconverged seeds).
+        let report = ScorecardReport::from_seed_results(
+            ScorecardProvenance {
+                simulator_version: "0.1.0".to_owned(),
+                suite: "pr_smoke".to_owned(),
+                scenario_name: "edit-cost-check".to_owned(),
+                profile_name: "direct".to_owned(),
+                scenario_manifest_sha256: "a".repeat(64),
+                link_profile_sha256: "b".repeat(64),
+                seed_set_id: "test-v1".to_owned(),
+                seeds: vec![1000, 1001],
+            },
+            vec![
+                SeedRunResult {
+                    seed: 1000,
+                    trace_fingerprint: "c".repeat(64),
+                    trace_events: 10,
+                    opening_speed_scheduled: false,
+                    opening_speed: SeedOpeningSpeed::from_raw(
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        Vec::new(),
+                        0,
+                        0,
+                        0,
+                    ),
+                    durability: None,
+                    hosting_cost: None,
+                    edit_cost: Some(scored_ok),
+                    safety: SeedSafetyInvariants {
+                        corrupt_accepted_count: 0,
+                        storage_budget_violations: 0,
+                        pinned_eviction_count: 0,
+                        max_honest_durable_bytes: 0,
+                        honest_host_checks: Vec::new(),
+                    },
+                    total_honest_tx_bytes: 0,
+                    total_honest_rx_bytes: 0,
+                    total_honest_requests_sent: 0,
+                    stage2: SeedStage2Telemetry::default(),
+                },
+                SeedRunResult {
+                    seed: 1001,
+                    trace_fingerprint: "d".repeat(64),
+                    trace_events: 10,
+                    opening_speed_scheduled: false,
+                    opening_speed: SeedOpeningSpeed::from_raw(
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        Vec::new(),
+                        0,
+                        0,
+                        0,
+                    ),
+                    durability: None,
+                    hosting_cost: None,
+                    edit_cost: Some(scored_mixed),
+                    safety: SeedSafetyInvariants {
+                        corrupt_accepted_count: 0,
+                        storage_budget_violations: 0,
+                        pinned_eviction_count: 0,
+                        max_honest_durable_bytes: 0,
+                        honest_host_checks: Vec::new(),
+                    },
+                    total_honest_tx_bytes: 0,
+                    total_honest_rx_bytes: 0,
+                    total_honest_requests_sent: 0,
+                    stage2: SeedStage2Telemetry::default(),
+                },
+            ],
+        );
+
+        let canonical = report.to_canonical_json().expect("canonical json");
+        let parsed = ParsedScorecardReport::parse_str(&canonical)
+            .expect("ParsedScorecardReport must parse active Dimension 4 edit_cost");
+        let entry = &parsed.scenarios["edit-cost-check"]["direct"];
+        assert_eq!(
+            entry.dimensions["opening_speed"].status,
+            crate::compare::DimensionStatus::NotYetActive
+        );
+        let ec_dim = &entry.dimensions["edit_cost"];
+        assert_eq!(ec_dim.edit_converged, Some(false));
+        assert_eq!(ec_dim.per_seed_edit_converged, Some(vec![true, false]));
+        assert_eq!(
+            ec_dim.metrics["shards_changed_per_edit_p50"].unit,
+            Some(MetricUnit::ObjectsPreSharding)
+        );
+        assert_eq!(
+            ec_dim.metrics["shards_changed_per_edit_p50"].median,
+            Some(3.0)
+        );
+        assert_eq!(
+            ec_dim.metrics["shards_changed_per_edit_p95"].worst,
+            Some(7.0)
+        );
+        assert_eq!(ec_dim.metrics["bytes_sent_per_edit_p50"].worst, None);
+        assert_eq!(ec_dim.metrics["edit_propagation_time_p50_s"].worst, None);
+        assert!(report.render_summary().contains("Dimension 4 (Edit Cost"));
     }
 }

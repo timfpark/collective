@@ -4194,6 +4194,156 @@ fn per_operation_wire_telemetry_tracks_caller_and_responder_across_streams_drops
 }
 
 #[test]
+fn unscoped_per_operation_telemetry_excludes_wire_counter_calls_on_both_caller_and_responder() {
+    let mut sim = Simulator::with_seed(92);
+    let link = LinkProfile::new(gbps(1), mbps(15), DurationNs::from_millis(10));
+    let server = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+    let client = sim
+        .add_host(HostConfig::new(8192).with_link_profile(link))
+        .unwrap();
+
+    struct FixedHandler;
+    impl PeerHandler for FixedHandler {
+        fn handle_request<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+            Box::pin(async { Ok(Bytes::from(vec![0xCDu8; 4_096])) })
+        }
+
+        fn handle_stream<'a>(
+            &'a self,
+            _ctx: &'a PeerContext,
+            _op: OperationId,
+            _payload: Bytes,
+        ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+            Box::pin(async {
+                Ok(BoxChunkStream::from_chunks([Ok(Bytes::from(vec![
+                    0xEFu8;
+                    1_500
+                ]))]))
+            })
+        }
+    }
+
+    server.register_handler(Arc::new(FixedHandler));
+    let server_peer = server.peer_id().clone();
+    let client_transport = client.transport().clone();
+    let server_transport = server.transport().clone();
+
+    // 1. Unscoped request + stream (counted in both total and unscoped telemetry).
+    sim.block_on({
+        let t = client_transport.clone();
+        let p = server_peer.clone();
+        async move {
+            let resp = t
+                .request(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![1u8; 40]),
+                    CallOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.len(), 4_096);
+            let mut s = t
+                .open_stream(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::from(vec![2u8; 30]),
+                    StreamOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(s.next_chunk().await.unwrap().unwrap().len(), 1_500);
+            assert!(s.next_chunk().await.is_none());
+        }
+    })
+    .unwrap();
+
+    let client_unscoped_before = client_transport.unscoped_per_operation_telemetry();
+    let server_unscoped_before = server_transport.unscoped_per_operation_telemetry();
+    assert_eq!(client_unscoped_before[&OP_GET_OBJ].tx_bytes, 40);
+    assert_eq!(client_unscoped_before[&OP_GET_OBJ].rx_bytes, 4_096);
+    assert_eq!(server_unscoped_before[&OP_GET_OBJ].tx_bytes, 4_096);
+    assert_eq!(server_unscoped_before[&OP_GET_OBJ].rx_bytes, 40);
+    assert_eq!(client_unscoped_before[&OP_STREAM_SHARD].tx_bytes, 30);
+    assert_eq!(server_unscoped_before[&OP_STREAM_SHARD].tx_bytes, 1_500);
+
+    // 2. Wire-counter-scoped request + stream (must increment total telemetry
+    //    while leaving unscoped telemetry unchanged on BOTH caller and responder).
+    let req_counter = OutboundWireCounter::new();
+    let stream_counter = OutboundWireCounter::new();
+    sim.block_on({
+        let t = client_transport.clone();
+        let p = server_peer;
+        let rc = req_counter.clone();
+        let sc = stream_counter.clone();
+        async move {
+            let resp = t
+                .request_with_wire_counter(
+                    &p,
+                    OP_GET_OBJ,
+                    Bytes::from(vec![3u8; 64]),
+                    CallOptions::default(),
+                    rc,
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.len(), 4_096);
+            let mut s = t
+                .open_stream_with_wire_counter(
+                    &p,
+                    OP_STREAM_SHARD,
+                    Bytes::from(vec![4u8; 50]),
+                    StreamOptions::default(),
+                    sc,
+                )
+                .await
+                .unwrap();
+            assert_eq!(s.next_chunk().await.unwrap().unwrap().len(), 1_500);
+            assert!(s.next_chunk().await.is_none());
+        }
+    })
+    .unwrap();
+
+    assert_eq!(req_counter.tx_bytes(), 64);
+    assert_eq!(req_counter.rx_bytes(), 4_096);
+    assert_eq!(stream_counter.tx_bytes(), 50);
+    assert_eq!(stream_counter.rx_bytes(), 1_500);
+
+    // Total telemetry includes both unscoped and scoped traffic.
+    let client_total = client_transport.telemetry();
+    let server_total = server_transport.telemetry();
+    assert_eq!(
+        client_total.operation_telemetry(&OP_GET_OBJ).tx_bytes,
+        40 + 64
+    );
+    assert_eq!(
+        server_total.operation_telemetry(&OP_GET_OBJ).tx_bytes,
+        4_096 + 4_096
+    );
+    assert_eq!(
+        server_total.operation_telemetry(&OP_STREAM_SHARD).tx_bytes,
+        1_500 + 1_500
+    );
+
+    // Unscoped telemetry excludes scoped traffic on both caller AND responder.
+    assert_eq!(
+        client_transport.unscoped_per_operation_telemetry(),
+        client_unscoped_before
+    );
+    assert_eq!(
+        server_transport.unscoped_per_operation_telemetry(),
+        server_unscoped_before
+    );
+}
+
+#[test]
 fn run_before_stops_strictly_before_boundary_without_perturbing_trace_fingerprint() {
     for mode in [TieBreakingMode::Strict, TieBreakingMode::Chaos] {
         let run_test = |split_at: Option<u64>| {

@@ -1,6 +1,6 @@
 //! `collective-sim-cli`: deterministic simulation composition root and ADR 0008
-//! Stage 1 scorecard runner wiring `collective-host` into `collective-sim`
-//! (ADRs 0005, 0007, and 0008).
+//! scorecard runner wiring `collective-host` into `collective-sim` (ADRs 0005,
+//! 0007, and 0008).
 //!
 //! `collective-sim-cli` (`kind = "binary"`, `runtime = "io"`) composes the
 //! independent `collective-host` and `collective-sim` implementation crates
@@ -10,9 +10,11 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for the `run`, `smoke`, and `compare` subcommands.
-//! - `compare`: ADR 0008 scorecard comparison, provenance enforcement,
+//! - `compare`: ADR 0008 Dimensions 1–4 scorecard comparison, provenance and
+//!   unit/formula enforcement, suite-wide partial-dimension coverage,
 //!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
-//!   bootstrap confidence intervals, separate `direct`/`tor` floor evaluation,
+//!   bootstrap confidence intervals, Full ADR paired Wilcoxon signed-rank and
+//!   diagnostic sign tests, separate `direct`/`tor`/`dual` floor evaluation,
 //!   and Markdown diff reporting.
 //! - `config`: versioned (`schema_version: 1`) JSON scenario manifest (including
 //!   opt-in bounded `dag.sharing` configurations) and network link profile
@@ -26,15 +28,16 @@
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
 //!   DAG APIs.
 //! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
-//!   canonical UTF-8 JSON serializer preserving exact 64-bit integer counters.
+//!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit
+//!   integer counters.
 //! - `runner`: composition root wiring `collective-host::Host` instances into
 //!   `collective-sim::Simulator` capabilities, executing single scenarios and
-//!   the paired `direct`/`tor` Stage 1 PR smoke suite with duplicate-seed trace
-//!   repeatability checks.
+//!   the paired `direct`/`tor` PR smoke suite with duplicate-seed trace
+//!   repeatability checks and runner-boundary no-op edit rejection.
 //! - `scorecard`: ADR 0008 Dimension 1 (Opening Speed), Dimension 2
-//!   (Durability), Dimension 3 (Hosting Cost), and zero-tolerance
-//!   safety-invariant scorer using exact integer arithmetic (`u64`/`u128`) and
-//!   canonical sorted-key JSON output.
+//!   (Durability), Dimension 3 (Hosting Cost), Dimension 4 (Edit Cost), and
+//!   zero-tolerance safety-invariant scorer using exact integer arithmetic
+//!   (`u64`/`u128`) and canonical sorted-key JSON output.
 //! - `stage2`: zero-timer continuous durable-storage sampling, logical
 //!   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path
 //!   survival verification, control-vs.-payload wire telemetry, and Stage 2

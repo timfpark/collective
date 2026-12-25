@@ -866,11 +866,28 @@ impl ScenarioManifest {
             .map_or(DEFAULT_REPLICATION_K_TARGET, |r| r.k_target)
     }
 
+    /// Return `true` if this scenario schedules a reader workload, activating
+    /// ADR 0008 Dimension 1 (Opening Speed) scoring. Focused Stage 2 scenarios
+    /// without a `workload` block leave `opening_speed` tagged
+    /// `not_yet_active`, whereas a declared `workload` stays `active` even if
+    /// all reads fail.
+    #[must_use]
+    pub const fn has_opening_speed(&self) -> bool {
+        self.workload.is_some()
+    }
+
     /// Return `true` if this scenario schedules at least one permanent host
     /// departure wave, activating ADR 0008 Dimension 2 (Durability) scoring.
     #[must_use]
     pub fn has_stage2_durability(&self) -> bool {
         !self.departures.is_empty()
+    }
+
+    /// Return `true` if this scenario schedules at least one Merkle DAG edit,
+    /// activating ADR 0008 Dimension 4 (Edit Cost) scoring.
+    #[must_use]
+    pub fn has_stage2_edit_cost(&self) -> bool {
+        !self.edits.is_empty()
     }
 
     /// Return `true` if this scenario exercises Stage 2 datasets or lifecycle

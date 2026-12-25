@@ -81,6 +81,7 @@ struct ActiveRx {
     op: OperationId,
     progress: RxProgress,
     counter: Option<OutboundWireCounter>,
+    counter_scoped: bool,
 }
 
 struct HostNetEntry {
@@ -98,6 +99,7 @@ struct HostNetEntry {
     inbound_sem: Option<Arc<Semaphore>>,
     handler: Option<Arc<dyn PeerHandler>>,
     telemetry: HostNetworkTelemetry,
+    unscoped_rx_by_op: BTreeMap<OperationId, u64>,
     active_rx: BTreeMap<u64, ActiveRx>,
 }
 
@@ -124,6 +126,32 @@ impl HostNetEntry {
         }
         tel.rx_bytes = tel.rx_bytes.saturating_add(active_rx_bytes);
         tel
+    }
+
+    fn unscoped_per_operation_at(
+        &self,
+        now: InstantNs,
+    ) -> BTreeMap<OperationId, OperationWireTelemetry> {
+        let mut per_op: BTreeMap<OperationId, OperationWireTelemetry> = BTreeMap::new();
+        for (op, &rx_bytes) in &self.unscoped_rx_by_op {
+            if rx_bytes > 0 {
+                per_op.entry(op.clone()).or_default().add_rx(rx_bytes);
+            }
+        }
+        for (op, tx_bytes) in self.queues.uplink.serialized_unscoped_bytes_now_by_op() {
+            if tx_bytes > 0 {
+                per_op.entry(op).or_default().add_tx(tx_bytes);
+            }
+        }
+        for rx in self.active_rx.values() {
+            if !rx.counter_scoped {
+                let bytes = rx.progress.bytes_at(now);
+                if bytes > 0 {
+                    per_op.entry(rx.op.clone()).or_default().add_rx(bytes);
+                }
+            }
+        }
+        per_op
     }
 }
 
@@ -195,6 +223,10 @@ impl TransferLease {
 
     fn outbound_wire_counter(&self) -> Option<OutboundWireCounter> {
         self.wire_counter.clone()
+    }
+
+    fn has_wire_counter(&self) -> bool {
+        self.wire_counter.is_some()
     }
 
     fn cancel_tracker(&self) -> CancelTracker {
@@ -871,6 +903,7 @@ impl SimNetwork {
                 inbound_sem,
                 handler: None,
                 telemetry: HostNetworkTelemetry::default(),
+                unscoped_rx_by_op: BTreeMap::new(),
                 active_rx: BTreeMap::new(),
             },
         );
@@ -1321,6 +1354,19 @@ impl SimNetwork {
             .hosts
             .get(&host_id)
             .map(|h| h.telemetry_at(now))
+    }
+
+    pub(crate) fn host_unscoped_per_operation_telemetry(
+        &self,
+        host_id: HostId,
+    ) -> Option<BTreeMap<OperationId, OperationWireTelemetry>> {
+        let now = self.scheduler.now();
+        self.state
+            .lock()
+            .expect("sim network lock poisoned")
+            .hosts
+            .get(&host_id)
+            .map(|h| h.unscoped_per_operation_at(now))
     }
 
     pub(crate) fn telemetry_snapshot(&self) -> NetworkTelemetrySnapshot {
@@ -2253,6 +2299,7 @@ impl SimNetwork {
         op: OperationId,
         progress: RxProgress,
         counter: Option<OutboundWireCounter>,
+        counter_scoped: bool,
     ) -> RxByteGuard {
         let rx_id = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
@@ -2268,6 +2315,7 @@ impl SimNetwork {
                         op,
                         progress,
                         counter,
+                        counter_scoped,
                     },
                 );
             }
@@ -2296,6 +2344,10 @@ impl SimNetwork {
             };
             host.telemetry.rx_bytes = host.telemetry.rx_bytes.saturating_add(bytes);
             if bytes > 0 {
+                if !active.counter_scoped {
+                    let entry = host.unscoped_rx_by_op.entry(active.op.clone()).or_insert(0);
+                    *entry = entry.saturating_add(bytes);
+                }
                 host.telemetry
                     .per_operation
                     .entry(active.op)
@@ -2448,7 +2500,8 @@ impl SimNetwork {
                 if lease.is_disconnected() {
                     return;
                 }
-                let guard = net.begin_rx_bytes(to_host, op, progress, None);
+                let guard =
+                    net.begin_rx_bytes(to_host, op, progress, None, lease.has_wire_counter());
                 lease.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
@@ -2460,6 +2513,7 @@ impl SimNetwork {
             sender_uplink_bps: prepared.caller_profile.access_link().uplink_bps,
             sender_tx_counter: prepared.lease.outbound_wire_counter(),
             sender_op: Some(prepared.lease.op().clone()),
+            sender_counter_scoped: prepared.lease.has_wire_counter(),
             receiver_downlink: Arc::clone(&prepared.target_queues.downlink),
             receiver_downlink_bps: prepared.target_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.fwd_queue()),
@@ -2535,6 +2589,7 @@ impl SimNetwork {
                     op,
                     progress,
                     lease_clone.outbound_wire_counter(),
+                    lease_clone.has_wire_counter(),
                 );
                 lease_clone.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
@@ -2547,6 +2602,7 @@ impl SimNetwork {
             sender_uplink_bps: target_profile.access_link().uplink_bps,
             sender_tx_counter: None,
             sender_op: Some(lease.op().clone()),
+            sender_counter_scoped: lease.has_wire_counter(),
             receiver_downlink: Arc::clone(&caller_queues.downlink),
             receiver_downlink_bps: caller_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.rev_queue()),
@@ -2662,6 +2718,19 @@ impl SimPeerTransport {
     pub fn telemetry(&self) -> HostNetworkTelemetry {
         self.network
             .host_telemetry(self.host_id)
+            .unwrap_or_default()
+    }
+
+    /// Return exact current per-[`OperationId`] `tx_bytes`/`rx_bytes` telemetry
+    /// for this simulated host excluding calls initiated with an attached
+    /// [`OutboundWireCounter`] (both caller-side requests and responder-side
+    /// replies/chunks).
+    #[must_use]
+    pub fn unscoped_per_operation_telemetry(
+        &self,
+    ) -> BTreeMap<OperationId, OperationWireTelemetry> {
+        self.network
+            .host_unscoped_per_operation_telemetry(self.host_id)
             .unwrap_or_default()
     }
 
@@ -2917,6 +2986,7 @@ async fn execute_silent_drop(
             Some(prepared.lease.cancel_tracker()),
             prepared.lease.outbound_wire_counter(),
             Some(prepared.lease.op().clone()),
+            prepared.lease.has_wire_counter(),
         ));
         let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
             Either::First(()) => return Err(TransportError::Unreachable),
