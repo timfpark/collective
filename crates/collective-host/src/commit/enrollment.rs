@@ -19,13 +19,13 @@
 //!      [`EnrollmentError::HistoryWithholdingRequired`], leaving `LocalStore`
 //!      untouched.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::pin::pin;
 
 use collective_object::{
-    Cid, Commit, CommitAuthor, CommitParentRef, CompressionCodec, ObjectError, ObjectRef,
-    decode_access_envelope_object, decode_commit_object_for_parent_ref,
+    Cid, Commit, CommitAuthor, CommitParentRef, CompressionCodec, ObjectError, ObjectKey,
+    ObjectRef, decode_access_envelope_object, decode_commit_object_for_parent_ref,
     decode_commit_object_for_ref, decode_object_for_ref,
 };
 use collective_runtime::{Either, select_biased};
@@ -73,7 +73,10 @@ pub enum EnrollmentHistoryPolicy {
     /// keyed commit ancestor transitively reachable from `C_k`.
     ///
     /// Permits direct membership-only rewrapping (`E_k -> E_k'`) without
-    /// altering `C_k` or `R_k`.
+    /// altering `C_k` or `R_k` even when historical ancestors are locally
+    /// unretained, while still validating locally retained keyed ancestors (up
+    /// to `max_ancestors_checked`) against confidentiality downgrades and
+    /// codec/integrity faults.
     GrantAllReachableKeyedHistory,
     /// Newly enrolled readers are authorized to read **only** keyed historical
     /// commits listed in `authorized_ancestors` (an empty set withholds all
@@ -655,21 +658,30 @@ impl Host {
         )
         .map_err(|source| map_local_enrollment_decode(commit.data_root().cid(), source))?;
 
-        // 2. Enforce ADR 0013's transitive history-withholding guard.
-        let need_fresh_commit: Option<&UnauthorizedHistoryAction> = match &options.history_policy {
+        // 2. Validate locally retained keyed ancestors (including
+        //    confidentiality-downgrade checks under GrantAllReachableKeyedHistory)
+        //    and enforce ADR 0013's transitive history-withholding guard.
+        let authorized_ancestors = match &options.history_policy {
             EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => None,
             EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
                 authorized_ancestors,
-                on_unauthorized,
+                ..
+            } => Some(authorized_ancestors),
+        };
+        let (unauthorized, unverified) = self
+            .inspect_transitive_keyed_ancestors(
+                commit_ref,
+                &commit,
+                authorized_ancestors,
+                options.max_ancestors_checked,
+            )
+            .await?;
+
+        let need_fresh_commit: Option<&UnauthorizedHistoryAction> = match &options.history_policy {
+            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => None,
+            EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
+                on_unauthorized, ..
             } => {
-                let (unauthorized, unverified) = self
-                    .inspect_transitive_keyed_ancestors(
-                        commit_ref.cid(),
-                        &commit,
-                        authorized_ancestors,
-                        options.max_ancestors_checked,
-                    )
-                    .await?;
                 if unauthorized.is_empty() && unverified.is_empty() {
                     None
                 } else {
@@ -775,12 +787,15 @@ impl Host {
 
     async fn inspect_transitive_keyed_ancestors(
         &self,
-        start_cid: &Cid,
+        start_ref: &ObjectRef,
         start_commit: &Commit,
-        authorized_ancestors: &BTreeSet<Cid>,
+        authorized_ancestors: Option<&BTreeSet<Cid>>,
         max_ancestors_checked: usize,
     ) -> Result<(Vec<Cid>, Vec<Cid>), EnrollmentError> {
-        let mut visited: BTreeSet<Cid> = [start_cid.clone()].into_iter().collect();
+        let mut seen_keys: BTreeMap<Cid, ObjectKey> = BTreeMap::new();
+        if let Some(start_key) = start_ref.key() {
+            seen_keys.insert(start_ref.cid().clone(), start_key.clone());
+        }
         let mut queue: VecDeque<CommitParentRef> = start_commit
             .parents()
             .iter()
@@ -791,13 +806,28 @@ impl Host {
         let mut unverified: BTreeSet<Cid> = BTreeSet::new();
         let mut inspected: usize = 0;
 
+        let is_authorized = |cid: &Cid| -> bool {
+            authorized_ancestors.is_none_or(|allowed| allowed.contains(cid))
+        };
+
         let host_cancel = self.tasks.cancellation_token();
 
         while let Some(parent_ref) = queue.pop_front() {
             let parent_cid = parent_ref.cid().clone();
-            if !visited.insert(parent_cid.clone()) {
+            let parent_key = parent_ref
+                .key()
+                .expect("queue only contains CommitParentRef::Keyed");
+            if let Some(prev_key) = seen_keys.get(&parent_cid) {
+                if prev_key != parent_key {
+                    return Err(EnrollmentError::Object {
+                        cid: parent_cid,
+                        source: ObjectError::DecryptionFailed,
+                    });
+                }
                 continue;
             }
+            seen_keys.insert(parent_cid.clone(), parent_key.clone());
+
             validate_cid_verifiable(&parent_cid, self.config.policy).map_err(|source| {
                 EnrollmentError::Object {
                     cid: parent_cid.clone(),
@@ -805,46 +835,39 @@ impl Host {
                 }
             })?;
 
-            if !authorized_ancestors.contains(&parent_cid) {
-                // Still check locally retained object for confidentiality
-                // downgrades so a downgrade never hides behind withholding.
-                let lookup = match select_biased(
-                    pin!(host_cancel.cancelled()),
-                    pin!(self.store.get_object(&parent_cid)),
-                )
-                .await
-                {
-                    Either::First(()) => return Err(EnrollmentError::ShutDown),
-                    Either::Second(res) => res,
-                };
-                match lookup {
-                    Ok(raw) => {
-                        decode_commit_object_for_parent_ref(
-                            &parent_ref,
-                            &raw,
-                            &self.config.bounds,
-                            &self.config.commit_bounds,
-                            self.config.policy,
-                        )
-                        .map_err(|source| map_local_enrollment_decode(&parent_cid, source))?;
-                    }
-                    Err(LocalStoreError::UnavailableLocally) => {}
-                    Err(err) => return Err(EnrollmentError::LocalStore(err)),
-                }
-                unauthorized.insert(parent_cid);
-                continue;
-            }
-
+            // Enforce the inspection budget before every ancestor lookup and
+            // decode, including unauthorized ancestors.
             if inspected >= max_ancestors_checked {
-                unverified.insert(parent_cid);
+                if is_authorized(&parent_cid) {
+                    unverified.insert(parent_cid);
+                } else {
+                    unauthorized.insert(parent_cid);
+                }
                 while let Some(remaining) = queue.pop_front() {
                     let rem_cid = remaining.cid().clone();
-                    if visited.insert(rem_cid.clone()) {
-                        if authorized_ancestors.contains(&rem_cid) {
-                            unverified.insert(rem_cid);
-                        } else {
-                            unauthorized.insert(rem_cid);
+                    let rem_key = remaining
+                        .key()
+                        .expect("queue only contains CommitParentRef::Keyed");
+                    if let Some(prev_key) = seen_keys.get(&rem_cid) {
+                        if prev_key != rem_key {
+                            return Err(EnrollmentError::Object {
+                                cid: rem_cid,
+                                source: ObjectError::DecryptionFailed,
+                            });
                         }
+                        continue;
+                    }
+                    seen_keys.insert(rem_cid.clone(), rem_key.clone());
+                    validate_cid_verifiable(&rem_cid, self.config.policy).map_err(|source| {
+                        EnrollmentError::Object {
+                            cid: rem_cid.clone(),
+                            source,
+                        }
+                    })?;
+                    if is_authorized(&rem_cid) {
+                        unverified.insert(rem_cid);
+                    } else {
+                        unauthorized.insert(rem_cid);
                     }
                 }
                 break;
@@ -871,16 +894,25 @@ impl Host {
                         self.config.policy,
                     )
                     .map_err(|source| map_local_enrollment_decode(&parent_cid, source))?;
-                    for grandparent in ancestor_commit.parents() {
-                        if grandparent.is_keyed() {
-                            queue.push_back(grandparent.clone());
+                    if is_authorized(&parent_cid) {
+                        for grandparent in ancestor_commit.parents() {
+                            if grandparent.is_keyed() {
+                                queue.push_back(grandparent.clone());
+                            }
                         }
+                    } else {
+                        unauthorized.insert(parent_cid);
                     }
                 }
                 Err(LocalStoreError::UnavailableLocally) => {
-                    // Fail closed: cannot prove this authorized keyed ancestor
-                    // carries no unauthorized transitive keyed ancestors.
-                    unverified.insert(parent_cid);
+                    if is_authorized(&parent_cid) {
+                        // Fail closed under WithholdUnauthorizedHistory: cannot
+                        // prove this authorized keyed ancestor carries no
+                        // unauthorized transitive keyed ancestors.
+                        unverified.insert(parent_cid);
+                    } else {
+                        unauthorized.insert(parent_cid);
+                    }
                 }
                 Err(err) => return Err(EnrollmentError::LocalStore(err)),
             }

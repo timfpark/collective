@@ -798,18 +798,32 @@ impl Host {
     /// Look up one pending offline local commit tip recorded under `key` in
     /// [`LOCAL_COMMITS_NAMESPACE`] (`collection.local_commits`).
     ///
+    /// Serialized with the host's storage transaction gate so concurrent
+    /// callers never observe uncommitted or rolled-back tips.
+    ///
     /// # Errors
     ///
-    /// Returns [`LocalStoreError`] on storage I/O or corrupt metadata bytes.
+    /// Returns [`LocalStoreError`] on storage I/O, host shutdown, or corrupt
+    /// metadata bytes.
     pub async fn pending_local_commit(
         &self,
         key: &[u8],
     ) -> Result<Option<PendingLocalCommitTip>, LocalStoreError> {
-        match self
-            .store
-            .get_metadata(&LOCAL_COMMITS_NAMESPACE, key)
-            .await?
+        let _write_permit = self
+            .acquire_storage_write_permit()
+            .await
+            .map_err(|_| LocalStoreError::Io("host is shut down".to_owned()))?;
+        let host_cancel = self.tasks.cancellation_token();
+        let raw = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(self.store.get_metadata(&LOCAL_COMMITS_NAMESPACE, key)),
+        )
+        .await
         {
+            Either::First(()) => return Err(LocalStoreError::Io("host is shut down".to_owned())),
+            Either::Second(res) => res?,
+        };
+        match raw {
             None => Ok(None),
             Some(raw) => decode_pending_local_commit_tip(&raw).map(Some),
         }
@@ -819,23 +833,45 @@ impl Host {
     /// [`LOCAL_COMMITS_NAMESPACE`] (`collection.local_commits`) in
     /// deterministic canonical unsigned-byte lexicographic key order.
     ///
+    /// Holds the host's storage transaction gate across the entire listing so
+    /// concurrent commits or clears cannot interleave keys and values from
+    /// different transactions or expose uncommitted rolled-back tips.
+    ///
     /// # Errors
     ///
-    /// Returns [`LocalStoreError`] on storage I/O or corrupt metadata bytes.
+    /// Returns [`LocalStoreError`] on storage I/O, host shutdown, or corrupt
+    /// metadata bytes.
     pub async fn pending_local_commits(
         &self,
     ) -> Result<Vec<(Vec<u8>, PendingLocalCommitTip)>, LocalStoreError> {
-        let keys = self
-            .store
-            .list_metadata_keys(&LOCAL_COMMITS_NAMESPACE)
-            .await?;
+        let _write_permit = self
+            .acquire_storage_write_permit()
+            .await
+            .map_err(|_| LocalStoreError::Io("host is shut down".to_owned()))?;
+        let host_cancel = self.tasks.cancellation_token();
+        let keys = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(self.store.list_metadata_keys(&LOCAL_COMMITS_NAMESPACE)),
+        )
+        .await
+        {
+            Either::First(()) => return Err(LocalStoreError::Io("host is shut down".to_owned())),
+            Either::Second(res) => res?,
+        };
         let mut out = Vec::with_capacity(keys.len());
         for key in keys {
-            if let Some(raw) = self
-                .store
-                .get_metadata(&LOCAL_COMMITS_NAMESPACE, &key)
-                .await?
+            let raw = match select_biased(
+                pin!(host_cancel.cancelled()),
+                pin!(self.store.get_metadata(&LOCAL_COMMITS_NAMESPACE, &key)),
+            )
+            .await
             {
+                Either::First(()) => {
+                    return Err(LocalStoreError::Io("host is shut down".to_owned()));
+                }
+                Either::Second(res) => res?,
+            };
+            if let Some(raw) = raw {
                 let tip = decode_pending_local_commit_tip(&raw)?;
                 out.push((key.to_vec(), tip));
             }

@@ -818,16 +818,27 @@ fn walk_commit_history_terminates_on_synthetic_cycles_and_handles_diamond_key_up
 
     // 3c. Real Host encrypted diamond where parent 0 is Bare(C1) (initially
     //     MissingPermission) and parent 1 leads to Keyed(C1, K_C1) -> upgrades
-    //     C1 and walks cleanly!
+    //     C1 at its minimum discovered depth (1), regardless of parent order,
+    //     so max_depth = 1 visits C1 and max_depth = 2 reaches C1's parent C0!
     let net = TestNet::new();
     let store = Arc::new(MemoryLocalStore::unlimited());
     let host = net.host(HostConfig::new(PeerId::new("diamond-keys")), 30, store);
     let r_priv = write_sample_tree(&host, ObjectEncryption::Keyed, b"priv").root_ref;
 
-    let c1 = block_on_ready(host.commit_edition(
+    let c0 = block_on_ready(host.commit_edition(
         Vec::new(),
         r_priv.clone(),
-        "enc c1",
+        "enc c0 genesis",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let c1 = block_on_ready(host.commit_edition(
+        vec![CommitParentRef::keyed(
+            c0.commit_ref.cid().clone(),
+            c0.commit_ref.key().unwrap().clone(),
+        )],
+        r_priv.clone(),
+        "enc c1 with keyed c0",
         &CommitOptions::new(),
     ))
     .unwrap();
@@ -841,7 +852,7 @@ fn walk_commit_history_terminates_on_synthetic_cycles_and_handles_diamond_key_up
         &CommitOptions::new(),
     ))
     .unwrap();
-    let c3 = block_on_ready(host.commit_edition(
+    let c3_bare_first = block_on_ready(host.commit_edition(
         vec![
             CommitParentRef::bare(c1.commit_ref.cid().clone()),
             CommitParentRef::keyed(
@@ -854,19 +865,81 @@ fn walk_commit_history_terminates_on_synthetic_cycles_and_handles_diamond_key_up
         &CommitOptions::new(),
     ))
     .unwrap();
-
-    let w_upgrade =
-        block_on_ready(host.walk_commit_history(&c3.commit_ref, &HistoryWalkOptions::new()))
-            .unwrap();
-    assert_eq!(
-        w_upgrade.visited_cids(),
+    let c3_keyed_first = block_on_ready(host.commit_edition(
         vec![
-            c3.commit_ref.cid().clone(),
-            c2.commit_ref.cid().clone(),
-            c1.commit_ref.cid().clone(),
-        ]
-    );
-    assert!(w_upgrade.stopped_parents.is_empty());
+            CommitParentRef::keyed(
+                c2.commit_ref.cid().clone(),
+                c2.commit_ref.key().unwrap().clone(),
+            ),
+            CommitParentRef::bare(c1.commit_ref.cid().clone()),
+        ],
+        r_priv.clone(),
+        "merge keyed c2 + bare c1",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+
+    for c3 in [&c3_bare_first, &c3_keyed_first] {
+        // Unlimited depth: C1 is reported at depth 1 (not 2) and C0 at depth 2.
+        let w_full =
+            block_on_ready(host.walk_commit_history(&c3.commit_ref, &HistoryWalkOptions::new()))
+                .unwrap();
+        assert_eq!(
+            w_full
+                .entries
+                .iter()
+                .map(|e| (e.cid.clone(), e.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                (c3.commit_ref.cid().clone(), 0),
+                (c2.commit_ref.cid().clone(), 1),
+                (c1.commit_ref.cid().clone(), 1),
+                (c0.commit_ref.cid().clone(), 2),
+            ]
+        );
+        assert!(w_full.stopped_parents.is_empty());
+        assert!(!w_full.truncated);
+
+        // max_depth = 1: C1 is upgraded at depth 1 and visited (not MissingPermission);
+        // C0 (depth 2) is truncated.
+        let w_d1 = block_on_ready(
+            host.walk_commit_history(&c3.commit_ref, &HistoryWalkOptions::new().with_max_depth(1)),
+        )
+        .unwrap();
+        assert_eq!(
+            w_d1.entries
+                .iter()
+                .map(|e| (e.cid.clone(), e.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                (c3.commit_ref.cid().clone(), 0),
+                (c2.commit_ref.cid().clone(), 1),
+                (c1.commit_ref.cid().clone(), 1),
+            ]
+        );
+        assert!(w_d1.stopped_parents.is_empty());
+        assert!(w_d1.truncated);
+
+        // max_depth = 2: C1's own parent C0 is reachable at depth 2!
+        let w_d2 = block_on_ready(
+            host.walk_commit_history(&c3.commit_ref, &HistoryWalkOptions::new().with_max_depth(2)),
+        )
+        .unwrap();
+        assert_eq!(
+            w_d2.entries
+                .iter()
+                .map(|e| (e.cid.clone(), e.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                (c3.commit_ref.cid().clone(), 0),
+                (c2.commit_ref.cid().clone(), 1),
+                (c1.commit_ref.cid().clone(), 1),
+                (c0.commit_ref.cid().clone(), 2),
+            ]
+        );
+        assert!(w_d2.stopped_parents.is_empty());
+        assert!(!w_d2.truncated);
+    }
 
     // 3d. Bare-only encrypted parent stops with MissingPermission unless
     //     caller supplies extra_commit_keys.
@@ -903,6 +976,7 @@ fn walk_commit_history_terminates_on_synthetic_cycles_and_handles_diamond_key_up
         vec![
             c_bare_only.commit_ref.cid().clone(),
             c1.commit_ref.cid().clone(),
+            c0.commit_ref.cid().clone(),
         ]
     );
     assert!(w_with_extra.stopped_parents.is_empty());
@@ -1888,6 +1962,86 @@ fn rejects_keys_in_plaintext_and_confidentiality_downgrades_on_data_root_and_par
         }
     );
 
+    // GrantAllReachableKeyedHistory MUST NOT bypass confidentiality-downgrade
+    // validation on either direct or transitive locally retained keyed parents,
+    // and must leave LocalStore (envelopes and pending tips) untouched.
+    let usage_before_grant_all = reader_store.usage_snapshot();
+    let tips_before_grant_all = block_on_ready(reader.pending_local_commits()).unwrap();
+    let grant_all_direct_err = block_on_ready(
+        reader.enroll_commit_readers(
+            &downgraded_commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_local_tip_key(b"grant-all-direct-downgrade"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        grant_all_direct_err,
+        EnrollmentError::Object {
+            cid: plain_c1.commit_ref.cid().clone(),
+            source: ObjectError::ReferenceCodecMismatch,
+        }
+    );
+    assert_eq!(reader_store.usage_snapshot(), usage_before_grant_all);
+    assert_eq!(
+        block_on_ready(reader.pending_local_commit(b"grant-all-direct-downgrade")).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on_ready(reader.pending_local_commits()).unwrap(),
+        tips_before_grant_all
+    );
+
+    // Also test a transitive downgrade: valid outer commit -> Keyed(downgraded_commit) -> Keyed(plain_c1).
+    let transitive_outer_commit = Commit::new(
+        key_tree.root_ref,
+        vec![CommitParentRef::keyed(
+            downgraded_commit_ref.cid().clone(),
+            downgraded_commit_ref.key().unwrap().clone(),
+        )],
+        None,
+        "outer commit referencing downgraded ancestor",
+        None,
+        &CommitBounds::DRAFT_DEFAULT,
+    )
+    .unwrap();
+    let (transitive_outer_obj, transitive_outer_ref) = reader
+        .encode_commit(
+            &transitive_outer_commit,
+            CompressionCodec::NONE,
+            ObjectEncryption::Keyed,
+        )
+        .unwrap();
+    block_on_ready(reader.write_objects([transitive_outer_obj], &[])).unwrap();
+
+    let usage_before_transitive = reader_store.usage_snapshot();
+    let grant_all_transitive_err = block_on_ready(
+        reader.enroll_commit_readers(
+            &transitive_outer_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0x55)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history())
+                .with_local_tip_key(b"grant-all-transitive-downgrade"),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        grant_all_transitive_err,
+        EnrollmentError::Object {
+            cid: plain_c1.commit_ref.cid().clone(),
+            source: ObjectError::ReferenceCodecMismatch,
+        }
+    );
+    assert_eq!(reader_store.usage_snapshot(), usage_before_transitive);
+    assert_eq!(
+        block_on_ready(reader.pending_local_commit(b"grant-all-transitive-downgrade")).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on_ready(reader.pending_local_commits()).unwrap(),
+        tips_before_grant_all
+    );
+
     // 8e. Confidentiality downgrade on AccessEnvelope wrapping a Keyed ref to
     //     a plaintext Commit MUST fail read_commit_via_envelope and
     //     enroll_commit_readers_via_envelope with ReferenceCodecMismatch!
@@ -2187,4 +2341,644 @@ fn tight_budget_rollback_send_futures_diamond_key_conflicts_and_chain_extension(
     assert_eq!(full_walk.entries, expected_all);
     assert!(!full_walk.truncated);
     assert_eq!(full_walk.stopped_prev_index, None);
+}
+
+// ---------------------------------------------------------------------------
+// 10. Counting-store enrollment budget regression & suspended-flush concurrent
+//     pending-tip reader isolation
+// ---------------------------------------------------------------------------
+
+struct CountingGetStore {
+    inner: Arc<MemoryLocalStore>,
+    get_object_calls: Mutex<Vec<Cid>>,
+}
+
+impl CountingGetStore {
+    fn new(inner: Arc<MemoryLocalStore>) -> Self {
+        Self {
+            inner,
+            get_object_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn clear_reads(&self) {
+        self.get_object_calls.lock().unwrap().clear();
+    }
+
+    fn reads(&self) -> Vec<Cid> {
+        self.get_object_calls.lock().unwrap().clone()
+    }
+}
+
+impl LocalStore for CountingGetStore {
+    fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+        self.get_object_calls.lock().unwrap().push(cid.clone());
+        self.inner.get_object(cid)
+    }
+    fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.contains_object(cid)
+    }
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
+    }
+    fn put_object<'a>(
+        &'a self,
+        cid: &'a Cid,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_object(cid, bytes)
+    }
+    fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_object(cid)
+    }
+    fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+        self.inner.object_size(cid)
+    }
+    fn get_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.get_metadata(namespace, key)
+    }
+    fn put_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+        value: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_metadata(namespace, key, value)
+    }
+    fn delete_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_metadata(namespace, key)
+    }
+    fn list_metadata_keys<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+    ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.list_metadata_keys(namespace)
+    }
+    fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.pin_object(cid)
+    }
+    fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.unpin_object(cid)
+    }
+    fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_pinned(cid)
+    }
+    fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+        self.inner.pinned_cids()
+    }
+    fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
+        self.inner.storage_usage()
+    }
+    fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn enrollment_inspection_budget_bounds_mixed_authorized_and_unauthorized_reads() {
+    let net = TestNet::new();
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    let counting_store = Arc::new(CountingGetStore::new(Arc::clone(&raw_store)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("budget-steward")),
+        95,
+        Arc::clone(&counting_store),
+    );
+
+    let r_keyed = write_sample_tree(&host, ObjectEncryption::Keyed, b"budget-data").root_ref;
+    let g_auth = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r_keyed.clone(),
+        "g_auth",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let g_unauth = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r_keyed.clone(),
+        "g_unauth",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let p_unauth_1 = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r_keyed.clone(),
+        "p_unauth_1",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let p_unauth_2 = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r_keyed.clone(),
+        "p_unauth_2",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let p_auth = block_on_ready(host.commit_edition(
+        vec![
+            CommitParentRef::keyed(
+                g_auth.commit_ref.cid().clone(),
+                g_auth.commit_ref.key().unwrap().clone(),
+            ),
+            CommitParentRef::keyed(
+                g_unauth.commit_ref.cid().clone(),
+                g_unauth.commit_ref.key().unwrap().clone(),
+            ),
+        ],
+        r_keyed.clone(),
+        "p_auth",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let tip = block_on_ready(host.commit_edition(
+        vec![
+            CommitParentRef::keyed(
+                p_unauth_1.commit_ref.cid().clone(),
+                p_unauth_1.commit_ref.key().unwrap().clone(),
+            ),
+            CommitParentRef::keyed(
+                p_auth.commit_ref.cid().clone(),
+                p_auth.commit_ref.key().unwrap().clone(),
+            ),
+            CommitParentRef::keyed(
+                p_unauth_2.commit_ref.cid().clone(),
+                p_unauth_2.commit_ref.key().unwrap().clone(),
+            ),
+        ],
+        r_keyed.clone(),
+        "mixed tip",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+
+    let allowed = [
+        p_auth.commit_ref.cid().clone(),
+        g_auth.commit_ref.cid().clone(),
+    ];
+    let ancestor_reads = |reads: &[Cid]| -> Vec<Cid> {
+        reads
+            .iter()
+            .filter(|cid| *cid != tip.commit_ref.cid() && *cid != r_keyed.cid())
+            .cloned()
+            .collect()
+    };
+
+    // 10a. max_ancestors_checked = 0: zero ancestor reads, even for unauthorized
+    //      direct parents; all direct parents classified without storage lookups.
+    counting_store.clear_reads();
+    let err_zero = block_on_ready(
+        host.enroll_commit_readers(
+            &tip.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0xAA)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::withhold_unless_authorized(
+                allowed.clone(),
+                UnauthorizedHistoryAction::Reject,
+            ))
+            .with_max_ancestors_checked(0),
+        ),
+    )
+    .unwrap_err();
+    let mut expected_unauth_direct = vec![
+        p_unauth_1.commit_ref.cid().clone(),
+        p_unauth_2.commit_ref.cid().clone(),
+    ];
+    expected_unauth_direct.sort();
+    assert_eq!(
+        err_zero,
+        EnrollmentError::HistoryWithholdingRequired {
+            commit_cid: tip.commit_ref.cid().clone(),
+            unauthorized_keyed_ancestors: expected_unauth_direct.clone(),
+            unverified_keyed_ancestors: vec![p_auth.commit_ref.cid().clone()],
+        }
+    );
+    assert!(ancestor_reads(&counting_store.reads()).is_empty());
+
+    // 10b. max_ancestors_checked = 0 with AuthorBareParentCommit: fails closed
+    //      into authoring a fresh Bare-parent commit with zero ancestor reads.
+    counting_store.clear_reads();
+    let fresh_zero = block_on_ready(
+        host.enroll_commit_readers(
+            &tip.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0xAA)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::withhold_unless_authorized(
+                allowed.clone(),
+                UnauthorizedHistoryAction::AuthorBareParentCommit {
+                    committed_at: None,
+                    message: "budget-zero bare-parent enroll".to_owned(),
+                    author: None,
+                },
+            ))
+            .with_max_ancestors_checked(0)
+            .with_record_local_tip(false),
+        ),
+    )
+    .unwrap();
+    assert!(fresh_zero.is_fresh_commit());
+    assert!(ancestor_reads(&counting_store.reads()).is_empty());
+
+    // 10c. max_ancestors_checked = 1: inspects strictly 1 ancestor (p_unauth_1)
+    //      and classifies p_auth + p_unauth_2 without further storage reads.
+    counting_store.clear_reads();
+    let err_one = block_on_ready(
+        host.enroll_commit_readers(
+            &tip.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0xAA)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::withhold_unless_authorized(
+                allowed.clone(),
+                UnauthorizedHistoryAction::Reject,
+            ))
+            .with_max_ancestors_checked(1),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err_one,
+        EnrollmentError::HistoryWithholdingRequired {
+            commit_cid: tip.commit_ref.cid().clone(),
+            unauthorized_keyed_ancestors: expected_unauth_direct,
+            unverified_keyed_ancestors: vec![p_auth.commit_ref.cid().clone()],
+        }
+    );
+    assert_eq!(
+        ancestor_reads(&counting_store.reads()),
+        vec![p_unauth_1.commit_ref.cid().clone()]
+    );
+
+    // 10d. max_ancestors_checked = 2: inspects strictly 2 ancestors (p_unauth_1
+    //      and p_auth), enqueues p_auth's grandparents, then stops before
+    //      reading p_unauth_2, g_auth, or g_unauth.
+    counting_store.clear_reads();
+    let err_two = block_on_ready(
+        host.enroll_commit_readers(
+            &tip.commit_ref,
+            PublishAccessEnvelope::for_draft_recipients([key_from_byte(0xAA)]),
+            &EnrollmentOptions::new(EnrollmentHistoryPolicy::withhold_unless_authorized(
+                allowed,
+                UnauthorizedHistoryAction::Reject,
+            ))
+            .with_max_ancestors_checked(2),
+        ),
+    )
+    .unwrap_err();
+    let mut expected_unauth_two = vec![
+        p_unauth_1.commit_ref.cid().clone(),
+        p_unauth_2.commit_ref.cid().clone(),
+        g_unauth.commit_ref.cid().clone(),
+    ];
+    expected_unauth_two.sort();
+    assert_eq!(
+        err_two,
+        EnrollmentError::HistoryWithholdingRequired {
+            commit_cid: tip.commit_ref.cid().clone(),
+            unauthorized_keyed_ancestors: expected_unauth_two,
+            unverified_keyed_ancestors: vec![g_auth.commit_ref.cid().clone()],
+        }
+    );
+    assert_eq!(
+        ancestor_reads(&counting_store.reads()),
+        vec![
+            p_unauth_1.commit_ref.cid().clone(),
+            p_auth.commit_ref.cid().clone(),
+        ]
+    );
+}
+
+struct SuspendedFlushState {
+    suspend_next: bool,
+    in_flight: bool,
+    outcome: Option<Result<(), LocalStoreError>>,
+    waker: Option<Waker>,
+}
+
+struct SuspendedFlushStore {
+    inner: Arc<MemoryLocalStore>,
+    flush_state: Arc<Mutex<SuspendedFlushState>>,
+}
+
+impl SuspendedFlushStore {
+    fn new(inner: Arc<MemoryLocalStore>) -> Self {
+        Self {
+            inner,
+            flush_state: Arc::new(Mutex::new(SuspendedFlushState {
+                suspend_next: false,
+                in_flight: false,
+                outcome: None,
+                waker: None,
+            })),
+        }
+    }
+
+    fn suspend_next_flush(&self) {
+        let mut st = self.flush_state.lock().unwrap();
+        st.suspend_next = true;
+        st.in_flight = false;
+        st.outcome = None;
+        st.waker = None;
+    }
+
+    fn is_flush_suspended(&self) -> bool {
+        self.flush_state.lock().unwrap().in_flight
+    }
+
+    fn complete_suspended_flush(&self, outcome: Result<(), LocalStoreError>) {
+        let waker = {
+            let mut st = self.flush_state.lock().unwrap();
+            assert!(st.in_flight, "expected a suspended flush to complete");
+            st.outcome = Some(outcome);
+            st.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+struct SuspendedFlushFuture {
+    inner: Arc<MemoryLocalStore>,
+    state: Arc<Mutex<SuspendedFlushState>>,
+}
+
+impl Future for SuspendedFlushFuture {
+    type Output = Result<(), LocalStoreError>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let outcome = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(outcome) = st.outcome.take() {
+                st.in_flight = false;
+                Some(outcome)
+            } else {
+                st.waker = Some(cx.waker().clone());
+                None
+            }
+        };
+        match outcome {
+            None => Poll::Pending,
+            Some(Err(err)) => Poll::Ready(Err(err)),
+            Some(Ok(())) => {
+                let mut flush_fut = pin!(self.inner.flush());
+                flush_fut.as_mut().poll(cx)
+            }
+        }
+    }
+}
+
+impl LocalStore for SuspendedFlushStore {
+    fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
+        self.inner.get_object(cid)
+    }
+    fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.contains_object(cid)
+    }
+    fn is_object_durable<'a>(
+        &'a self,
+        cid: &'a Cid,
+    ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_object_durable(cid)
+    }
+    fn put_object<'a>(
+        &'a self,
+        cid: &'a Cid,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_object(cid, bytes)
+    }
+    fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_object(cid)
+    }
+    fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
+        self.inner.object_size(cid)
+    }
+    fn get_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.get_metadata(namespace, key)
+    }
+    fn put_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+        value: Arc<[u8]>,
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.put_metadata(namespace, key, value)
+    }
+    fn delete_metadata<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+        key: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.delete_metadata(namespace, key)
+    }
+    fn list_metadata_keys<'a>(
+        &'a self,
+        namespace: &'a MetadataNamespace,
+    ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
+        self.inner.list_metadata_keys(namespace)
+    }
+    fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.pin_object(cid)
+    }
+    fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        self.inner.unpin_object(cid)
+    }
+    fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        self.inner.is_pinned(cid)
+    }
+    fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
+        self.inner.pinned_cids()
+    }
+    fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
+        self.inner.storage_usage()
+    }
+    fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
+        let should_suspend = {
+            let mut st = self.flush_state.lock().unwrap();
+            if st.suspend_next {
+                st.suspend_next = false;
+                st.in_flight = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_suspend {
+            Box::pin(SuspendedFlushFuture {
+                inner: Arc::clone(&self.inner),
+                state: Arc::clone(&self.flush_state),
+            })
+        } else {
+            self.inner.flush()
+        }
+    }
+}
+
+#[test]
+fn pending_local_commit_reads_serialize_with_in_flight_flush_and_rollback() {
+    let net = TestNet::new();
+    let raw_store = Arc::new(MemoryLocalStore::unlimited());
+    let store = Arc::new(SuspendedFlushStore::new(Arc::clone(&raw_store)));
+    let host = net.host(
+        HostConfig::new(PeerId::new("atomic-tip-host")),
+        96,
+        Arc::clone(&store),
+    );
+
+    let r1 = write_sample_tree(&host, ObjectEncryption::Public, b"tip-v1").root_ref;
+    let r2 = block_on_ready(host.edit_dag_node(
+        &r1,
+        DagNodeEdit::set_leaf(["a"], b"tip-v2"),
+        &EditOptions::new(),
+    ))
+    .unwrap()
+    .root_ref;
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    // 10e. Default bare-CID tip keys: C2 deletes C1's metadata key and inserts
+    //      C2's metadata key before flush(). Concurrent readers MUST block
+    //      across the suspended flush and observe only C1 after rollback.
+    let c1 = block_on_ready(host.commit_edition(
+        Vec::new(),
+        r1.clone(),
+        "c1 default key",
+        &CommitOptions::new(),
+    ))
+    .unwrap();
+    let c1_key = c1.commit_ref.cid().as_canonical_bytes().to_vec();
+    let expected_c1_tip = PendingLocalCommitTip {
+        commit_cid: c1.commit_ref.cid().clone(),
+        envelope_cid: None,
+    };
+
+    store.suspend_next_flush();
+    let default_opts = CommitOptions::new();
+    let mut c2_fut = pin!(host.commit_edition(
+        vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
+        r2.clone(),
+        "c2 fails on flush",
+        &default_opts,
+    ));
+    assert!(matches!(c2_fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(store.is_flush_suspended());
+
+    // Confirm the raw backing store genuinely deleted C1's key and wrote an
+    // uncommitted replacement key during the flush window.
+    assert!(
+        block_on_ready(raw_store.get_metadata(&LOCAL_COMMITS_NAMESPACE, &c1_key))
+            .unwrap()
+            .is_none()
+    );
+    let raw_keys_mid_tx =
+        block_on_ready(raw_store.list_metadata_keys(&LOCAL_COMMITS_NAMESPACE)).unwrap();
+    assert_eq!(raw_keys_mid_tx.len(), 1);
+    let uncommitted_c2_key = raw_keys_mid_tx[0].to_vec();
+    assert_ne!(uncommitted_c2_key, c1_key);
+
+    // Concurrent pending-tip readers MUST NOT observe the missing C1, the
+    // uncommitted C2, or an inconsistent listing while flush is suspended.
+    let mut read_c1_fut = pin!(host.pending_local_commit(&c1_key));
+    let mut read_c2_fut = pin!(host.pending_local_commit(&uncommitted_c2_key));
+    let mut read_all_fut = pin!(host.pending_local_commits());
+    assert!(matches!(read_c1_fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(matches!(read_c2_fut.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(matches!(read_all_fut.as_mut().poll(&mut cx), Poll::Pending));
+
+    // Fail the suspended flush -> commit rolls back cleanly and releases gate.
+    store.complete_suspended_flush(Err(LocalStoreError::Io("simulated flush error".to_owned())));
+    let c2_err = match c2_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(err)) => err,
+        other => panic!("expected failed commit after flush error, got {other:?}"),
+    };
+    assert!(matches!(
+        c2_err,
+        PublishError::LocalStore(LocalStoreError::Io(_))
+    ));
+
+    // Now every queued concurrent reader completes and observes ONLY durable C1!
+    assert_eq!(
+        read_c1_fut.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(Some(expected_c1_tip.clone())))
+    );
+    assert_eq!(read_c2_fut.as_mut().poll(&mut cx), Poll::Ready(Ok(None)));
+    assert_eq!(
+        read_all_fut.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(vec![(c1_key.clone(), expected_c1_tip)]))
+    );
+
+    // 10f. Explicit scope key: verify overwrite rollback AND successful flush
+    //      visibility after release.
+    let scope = b"county-archive";
+    let scoped_opts = CommitOptions::new().with_local_tip_key(scope.as_slice());
+    let sc1 =
+        block_on_ready(host.commit_edition(Vec::new(), r1, "scoped c1", &scoped_opts)).unwrap();
+    let expected_sc1 = PendingLocalCommitTip {
+        commit_cid: sc1.commit_ref.cid().clone(),
+        envelope_cid: None,
+    };
+
+    // Suspend & fail overwrite -> concurrent reader observes sc1.
+    store.suspend_next_flush();
+    let mut sc2_fail_fut = pin!(host.commit_edition(
+        vec![CommitParentRef::bare(sc1.commit_ref.cid().clone())],
+        r2.clone(),
+        "scoped c2 rolled back",
+        &scoped_opts,
+    ));
+    assert!(matches!(sc2_fail_fut.as_mut().poll(&mut cx), Poll::Pending));
+    let mut read_scope_fail = pin!(host.pending_local_commit(scope));
+    assert!(matches!(
+        read_scope_fail.as_mut().poll(&mut cx),
+        Poll::Pending
+    ));
+    store.complete_suspended_flush(Err(LocalStoreError::Io("scoped flush failed".to_owned())));
+    assert!(matches!(
+        sc2_fail_fut.as_mut().poll(&mut cx),
+        Poll::Ready(Err(PublishError::LocalStore(LocalStoreError::Io(_))))
+    ));
+    assert_eq!(
+        read_scope_fail.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(Some(expected_sc1)))
+    );
+
+    // Suspend & succeed overwrite -> concurrent reader waits until flush
+    // succeeds and then observes committed sc2.
+    store.suspend_next_flush();
+    let mut sc2_ok_fut = pin!(host.commit_edition(
+        vec![CommitParentRef::bare(sc1.commit_ref.cid().clone())],
+        r2,
+        "scoped c2 committed",
+        &scoped_opts,
+    ));
+    assert!(matches!(sc2_ok_fut.as_mut().poll(&mut cx), Poll::Pending));
+    let mut read_scope_ok = pin!(host.pending_local_commit(scope));
+    assert!(matches!(
+        read_scope_ok.as_mut().poll(&mut cx),
+        Poll::Pending
+    ));
+    store.complete_suspended_flush(Ok(()));
+    let sc2 = match sc2_ok_fut.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(pub_commit)) => pub_commit,
+        other => panic!("expected committed sc2, got {other:?}"),
+    };
+    assert_eq!(
+        read_scope_ok.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(Some(PendingLocalCommitTip {
+            commit_cid: sc2.commit_ref.cid().clone(),
+            envelope_cid: None,
+        })))
+    );
 }

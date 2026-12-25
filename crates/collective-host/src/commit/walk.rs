@@ -232,6 +232,18 @@ struct QueuedCommitItem {
     referenced_by: Option<Cid>,
 }
 
+fn enqueue_by_depth(queue: &mut VecDeque<QueuedCommitItem>, item: QueuedCommitItem) {
+    if queue.back().is_none_or(|back| back.depth <= item.depth) {
+        queue.push_back(item);
+        return;
+    }
+    let insert_pos = queue
+        .iter()
+        .position(|queued| queued.depth > item.depth)
+        .unwrap_or(queue.len());
+    queue.insert(insert_pos, item);
+}
+
 fn check_verified_parent_consistency(
     effective_ref: &ObjectRef,
     meta: &VerifiedCommitMeta,
@@ -428,7 +440,8 @@ pub async fn walk_commit_history_with_loader<L: CommitLoader + ?Sized>(
                 continue;
             }
 
-            // 2. Already queued: check key consistency or upgrade Bare -> Keyed.
+            // 2. Already queued: check key consistency, upgrade Bare -> Keyed,
+            //    and preserve minimum discovered depth if a shorter path arrived.
             if let Some(existing_ref) = queued_refs.get_mut(parent_cid) {
                 match (&*existing_ref, &effective_ref) {
                     (ObjectRef::Keyed { key: k1, .. }, ObjectRef::Keyed { key: k2, .. })
@@ -445,28 +458,53 @@ pub async fn walk_commit_history_with_loader<L: CommitLoader + ?Sized>(
                     }
                     _ => {}
                 }
+                if let Some(pos) = queue.iter().position(|queued| &queued.cid == parent_cid)
+                    && queue[pos].depth > next_depth
+                {
+                    let mut existing_item = queue
+                        .remove(pos)
+                        .expect("queued index came from position search");
+                    existing_item.depth = next_depth;
+                    existing_item.referenced_by = Some(item.cid.clone());
+                    enqueue_by_depth(&mut queue, existing_item);
+                }
                 continue;
             }
 
             // 3. Previously stopped: if a later branch delivers a Keyed ref
-            //    for a parent that stopped with MissingPermission, upgrade it.
-            if let Some((_, stopped)) = stopped_map.get(parent_cid) {
+            //    for a parent that stopped with MissingPermission, upgrade it
+            //    while preserving its minimum discovered depth.
+            if let Some((_, stopped)) = stopped_map.get_mut(parent_cid) {
                 if matches!(stopped.reason, HistoryParentStopReason::MissingPermission)
                     && effective_ref.is_keyed()
                 {
-                    if options.max_depth.is_some_and(|limit| next_depth > limit)
+                    let upgraded_depth = stopped.depth.min(next_depth);
+                    let referenced_by = if stopped.depth <= next_depth {
+                        stopped.referenced_by.clone()
+                    } else {
+                        item.cid.clone()
+                    };
+                    stopped_map.remove(parent_cid);
+                    if options
+                        .max_depth
+                        .is_some_and(|limit| upgraded_depth > limit)
                         || entries.len().saturating_add(1) >= options.max_commits
                     {
                         truncated = true;
                         continue;
                     }
-                    stopped_map.remove(parent_cid);
                     queued_refs.insert(parent_cid.clone(), effective_ref);
-                    queue.push_back(QueuedCommitItem {
-                        cid: parent_cid.clone(),
-                        depth: next_depth,
-                        referenced_by: Some(item.cid.clone()),
-                    });
+                    enqueue_by_depth(
+                        &mut queue,
+                        QueuedCommitItem {
+                            cid: parent_cid.clone(),
+                            depth: upgraded_depth,
+                            referenced_by: Some(referenced_by),
+                        },
+                    );
+                } else if next_depth < stopped.depth {
+                    stopped.depth = next_depth;
+                    stopped.referenced_by = item.cid.clone();
                 }
                 continue;
             }
@@ -482,11 +520,14 @@ pub async fn walk_commit_history_with_loader<L: CommitLoader + ?Sized>(
             }
 
             queued_refs.insert(parent_cid.clone(), effective_ref);
-            queue.push_back(QueuedCommitItem {
-                cid: parent_cid.clone(),
-                depth: next_depth,
-                referenced_by: Some(item.cid.clone()),
-            });
+            enqueue_by_depth(
+                &mut queue,
+                QueuedCommitItem {
+                    cid: parent_cid.clone(),
+                    depth: next_depth,
+                    referenced_by: Some(item.cid.clone()),
+                },
+            );
         }
 
         entries.push(CommitHistoryEntry {
