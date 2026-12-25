@@ -141,6 +141,25 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
   enforcement, paired bootstrap CIs, Wilcoxon/sign tests, and Markdown diffing.
 - `src/json.rs` — RFC 8259 JSON parser and deterministic sorted-key canonical
   UTF-8 serializer preserving exact `u64`/`u128` counters.
+- `tests/sim_cli_e2e/` — Multi-file `sim_cli_e2e` integration test binary:
+  - `tests/sim_cli_e2e/main.rs` — Integration test binary root and submodule
+    declarations.
+  - `tests/sim_cli_e2e/harness.rs` — Shared CLI execution, temporary directory,
+    SHA-256, canonical sorted-key `TestJson` parser, committed-file discovery,
+    and link-profile fixture helpers.
+  - `tests/sim_cli_e2e/stage1_library.rs` — Stage 1 Oak/Pine wire-byte fixture
+    helpers and core library/CLI end-to-end tests.
+  - `tests/sim_cli_e2e/smoke_and_compare.rs` — Committed Stage 2 scorecard
+    artifact verification, compare failure diagnostics, and `compare` CLI
+    enforcement tests.
+  - `tests/sim_cli_e2e/stage2_dag.rs` — Stage 2 synthetic generic-DAG
+    dual-profile determinism, durability/hosting-cost, edit-cost/Dimensions 1–4
+    `compare`, and shared-DAG determinism/validation tests.
+  - `tests/sim_cli_e2e/committed_scenarios.rs` — Committed Full ADR, Stage 2
+    smoke, and Holdout manifest validation, isolation, and determinism tests.
+- `tests/stage2_suites_e2e.rs` — Synthetic end-to-end integration tests for
+  Stage 2 suite subcommands, `--jobs` parallelism, per-cohort link overrides,
+  and matched tight-budget edition-retirement diagnostics.
 
 ## Usage
 

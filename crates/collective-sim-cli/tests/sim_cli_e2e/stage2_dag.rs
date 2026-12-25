@@ -1,0 +1,961 @@
+//! Stage 2 synthetic generic-DAG end-to-end integration tests covering
+//! dual-profile determinism, durability/hosting cost, edit cost and Dimensions
+//! 1–4 `compare`, and shared-DAG determinism/validation.
+
+use std::fs;
+use std::path::Path;
+
+use crate::harness::{
+    TempTestDir, TestJson, assert_compare_succeeded, direct_profile_json, run_cli, tor_profile_json,
+};
+
+#[test]
+fn stage2_dag_dual_profile_separate_process_determinism_check() {
+    let dir = TempTestDir::new("stage2-dual-determinism");
+    let dual_profile_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/profiles/dual.json");
+
+    let scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-dag-dual-e2e",
+  "windows": {
+    "warmup_ms": 6000,
+    "measurement_ms": 34000,
+    "read_timeout_ms": 5000
+  },
+  "hosts": {
+    "count": 8,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 2 },
+      { "cohort": "direct", "count": 2 },
+      { "cohort": "nat_broadband", "count": 2 },
+      { "cohort": "tor", "count": 2 }
+    ],
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 2500,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 2,
+    "fan_out": 3,
+    "leaf_bytes": 4096,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 2000,
+    "initial_jitter_max_ms": 500,
+    "wake_jitter_max_ms": 200,
+    "warmup_convergence_ms": 6000
+  },
+  "sleep_outages": [
+    {
+      "hosts": [5, 7],
+      "sleep_at_ms": 8000,
+      "duration_ms": 2000
+    }
+  ],
+  "edits": [
+    {
+      "at_ms": 11000,
+      "convergence_deadline_ms": 10000,
+      "editor_host": 0,
+      "leaf_index": 4,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 22000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 1000
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 25000,
+      "repair_horizon_ms": 14000,
+      "fraction_bps": 2500,
+      "include_original_publisher": true
+    }
+  ]
+}"#;
+
+    let scenario_path = dir.write_file("stage2-dag-dual.json", scenario);
+    let out1 = dir.path("proc1.json");
+    let out2 = dir.path("proc2.json");
+
+    let proc1 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        dual_profile_path.to_str().unwrap(),
+        "--seeds",
+        "4242",
+        "--output",
+        out1.to_str().unwrap(),
+    ]);
+    let proc2 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        dual_profile_path.to_str().unwrap(),
+        "--seeds",
+        "4242",
+        "--output",
+        out2.to_str().unwrap(),
+    ]);
+
+    assert!(
+        proc1.status.success(),
+        "Stage 2 dual E2E proc1 failed:\nstderr={}",
+        String::from_utf8_lossy(&proc1.stderr)
+    );
+    assert!(proc2.status.success());
+
+    let stdout1 = String::from_utf8_lossy(&proc1.stdout);
+    assert!(stdout1.contains("Dimension 2 (Durability):"));
+    assert!(stdout1.contains("Dimension 3 (Hosting Cost):"));
+    assert!(stdout1.contains("Dimension 4 (Edit Cost, converged="));
+    assert!(stdout1.contains("Stage 2 Driver Telemetry:"));
+    assert!(stdout1.contains("edit[0]: objects_changed=3"));
+    assert!(stdout1.contains("departure[0]:"));
+    assert_eq!(proc1.stdout, proc2.stdout);
+    let json1_raw = fs::read_to_string(&out1).unwrap();
+    let json2_raw = fs::read_to_string(&out2).unwrap();
+    assert_eq!(json1_raw, json2_raw);
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(&json1_raw);
+    let dims =
+        parsed.obj()["scenarios"].obj()["stage2-dag-dual-e2e"].obj()["dual"].obj()["dimensions"]
+            .obj();
+    assert_eq!(
+        dims["opening_speed"].obj()["status"].as_str(),
+        "not_yet_active"
+    );
+    assert_eq!(dims["durability"].obj()["status"].as_str(), "active");
+    assert_eq!(dims["hosting_cost"].obj()["status"].as_str(), "active");
+    assert_eq!(dims["edit_cost"].obj()["status"].as_str(), "active");
+    for stage3_4 in ["fairness", "attack_survival", "privacy", "ease_of_use"] {
+        assert_eq!(dims[stage3_4].obj()["status"].as_str(), "not_yet_active");
+    }
+}
+
+#[test]
+fn stage2_durability_and_hosting_cost_canonical_json_and_daily_rate() {
+    let dir = TempTestDir::new("stage2-dim2-dim3-e2e");
+    let direct_path = dir.write_file("direct.json", direct_profile_json());
+
+    // 1. Multi-seed Stage 2 durability + hosting cost scenario with edits,
+    //    edition retirement, and permanent departure (including publisher).
+    let multi_seed_scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-dim2-dim3-multi-seed",
+  "suite": "pr_smoke",
+  "windows": {
+    "warmup_ms": 5000,
+    "measurement_ms": 30000,
+    "read_timeout_ms": 4000
+  },
+  "hosts": {
+    "count": 8,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 2 },
+      { "cohort": "broadband", "count": 6 }
+    ],
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 2000,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 2,
+    "fan_out": 3,
+    "leaf_bytes": 4096,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 1500,
+    "initial_jitter_max_ms": 400,
+    "wake_jitter_max_ms": 150,
+    "warmup_convergence_ms": 5000
+  },
+  "edits": [
+    {
+      "at_ms": 7000,
+      "convergence_deadline_ms": 6000,
+      "editor_host": 0,
+      "leaf_index": 4,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 14000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 1000
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 18000,
+      "repair_horizon_ms": 16000,
+      "fraction_bps": 2500,
+      "include_original_publisher": true
+    }
+  ]
+}"#;
+    let multi_path = dir.write_file("multi.json", multi_seed_scenario);
+    let multi_out = dir.path("multi-out.json");
+    let multi_res = run_cli(&[
+        "run",
+        "--scenario",
+        multi_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "1000..=1002",
+        "--output",
+        multi_out.to_str().unwrap(),
+    ]);
+    assert!(
+        multi_res.status.success(),
+        "multi-seed Stage 2 run failed:\nstderr={}",
+        String::from_utf8_lossy(&multi_res.stderr)
+    );
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&multi_out).expect("read multi json"),
+    );
+    let dims = parsed.obj()["scenarios"].obj()["stage2-dim2-dim3-multi-seed"].obj()["direct"].obj()
+        ["dimensions"]
+        .obj();
+
+    // Dimension 2 (Durability) assertions.
+    let dur = dims["durability"].obj();
+    assert_eq!(dur["status"].as_str(), "active");
+    assert!(dur["recovery_completed"].as_bool());
+    assert_eq!(dur["recovery_scope"].as_str(), "full");
+    let dur_metrics = dur["metrics"].obj();
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["worst"].as_f64(),
+        0.0
+    );
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["per_seed_bytes"]
+            .arr()
+            .len(),
+        3
+    );
+    assert!(dur_metrics["recovery_time_s"].obj()["recovery_completed"].as_bool());
+    assert_eq!(
+        dur_metrics["recovery_time_s"].obj()["per_seed_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    assert_eq!(
+        dur_metrics["time_below_k2_s"].obj()["per_seed_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    assert_eq!(
+        dur["diagnostics"].obj()["unrestored_object_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+
+    // Dimension 3 (Hosting Cost) assertions.
+    let hc = dims["hosting_cost"].obj();
+    assert_eq!(hc["status"].as_str(), "active");
+    let hc_metrics = hc["metrics"].obj();
+    assert!(hc_metrics["storage_gb_per_useful_gb"].obj()["median"].as_f64() >= 2.0);
+    assert_eq!(
+        hc_metrics["storage_gb_per_useful_gb"].obj()["per_seed_byte_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    let traffic = hc_metrics["traffic_gb_per_useful_gb"].obj();
+    assert!(traffic["median"].as_f64() > 0.0);
+    let egress_bytes = traffic["egress"].obj()["per_seed_bytes"].arr()[0].as_u64();
+    let ingress_bytes = traffic["ingress"].obj()["per_seed_bytes"].arr()[0].as_u64();
+    let total_bytes = traffic["per_seed_wire_bytes"].arr()[0].as_u64();
+    assert_eq!(egress_bytes + ingress_bytes, total_bytes);
+    // Short window (30s < 0.25 days) omits daily traffic rate.
+    assert!(!hc_metrics.contains_key("traffic_gb_per_useful_gb_per_day"));
+
+    let hc_diag = hc["diagnostics"].obj();
+    assert!(!hc_diag["steady_state_daily_rate_applicable"].as_bool());
+    assert!(hc_diag["control_traffic_fraction"].obj()["median"].as_f64() > 0.0);
+    assert!(hc_diag["state_bytes_per_host"].obj()["median"].as_f64() > 0.0);
+    assert!(hc_diag["index_entries_per_host"].obj()["median"].as_f64() > 0.0);
+
+    // Stage 3-4 remain not_yet_active.
+    for inactive in ["fairness", "attack_survival", "privacy", "ease_of_use"] {
+        assert_eq!(dims[inactive].obj()["status"].as_str(), "not_yet_active");
+    }
+
+    // 2. Unrecovered redundancy + steady-state window (exact 0.25 days = 6h = 21_600_000ms)
+    //    proving recovery_time_s = null, recovery_completed = false, exact unrestored_object_fraction,
+    //    and traffic_gb_per_useful_gb_per_day == 4.0 * traffic_gb_per_useful_gb with u128 byte-ns!
+    let steady_unrecovered = r#"{
+  "schema_version": 1,
+  "name": "stage2-steady-daily-and-unrecovered",
+  "windows": {
+    "warmup_ms": 1000,
+    "measurement_ms": 21600000,
+    "read_timeout_ms": 4000
+  },
+  "hosts": {
+    "count": 4,
+    "storage_budget_bytes": 10485760,
+    "reader_initial_cache": "empty",
+    "cohorts": [
+      { "cohort": "fiber", "count": 1 },
+      { "cohort": "broadband", "count": 3 }
+    ],
+    "peer_order": "configured",
+    "request_timeout_ms": 2000
+  },
+  "dag": {
+    "depth": 1,
+    "fan_out": 2,
+    "leaf_bytes": 4096,
+    "publish_mode": "public",
+    "pin_published_roots": true,
+    "publisher_hosts": [0],
+    "initial_replica_hosts": [1, 2]
+  },
+  "replication": {
+    "enabled": false,
+    "k_target": 3
+  },
+  "departures": [
+    {
+      "at_ms": 5000,
+      "repair_horizon_ms": 10000,
+      "hosts": [2]
+    }
+  ],
+  "workload": {
+    "requests": [
+      { "at_ms": 2000, "reader_host": 3, "leaf_index": 0 }
+    ]
+  }
+}"#;
+    let steady_path = dir.write_file("steady.json", steady_unrecovered);
+    let steady_out = dir.path("steady-out.json");
+    let steady_res = run_cli(&[
+        "run",
+        "--scenario",
+        steady_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "2000",
+        "--output",
+        steady_out.to_str().unwrap(),
+    ]);
+    assert!(
+        steady_res.status.success(),
+        "steady-state unrecovered run failed:\nstderr={}",
+        String::from_utf8_lossy(&steady_res.stderr)
+    );
+
+    let steady_parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&steady_out).expect("read steady json"),
+    );
+    let sdims = steady_parsed.obj()["scenarios"].obj()["stage2-steady-daily-and-unrecovered"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj();
+
+    // Unrecovered durability checks.
+    let sdur = sdims["durability"].obj();
+    assert_eq!(sdur["status"].as_str(), "active");
+    assert!(!sdur["recovery_completed"].as_bool());
+    assert_eq!(sdur["recovery_scope"].as_str(), "full");
+    let sdur_m = sdur["metrics"].obj();
+    assert!(sdur_m["recovery_time_s"].obj()["median"].is_null());
+    assert!(!sdur_m["recovery_time_s"].obj()["recovery_completed"].as_bool());
+    assert_eq!(sdur_m["time_below_k2_s"].obj()["median"].as_f64(), 0.0);
+    assert_eq!(
+        sdur["diagnostics"].obj()["unrestored_object_fraction"].obj()["median"].as_f64(),
+        1.0
+    );
+
+    // Steady-state daily rate checks (exact 0.25 day window -> daily == 4 * window traffic).
+    let shc = sdims["hosting_cost"].obj();
+    assert_eq!(shc["status"].as_str(), "active");
+    assert!(shc["diagnostics"].obj()["steady_state_daily_rate_applicable"].as_bool());
+    let shc_m = shc["metrics"].obj();
+    let window_traffic = shc_m["traffic_gb_per_useful_gb"].obj()["median"].as_f64();
+    let daily_traffic = shc_m["traffic_gb_per_useful_gb_per_day"].obj()["median"].as_f64();
+    assert!(window_traffic > 0.0);
+    assert!(
+        (daily_traffic - 4.0 * window_traffic).abs() < 1e-9,
+        "expected daily traffic ({daily_traffic}) == 4 * window traffic ({window_traffic})"
+    );
+    // Verify u128 byte-ns integral fits > u64::MAX without precision loss!
+    let storage_pair = shc_m["storage_gb_per_useful_gb"].obj()["per_seed_byte_ns"].arr()[0].arr();
+    assert!(storage_pair[0].as_u128() > 0);
+    assert_eq!(
+        storage_pair[1].as_u128(),
+        8_192u128 * 21_600_000_000_000u128
+    );
+}
+
+#[test]
+fn stage2_edit_cost_and_dimensions_1_to_4_compare_cli_e2e() {
+    let dir = TempTestDir::new("stage2-dim4-and-compare-e2e");
+    let scenarios_dir = dir.path("scenarios");
+    let profiles_dir = dir.path("profiles");
+    fs::create_dir_all(&scenarios_dir).unwrap();
+    fs::create_dir_all(&profiles_dir).unwrap();
+
+    fs::write(profiles_dir.join("direct.json"), direct_profile_json()).unwrap();
+    fs::write(profiles_dir.join("tor.json"), tor_profile_json()).unwrap();
+
+    // Focused Scenario A: Opening Speed only (leaves Stage 2 dimensions not_yet_active).
+    let open_scenario = r#"{
+  "schema_version": 1,
+  "name": "s2-open",
+  "suite": "pr_smoke",
+  "seed_set_id": "stage2-e2e-v1",
+  "seeds": [2000, 2001, 2002],
+  "windows": { "warmup_ms": 200, "measurement_ms": 8000, "read_timeout_ms": 3000 },
+  "hosts": {
+    "count": 3,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 1 },
+      { "cohort": "broadband", "count": 2 }
+    ],
+    "cache_policy": "disabled",
+    "peer_order": "configured",
+    "request_timeout_ms": 2500
+  },
+  "collection": {
+    "books": [{ "title": "Archive", "page_count": 3, "page_bytes": 1024 }],
+    "publisher_hosts": [0]
+  },
+  "workload": {
+    "requests": [
+      { "at_ms": 200, "reader_host": 1, "book": "Archive", "page": 1 },
+      { "at_ms": 1500, "reader_host": 2, "book": "Archive", "page": 2 }
+    ]
+  }
+}"#;
+
+    // Focused Scenario B: Durability + Hosting Cost + Edit Cost (no reads -> opening_speed not_yet_active).
+    let stage2_scenario = r#"{
+  "schema_version": 1,
+  "name": "s2-edits-and-departures",
+  "suite": "pr_smoke",
+  "seed_set_id": "stage2-e2e-v1",
+  "seeds": [2000, 2001, 2002],
+  "windows": { "warmup_ms": 15000, "measurement_ms": 100000, "read_timeout_ms": 6000 },
+  "hosts": {
+    "count": 5,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 2 },
+      { "cohort": "broadband", "count": 3 }
+    ],
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 5000,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 2,
+    "fan_out": 2,
+    "leaf_bytes": 2048,
+    "publish_mode": "public",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 2000,
+    "initial_jitter_max_ms": 300,
+    "wake_jitter_max_ms": 150,
+    "warmup_convergence_ms": 15000
+  },
+  "edits": [
+    {
+      "at_ms": 18000,
+      "convergence_deadline_ms": 25000,
+      "editor_host": 0,
+      "leaf_index": 0,
+      "mutation": "in_place"
+    },
+    {
+      "at_ms": 45000,
+      "convergence_deadline_ms": 25000,
+      "editor_host": 0,
+      "subtree_prefix": [0],
+      "mutation": "prepend_insert",
+      "insert_bytes": 32
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 75000,
+      "repair_horizon_ms": 35000,
+      "hosts": [1]
+    }
+  ]
+}"#;
+
+    fs::write(scenarios_dir.join("s2-open.json"), open_scenario).unwrap();
+    fs::write(
+        scenarios_dir.join("s2-edits-and-departures.json"),
+        stage2_scenario,
+    )
+    .unwrap();
+
+    let baseline_path = dir.path("stage2-baseline.json");
+    let smoke_res = run_cli(&[
+        "smoke",
+        "--scenarios-dir",
+        scenarios_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+        "--output",
+        baseline_path.to_str().unwrap(),
+    ]);
+    assert!(
+        smoke_res.status.success(),
+        "Stage 2 multi-scenario smoke failed:\nstderr={}",
+        String::from_utf8_lossy(&smoke_res.stderr)
+    );
+
+    let baseline_raw = fs::read_to_string(&baseline_path).unwrap();
+    let baseline_parsed = TestJson::parse_and_assert_canonical_key_order(&baseline_raw);
+
+    // Verify Dimension 4 (Edit Cost) canonical JSON on s2-edits-and-departures.
+    let s2_direct_dims = baseline_parsed.obj()["scenarios"].obj()["s2-edits-and-departures"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj();
+    assert_eq!(
+        s2_direct_dims["opening_speed"].obj()["status"].as_str(),
+        "not_yet_active"
+    );
+    let ec = s2_direct_dims["edit_cost"].obj();
+    assert_eq!(ec["status"].as_str(), "active");
+    assert!(ec["edit_converged"].as_bool());
+    let ec_m = ec["metrics"].obj();
+    assert_eq!(
+        ec_m["shards_changed_per_edit_p50"].obj()["unit"].as_str(),
+        "objects_pre_sharding"
+    );
+    // Edit 0 (leaf 0) -> 3 objects; Edit 1 (subtree [0], 2 leaves) -> 4 objects.
+    // Nearest-rank across 2 edits: p50 = 3, p95 = 4 (never summed to 7!).
+    assert_eq!(
+        ec_m["shards_changed_per_edit_p50"].obj()["median"].as_u64(),
+        3
+    );
+    assert_eq!(
+        ec_m["shards_changed_per_edit_p95"].obj()["median"].as_u64(),
+        4
+    );
+    assert!(ec_m["bytes_sent_per_edit_p50"].obj()["median"].as_u64() > 0);
+    assert!(ec_m["edit_propagation_time_p50_s"].obj()["median"].as_f64() > 0.0);
+    assert_eq!(
+        ec["diagnostics"].obj()["per_seed_edits"].arr()[0]
+            .arr()
+            .len(),
+        2
+    );
+
+    let thresholds_json = r#"{
+  "active_stage": 2,
+  "bootstrap_resamples": 1000,
+  "bootstrap_seed": 20261223,
+  "dimensions": {
+    "attack_survival": { "stage": 3, "status": "not_yet_active" },
+    "durability": { "stage": 2, "status": "active" },
+    "ease_of_use": { "stage": 4, "status": "not_yet_active" },
+    "edit_cost": { "stage": 2, "status": "active" },
+    "fairness": { "stage": 3, "status": "not_yet_active" },
+    "hosting_cost": { "stage": 2, "status": "active" },
+    "opening_speed": { "stage": 1, "status": "active" },
+    "privacy": { "stage": 3, "status": "not_yet_active" }
+  },
+  "safety_invariants": {
+    "corrupt_accepted_count_max": 0,
+    "pinned_eviction_count_max": 0,
+    "require_trace_determinism": true,
+    "storage_budget_violations_max": 0
+  },
+  "scenarios": {
+    "s2-edits-and-departures": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": { "direction": "lower_is_better", "floor": 0.0, "target": 0.0, "unit": "rate", "worst_seed_floor": 0.0 },
+          "recovery_time_s": { "direction": "lower_is_better", "floor": 15.0, "target": 5.0, "unit": "s" },
+          "time_below_k2_s": { "direction": "lower_is_better", "floor": 15.0, "target": 2.0, "unit": "s" }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": { "direction": "lower_is_better", "floor": 200000.0, "target": 10000.0, "unit": "bytes" },
+          "bytes_sent_per_edit_p95": { "direction": "lower_is_better", "floor": 250000.0, "target": 15000.0, "unit": "bytes" },
+          "edit_propagation_time_p50_s": { "direction": "lower_is_better", "floor": 10.0, "target": 2.0, "unit": "s" },
+          "edit_propagation_time_p95_s": { "direction": "lower_is_better", "floor": 10.0, "target": 4.0, "unit": "s" },
+          "shards_changed_per_edit_p50": { "direction": "lower_is_better", "floor": 6.0, "target": 3.0, "unit": "objects_pre_sharding" },
+          "shards_changed_per_edit_p95": { "direction": "lower_is_better", "floor": 8.0, "target": 4.0, "unit": "objects_pre_sharding" }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": { "direction": "lower_is_better", "floor": 20.0, "target": 3.5, "unit": "GB/GB" },
+          "traffic_gb_per_useful_gb": { "direction": "lower_is_better", "floor": 100.0, "target": 5.0, "unit": "GB/GB" }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": { "direction": "lower_is_better", "floor": 0.0, "target": 0.0, "unit": "rate", "worst_seed_floor": 0.0 },
+          "recovery_time_s": { "direction": "lower_is_better", "floor": 35.0, "target": 5.0, "unit": "s" },
+          "time_below_k2_s": { "direction": "lower_is_better", "floor": 35.0, "target": 2.0, "unit": "s" }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": { "direction": "lower_is_better", "floor": 200000.0, "target": 10000.0, "unit": "bytes" },
+          "bytes_sent_per_edit_p95": { "direction": "lower_is_better", "floor": 250000.0, "target": 15000.0, "unit": "bytes" },
+          "edit_propagation_time_p50_s": { "direction": "lower_is_better", "floor": 25.0, "target": 2.0, "unit": "s" },
+          "edit_propagation_time_p95_s": { "direction": "lower_is_better", "floor": 25.0, "target": 4.0, "unit": "s" },
+          "shards_changed_per_edit_p50": { "direction": "lower_is_better", "floor": 6.0, "target": 3.0, "unit": "objects_pre_sharding" },
+          "shards_changed_per_edit_p95": { "direction": "lower_is_better", "floor": 8.0, "target": 4.0, "unit": "objects_pre_sharding" }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": { "direction": "lower_is_better", "floor": 20.0, "target": 3.5, "unit": "GB/GB" },
+          "traffic_gb_per_useful_gb": { "direction": "lower_is_better", "floor": 100.0, "target": 5.0, "unit": "GB/GB" }
+        }
+      }
+    },
+    "s2-open": {
+      "direct": {
+        "opening_speed": {
+          "read_bandwidth_amplification": { "direction": "lower_is_better", "floor": 5.0, "target": 1.2, "unit": "ratio" },
+          "read_success_rate": { "direction": "higher_is_better", "floor": 0.95, "target": 1.0, "unit": "rate", "worst_seed_floor": 0.9 },
+          "ttfp_p50_ms": { "direction": "lower_is_better", "floor": 1000.0, "target": 100.0, "unit": "ms" },
+          "ttfp_p95_ms": { "direction": "lower_is_better", "floor": 2000.0, "target": 300.0, "unit": "ms" }
+        }
+      },
+      "tor": {
+        "opening_speed": {
+          "read_bandwidth_amplification": { "direction": "lower_is_better", "floor": 5.0, "target": 1.2, "unit": "ratio" },
+          "read_success_rate": { "direction": "higher_is_better", "floor": 0.95, "target": 1.0, "unit": "rate", "worst_seed_floor": 0.9 },
+          "ttfp_p50_ms": { "direction": "lower_is_better", "floor": 10000.0, "target": 1200.0, "unit": "ms" },
+          "ttfp_p95_ms": { "direction": "lower_is_better", "floor": 20000.0, "target": 2500.0, "unit": "ms" }
+        }
+      }
+    }
+  },
+  "schema_version": 1
+}"#;
+    let thresholds_path = dir.write_file("stage2-thresholds.json", thresholds_json);
+    let md_path = dir.path("stage2-compare.md");
+    let json_cmp_path = dir.path("stage2-compare.json");
+
+    // 1. Matching Stage 2 suite passes compare cleanly and emits canonical JSON & Markdown.
+    let cmp_ok = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        baseline_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+        "--markdown-out",
+        md_path.to_str().unwrap(),
+        "--json-out",
+        json_cmp_path.to_str().unwrap(),
+    ]);
+    assert_compare_succeeded("Stage 2 compare failed", &cmp_ok);
+    let md = fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("## Collective Scorecard Comparison (Stage 2)"));
+    assert!(md.contains("**Opening:**"));
+    assert!(md.contains("**Durability:**"));
+    assert!(md.contains("**Hosting:**"));
+    assert!(md.contains("**Edit:**"));
+    assert!(md.contains("`fairness` (Stage 3)"));
+
+    let cmp_json = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&json_cmp_path).unwrap(),
+    );
+    assert!(cmp_json.obj()["passed"].as_bool());
+    assert_eq!(cmp_json.obj()["active_stage"].as_u64(), 2);
+    // s2-open: 2 profiles * 4 metrics = 8; s2-edits-and-departures: 2 profiles * (3 + 2 + 6) = 22 -> 30 total.
+    assert_eq!(cmp_json.obj()["metric_rows"].arr().len(), 30);
+
+    // 2. Incompatible unit (`objects_pre_sharding` -> `shards`) fails compare non-zero.
+    let shards_cand_raw = baseline_raw.replacen(
+        "\"unit\": \"objects_pre_sharding\"",
+        "\"unit\": \"shards\"",
+        1,
+    );
+    assert_ne!(shards_cand_raw, baseline_raw);
+    let shards_cand_path = dir.write_file("stage2-shards-cand.json", &shards_cand_raw);
+    let unit_fail = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        shards_cand_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+    ]);
+    assert!(!unit_fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&unit_fail.stderr).contains("incompatible metric units"),
+        "expected incompatible unit error on stderr, got: {}",
+        String::from_utf8_lossy(&unit_fail.stderr)
+    );
+
+    // 3. Unconverged edit scenario (`convergence_deadline_ms: 1`, `announce: false`)
+    //    produces `edit_converged: false`, null propagation & bytes_sent percentiles,
+    //    and causes `compare` to fail all 6 Edit Cost floors non-zero.
+    let unconverged_scenario = stage2_scenario
+        .replace(
+            "\"convergence_deadline_ms\": 25000,\n      \"editor_host\": 0,\n      \"subtree_prefix\": [0],",
+            "\"convergence_deadline_ms\": 1,\n      \"editor_host\": 0,\n      \"subtree_prefix\": [0],\n      \"announce\": false,",
+        );
+    assert_ne!(unconverged_scenario, stage2_scenario);
+    let unconverged_dir = dir.path("scenarios-unconverged");
+    fs::create_dir_all(&unconverged_dir).unwrap();
+    fs::write(unconverged_dir.join("s2-open.json"), open_scenario).unwrap();
+    fs::write(
+        unconverged_dir.join("s2-edits-and-departures.json"),
+        &unconverged_scenario,
+    )
+    .unwrap();
+    let unconv_cand_path = dir.path("stage2-unconverged-cand.json");
+    let unconv_smoke = run_cli(&[
+        "smoke",
+        "--scenarios-dir",
+        unconverged_dir.to_str().unwrap(),
+        "--profiles-dir",
+        profiles_dir.to_str().unwrap(),
+        "--output",
+        unconv_cand_path.to_str().unwrap(),
+    ]);
+    assert!(
+        unconv_smoke.status.success(),
+        "unconverged smoke failed:\nstderr={}",
+        String::from_utf8_lossy(&unconv_smoke.stderr)
+    );
+    let unconv_parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&unconv_cand_path).unwrap(),
+    );
+    let unconv_ec = unconv_parsed.obj()["scenarios"].obj()["s2-edits-and-departures"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj()["edit_cost"]
+        .obj();
+    assert!(!unconv_ec["edit_converged"].as_bool());
+    assert!(unconv_ec["metrics"].obj()["edit_propagation_time_p50_s"].obj()["median"].is_null());
+    assert!(unconv_ec["metrics"].obj()["edit_propagation_time_p95_s"].obj()["median"].is_null());
+    assert!(unconv_ec["metrics"].obj()["bytes_sent_per_edit_p50"].obj()["median"].is_null());
+    // Committed objects_changed across both edits stays preserved without inventing zeros.
+    assert_eq!(
+        unconv_ec["metrics"].obj()["shards_changed_per_edit_p50"].obj()["median"].as_u64(),
+        3
+    );
+
+    let unconv_cmp = run_cli(&[
+        "compare",
+        "--baseline",
+        baseline_path.to_str().unwrap(),
+        "--candidate",
+        unconv_cand_path.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+        "--allow-rebaseline-audit",
+    ]);
+    assert!(!unconv_cmp.status.success());
+    let unconv_stderr = String::from_utf8_lossy(&unconv_cmp.stderr);
+    assert!(
+        unconv_stderr.contains("edit_converged is false")
+            && unconv_stderr.contains("shards_changed_per_edit_p50"),
+        "expected edit_converged failure across all edit_cost floors:\n{unconv_stderr}"
+    );
+}
+
+#[test]
+fn stage2_shared_dag_separate_process_determinism_and_invalid_sharing_rejection() {
+    let dir = TempTestDir::new("stage2-shared-dag-e2e");
+    let profile_path = dir.write_file("direct.json", direct_profile_json());
+
+    let shared_scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-shared-dag-e2e",
+  "windows": {
+    "warmup_ms": 4000,
+    "measurement_ms": 22000,
+    "read_timeout_ms": 3000
+  },
+  "hosts": {
+    "count": 5,
+    "storage_budget_bytes": 10485760,
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 1500,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "leaf_count": 32,
+    "min_leaf_bytes": 4096,
+    "max_leaf_bytes": 8192,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0],
+    "sharing": {
+      "shared_subtrees": [
+        { "source": [0, 1], "targets": [[1, 0]] }
+      ],
+      "shared_leaves": [
+        { "source": 0, "targets": [28] }
+      ],
+      "subtree_share_bps": 2500,
+      "subtree_depth": 2,
+      "leaf_share_bps": 5000,
+      "max_fan_in": 4
+    }
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 1200,
+    "initial_jitter_max_ms": 300,
+    "wake_jitter_max_ms": 100,
+    "warmup_convergence_ms": 4000
+  },
+  "edits": [
+    {
+      "at_ms": 6000,
+      "convergence_deadline_ms": 6000,
+      "editor_host": 0,
+      "leaf_index": 0,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 13000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 0
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 15000,
+      "repair_horizon_ms": 10000,
+      "hosts": [0]
+    }
+  ]
+}"#;
+    let scenario_path = dir.write_file("shared-dag.json", shared_scenario);
+    let out1 = dir.path("shared-proc1.json");
+    let out2 = dir.path("shared-proc2.json");
+
+    let proc1 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+        "--output",
+        out1.to_str().unwrap(),
+    ]);
+    let proc2 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+        "--output",
+        out2.to_str().unwrap(),
+    ]);
+    assert!(
+        proc1.status.success(),
+        "shared DAG proc1 failed:\nstderr={}",
+        String::from_utf8_lossy(&proc1.stderr)
+    );
+    assert!(proc2.status.success());
+
+    let raw1 = fs::read_to_string(&out1).expect("read out1");
+    let raw2 = fs::read_to_string(&out2).expect("read out2");
+    assert_eq!(
+        raw1, raw2,
+        "separate OS processes must produce bit-identical canonical JSON for shared DAGs"
+    );
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(&raw1);
+    let dims = parsed.obj()["scenarios"].obj()["stage2-shared-dag-e2e"].obj()["direct"].obj()
+        ["dimensions"]
+        .obj();
+    assert_eq!(
+        dims["durability"].obj()["metrics"].obj()["data_loss_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+    assert!(dims["durability"].obj()["recovery_completed"].as_bool());
+    // Physical deduplication keeps time-weighted storage_gb_per_useful_gb well below k_target (3.0).
+    let storage_ratio = dims["hosting_cost"].obj()["metrics"].obj()["storage_gb_per_useful_gb"]
+        .obj()["median"]
+        .as_f64();
+    assert!(
+        storage_ratio > 0.0 && storage_ratio < 2.2,
+        "expected shared DAG deduplication to hold storage_gb_per_useful_gb < 2.2 at k_target=3, got {storage_ratio}"
+    );
+
+    // Invalid sharing manifest fails explicitly with non-zero exit code.
+    let bad_scenario = r#"{
+  "schema_version": 1,
+  "name": "bad-sharing-e2e",
+  "windows": { "warmup_ms": 1000, "measurement_ms": 5000 },
+  "hosts": { "count": 3, "storage_budget_bytes": 1048576 },
+  "dag": {
+    "depth": 2,
+    "fan_out": 2,
+    "leaf_bytes": 1024,
+    "sharing": {
+      "shared_leaves": [{ "source": 0, "targets": [1] }]
+    }
+  },
+  "replication": { "enabled": false, "k_target": 2 }
+}"#;
+    let bad_path = dir.write_file("bad-sharing.json", bad_scenario);
+    let bad_res = run_cli(&[
+        "run",
+        "--scenario",
+        bad_path.to_str().unwrap(),
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--seeds",
+        "8242",
+    ]);
+    assert!(!bad_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_res.stderr).contains("distinct parent branches"),
+        "expected explicit sharing validation error on stderr, got: {}",
+        String::from_utf8_lossy(&bad_res.stderr)
+    );
+}
