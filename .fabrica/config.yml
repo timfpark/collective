@@ -31,8 +31,8 @@ models:
 
   default: gemini-4-neon
   readiness: null         # Inherits default when null
-  implementation: null
-  review: gpt-6.3-astra  # Independent peer code review
+  implementation: gpt-6.3-astra
+  review: null            # Inherits default (independent peer code review)
   feedback: null
   ci_fix: null
   conflict_resolution: null
