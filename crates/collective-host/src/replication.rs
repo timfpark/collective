@@ -1592,13 +1592,13 @@ enum PulledObject {
 
 enum StorePullOutcome {
     Stored { newly_inserted: bool },
-    AlreadyDurable { metadata_updated: bool },
+    AlreadyDurable { metadata_needs_flush: bool },
     BudgetExhausted,
     RootStale,
 }
 
 enum EnsurePartialHoldingOutcome {
-    AlreadyRecorded,
+    AlreadyRecorded { durable: bool },
     Recorded,
     BudgetExhausted,
     ObjectMissing,
@@ -1607,7 +1607,7 @@ enum EnsurePartialHoldingOutcome {
 }
 
 enum EnsurePartialHoldingLocked {
-    AlreadyRecorded,
+    AlreadyRecorded { durable: bool },
     Recorded { prev_raw: Option<Arc<[u8]>> },
     BudgetExhausted,
 }
@@ -2271,7 +2271,11 @@ impl ReplicationEngine {
                                     )
                                     .await?
                                 {
-                                    EnsurePartialHoldingOutcome::AlreadyRecorded => {}
+                                    EnsurePartialHoldingOutcome::AlreadyRecorded { durable } => {
+                                        if !durable {
+                                            needs_flush = true;
+                                        }
+                                    }
                                     EnsurePartialHoldingOutcome::Recorded => {
                                         needs_flush = true;
                                     }
@@ -2337,7 +2341,11 @@ impl ReplicationEngine {
                                     )
                                     .await?
                                 {
-                                    EnsurePartialHoldingOutcome::AlreadyRecorded => {}
+                                    EnsurePartialHoldingOutcome::AlreadyRecorded { durable } => {
+                                        if !durable {
+                                            needs_flush = true;
+                                        }
+                                    }
                                     EnsurePartialHoldingOutcome::Recorded => {
                                         needs_flush = true;
                                     }
@@ -2374,6 +2382,11 @@ impl ReplicationEngine {
                                         track_gen,
                                         cid.clone(),
                                     );
+                                    if self.control_state.is_unflushed(&cid)
+                                        || !self.is_local_object_durable(&cid, cancel).await?
+                                    {
+                                        needs_flush = true;
+                                    }
                                 }
                                 unknown_envelope_cids.push(cid.clone());
                                 work.unknown_envelope_encounters =
@@ -2586,9 +2599,11 @@ impl ReplicationEngine {
                                 work.bytes_pulled = work.bytes_pulled.saturating_add(raw_len);
                                 needs_flush = true;
                             }
-                            StorePullOutcome::AlreadyDurable { metadata_updated } => {
+                            StorePullOutcome::AlreadyDurable {
+                                metadata_needs_flush,
+                            } => {
                                 stored_locally = true;
-                                if metadata_updated {
+                                if metadata_needs_flush {
                                     needs_flush = true;
                                 }
                             }
@@ -2681,6 +2696,14 @@ impl ReplicationEngine {
                 }
                 PulledObject::Unavailable => {}
             }
+        }
+
+        if !needs_flush
+            && self
+                .has_unflushed_partial_holdings_for_root(root_cid, cancel)
+                .await?
+        {
+            needs_flush = true;
         }
 
         // Flush verified objects stored during this root pass so replicas
@@ -3006,12 +3029,12 @@ impl ReplicationEngine {
             {
                 Either::First(()) => return Err(ReplicationError::Cancelled),
                 Either::Second(Ok(true)) => {
-                    let metadata_updated = if parent_absent {
+                    let metadata_needs_flush = if parent_absent {
                         match self
                             .ensure_partial_holding_locked(root_cid, cid, cancel)
                             .await?
                         {
-                            EnsurePartialHoldingLocked::AlreadyRecorded => false,
+                            EnsurePartialHoldingLocked::AlreadyRecorded { durable } => !durable,
                             EnsurePartialHoldingLocked::Recorded { prev_raw } => {
                                 if pass_partial_holdings_prev.is_none() {
                                     *pass_partial_holdings_prev = Some(prev_raw);
@@ -3030,7 +3053,9 @@ impl ReplicationEngine {
                         track_gen,
                         cid.clone(),
                     );
-                    return Ok(StorePullOutcome::AlreadyDurable { metadata_updated });
+                    return Ok(StorePullOutcome::AlreadyDurable {
+                        metadata_needs_flush,
+                    });
                 }
                 Either::Second(
                     Ok(false)
@@ -3061,7 +3086,7 @@ impl ReplicationEngine {
                 .ensure_partial_holding_locked(root_cid, cid, cancel)
                 .await?
             {
-                EnsurePartialHoldingLocked::AlreadyRecorded => None,
+                EnsurePartialHoldingLocked::AlreadyRecorded { .. } => None,
                 EnsurePartialHoldingLocked::Recorded { prev_raw } => Some(prev_raw),
                 EnsurePartialHoldingLocked::BudgetExhausted => {
                     return Ok(StorePullOutcome::BudgetExhausted);
@@ -3156,7 +3181,20 @@ impl ReplicationEngine {
             None => BTreeSet::new(),
         };
         if !persisted.insert(cid.clone()) {
-            return Ok(EnsurePartialHoldingLocked::AlreadyRecorded);
+            let durable = match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(
+                    self.store
+                        .is_metadata_durable(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+                ),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Ok(durable)) => durable,
+                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+            };
+            return Ok(EnsurePartialHoldingLocked::AlreadyRecorded { durable });
         }
         let encoded: Arc<[u8]> = Arc::from(encode_partial_holdings(&persisted));
         match select_biased(
@@ -3249,8 +3287,8 @@ impl ReplicationEngine {
             .ensure_partial_holding_locked(root_cid, cid, cancel)
             .await?
         {
-            EnsurePartialHoldingLocked::AlreadyRecorded => {
-                Ok(EnsurePartialHoldingOutcome::AlreadyRecorded)
+            EnsurePartialHoldingLocked::AlreadyRecorded { durable } => {
+                Ok(EnsurePartialHoldingOutcome::AlreadyRecorded { durable })
             }
             EnsurePartialHoldingLocked::Recorded { prev_raw } => {
                 if pass_partial_holdings_prev.is_none() {
@@ -3261,6 +3299,43 @@ impl ReplicationEngine {
             EnsurePartialHoldingLocked::BudgetExhausted => {
                 Ok(EnsurePartialHoldingOutcome::BudgetExhausted)
             }
+        }
+    }
+
+    async fn has_unflushed_partial_holdings_for_root(
+        &self,
+        root_cid: &Cid,
+        cancel: &ReplicationCancel,
+    ) -> Result<bool, ReplicationError> {
+        let root_key = root_cid.as_canonical_bytes();
+        let live_entry = match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(
+                self.store
+                    .get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+            ),
+        )
+        .await
+        {
+            Either::First(()) => return Err(ReplicationError::Cancelled),
+            Either::Second(Ok(val)) => val,
+            Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
+        };
+        if live_entry.is_none() {
+            return Ok(false);
+        }
+        match select_biased(
+            pin!(cancel.cancelled()),
+            pin!(
+                self.store
+                    .is_metadata_durable(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
+            ),
+        )
+        .await
+        {
+            Either::First(()) => Err(ReplicationError::Cancelled),
+            Either::Second(Ok(durable)) => Ok(!durable),
+            Either::Second(Err(err)) => Err(ReplicationError::LocalStore(err)),
         }
     }
 

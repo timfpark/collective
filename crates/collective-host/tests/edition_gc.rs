@@ -191,6 +191,7 @@ fn publish_sample_tree(
 #[derive(Default)]
 struct GcFaultHooks {
     list_object_cids_errors: VecDeque<LocalStoreError>,
+    is_object_durable_errors: VecDeque<(Cid, LocalStoreError)>,
     delete_errors: VecDeque<LocalStoreError>,
     flush_errors: VecDeque<LocalStoreError>,
     put_errors: VecDeque<LocalStoreError>,
@@ -216,6 +217,14 @@ impl GcFaultStore {
             .unwrap()
             .list_object_cids_errors
             .push_back(err);
+    }
+
+    fn fail_next_is_object_durable_for(&self, cid: Cid, err: LocalStoreError) {
+        self.hooks
+            .lock()
+            .unwrap()
+            .is_object_durable_errors
+            .push_back((cid, err));
     }
 
     fn fail_next_delete(&self, err: LocalStoreError) {
@@ -246,6 +255,21 @@ impl LocalStore for GcFaultStore {
         &'a self,
         cid: &'a Cid,
     ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
+        let matched = {
+            let mut hooks = self.hooks.lock().unwrap();
+            if hooks
+                .is_object_durable_errors
+                .front()
+                .is_some_and(|(target, _)| target == cid)
+            {
+                hooks.is_object_durable_errors.pop_front().map(|(_, e)| e)
+            } else {
+                None
+            }
+        };
+        if let Some(err) = matched {
+            return Box::pin(async move { Err(err) });
+        }
         self.inner.is_object_durable(cid)
     }
     fn put_object<'a>(
@@ -2653,4 +2677,231 @@ fn partial_holdings_metadata_budget_exhaustion_fails_closed_before_admitting_dep
     assert!(gc_protected.deleted_cids.is_empty());
     assert!(block_on_ready(replica_store.is_object_durable(branch_b_ref.cid())).unwrap());
     assert!(block_on_ready(replica_store.is_object_durable(leaf_d_ref.cid())).unwrap());
+}
+
+#[test]
+fn partial_holdings_unflushed_ownership_flushes_on_retry_without_object_writes() {
+    let net = TestNet::new();
+    let ph_ns = MetadataNamespace::from_static("replication.partial_holdings");
+
+    // Two independent DAGs (R1 -> B1 and R2 -> B2) where peers hold R1/R2 with
+    // present_count = 2 >= k_target and complete_copy_count = 1 < 2 (InspectLinksOnly),
+    // while B1 and B2 are pre-cached durably on the replica without ownership metadata.
+    let peer1_id = PeerId::new("retry-durability-peer-1");
+    let peer1_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer1 = net.host(
+        HostConfig::new(peer1_id.clone()),
+        8540,
+        Arc::clone(&peer1_store),
+    );
+    net.transport
+        .register_peer(peer1_id.clone(), peer1.peer_handler());
+
+    let (child_b1_enc, child_b1_ref) = peer1
+        .encode_object(
+            &[],
+            b"pre-cached-durable-child-B1",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (root_r1_enc, root_r1_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(child_b1_ref.cid()),
+            b"inspected-absent-root-R1",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [child_b1_enc.clone(), root_r1_enc.clone()],
+        root_r1_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    let (child_b2_enc, child_b2_ref) = peer1
+        .encode_object(
+            &[],
+            b"pre-cached-durable-child-B2",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    let (root_r2_enc, root_r2_ref) = peer1
+        .encode_object(
+            std::slice::from_ref(child_b2_ref.cid()),
+            b"inspected-absent-root-R2",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(peer1.publish_dag(
+        [child_b2_enc.clone(), root_r2_enc.clone()],
+        root_r2_ref.clone(),
+        &PublishOptions::new(),
+    ))
+    .unwrap();
+
+    let peer2_id = PeerId::new("retry-durability-peer-2");
+    let peer2_store = Arc::new(MemoryLocalStore::unlimited());
+    let peer2 = net.host(
+        HostConfig::new(peer2_id.clone()),
+        8541,
+        Arc::clone(&peer2_store),
+    );
+    net.transport
+        .register_peer(peer2_id.clone(), peer2.peer_handler());
+    block_on_ready(peer2.write_objects([root_r1_enc, root_r2_enc], &[])).unwrap();
+
+    let replica_store = Arc::new(MemoryLocalStore::unlimited());
+    let fault_store = Arc::new(GcFaultStore::new(Arc::clone(&replica_store)));
+    let replica = net.host(
+        HostConfig::new(PeerId::new("retry-durability-replica"))
+            .with_known_peers([peer1_id.clone(), peer2_id.clone()])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r1_ref.cid().clone()]),
+            ),
+        8542,
+        Arc::clone(&fault_store),
+    );
+
+    // Pre-cache both B1 and B2 durably (unpinned, no partial_holdings metadata yet).
+    block_on_ready(replica.write_objects([child_b1_enc, child_b2_enc], &[])).unwrap();
+    assert!(block_on_ready(replica_store.is_object_durable(child_b1_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(child_b2_ref.cid())).unwrap());
+
+    // Case 1: inject a transient is_object_durable I/O failure immediately after
+    // ensure_detached_partial_holding_for_root writes partial_holdings[R1] = {B1}.
+    // The pass exits with volatile ownership metadata.
+    fault_store.fail_next_is_object_durable_for(
+        child_b1_ref.cid().clone(),
+        LocalStoreError::Io(
+            "injected transient durability-check failure after ownership write".into(),
+        ),
+    );
+    let pass1_err = block_on_ready(replica.reconcile_once()).unwrap_err();
+    assert!(matches!(
+        pass1_err,
+        collective_host::ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r1_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r1_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
+
+    // Retry reconciliation without any new object writes: AlreadyRecorded must detect
+    // that partial_holdings[R1] is not yet durable and schedule a flush.
+    let retry1 = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(retry1.total_objects_pulled, 0);
+    assert_eq!(retry1.flushes_completed, 1);
+    assert!(
+        block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r1_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
+
+    // Steady-state control: once partial_holdings[R1] is durable, a subsequent pass
+    // does not trigger redundant flushes.
+    let steady1 = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(steady1.total_objects_pulled, 0);
+    assert_eq!(steady1.flushes_completed, 0);
+
+    // Case 2: failed metadata-only flush for R2 leaves partial_holdings[R2] = {B2}
+    // volatile; the retry pass must flush it without additional object writes.
+    replica.track_root(root_r2_ref.cid().clone());
+    fault_store.fail_next_flush(LocalStoreError::Io(
+        "injected metadata-only flush failure".into(),
+    ));
+    let pass2_err = block_on_ready(replica.reconcile_once()).unwrap_err();
+    assert!(matches!(
+        pass2_err,
+        collective_host::ReplicationError::LocalStore(LocalStoreError::Io(_))
+    ));
+    assert!(
+        block_on_ready(replica_store.get_metadata(&ph_ns, root_r2_ref.cid().as_canonical_bytes()))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r2_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
+
+    let retry2 = block_on_ready(replica.reconcile_once()).unwrap();
+    assert_eq!(retry2.total_objects_pulled, 0);
+    assert_eq!(retry2.flushes_completed, 1);
+    assert!(
+        block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r2_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
+
+    // Plant a stray orphan, simulate crash, reconstruct with tracked roots [R1, R2],
+    // and run an offline full-store GC sweep: only the stray is deleted while both
+    // pre-cached durable children B1 and B2 survive!
+    let (stray_enc, stray_ref) = replica
+        .encode_object(
+            &[],
+            b"retry-durability-stray-orphan",
+            CompressionCodec::NONE,
+            ObjectEncryption::Public,
+        )
+        .unwrap();
+    block_on_ready(replica.write_objects([stray_enc], &[])).unwrap();
+
+    drop(replica);
+    replica_store.simulate_crash();
+
+    let rebuilt = net.host(
+        HostConfig::new(PeerId::new("retry-durability-replica-rebuilt"))
+            .with_known_peers([peer1_id, peer2_id])
+            .with_peer_order(PeerOrder::Configured)
+            .with_replication(
+                ReplicationConfig::new()
+                    .with_k_target(2)
+                    .with_discover_roots_from_peers(false)
+                    .with_tracked_roots([root_r1_ref.cid().clone(), root_r2_ref.cid().clone()]),
+            ),
+        8543,
+        Arc::clone(&replica_store),
+    );
+
+    let peer_calls_before_gc = net.total_peer_calls();
+    let gc_out =
+        block_on_ready(rebuilt.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(net.total_peer_calls(), peer_calls_before_gc);
+    assert_eq!(gc_out.deleted_cids, vec![stray_ref.cid().clone()]);
+    assert!(block_on_ready(replica_store.is_object_durable(child_b1_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.is_object_durable(child_b2_ref.cid())).unwrap());
+    replica_store.simulate_crash();
+    assert!(block_on_ready(replica_store.contains_object(child_b1_ref.cid())).unwrap());
+    assert!(block_on_ready(replica_store.contains_object(child_b2_ref.cid())).unwrap());
+    assert!(
+        block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r1_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
+    assert!(
+        block_on_ready(
+            replica_store.is_metadata_durable(&ph_ns, root_r2_ref.cid().as_canonical_bytes())
+        )
+        .unwrap()
+    );
 }
