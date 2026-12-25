@@ -293,6 +293,60 @@ pub struct ReplicaTimelinePoint {
     pub min_recoverable_replicas: u64,
 }
 
+/// Compact deterministic structural summary of one published edition (Edition 0
+/// initial publish and subsequent Stage 2 edits), separating logical leaf
+/// occurrences from deduplicated physical CIDs (ADR 0008, ADR 0014).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditionTelemetry {
+    pub edition_index: usize,
+    pub root_cid: Cid,
+    pub envelope_cid: Option<Cid>,
+    /// Total declared logical leaf occurrences in this edition.
+    pub logical_leaf_occurrences: u64,
+    /// Total logical plaintext bytes across all declared occurrences.
+    pub logical_bytes: u64,
+    /// Distinct physical DAG object CIDs reachable from `root_cid`
+    /// (excluding any outer `AccessEnvelope`).
+    pub unique_physical_objects: u64,
+    /// Distinct physical leaf CIDs referenced by `logical_leaf_occurrences`.
+    pub unique_leaf_cids: u64,
+    /// Distinct interior branch CIDs referenced by `>= 2` distinct parent
+    /// branches within this edition's visible link graph.
+    pub shared_interior_cids: BTreeSet<Cid>,
+    /// Distinct leaf CIDs referenced by `>= 2` distinct parent branches within
+    /// this edition's visible link graph.
+    pub shared_leaf_cids: BTreeSet<Cid>,
+    /// Exact fixture CID path `[root_cid, ..., leaf_cid]` for each declared
+    /// logical leaf occurrence in canonical `leaf_position` order.
+    pub occurrence_paths: Vec<Vec<Cid>>,
+    pub retired: bool,
+    pub in_u_corpus: bool,
+}
+
+/// Per-occurrence Merkle-path survival verdict for one declared
+/// `(edition_index, leaf_position)` logical occurrence (ADR 0002, ADR 0008).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OccurrenceSurvivalStatus {
+    pub edition_index: usize,
+    pub leaf_position: usize,
+    pub cid: Cid,
+    pub logical_bytes: u64,
+    pub survived: bool,
+}
+
+/// Aggregated logical-occurrence survival evaluation across all active
+/// retained editions against a verified flushed durable object union.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OccurrenceSurvivalReport {
+    pub total_occurrences: u64,
+    pub surviving_occurrences: u64,
+    pub lost_occurrences: u64,
+    pub pre_depart_bytes: u64,
+    pub verifiable_surviving_bytes: u64,
+    pub lost_occurrence_keys: Vec<(usize, usize)>,
+    pub occurrences: Vec<OccurrenceSurvivalStatus>,
+}
+
 /// Post-departure durability and flushed-durable replica recovery timeline for
 /// one scheduled departure wave (ADR 0008 Dimension 2).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +365,18 @@ pub struct DepartureRepairTelemetry {
     pub departed_original_publisher: bool,
     pub pre_depart_bytes: u64,
     pub verifiable_surviving_bytes: u64,
+    /// Total declared logical leaf occurrences across active retained editions
+    /// prior to departure.
+    pub pre_depart_occurrences: u64,
+    /// Declared logical leaf occurrences whose exact `(edition, path)` Merkle
+    /// path verifies in the surviving flushed durable union.
+    pub verifiable_surviving_occurrences: u64,
+    /// Declared logical leaf occurrences that lost credit along their own path
+    /// (even if their physical leaf CID remains reachable along another path).
+    pub lost_occurrences: u64,
+    /// Sorted `(edition_index, leaf_position)` keys of declared occurrences
+    /// whose own Merkle path failed verification.
+    pub lost_occurrence_keys: Vec<(usize, usize)>,
     pub permanently_lost_objects: u64,
     pub recoverable_objects: u64,
     pub unrestored_objects_at_deadline: u64,
@@ -409,6 +475,7 @@ pub struct SeedStage2Telemetry {
     pub steady_state_window_wire: WireByteSplit,
     pub community_total_wire: WireByteSplit,
     pub replication: ReplicationConvergenceTelemetry,
+    pub editions: Vec<EditionTelemetry>,
     pub departures: Vec<DepartureRepairTelemetry>,
     pub edits: Vec<EditWindowTelemetry>,
     pub edition_retirements: Vec<EditionRetirementTelemetry>,
@@ -483,6 +550,56 @@ impl ActiveEdition {
             all.insert(env.clone());
         }
         all
+    }
+
+    pub(crate) fn to_telemetry(&self) -> EditionTelemetry {
+        let mut unique_leaf_set = BTreeSet::new();
+        let mut interior_cids = BTreeSet::new();
+        let mut incoming_parents: BTreeMap<Cid, BTreeSet<Cid>> = BTreeMap::new();
+        let mut logical_bytes = 0u64;
+        let mut occurrence_paths = Vec::with_capacity(self.leaf_entries.len());
+
+        for entry in &self.leaf_entries {
+            unique_leaf_set.insert(entry.cid.clone());
+            logical_bytes = logical_bytes.saturating_add(entry.logical_bytes);
+            occurrence_paths.push(entry.path_cids.clone());
+            for idx in 0..entry.path_cids.len() {
+                if idx > 0 && idx + 1 < entry.path_cids.len() {
+                    interior_cids.insert(entry.path_cids[idx].clone());
+                }
+                if idx + 1 < entry.path_cids.len() {
+                    incoming_parents
+                        .entry(entry.path_cids[idx + 1].clone())
+                        .or_default()
+                        .insert(entry.path_cids[idx].clone());
+                }
+            }
+        }
+
+        let shared_interior_cids: BTreeSet<Cid> = interior_cids
+            .into_iter()
+            .filter(|cid| incoming_parents.get(cid).is_some_and(|p| p.len() >= 2))
+            .collect();
+        let shared_leaf_cids: BTreeSet<Cid> = unique_leaf_set
+            .iter()
+            .filter(|cid| incoming_parents.get(*cid).is_some_and(|p| p.len() >= 2))
+            .cloned()
+            .collect();
+
+        EditionTelemetry {
+            edition_index: self.edition_index,
+            root_cid: self.root_ref.cid().clone(),
+            envelope_cid: self.envelope_cid.clone(),
+            logical_leaf_occurrences: self.leaf_entries.len() as u64,
+            logical_bytes,
+            unique_physical_objects: self.member_cids.len() as u64,
+            unique_leaf_cids: unique_leaf_set.len() as u64,
+            shared_interior_cids,
+            shared_leaf_cids,
+            occurrence_paths,
+            retired: self.retired,
+            in_u_corpus: self.in_u_corpus,
+        }
     }
 }
 
@@ -1329,8 +1446,8 @@ impl Stage2Observer {
         let dep = &mut state.departures[pos];
         dep.k_target = effective_k_target;
 
-        let verifiable_surviving_bytes =
-            compute_verifiable_surviving_bytes(&dep.active_editions_snapshot, &durable_union);
+        let survival = evaluate_occurrence_survival(&dep.active_editions_snapshot, &durable_union);
+        let verifiable_surviving_bytes = survival.verifiable_surviving_bytes;
         let total_tracked_objects = dep.tracked_cids.len() as u64;
         let permanently_lost_objects =
             dep.tracked_cids
@@ -1366,6 +1483,10 @@ impl Stage2Observer {
             departed_original_publisher: dep.departed_original_publisher,
             pre_depart_bytes: dep.pre_depart_bytes,
             verifiable_surviving_bytes,
+            pre_depart_occurrences: survival.total_occurrences,
+            verifiable_surviving_occurrences: survival.surviving_occurrences,
+            lost_occurrences: survival.lost_occurrences,
+            lost_occurrence_keys: survival.lost_occurrence_keys,
             permanently_lost_objects,
             recoverable_objects: horizon_recoverable_cids.len() as u64,
             unrestored_objects_at_deadline: unrestored,
@@ -1677,6 +1798,12 @@ impl Stage2Observer {
         }
         let steady_state_window_wire = community_window_wire.saturating_sub(repair_window_wire);
 
+        let editions: Vec<EditionTelemetry> = state
+            .editions
+            .iter()
+            .map(ActiveEdition::to_telemetry)
+            .collect();
+
         Ok(SeedStage2Telemetry {
             storage_timeline,
             per_host_window_wire,
@@ -1685,6 +1812,7 @@ impl Stage2Observer {
             steady_state_window_wire,
             community_total_wire,
             replication,
+            editions,
             departures,
             edits,
             edition_retirements,
@@ -1911,27 +2039,32 @@ fn collect_reachable_recoverable_cids(
     reachable
 }
 
-/// Evaluate ADR 0008 `verifiable_surviving_bytes` across `editions` strictly
-/// through intact CID-verified host-visible Merkle paths present in
-/// `durable_union`.
-pub(crate) fn compute_verifiable_surviving_bytes(
+/// Evaluate ADR 0008 per-occurrence Merkle-path survival across `editions`
+/// strictly through intact CID-verified host-visible `ObjectEnvelope::links`
+/// present in `durable_union` (zero entity decoding and zero decryption keys).
+///
+/// Each declared `(edition_index, leaf_position)` occurrence is verified along
+/// its own fixture `path_cids` from the edition's retained root (and outer
+/// `AccessEnvelope`, when present) down to its leaf CID. A shared physical CID
+/// remaining reachable along another path or another edition never repairs a
+/// broken citation.
+pub(crate) fn evaluate_occurrence_survival(
     editions: &[ActiveEdition],
     durable_union: &BTreeMap<Cid, Arc<[u8]>>,
-) -> u64 {
+) -> OccurrenceSurvivalReport {
     let verified_links = decode_verified_visible_links(durable_union);
-    let mut total_surviving = 0u64;
+    let mut report = OccurrenceSurvivalReport::default();
 
     for ed in editions {
-        if let Some(env_cid) = &ed.envelope_cid {
-            let Some(env_links) = verified_links.get(env_cid) else {
-                continue;
-            };
-            if !env_links.contains(ed.root_ref.cid()) {
-                continue;
-            }
-        }
+        let envelope_ok = match &ed.envelope_cid {
+            Some(env_cid) => verified_links
+                .get(env_cid)
+                .is_some_and(|links| links.contains(ed.root_ref.cid())),
+            None => true,
+        };
 
-        let needs_bfs_fallback = ed.leaf_entries.iter().any(|e| e.path_cids.is_empty());
+        let needs_bfs_fallback =
+            envelope_ok && ed.leaf_entries.iter().any(|e| e.path_cids.is_empty());
         let fallback_reachable = if needs_bfs_fallback {
             let mut reachable = BTreeSet::new();
             let mut queue = VecDeque::new();
@@ -1957,23 +2090,53 @@ pub(crate) fn compute_verifiable_surviving_bytes(
         };
 
         for entry in &ed.leaf_entries {
-            let path_ok = if entry.path_cids.is_empty() {
-                fallback_reachable.contains(&entry.cid)
+            let survived = envelope_ok
+                && if entry.path_cids.is_empty() {
+                    fallback_reachable.contains(&entry.cid)
+                } else {
+                    verify_exact_visible_path(
+                        ed.root_ref.cid(),
+                        &entry.cid,
+                        &entry.path_cids,
+                        &verified_links,
+                    )
+                };
+
+            report.total_occurrences = report.total_occurrences.saturating_add(1);
+            report.pre_depart_bytes = report.pre_depart_bytes.saturating_add(entry.logical_bytes);
+            if survived {
+                report.surviving_occurrences = report.surviving_occurrences.saturating_add(1);
+                report.verifiable_surviving_bytes = report
+                    .verifiable_surviving_bytes
+                    .saturating_add(entry.logical_bytes);
             } else {
-                verify_exact_visible_path(
-                    ed.root_ref.cid(),
-                    &entry.cid,
-                    &entry.path_cids,
-                    &verified_links,
-                )
-            };
-            if path_ok {
-                total_surviving = total_surviving.saturating_add(entry.logical_bytes);
+                report.lost_occurrences = report.lost_occurrences.saturating_add(1);
+                report
+                    .lost_occurrence_keys
+                    .push((ed.edition_index, entry.leaf_position));
             }
+            report.occurrences.push(OccurrenceSurvivalStatus {
+                edition_index: ed.edition_index,
+                leaf_position: entry.leaf_position,
+                cid: entry.cid.clone(),
+                logical_bytes: entry.logical_bytes,
+                survived,
+            });
         }
     }
 
-    total_surviving
+    report
+}
+
+/// Evaluate ADR 0008 `verifiable_surviving_bytes` across `editions` strictly
+/// through intact CID-verified host-visible Merkle paths present in
+/// `durable_union`.
+#[cfg(test)]
+pub(crate) fn compute_verifiable_surviving_bytes(
+    editions: &[ActiveEdition],
+    durable_union: &BTreeMap<Cid, Arc<[u8]>>,
+) -> u64 {
+    evaluate_occurrence_survival(editions, durable_union).verifiable_surviving_bytes
 }
 
 fn verify_exact_visible_path(
