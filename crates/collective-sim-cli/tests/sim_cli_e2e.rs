@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[allow(dead_code)]
-#[path = "../src/config.rs"]
+#[path = "../src/config/mod.rs"]
 mod config;
 #[allow(dead_code)]
 #[path = "../src/dag_workload.rs"]
@@ -1314,33 +1314,52 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
+fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
     let root = repo_root();
     let direct_profile = root.join("scenarios/profiles/direct.json");
     let tor_profile = root.join("scenarios/profiles/tor.json");
-    let smoke_scenario = root.join("scenarios/smoke/stage1-opening-speed.json");
-    let baseline_path = root.join("scorecard/baselines/smoke-stage1.json");
+    let dual_profile = root.join("scenarios/profiles/dual.json");
+    let stage1_smoke_scenario = root.join("scenarios/smoke/stage1-opening-speed.json");
+    let stage2_smoke_scenario = root.join("scenarios/smoke/stage2-edits-and-departures.json");
+    let smoke_baseline_path = root.join("scorecard/baselines/smoke.json");
+    let full_baseline_path = root.join("scorecard/baselines/full.json");
+    let holdout_baseline_path = root.join("scorecard/baselines/holdout.json");
     let thresholds_path = root.join("scorecard/thresholds.json");
 
-    // Verify every committed JSON file has strictly sorted canonical keys.
+    assert!(
+        !root.join("scorecard/baselines/smoke-stage1.json").exists(),
+        "superseded Stage 1 smoke baseline should be removed once Stage 2 smoke.json is committed"
+    );
+
+    // Verify every committed profile, smoke manifest, baseline, and thresholds
+    // file has strictly sorted canonical keys.
     for path in [
         &direct_profile,
         &tor_profile,
-        &smoke_scenario,
-        &baseline_path,
+        &dual_profile,
+        &stage1_smoke_scenario,
+        &stage2_smoke_scenario,
+        &smoke_baseline_path,
+        &full_baseline_path,
+        &holdout_baseline_path,
         &thresholds_path,
     ] {
         let raw = fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("failed to read '{}': {e}", path.display()));
         let parsed = TestJson::parse_and_assert_canonical_key_order(&raw);
-        if path == &direct_profile || path == &tor_profile || path == &smoke_scenario {
+        if path == &direct_profile
+            || path == &tor_profile
+            || path == &dual_profile
+            || path == &stage1_smoke_scenario
+            || path == &stage2_smoke_scenario
+        {
             assert!(
                 !parsed.obj()["sources"].arr().is_empty(),
                 "expected documented parameter sources in '{}'",
                 path.display()
             );
         }
-        if path == &smoke_scenario {
+        if path == &stage1_smoke_scenario || path == &stage2_smoke_scenario {
             assert_eq!(
                 parsed.obj()["seeds"]
                     .arr()
@@ -1352,22 +1371,115 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
         }
     }
 
-    let dir = TempTestDir::new("stage1-smoke-committed");
+    // Statically verify provenance SHA-256 hashes and multi-suite `compare`
+    // parity across all three committed Stage 2 baselines (smoke, full,
+    // holdout) without executing Full ADR or Holdout simulations.
+    let profile_shas: BTreeMap<&str, String> = [
+        ("direct", sha256_hex_file(&direct_profile)),
+        ("tor", sha256_hex_file(&tor_profile)),
+        ("dual", sha256_hex_file(&dual_profile)),
+    ]
+    .into_iter()
+    .collect();
+
+    for (suite_name, baseline_path, scenarios_dir, expected_profiles) in [
+        (
+            "pr_smoke",
+            &smoke_baseline_path,
+            root.join("scenarios/smoke"),
+            &["direct", "tor"][..],
+        ),
+        (
+            "full_adr",
+            &full_baseline_path,
+            root.join("scenarios/full"),
+            &["direct", "tor", "dual"][..],
+        ),
+        (
+            "holdout",
+            &holdout_baseline_path,
+            root.join("scenarios/holdout"),
+            &["direct", "tor", "dual"][..],
+        ),
+    ] {
+        let base_parsed = TestJson::parse_and_assert_canonical_key_order(
+            &fs::read_to_string(baseline_path).expect("read committed baseline"),
+        );
+        let prov = base_parsed.obj()["provenance"].obj();
+        assert_eq!(prov["suite"].as_str(), suite_name);
+
+        let prov_profiles = prov["link_profiles_sha256"].obj();
+        assert_eq!(prov_profiles.len(), expected_profiles.len());
+        for &pname in expected_profiles {
+            assert_eq!(
+                prov_profiles[pname].as_str(),
+                profile_shas[pname].as_str(),
+                "{suite_name} baseline profile sha256 mismatch for '{pname}'"
+            );
+        }
+
+        let prov_scenarios = prov["scenario_manifests_sha256"].obj();
+        let disk_scenarios = discover_committed_json_files(&scenarios_dir);
+        assert_eq!(
+            prov_scenarios.len(),
+            disk_scenarios.len(),
+            "{suite_name} baseline scenario count mismatch"
+        );
+        for manifest_path in disk_scenarios {
+            let loaded = LoadedScenario::from_path(&manifest_path).expect("parse manifest");
+            assert_eq!(
+                prov_scenarios[&loaded.manifest.name].as_str(),
+                loaded.sha256.as_str(),
+                "{suite_name} baseline manifest sha256 mismatch for '{}'",
+                loaded.manifest.name
+            );
+        }
+
+        // Verify pure-JSON self-comparison passes against the single multi-suite thresholds.json.
+        let self_cmp_dir = TempTestDir::new(&format!("stage2-{suite_name}-self-cmp"));
+        let self_cmp_json_path = self_cmp_dir.path("self-cmp.json");
+        let self_cmp = run_cli(&[
+            "compare",
+            "--baseline",
+            baseline_path.to_str().unwrap(),
+            "--candidate",
+            baseline_path.to_str().unwrap(),
+            "--thresholds",
+            thresholds_path.to_str().unwrap(),
+            "--json-out",
+            self_cmp_json_path.to_str().unwrap(),
+        ]);
+        assert!(
+            self_cmp.status.success(),
+            "self-compare for {suite_name} baseline failed:\nstderr={}",
+            String::from_utf8_lossy(&self_cmp.stderr)
+        );
+        let self_cmp_json = TestJson::parse_and_assert_canonical_key_order(
+            &fs::read_to_string(&self_cmp_json_path).expect("read self-compare json"),
+        );
+        assert!(self_cmp_json.obj()["passed"].as_bool());
+        assert_eq!(self_cmp_json.obj()["active_stage"].as_u64(), 2);
+        assert_eq!(self_cmp_json.obj()["suite"].as_str(), suite_name);
+        assert_eq!(self_cmp_json.obj()["inactive_dimensions"].arr().len(), 4);
+    }
+
+    let dir = TempTestDir::new("stage2-smoke-committed");
     let candidate_1_path = dir.path("candidate-1.json");
     let candidate_2_path = dir.path("candidate-2.json");
     let markdown_path = dir.path("comparison.md");
     let json_cmp_path = dir.path("comparison.json");
+    let jobs = std::thread::available_parallelism()
+        .map_or(2, |n| n.get().min(8))
+        .to_string();
 
-    // Filter to stage1-opening-speed while bridging against the untouched
-    // Stage 1 baseline and thresholds until the Stage 2 re-baseline PR (#64).
     let smoke_out_1 = run_cli(&[
         "smoke",
         "--scenarios-dir",
         root.join("scenarios/smoke").to_str().unwrap(),
         "--profiles-dir",
         root.join("scenarios/profiles").to_str().unwrap(),
-        "--scenario",
-        "stage1-opening-speed",
+        "--jobs",
+        &jobs,
         "--output",
         candidate_1_path.to_str().unwrap(),
     ]);
@@ -1383,8 +1495,8 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
         root.join("scenarios/smoke").to_str().unwrap(),
         "--profiles-dir",
         root.join("scenarios/profiles").to_str().unwrap(),
-        "--scenario",
-        "stage1-opening-speed",
+        "--jobs",
+        &jobs,
         "--output",
         candidate_2_path.to_str().unwrap(),
     ]);
@@ -1404,12 +1516,12 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
     );
 
     let baseline_parsed = TestJson::parse_and_assert_canonical_key_order(
-        &fs::read_to_string(&baseline_path).expect("read baseline"),
+        &fs::read_to_string(&smoke_baseline_path).expect("read baseline"),
     );
     let candidate_parsed = TestJson::parse_and_assert_canonical_key_order(&candidate_1_raw);
 
     // Verify provenance alignment and complete per-seed duplicate-check coverage
-    // across both direct and tor profiles.
+    // across all committed smoke scenarios and both direct and tor profiles.
     assert_eq!(
         candidate_parsed.obj()["provenance"].obj()["scenario_manifest_sha256"].as_str(),
         baseline_parsed.obj()["provenance"].obj()["scenario_manifest_sha256"].as_str()
@@ -1418,26 +1530,28 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
         candidate_parsed.obj()["provenance"].obj()["link_profile_sha256"].as_str(),
         baseline_parsed.obj()["provenance"].obj()["link_profile_sha256"].as_str()
     );
-    let stage1_profiles = candidate_parsed.obj()["scenarios"].obj()["stage1-opening-speed"].obj();
-    for profile_name in ["direct", "tor"] {
-        let dup_check = stage1_profiles[profile_name].obj()["safety_invariants"].obj()
-            ["duplicate_seed_trace_check"]
-            .obj();
-        assert!(dup_check["all_passed"].as_bool());
-        let per_seed = dup_check["per_seed"].obj();
-        assert_eq!(per_seed.len(), 5);
-        for seed in 1000..=1004u64 {
-            assert!(
-                per_seed[&seed.to_string()].as_bool(),
-                "expected duplicate-seed trace check to pass for {profile_name} seed {seed}"
-            );
+    for scenario_name in ["stage1-opening-speed", "stage2-edits-and-departures"] {
+        let scenario_profiles = candidate_parsed.obj()["scenarios"].obj()[scenario_name].obj();
+        for profile_name in ["direct", "tor"] {
+            let dup_check = scenario_profiles[profile_name].obj()["safety_invariants"].obj()
+                ["duplicate_seed_trace_check"]
+                .obj();
+            assert!(dup_check["all_passed"].as_bool());
+            let per_seed = dup_check["per_seed"].obj();
+            assert_eq!(per_seed.len(), 5);
+            for seed in 1000..=1004u64 {
+                assert!(
+                    per_seed[&seed.to_string()].as_bool(),
+                    "expected duplicate-seed trace check to pass for {scenario_name}/{profile_name} seed {seed}"
+                );
+            }
         }
     }
 
     let cmp_out = run_cli(&[
         "compare",
         "--baseline",
-        baseline_path.to_str().unwrap(),
+        smoke_baseline_path.to_str().unwrap(),
         "--candidate",
         candidate_1_path.to_str().unwrap(),
         "--thresholds",
@@ -1449,13 +1563,15 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
     ]);
     assert!(
         cmp_out.status.success(),
-        "compare against matching baseline failed:\nstderr={}",
+        "compare against matching Stage 2 smoke baseline failed:\nstderr={}",
         String::from_utf8_lossy(&cmp_out.stderr)
     );
 
     let md = fs::read_to_string(&markdown_path).expect("read markdown out");
     assert_eq!(md, String::from_utf8_lossy(&cmp_out.stdout));
-    assert!(md.contains("## Collective Scorecard Comparison (Stage 1)"));
+    assert!(md.contains("## Collective Scorecard Comparison (Stage 2)"));
+    assert!(md.contains("### Scenario: `stage1-opening-speed`"));
+    assert!(md.contains("### Scenario: `stage2-edits-and-departures`"));
     assert!(md.contains("`direct`"));
     assert!(md.contains("`tor`"));
     assert!(md.contains("`NOT_YET_ACTIVE`"));
@@ -1465,9 +1581,9 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
         &fs::read_to_string(&json_cmp_path).expect("read json comparison"),
     );
     assert!(cmp_json.obj()["passed"].as_bool());
-    assert_eq!(cmp_json.obj()["active_stage"].as_u64(), 1);
-    assert_eq!(cmp_json.obj()["metric_rows"].arr().len(), 8);
-    assert_eq!(cmp_json.obj()["inactive_dimensions"].arr().len(), 7);
+    assert_eq!(cmp_json.obj()["active_stage"].as_u64(), 2);
+    assert_eq!(cmp_json.obj()["metric_rows"].arr().len(), 38);
+    assert_eq!(cmp_json.obj()["inactive_dimensions"].arr().len(), 4);
 }
 
 #[test]

@@ -1,8 +1,8 @@
 {
-  "active_stage": 1,
+  "active_stage": 2,
   "bootstrap_resamples": 10000,
   "bootstrap_seed": 20261223,
-  "description": "ADR 0008 Stage 1 ('First score') scorecard governance thresholds. Zero-tolerance safety invariants hold on 100% of seeds; initial Opening Speed floors are anchored to the untouched Stage 1 baseline (scorecard/baselines/smoke-stage1.json) with a narrow neutral-refactor tolerance and separate direct/tor thresholds; Stage 2-4 dimensions remain explicitly not_yet_active.",
+  "description": "ADR 0008 Stage 2 ('Edits & departures') scorecard governance thresholds across PR Smoke, Full ADR, and Holdout suites (partitioned by top-level suites). Zero-tolerance safety invariants hold on 100% of seeds; Dimensions 1-4 (opening_speed, durability, hosting_cost, edit_cost) are active with separate direct/tor/dual floors anchored to the untouched Stage 2 pre-sharding baselines (scorecard/baselines/{smoke,full,holdout}.json) using narrow neutral-refactor tolerances and provisional targets documented in notes for human review; Dimensions 5-8 remain explicitly not_yet_active.",
   "dimensions": {
     "attack_survival": {
       "stage": 3,
@@ -10,7 +10,7 @@
     },
     "durability": {
       "stage": 2,
-      "status": "not_yet_active"
+      "status": "active"
     },
     "ease_of_use": {
       "stage": 4,
@@ -18,7 +18,7 @@
     },
     "edit_cost": {
       "stage": 2,
-      "status": "not_yet_active"
+      "status": "active"
     },
     "fairness": {
       "stage": 3,
@@ -26,7 +26,7 @@
     },
     "hosting_cost": {
       "stage": 2,
-      "status": "not_yet_active"
+      "status": "active"
     },
     "opening_speed": {
       "stage": 1,
@@ -44,6 +44,3478 @@
     "storage_budget_violations_max": 0
   },
   "scenarios": {
+    "full-churn-edits-small-objects": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 4600,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 4338.27 s (p75 4702.79 s, worst 10455.71 s) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 220000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 203954 B (worst 275389 B) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 270000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 252034 B (worst 407813 B) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 115,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 106.298 s (worst 184.746 s) with ~8.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 45,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 190,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 174.613 s (worst 291.808 s) with ~8.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 60,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.6,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 8.095 GB/GB (worst 10.045 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 32,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 29.937 GB/GB (worst 43.493 GB/GB) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 53,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 49.551 GB/GB/day (worst 71.988 GB/GB/day) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.91,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.800x (worst 1.856x) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1160,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1085.78 ms (worst 1325.68 ms) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3036.76 ms (worst 4803.61 ms) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 4339.45 s, worst 10526.65 s) with narrow 10 s neutral-refactor tolerance; naive volunteer over-replication leaves >=50% of seeds at or above k_target immediately after departure. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 220000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 205340 B (worst 334730 B) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 295000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 277909 B (worst 452910 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 175,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 161.934 s (worst 224.576 s) with ~8.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 60,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 250,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 235.336 s (worst 316.114 s) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 90,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.3,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 8.757 GB/GB (worst 10.650 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 28,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 26.111 GB/GB (worst 34.840 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 46,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 43.218 GB/GB/day (worst 57.667 GB/GB/day) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 13,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.86,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.751x (worst 1.790x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1174.91 ms (worst 1651.24 ms) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 19000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 17789.46 ms (worst 29369.21 ms) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 23600,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 22205.65 s (p75 22600.21 s, worst 23343.64 s) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1800,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 15 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 405000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 381509 B (worst 434108 B) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 150000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 475000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 446005 B (worst 509146 B) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 180000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 735,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 689.003 s (worst 768.052 s) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 270,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 820,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 769.576 s (worst 866.360 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 6.989 GB/GB (worst 8.715 GB/GB) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 60,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 55.997 GB/GB (worst 71.101 GB/GB) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 17,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 99,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 92.684 GB/GB/day (worst 117.684 GB/GB/day) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 28,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.35,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 2.198x (worst 2.333x) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 60500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 56730.09 ms (worst 65160.40 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 98000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 92371.29 ms (worst 116599.46 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-correlated-failure": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 4000,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3739.03 s (p75 3759.96 s, worst 3807.78 s) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 110,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 103.29 s (p75 119.76 s, worst 3793.79 s) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.6,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 5.220 GB/GB (worst 6.452 GB/GB) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 19.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 18.209 GB/GB (worst 25.765 GB/GB) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 26,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 24.279 GB/GB/day (worst 34.353 GB/GB/day) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 7.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.3,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.223x (worst 1.279x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 640,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 600.16 ms (worst 957.08 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 2084.65 ms (worst 5117.54 ms) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 165,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 155.08 s (p75 175.99 s, worst 3828.40 s) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 45,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 150,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 138.48 s (p75 153.83 s, worst 160.90 s) with ~8.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 45,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 6.9,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 6.430 GB/GB (worst 7.277 GB/GB) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 22.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 21.115 GB/GB (worst 24.389 GB/GB) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 28.153 GB/GB/day (worst 32.519 GB/GB/day) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 8.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.3,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.226x (worst 1.268x) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1640,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1537.96 ms (worst 4526.68 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 22250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 20879.08 ms (worst 28116.05 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 8300,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 7804.99 s (p75 7812.37 s, worst 7831.65 s) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1800,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 8300,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 7784.99 s (p75 7804.29 s, worst 7820.79 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 11.448 GB/GB (worst 11.539 GB/GB) with ~9.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 57,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 53.187 GB/GB (worst 54.432 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 16,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 76,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 70.916 GB/GB/day (worst 72.576 GB/GB/day) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 21,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.38,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1.299x (worst 1.371x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 95.83%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.93
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 19250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 18034.27 ms (worst 27037.14 ms) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 95000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 89230.62 ms (worst 128901.25 ms) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-diurnal-sleep": {
+      "direct": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 7.229 GB/GB (worst 9.885 GB/GB) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.9,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 9.281 GB/GB (worst 20.421 GB/GB) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 4.641 GB/GB/day (worst 10.210 GB/GB/day) with ~7.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.4,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.28,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.204x (worst 1.254x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1040,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 979.35 ms (worst 1270.88 ms) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3400,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3170.44 ms (worst 4918.24 ms) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 13.520 GB/GB (worst 16.053 GB/GB) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 22.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 21.225 GB/GB (worst 30.522 GB/GB) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 11.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 10.613 GB/GB/day (worst 15.261 GB/GB/day) with ~8.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.2,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.2,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.129x (worst 1.245x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1320,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1243.97 ms (worst 1854.26 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 23500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 22155.29 ms (worst 28047.50 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 8.952 GB/GB (worst 10.229 GB/GB) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 34.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 32.250 GB/GB (worst 38.561 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 17.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 16.125 GB/GB/day (worst 19.281 GB/GB/day) with ~8.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 4.8,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.4,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1.319x (worst 1.367x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 97.50%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 38250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 35925.90 ms (worst 47612.45 ms) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 126000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 118450.40 ms (worst 169491.44 ms) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-retire-collect-unreferenced": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 295000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 277388 B (worst 551555 B) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 295000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 277388 B (worst 551555 B) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 28.096 s (worst 49.667 s) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 28.096 s (worst 49.667 s) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 7.493 GB/GB (worst 8.468 GB/GB) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 11.545 GB/GB (worst 16.822 GB/GB) with ~8.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.7,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.601x (worst 1.675x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 590,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 554.13 ms (worst 773.89 ms) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2050,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1933.59 ms (worst 3884.27 ms) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 310000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 289954 B (worst 491585 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 310000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 289954 B (worst 491585 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 40,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 37.286 s (worst 58.477 s) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 40,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 37.286 s (worst 58.477 s) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 7.543 GB/GB (worst 8.346 GB/GB) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 12.969 GB/GB (worst 15.194 GB/GB) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.9,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.71,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.609x (worst 1.698x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 930,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 876.60 ms (worst 1228.42 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 20500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 19122.53 ms (worst 23726.11 ms) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 500000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 467509 B (worst 823251 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 500000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 467509 B (worst 823251 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 310,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 290.857 s (worst 490.102 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 310,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 290.857 s (worst 490.102 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 7.052 GB/GB (worst 7.084 GB/GB) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 17,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 16.002 GB/GB (worst 22.867 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 4.8,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.81,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1.703x (worst 1.789x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 22750,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 21238.79 ms (worst 30305.15 ms) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 47750,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 44914.38 ms (worst 62204.70 ms) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-retire-unpin-only": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 295000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 277388 B (worst 551555 B) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 295000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 277388 B (worst 551555 B) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 28.096 s (worst 49.667 s) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 28.096 s (worst 49.667 s) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.2,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 9.578 GB/GB (worst 10.553 GB/GB) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 10.909 GB/GB (worst 15.582 GB/GB) with ~10.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.7,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.601x (worst 1.675x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 590,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 552.19 ms (worst 771.51 ms) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2070,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1948.76 ms (worst 3842.51 ms) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 310000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 289954 B (worst 491585 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 310000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 289954 B (worst 491585 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 40,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 37.286 s (worst 58.477 s) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 40,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 37.286 s (worst 58.477 s) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.3,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 9.628 GB/GB (worst 10.431 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 12.234 GB/GB (worst 14.340 GB/GB) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.7,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.71,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.607x (worst 1.693x) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 950,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 887.84 ms (worst 1222.45 ms) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 19500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 18380.73 ms (worst 24376.78 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 500000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 467509 B (worst 823251 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 500000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 467509 B (worst 823251 B) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 310,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 290.857 s (worst 490.102 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 310,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 290.857 s (worst 490.102 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 120,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 22 objects (worst 22; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 9.137 GB/GB (worst 9.169 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 13.933 GB/GB (worst 19.368 GB/GB) with ~7.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 4.2,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.81,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1.703x (worst 1.803x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 22500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 21197.62 ms (worst 30461.15 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 48000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 45083.20 ms (worst 65118.05 ms) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-shared-dag-diamonds": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 3300,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3101.66 s (p75 3112.08 s, worst 3208.43 s) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 0.00 s (p75 0.00 s, worst 3075.81 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 215000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 202595 B (worst 242885 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 250000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 233479 B (worst 314493 B) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 95000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 65.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 61.502 s (worst 82.891 s) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 25,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 85.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 80.199 s (worst 143.357 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 2.4,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 2.190 GB/GB (worst 2.407 GB/GB) with ~9.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 12.738 GB/GB (worst 16.222 GB/GB) with ~9.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 32.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 30.571 GB/GB/day (worst 38.934 GB/GB/day) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.44,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 2.298x (worst 2.571x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1300,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1218.43 ms (worst 1557.93 ms) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3400,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3195.38 ms (worst 4744.45 ms) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 0.00 s, worst 3121.77 s) with narrow 10 s neutral-refactor tolerance; naive volunteer over-replication leaves >=50% of seeds at or above k_target immediately after departure. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 235000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 218606 B (worst 303621 B) with ~7.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 85000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 285000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 268472 B (worst 391157 B) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 83.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 78.483 s (worst 126.314 s) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 125,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 116.606 s (worst 168.630 s) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 45,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 3.8,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 3.514 GB/GB (worst 3.896 GB/GB) with ~8.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 11.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 10.570 GB/GB (worst 12.941 GB/GB) with ~8.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 27,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 25.367 GB/GB/day (worst 31.057 GB/GB/day) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 7.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.43,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 2.285x (worst 2.550x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1480,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1392.48 ms (worst 1946.80 ms) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 20750,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 19348.83 ms (worst 25477.74 ms) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 5600,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 5243.14 s (p75 5510.76 s, worst 6007.62 s) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1560,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.00 s (p75 0.00 s, worst 5073.35 s) with narrow 15 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 525000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 494153 B (worst 686417 B) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 200000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 780000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 717844 B (worst 771330 B) with ~8.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 290000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 470,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 439.014 s (worst 564.604 s) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 180,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 570,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 535.097 s (worst 586.751 s) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 210,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 3.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 3.208 GB/GB (worst 4.237 GB/GB) with ~9.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 23,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 21.454 GB/GB (worst 26.995 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 55,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 51.491 GB/GB/day (worst 64.788 GB/GB/day) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.57,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 2.421x (worst 2.709x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 66500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 62329.02 ms (worst 75187.93 ms) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 104000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 97859.86 ms (worst 119454.05 ms) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-edit-offsets-shared-dag": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 66000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 61394 B (worst 107740 B) with ~7.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 194000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 182806 B (worst 286555 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 75000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 5.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 5.216 s (worst 6.879 s) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 8.482 s (worst 10.882 s) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 6 objects (worst 6; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 5.364 GB/GB (worst 7.190 GB/GB) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 35.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 33.131 GB/GB (worst 38.906 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "GB/GB"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 60000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 55266 B (worst 117903 B) with ~8.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 20000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 166000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 154749 B (worst 242854 B) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 60000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 5.4,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 5.053 s (worst 7.624 s) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 10.3,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 9.689 s (worst 14.217 s) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 4,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 6 objects (worst 6; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.2,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 6.727 GB/GB (worst 8.234 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 27,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 25.442 GB/GB (worst 30.816 GB/GB) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 7.5,
+            "unit": "GB/GB"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 260000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 243373 B (worst 318376 B) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 95000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 1510000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1420403 B (worst 1929355 B) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 570000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 58.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 54.853 s (worst 70.057 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 86,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 81.078 s (worst 100.339 s) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 6 objects (worst 6; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.3,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 8.695 GB/GB (worst 9.717 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 33.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 31.298 GB/GB (worst 34.128 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9.5,
+            "unit": "GB/GB"
+          }
+        }
+      }
+    },
+    "holdout-mobile-harsh-small-objects": {
+      "direct": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 18.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 17.262 GB/GB (worst 21.922 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 13.421 GB/GB (worst 17.477 GB/GB) with ~8.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 4,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.95,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.834x (worst 2.216x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 55,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 51.31 ms (worst 124.68 ms) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 35,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 395,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 368.35 ms (worst 492.68 ms) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 13.295 GB/GB (worst 20.276 GB/GB) with ~9.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 27.994 GB/GB (worst 30.833 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 8.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.77,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.664x (worst 1.945x) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 98.18%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.96
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 120,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 110.88 ms (worst 806.92 ms) with ~8.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 80,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 4750,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 4472.99 ms (worst 7657.01 ms) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 5.269 GB/GB (worst 5.654 GB/GB) with ~8.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 41.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 39.026 GB/GB (worst 42.834 GB/GB) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 11.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.2,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 2.075x (worst 2.274x) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 4950,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 4654.17 ms (worst 5512.58 ms) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 11500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 10704.70 ms (worst 12627.71 ms) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-retirement-collect-unreferenced": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 70000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 64681 B (worst 78548 B) with ~8.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 88000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 81873 B (worst 119379 B) with ~7.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 3.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3.648 s (worst 4.611 s) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 5.2,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 4.841 s (worst 6.296 s) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 7.258 GB/GB (worst 9.771 GB/GB) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 38.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 36.230 GB/GB (worst 46.382 GB/GB) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 11,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.27,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 2.132x (worst 2.495x) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 135,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 126.36 ms (worst 208.39 ms) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 505,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 471.76 ms (worst 696.99 ms) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 74000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 69127 B (worst 98067 B) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 90000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 84554 B (worst 108744 B) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 4.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 4.305 s (worst 7.233 s) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 7.1,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 6.610 s (worst 8.268 s) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.6,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 9.963 GB/GB (worst 11.280 GB/GB) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 24,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 22.242 GB/GB (worst 26.916 GB/GB) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 6.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.27,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 2.133x (worst 2.705x) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline local-hit median 0.00 ms (p75 40.12 ms, worst 110.27 ms) with narrow 15 ms neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 225,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 209.26 ms (worst 799.27 ms) with ~7.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 150,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 245000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 230256 B (worst 283323 B) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 90000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 910000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 857455 B (worst 1073368 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 340000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 48.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 45.291 s (worst 48.124 s) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 106,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 99.971 s (worst 120.661 s) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 40,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 12.043 GB/GB (worst 12.744 GB/GB) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 37,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 34.873 GB/GB (worst 38.825 GB/GB) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 0.97,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.913x (worst 1.617x) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0.8,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline local-hit median 0.00 ms (p75 0.00 ms, worst 534.62 ms) with narrow 30 ms neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 1710,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1606.53 ms (worst 4216.35 ms) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1100,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-retirement-unpin-only": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 70000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 64681 B (worst 78548 B) with ~8.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 88000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 81873 B (worst 119379 B) with ~7.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 3.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 3.648 s (worst 4.611 s) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 5.2,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 4.841 s (worst 6.296 s) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.2,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 7.693 GB/GB (worst 11.311 GB/GB) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 32.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 30.324 GB/GB (worst 33.012 GB/GB) with ~7.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.96,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.849x (worst 2.418x) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 125,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 117.20 ms (worst 175.20 ms) with ~6.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 400,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 375.21 ms (worst 547.40 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 74000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 69127 B (worst 98067 B) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 90000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 84554 B (worst 108744 B) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 4.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 4.305 s (worst 7.233 s) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 7.1,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 6.610 s (worst 8.268 s) with ~7.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding dual baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 11.117 GB/GB (worst 13.264 GB/GB) with ~7.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 20.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 19.107 GB/GB (worst 21.731 GB/GB) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.87,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 1.755x (worst 2.449x) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline local-hit median 0.00 ms (p75 38.73 ms, worst 82.30 ms) with narrow 15 ms neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 205,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 191.00 ms (worst 1062.90 ms) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 150,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 245000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 230256 B (worst 283323 B) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 90000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 910000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 857455 B (worst 1073368 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 340000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 48.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 45.291 s (worst 48.124 s) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 106,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 99.971 s (worst 120.661 s) with ~6.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 40,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 7 objects (worst 7; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 12.673 GB/GB (worst 13.086 GB/GB) with ~6.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 33.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 31.531 GB/GB (worst 36.526 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 0.97,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.906x (worst 1.612x) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0.8,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline local-hit median 0.00 ms (p75 0.00 ms, worst 517.40 ms) with narrow 30 ms neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2300,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 2146.96 ms (worst 4887.50 ms) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-staggered-correlated-departures": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 0.00 s (p75 259.36 s, worst 603.83 s) with narrow 10 s neutral-refactor tolerance; naive volunteer over-replication leaves >=50% of seeds at or above k_target immediately after departure. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 5.108 GB/GB (worst 5.831 GB/GB) with ~7.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 11,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 10.271 GB/GB (worst 14.256 GB/GB) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.1,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 33,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 30.812 GB/GB/day (worst 42.768 GB/GB/day) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9,
+            "unit": "GB/GB/day"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 6.3,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 5.895 GB/GB (worst 6.615 GB/GB) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 9.351 GB/GB (worst 16.678 GB/GB) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched dual baseline median 28.052 GB/GB/day (worst 50.034 GB/GB/day) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 8.5,
+            "unit": "GB/GB/day"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 1100,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1020.74 s (p75 1260.70 s, worst 1522.01 s) with ~7.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.00 s (p75 0.00 s, worst 0.00 s) with narrow 15 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 3.681 GB/GB (worst 4.394 GB/GB) with ~8.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 19,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 17.779 GB/GB (worst 29.499 GB/GB) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 57,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 53.338 GB/GB/day (worst 88.496 GB/GB/day) with ~6.9% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 16,
+            "unit": "GB/GB/day"
+          }
+        }
+      }
+    },
     "stage1-opening-speed": {
       "direct": {
         "opening_speed": {
@@ -68,20 +3540,20 @@
           },
           "ttfp_p50_ms": {
             "direction": "lower_is_better",
-            "floor": 285.0,
-            "min_practical_effect_abs": 5.0,
+            "floor": 285,
+            "min_practical_effect_abs": 5,
             "min_practical_effect_rel": 0.02,
             "notes": "Anchored to Stage 1 untouched baseline median 269.63 ms (worst 273.13 ms) with ~5.7% neutral-refactor tolerance.",
-            "target": 100.0,
+            "target": 100,
             "unit": "ms"
           },
           "ttfp_p95_ms": {
             "direction": "lower_is_better",
-            "floor": 820.0,
-            "min_practical_effect_abs": 5.0,
+            "floor": 820,
+            "min_practical_effect_abs": 5,
             "min_practical_effect_rel": 0.02,
             "notes": "Anchored to Stage 1 untouched baseline median 766.87 ms (worst 813.48 ms) with ~6.9% neutral-refactor tolerance clearing all baseline seeds.",
-            "target": 300.0,
+            "target": 300,
             "unit": "ms"
           }
         }
@@ -109,25 +3581,342 @@
           },
           "ttfp_p50_ms": {
             "direction": "lower_is_better",
-            "floor": 10450.0,
-            "min_practical_effect_abs": 5.0,
+            "floor": 10450,
+            "min_practical_effect_abs": 5,
             "min_practical_effect_rel": 0.02,
             "notes": "Anchored to Stage 1 untouched naive full-peer-list Tor baseline median 9907.54 ms (worst 10169.28 ms) with ~5.5% neutral-refactor tolerance.",
-            "target": 1200.0,
+            "target": 1200,
             "unit": "ms"
           },
           "ttfp_p95_ms": {
             "direction": "lower_is_better",
-            "floor": 19650.0,
-            "min_practical_effect_abs": 5.0,
+            "floor": 19650,
+            "min_practical_effect_abs": 5,
             "min_practical_effect_rel": 0.02,
             "notes": "Anchored to Stage 1 untouched naive full-peer-list Tor baseline median 18667.52 ms (worst 19362.66 ms) with ~5.3% neutral-refactor tolerance.",
-            "target": 2500.0,
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "stage2-edits-and-departures": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 8.9,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 8.35 s (p75 31.00 s, worst 32.00 s) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 5,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 0.00 s (p75 0.00 s, worst 4.22 s) with narrow 5 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 20000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 18190 B (worst 19626 B) with ~10.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 7000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 23500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 22153 B (worst 24768 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 9000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 1.2,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.120 s (worst 1.262 s) with ~7.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 1.4,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.279 s (worst 1.311 s) with ~9.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding direct baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.2,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 7.680 GB/GB (worst 8.129 GB/GB) with ~6.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 42.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 39.732 GB/GB (worst 42.936 GB/GB) with ~7.0% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 12,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.78,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 1.673x (worst 1.681x) with ~6.4% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 135,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 126.66 ms (worst 153.02 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 380,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched direct baseline median 356.57 ms (worst 399.91 ms) with ~6.6% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline 0.00% data loss across all seeds (median 0.00%, worst 0.00%); enforces zero data loss on both median and worst seed. Provisional target (0.00%) for human review.",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 66,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 62.23 s (p75 65.08 s, worst 70.64 s) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 30,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 0.00 s (p75 0.00 s, worst 64.70 s) with narrow 10 s neutral-refactor tolerance. Provisional target for human review.",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 41500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 39114 B (worst 40880 B) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 16000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 64000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 59422 B (worst 61639 B) with ~7.7% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 26.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 24.581 s (worst 26.147 s) with ~7.8% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 41.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 39.105 s (worst 40.258 s) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched pre-sharding tor baseline median 4 objects (worst 4; unit objects_pre_sharding). Pre-sharding object delta is fixed by DAG depth and edit span; provisional target equals baseline until sharding triggers a standalone re-baseline to unit shards.",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 10.962 GB/GB (worst 11.476 GB/GB) with ~9.5% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 51.5,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 48.505 GB/GB (worst 50.741 GB/GB) with ~6.2% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 14.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.86,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 1.749x (worst 1.760x) with ~6.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 100.00% (worst seed 100.00%); enforces both across-seed median and worst-seed bound per ADR 0008. Provisional target (99.5%) for human review.",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 3500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 3262.51 ms (worst 3538.88 ms) with ~7.3% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 6100,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "Anchored to Stage 2 untouched tor baseline median 5748.67 ms (worst 5993.31 ms) with ~6.1% neutral-refactor tolerance. Provisional target for human review.",
+            "target": 2500,
             "unit": "ms"
           }
         }
       }
     }
   },
-  "schema_version": 1
+  "schema_version": 1,
+  "suites": {
+    "full_adr": [
+      "full-churn-edits-small-objects",
+      "full-correlated-failure",
+      "full-diurnal-sleep",
+      "full-retire-collect-unreferenced",
+      "full-retire-unpin-only",
+      "full-shared-dag-diamonds"
+    ],
+    "holdout": [
+      "holdout-edit-offsets-shared-dag",
+      "holdout-mobile-harsh-small-objects",
+      "holdout-retirement-collect-unreferenced",
+      "holdout-retirement-unpin-only",
+      "holdout-staggered-correlated-departures"
+    ],
+    "pr_smoke": [
+      "stage1-opening-speed",
+      "stage2-edits-and-departures"
+    ]
+  }
 }

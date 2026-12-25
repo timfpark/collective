@@ -15,7 +15,9 @@ artifacts for Collective's eight-dimension user-visible scorecard
   ratchet baselines and floors.
 - **Never** commit ephemeral per-PR scorecard candidate outputs. Commit only
   versioned thresholds, authoritative canonical sorted-key JSON baselines
-  (such as [`smoke-stage1.json`](./baselines/smoke-stage1.json)), and
+  ([`smoke.json`](./baselines/smoke.json),
+  [`full.json`](./baselines/full.json), and
+  [`holdout.json`](./baselines/holdout.json)), and
   permanent accepted-ADR comparison snapshots or non-simulated companion
   reports under [`records/`](./records/README.md).
 

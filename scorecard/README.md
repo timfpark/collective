@@ -10,17 +10,75 @@ separately rather than collapsing them into one composite score
 ## Layout
 
 - [`thresholds.json`](./thresholds.json) — active rollout stage (`active_stage
-  = 1`), zero-tolerance safety invariant rules, and per-`(scenario, profile,
-  metric)` targets, floors, and worst-seed bounds.
-- [`baselines/`](./baselines/README.md) — authoritative canonical JSON
-  baselines for each scenario tier.
+  = 2`), zero-tolerance safety invariant rules, top-level `"suites"`
+  partitioning (`pr_smoke`, `full_adr`, `holdout`), and per-`(scenario,
+  profile, dimension, metric)` targets, floors, and worst-seed bounds.
+- [`baselines/`](./baselines/README.md) — authoritative canonical sorted-key
+  JSON baselines for each scenario tier (`smoke.json`, `full.json`, and
+  `holdout.json`).
 - [`records/`](./records/README.md) — permanent before/after comparison
   snapshots for accepted ADRs and non-simulated real-machine reports.
 
 ## Status
 
-Stage 1 ("First score") is active: [`thresholds.json`](./thresholds.json) and
-[`baselines/smoke-stage1.json`](./baselines/smoke-stage1.json) govern PR smoke
-Opening Speed evaluations across `direct` and `tor` profiles via
-[`./tools/check`](../tools/check). Stage 2–4 dimensions stay explicitly marked
-`status: "not_yet_active"` until their rollout stages land.
+Stage 2 ("Edits & departures") is active (`active_stage = 2`):
+
+- **Active dimensions (1–4):** `opening_speed`, `durability`, `hosting_cost`,
+  and `edit_cost` across separate `direct` and `tor` link profiles on PR Smoke
+  plus additional separate `dual` coverage on Full ADR and Holdout.
+- **Inactive dimensions (5–8):** `fairness`, `attack_survival`, `privacy`, and
+  `ease_of_use` stay explicitly marked `status: "not_yet_active"` until their
+  rollout stages land.
+- **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
+  `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
+  baselines and `thresholds.json`. Switching to shard IDs requires a
+  standalone re-baseline; archival erasure coding requires its own ADR 0008
+  durability amendment and re-baseline.
+- **Automated PR check:** [`./tools/check`](../tools/check) runs the full PR
+  smoke suite (`stage1-opening-speed` and `stage2-edits-and-departures`) within
+  the 120 s budget and compares Dimensions 1–4 against
+  [`baselines/smoke.json`](./baselines/smoke.json) and
+  [`thresholds.json`](./thresholds.json).
+
+## Running suites and comparisons locally
+
+Run the fast PR smoke suite (`n = 5`, seeds `1000..=1004`, `direct` + `tor`)
+and compare against the locked Stage 2 smoke baseline:
+
+```sh
+cargo run --locked -p collective-sim-cli -- smoke \
+  --output "$TMPDIR/smoke-candidate.json"
+cargo run --locked -p collective-sim-cli -- compare \
+  --baseline scorecard/baselines/smoke.json \
+  --candidate "$TMPDIR/smoke-candidate.json" \
+  --thresholds scorecard/thresholds.json
+```
+
+Run the Full ADR suite (`n = 20`, seeds `10000..=10019`, `direct` + `tor` +
+`dual`) in `--release` mode with worker parallelism before accepting a
+protocol or storage ADR:
+
+```sh
+cargo run --locked --release -p collective-sim-cli -- full \
+  --jobs 8 \
+  --output "$TMPDIR/full-candidate.json"
+cargo run --locked --release -p collective-sim-cli -- compare \
+  --baseline scorecard/baselines/full.json \
+  --candidate "$TMPDIR/full-candidate.json" \
+  --thresholds scorecard/thresholds.json
+```
+
+Run the protected Holdout suite (`n = 20`, disjoint seeds `90000..=90019`,
+`direct` + `tor` + `dual`) **only** at dedicated ADR acceptance or milestone
+gates (never during everyday protocol tuning — see
+[`scenarios/holdout/README.md`](../scenarios/holdout/README.md)):
+
+```sh
+cargo run --locked --release -p collective-sim-cli -- holdout \
+  --jobs 8 \
+  --output "$TMPDIR/holdout-candidate.json"
+cargo run --locked --release -p collective-sim-cli -- compare \
+  --baseline scorecard/baselines/holdout.json \
+  --candidate "$TMPDIR/holdout-candidate.json" \
+  --thresholds scorecard/thresholds.json
+```

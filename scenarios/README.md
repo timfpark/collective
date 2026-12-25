@@ -35,7 +35,9 @@ scenario suite ([`full/`](./full/README.md), executed via
 ([`holdout/`](./holdout/README.md), reserved for dedicated acceptance/milestone
 gates and Stage 2 baseline locking `#64`, governed by
 [ADR 0008](../docs/adrs/0008-scorecard-for-evaluating-changes.md)'s holdout
-isolation rules) are active. Until the standalone Stage 2 re-baseline lands,
-`./tools/check` validates safety invariants, determinism, and the 120 s PR
-smoke runtime budget across all `smoke/*.json` scenarios and compares
-`--scenario stage1-opening-speed` against the locked Stage 1 baseline.
+isolation rules) are active. [`./tools/check`](../tools/check) validates
+safety invariants, per-seed trace determinism, and the 120 s PR smoke runtime
+budget across all `smoke/*.json` scenarios and compares Dimensions 1–4 against
+the locked Stage 2 baseline
+([`scorecard/baselines/smoke.json`](../scorecard/baselines/smoke.json)) and
+[`scorecard/thresholds.json`](../scorecard/thresholds.json).

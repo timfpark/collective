@@ -254,7 +254,7 @@ tuning ranges.
 
 ```sh
 collective-sim-cli compare \
-  --baseline scorecard/baselines/smoke-stage1.json \
+  --baseline scorecard/baselines/smoke.json \
   --candidate <candidate.json> \
   --thresholds scorecard/thresholds.json \
   [--markdown-out <summary.md>] \
@@ -264,11 +264,14 @@ collective-sim-cli compare \
 
 Verifies exact provenance compatibility (`simulator_version`, `suite`,
 `scenario_manifest_sha256`, `link_profile_sha256`, `seed_set_id`, and `seeds`
-unless `--allow-rebaseline-audit` is passed), recomputes scores from exact raw
-integer fields with metric-aware unit and formula validation (rejecting
-incompatible units such as `objects_pre_sharding` vs. `shards`), enforces
-suite-wide active dimension coverage across focused scenarios with mandatory
-`direct` and `tor` profiles (plus optional separate `dual`), enforces
+unless `--allow-rebaseline-audit` is passed), scopes scenario and profile
+parity to the compared suite when top-level `suites` partitioning is declared
+in `thresholds.json` (`pr_smoke`, `full_adr`, `holdout`), recomputes scores
+from exact raw integer fields with metric-aware unit and formula validation
+(rejecting incompatible units such as `objects_pre_sharding` vs. `shards`),
+enforces per-suite active dimension coverage across focused scenarios with
+mandatory `direct` and `tor` profiles (plus mandatory separate `dual` on
+`full_adr` and `holdout` suites), enforces
 zero-tolerance safety and duplicate-seed trace invariants on 100% of seeds,
 evaluates separate per-profile floors across Dimensions 1–4 (auto-failing any
 active `null` / `UNMEASURABLE` value, `recovery_completed == false`, or

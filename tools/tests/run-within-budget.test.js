@@ -68,7 +68,7 @@ function withTempCheckRepo(fn) {
   fs.mkdirSync(path.join(repoDir, "scenarios", "smoke"), { recursive: true });
   fs.mkdirSync(path.join(repoDir, "scenarios", "profiles"), { recursive: true });
   fs.mkdirSync(path.join(repoDir, "scorecard", "baselines"), { recursive: true });
-  fs.writeFileSync(path.join(repoDir, "scorecard", "baselines", "smoke-stage1.json"), "{}\n", "utf8");
+  fs.writeFileSync(path.join(repoDir, "scorecard", "baselines", "smoke.json"), "{}\n", "utf8");
   fs.writeFileSync(path.join(repoDir, "scorecard", "thresholds.json"), "{}\n", "utf8");
   fs.writeFileSync(path.join(repoDir, "README.md"), "# Test\n", "utf8");
 
@@ -308,7 +308,7 @@ describe("tools/run-within-budget CLI", () => {
 });
 
 describe("tools/check PR smoke runtime budget integration", () => {
-  it("runs unfiltered smoke within budget and proceeds to Stage 1 compare on success", () => {
+  it("runs unfiltered smoke within budget and proceeds to Stage 2 compare on success", () => {
     withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
       const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
         cwd: repoDir,
@@ -330,23 +330,23 @@ describe("tools/check PR smoke runtime budget integration", () => {
       const smokeAndCompare = calls.filter(
         (args) => args.includes("smoke") || args.includes("compare")
       );
-      assert.equal(smokeAndCompare.length, 3);
+      assert.equal(smokeAndCompare.length, 2);
       assert.ok(
-        smokeAndCompare[0].includes("smoke") && !smokeAndCompare[0].includes("--scenario"),
-        "first invocation should be unfiltered smoke"
+        smokeAndCompare[0].includes("smoke") &&
+          !smokeAndCompare[0].includes("--scenario") &&
+          smokeAndCompare[0].includes("--output"),
+        "first invocation should be unfiltered smoke writing candidate output"
       );
       assert.ok(
-        smokeAndCompare[1].includes("smoke") && smokeAndCompare[1].includes("stage1-opening-speed"),
-        "second invocation should be filtered Stage 1 smoke"
-      );
-      assert.ok(
-        smokeAndCompare[2].includes("compare"),
-        "third invocation should be scorecard compare"
+        smokeAndCompare[1].includes("compare") &&
+          smokeAndCompare[1].includes("scorecard/baselines/smoke.json") &&
+          smokeAndCompare[1].includes("scorecard/thresholds.json"),
+        "second invocation should compare against Stage 2 smoke baseline and thresholds"
       );
     });
   });
 
-  it("preserves smoke CLI failure and stops before Stage 1 compare", () => {
+  it("preserves smoke CLI failure and stops before Stage 2 compare", () => {
     withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
       const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
         cwd: repoDir,
