@@ -15,6 +15,17 @@
       "description": "Self-delimiting draft SHA-256 CID over empty byte slice (NIST FIPS 180-4 empty vector)."
     },
     {
+      "id": "cid-draft-sha512-empty",
+      "kind": "cid",
+      "file": "valid/cid-draft-sha512-empty.bin",
+      "raw_hex": "818440cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      "cid_text": "818440cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      "version": 129,
+      "hash_algorithm": 132,
+      "input_hex": "",
+      "description": "Self-delimiting draft SHA-512 (0x84) CID over empty byte slice (NIST FIPS 180-4 empty vector)."
+    },
+    {
       "id": "object-p1-leaf",
       "kind": "object",
       "file": "valid/object-p1-leaf.bin",
@@ -254,6 +265,17 @@
     }
   ],
   "boundary": [
+    {
+      "id": "cid-draft-sha512-canonical-64b",
+      "kind": "cid",
+      "file": "boundary/cid-draft-sha512-canonical-64b.bin",
+      "raw_hex": "818440ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+      "cid_text": "818440ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+      "version": 129,
+      "hash_algorithm": 132,
+      "input_hex": "616263",
+      "description": "Exact canonical 64-byte digest boundary (67 binary bytes / 134 lowercase hex chars) for draft-sha512 (0x84) over NIST FIPS 180-4 'abc' vector."
+    },
     {
       "id": "object-empty-entity",
       "kind": "object",
@@ -501,6 +523,39 @@
       "raw_hex": "81811f11111111111111111111111111111111111111111111111111111111111111"
     },
     {
+      "id": "cid-wrong-sha512-digest-len-short",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with non-canonical 63-byte digest (1 byte below 64-byte boundary).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-short.bin",
+      "raw_hex": "81843f111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-wrong-sha512-digest-len-long",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with non-canonical 65-byte digest (1 byte above 64-byte boundary).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-long.bin",
+      "raw_hex": "8184411111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-wrong-sha512-digest-len-32",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with 32-byte SHA-256 digest length.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-32.bin",
+      "raw_hex": "8184201111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
       "id": "cid-text-uppercase",
       "target": "cid_text",
       "description": "CID text encoding containing uppercase hex letters (non-canonical).",
@@ -648,6 +703,20 @@
         "version": 129
       },
       "file": "malformed/object-durable-policy-rejects-draft.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-sha512-durable-policy-rejects-draft",
+      "target": "object",
+      "expected_cid": "818440f4b0ab0dd7447b9a0032fe072669a1cde97ffa6fbaab01361573ee9d75b9b86977db795497d08d52b9f383f6cfd052d765c260fefec36a89c85ba8fdf03bdf70",
+      "policy": "durable_only",
+      "description": "Valid object addressed by a draft-sha512 (0x84) CID rejected as unverifiable under FormatPolicy::DurableOnly.",
+      "expected_error": {
+        "variant": "UnsupportedCidVersion",
+        "fault_attribution": "Unverifiable",
+        "version": 129
+      },
+      "file": "malformed/object-sha512-durable-policy-rejects-draft.bin",
       "raw_hex": "81008181000031383930"
     },
     {

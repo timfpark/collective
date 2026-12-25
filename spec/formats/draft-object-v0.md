@@ -165,7 +165,7 @@ hexadecimal** (RFC 4648 base16 using ASCII `'0'..'9'` and `'a'..'f'`) over
 Normative rules for text decoding:
 
 - Length must be even and in `8..=516` ASCII characters (`70` characters for
-  `draft-sha256`).
+  `draft-sha256`, `134` characters for `draft-sha512`).
 - Uppercase hex digits (`'A'..'F'`), prefixes, and whitespace **must be
   rejected** as malformed.
 - Decoded octets must satisfy all binary `Cid` rules in Section 4.1.

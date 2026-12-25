@@ -15,17 +15,20 @@
   content identifier (CID), and expected error/fault attribution.
 - `valid/` — valid objects (`P1`, `Q`, `A`, `B1`, `R1`, encrypted objects with
   fixed keys and nonces, self-delimiting foreign child CIDs, `draft-rle-v1`
-  compressed object), `Cid`, `ObjectRef::Public`, `ObjectRef::Keyed`, and
-  `AccessEnvelope` fixtures.
-- `boundary/` — exact-limit fixtures (minimum 6-byte object with empty entity,
-  128-link 2-byte `uvarint` boundary, multi-byte UTF-8 entity, 255-byte
-  `ObjectKey` max-length boundary, depth-2 leaf subgroup `AccessEnvelope`).
+  compressed object), `draft-sha256` and `draft-sha512` `Cid`,
+  `ObjectRef::Public`, `ObjectRef::Keyed`, and `AccessEnvelope` fixtures.
+- `boundary/` — exact-limit fixtures (canonical 64-byte `draft-sha512` CID
+  boundary, minimum 6-byte object with empty entity, 128-link 2-byte `uvarint`
+  boundary, multi-byte UTF-8 entity, 255-byte `ObjectKey` max-length boundary,
+  depth-2 leaf subgroup `AccessEnvelope`).
 - `malformed/` — negative fixtures covering truncation, trailing bytes,
+  non-canonical `draft-sha256` and `draft-sha512` CID digest lengths,
   non-canonical `uvarint`s, unsorted/duplicate links, single-bit CID mismatch,
   declared lengths past EOF or over normative bounds, unfamiliar envelope
   versions, unsupported codecs, wrong keys, tampered associated data,
   `ObjectRef::Keyed` targeting `encryption = none`, decompression bombs, link
-  mismatches, and depth-3 `AccessEnvelope` traversal.
+  mismatches, durable-policy draft rejection, and depth-3 `AccessEnvelope`
+  traversal.
 
 ## Fixture entity convention for `B1`, `R1`, and `B1_enc`
 
