@@ -146,9 +146,22 @@ EOF
                 rm -f "$smoke_candidate"
             }
             trap cleanup_smoke EXIT INT TERM
+            # Verify safety invariants, per-seed trace determinism, and the
+            # ADR 0008 <= 120s PR smoke runtime budget across all committed
+            # PR smoke scenarios (Stage 1 + Stage 2).
+            ./tools/run-within-budget \
+                --max-seconds 120 \
+                --label "PR smoke suite" \
+                -- \
+                cargo run --locked -q -p collective-sim-cli -- smoke \
+                    --scenarios-dir scenarios/smoke \
+                    --profiles-dir scenarios/profiles >/dev/null
+            # Bridge compare against the untouched Stage 1 baseline/thresholds
+            # until the standalone Stage 2 re-baseline PR (#64) lands.
             cargo run --locked -q -p collective-sim-cli -- smoke \
                 --scenarios-dir scenarios/smoke \
                 --profiles-dir scenarios/profiles \
+                --scenario stage1-opening-speed \
                 --output "$smoke_candidate" >/dev/null
             cargo run --locked -q -p collective-sim-cli -- compare \
                 --baseline scorecard/baselines/smoke-stage1.json \

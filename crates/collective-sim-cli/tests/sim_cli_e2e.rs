@@ -1348,12 +1348,16 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
     let markdown_path = dir.path("comparison.md");
     let json_cmp_path = dir.path("comparison.json");
 
+    // Filter to stage1-opening-speed while bridging against the untouched
+    // Stage 1 baseline and thresholds until the Stage 2 re-baseline PR (#64).
     let smoke_out_1 = run_cli(&[
         "smoke",
         "--scenarios-dir",
         root.join("scenarios/smoke").to_str().unwrap(),
         "--profiles-dir",
         root.join("scenarios/profiles").to_str().unwrap(),
+        "--scenario",
+        "stage1-opening-speed",
         "--output",
         candidate_1_path.to_str().unwrap(),
     ]);
@@ -1369,6 +1373,8 @@ fn committed_stage1_smoke_artifacts_are_canonical_and_pass_compare() {
         root.join("scenarios/smoke").to_str().unwrap(),
         "--profiles-dir",
         root.join("scenarios/profiles").to_str().unwrap(),
+        "--scenario",
+        "stage1-opening-speed",
         "--output",
         candidate_2_path.to_str().unwrap(),
     ]);
@@ -3172,4 +3178,151 @@ fn committed_full_adr_matched_retirement_sample_runs_direct_tor_dual_determinist
         tor_ttfp_p50_ns > direct_ttfp_p50_ns,
         "Tor p50 ({tor_ttfp_p50_ns}ns) must exceed direct p50 ({direct_ttfp_p50_ns}ns)"
     );
+}
+
+#[test]
+fn committed_stage2_smoke_scenario_runs_deterministically_across_direct_and_tor() {
+    let root = repo_root();
+    let scenario_path = root.join("scenarios/smoke/stage2-edits-and-departures.json");
+    let raw_manifest = fs::read_to_string(&scenario_path).expect("read stage2 smoke manifest");
+    let manifest = TestJson::parse_and_assert_canonical_key_order(&raw_manifest);
+    let mobj = manifest.obj();
+    assert_eq!(mobj["schema_version"].as_u64(), 1);
+    assert_eq!(mobj["name"].as_str(), "stage2-edits-and-departures");
+    assert_eq!(mobj["suite"].as_str(), "pr_smoke");
+    assert_eq!(mobj["seed_set_id"].as_str(), "pr-smoke-v1");
+    assert!(!mobj["sources"].arr().is_empty());
+    let seeds: Vec<u64> = mobj["seeds"].arr().iter().map(TestJson::as_u64).collect();
+    assert_eq!(seeds, vec![1000, 1001, 1002, 1003, 1004]);
+    assert!((20..=40).contains(&mobj["hosts"].obj()["count"].as_u64()));
+    let cohorts: Vec<&str> = mobj["hosts"].obj()["cohorts"]
+        .arr()
+        .iter()
+        .map(|c| c.obj()["cohort"].as_str())
+        .collect();
+    for req in ["fiber", "broadband", "nat_broadband", "mobile"] {
+        assert!(cohorts.contains(&req), "missing cohort {req}");
+    }
+
+    let dir = TempTestDir::new("stage2-smoke-committed");
+    let scenario_sha = sha256_hex_file(&scenario_path);
+    let mut ttfp_p50_by_profile = BTreeMap::new();
+
+    for profile_name in ["direct", "tor"] {
+        let profile_path = root.join(format!("scenarios/profiles/{profile_name}.json"));
+        let outputs = [
+            dir.path(&format!("{profile_name}-1.json")),
+            dir.path(&format!("{profile_name}-2.json")),
+        ];
+        for out_path in &outputs {
+            let res = run_cli(&[
+                "run",
+                "--scenario",
+                scenario_path.to_str().unwrap(),
+                "--profile",
+                profile_path.to_str().unwrap(),
+                "--seeds",
+                "1000",
+                "--output",
+                out_path.to_str().unwrap(),
+            ]);
+            assert!(
+                res.status.success(),
+                "stage2 {profile_name} failed:\n{}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+        let raw1 = fs::read_to_string(&outputs[0]).expect("read run1");
+        assert_eq!(
+            raw1,
+            fs::read_to_string(&outputs[1]).expect("read run2"),
+            "separate-process {profile_name} runs diverged on seed 1000"
+        );
+
+        let parsed = TestJson::parse_and_assert_canonical_key_order(&raw1);
+        let prov = parsed.obj()["provenance"].obj();
+        assert_eq!(prov["scenario_manifest_sha256"].as_str(), scenario_sha);
+        assert_eq!(
+            prov["link_profile_sha256"].as_str(),
+            sha256_hex_file(&profile_path)
+        );
+
+        let entry = parsed.obj()["scenarios"].obj()["stage2-edits-and-departures"].obj()
+            [profile_name]
+            .obj();
+        let safety = entry["safety_invariants"].obj();
+        assert!(safety["all_passed"].as_bool());
+        for inv in [
+            "corrupt_accepted_count",
+            "storage_budget_violations",
+            "pinned_eviction_count",
+        ] {
+            assert_eq!(safety[inv].obj()["total"].as_u64(), 0, "{inv} violated");
+        }
+
+        let dims = entry["dimensions"].obj();
+        for active in ["opening_speed", "durability", "hosting_cost", "edit_cost"] {
+            assert_eq!(dims[active].obj()["status"].as_str(), "active");
+        }
+        for inactive in ["fairness", "attack_survival", "privacy", "ease_of_use"] {
+            assert_eq!(dims[inactive].obj()["status"].as_str(), "not_yet_active");
+        }
+
+        let osm = dims["opening_speed"].obj()["metrics"].obj();
+        let (rsr, p50, p95, amp) = (
+            osm["read_success_rate"].obj()["median"].as_f64(),
+            osm["ttfp_p50_ms"].obj()["median"].as_f64(),
+            osm["ttfp_p95_ms"].obj()["median"].as_f64(),
+            osm["read_bandwidth_amplification"].obj()["median"].as_f64(),
+        );
+        assert!(rsr.is_finite() && rsr > 0.9 && rsr <= 1.0 && amp.is_finite() && amp >= 1.0);
+        assert!(p50.is_finite() && p50 > 0.0 && p95.is_finite() && p95 >= p50);
+        assert!(
+            !osm["ttfp_p50_ms"].obj()["censored"].as_bool()
+                && !osm["ttfp_p95_ms"].obj()["censored"].as_bool()
+        );
+        ttfp_p50_by_profile.insert(profile_name, p50);
+
+        let dur = dims["durability"].obj();
+        let durm = dur["metrics"].obj();
+        assert!(dur["recovery_completed"].as_bool() && dur["recovery_scope"].as_str() == "full");
+        assert_eq!(durm["data_loss_fraction"].obj()["median"].as_f64(), 0.0);
+        let rec_s = durm["recovery_time_s"].obj()["median"].as_f64();
+        let k2_s = durm["time_below_k2_s"].obj()["median"].as_f64();
+        assert!(rec_s.is_finite() && rec_s >= 0.0 && k2_s.is_finite() && k2_s >= 0.0);
+        assert!(
+            dur["diagnostics"].obj()["departed_original_publisher_per_seed"].arr()[0].as_bool()
+        );
+
+        let hc = dims["hosting_cost"].obj();
+        let hcm = hc["metrics"].obj();
+        let storage_gb = hcm["storage_gb_per_useful_gb"].obj()["median"].as_f64();
+        let traffic_gb = hcm["traffic_gb_per_useful_gb"].obj()["median"].as_f64();
+        let ctrl = hc["diagnostics"].obj()["control_traffic_fraction"].obj()["median"].as_f64();
+        assert!(
+            storage_gb.is_finite()
+                && storage_gb >= 1.0
+                && traffic_gb.is_finite()
+                && traffic_gb > 0.0
+        );
+        assert!(ctrl.is_finite() && ctrl > 0.0 && ctrl < 1.0);
+
+        let ec = dims["edit_cost"].obj();
+        let ecm = ec["metrics"].obj();
+        assert!(ec["edit_converged"].as_bool());
+        assert_eq!(
+            ecm["shards_changed_per_edit_p50"].obj()["unit"].as_str(),
+            "objects_pre_sharding"
+        );
+        let c50 = ecm["shards_changed_per_edit_p50"].obj()["median"].as_u64();
+        let c95 = ecm["shards_changed_per_edit_p95"].obj()["median"].as_u64();
+        let b50 = ecm["bytes_sent_per_edit_p50"].obj()["median"].as_u64();
+        let b95 = ecm["bytes_sent_per_edit_p95"].obj()["median"].as_u64();
+        let t50 = ecm["edit_propagation_time_p50_s"].obj()["median"].as_f64();
+        let t95 = ecm["edit_propagation_time_p95_s"].obj()["median"].as_f64();
+        assert!(c50 >= 1 && c95 >= c50 && b50 > 0 && b95 >= b50);
+        assert!(t50.is_finite() && t50 > 0.0 && t95.is_finite() && t95 >= t50);
+    }
+
+    assert!(ttfp_p50_by_profile["tor"] > ttfp_p50_by_profile["direct"]);
 }
