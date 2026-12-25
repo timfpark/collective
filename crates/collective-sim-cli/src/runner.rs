@@ -53,8 +53,8 @@ use crate::fixture::{
 };
 use crate::scorecard::{
     DuplicateSeedTraceCheck, HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance,
-    ScorecardReport, SeedDuplicateTraceCheck, SeedOpeningSpeed, SeedRunResult,
-    SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
+    ScorecardReport, SeedDuplicateTraceCheck, SeedDurability, SeedHostingCost, SeedOpeningSpeed,
+    SeedRunResult, SeedSafetyInvariants, SuiteProfileEntry, SuiteScorecardReport,
 };
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, SamplingLocalStore,
@@ -213,6 +213,8 @@ pub fn run_smoke_suite(
                 let dup = run_single_seed(&scenario.manifest, &profile.config, first.seed)?;
                 let dup_passed = dup.trace_fingerprint == first.trace_fingerprint
                     && dup.opening_speed == first.opening_speed
+                    && dup.durability == first.durability
+                    && dup.hosting_cost == first.hosting_cost
                     && dup.safety == first.safety
                     && dup.stage2 == first.stage2;
                 per_seed_checks.push(SeedDuplicateTraceCheck {
@@ -1350,7 +1352,14 @@ fn run_single_seed_inner(
 
                 let mut leaf_entries = Vec::new();
                 let mut leaf_position = 0usize;
+                let root_cid = published.root_ref.cid().clone();
                 for (book_title, pages) in &published.page_refs {
+                    let book_cid = published
+                        .book_refs
+                        .get(book_title)
+                        .expect("published book ref exists")
+                        .cid()
+                        .clone();
                     for (&page_num, obj_ref) in pages {
                         let byte_len = fixture
                             .expected_pages
@@ -1361,6 +1370,11 @@ fn run_single_seed_inner(
                             leaf_position,
                             revision: 0,
                             logical_bytes: byte_len,
+                            path_cids: vec![
+                                root_cid.clone(),
+                                book_cid.clone(),
+                                obj_ref.cid().clone(),
+                            ],
                         });
                         leaf_position = leaf_position.saturating_add(1);
                     }
@@ -1433,18 +1447,30 @@ fn run_single_seed_inner(
                         ))
                     })?;
 
-                let leaf_entries: Vec<LogicalLeafEntry> = published
+                let mut branch_cache = BTreeMap::new();
+                let mut leaf_entries = Vec::with_capacity(published.leaf_refs.len());
+                for (pos, (r, p)) in published
                     .leaf_refs
                     .iter()
                     .zip(published.leaf_payloads.iter())
                     .enumerate()
-                    .map(|(pos, (r, p))| LogicalLeafEntry {
+                {
+                    let (_, path_cids) = resolve_dag_leaf_path(
+                        &primary_store,
+                        None,
+                        &published.root_ref,
+                        &published.leaf_paths[pos],
+                        None,
+                        &mut branch_cache,
+                    )?;
+                    leaf_entries.push(LogicalLeafEntry {
                         cid: r.cid().clone(),
                         leaf_position: pos,
                         revision: 0,
                         logical_bytes: p.len() as u64,
-                    })
-                    .collect();
+                        path_cids,
+                    });
+                }
 
                 let edition = ActiveEdition {
                     edition_index: 0,
@@ -1923,22 +1949,36 @@ fn run_single_seed_inner(
                     obs_edits.add_expected_pins(editor_id, &new_pins);
                 }
 
-                // Synchronously resolve mutated leaf CIDs and exact Objects(R2)
-                // strictly from read-only durable snapshots (zero trace events).
+                // Synchronously resolve exact Merkle paths for all leaves under
+                // the newly committed root `R2` (both mutated leaves and
+                // unchanged leaves whose ancestors up to `R2` changed) strictly
+                // from read-only durable snapshots (zero trace events).
+                let mutated_set: BTreeSet<usize> = target_leaves.iter().copied().collect();
+                let mut branch_cache = BTreeMap::new();
                 let mut updated_leaf_entries = prev_edition.leaf_entries.clone();
-                for &leaf_idx in &target_leaves {
-                    match resolve_dag_leaf_ref_from_store(
+                for (leaf_idx, entry) in updated_leaf_entries.iter_mut().enumerate() {
+                    let fallback_prev = (!mutated_set.contains(&leaf_idx))
+                        .then_some(entry.path_cids.as_slice());
+                    match resolve_dag_leaf_path(
                         &prepared.editor_store,
+                        Some(&obs_edits),
                         &outcome.root_ref,
                         &prev_edition.leaf_paths[leaf_idx],
+                        fallback_prev,
+                        &mut branch_cache,
                     ) {
-                        Ok(new_leaf_ref) => {
-                            updated_leaf_entries[leaf_idx] = LogicalLeafEntry {
-                                cid: new_leaf_ref.cid().clone(),
-                                leaf_position: leaf_idx,
-                                revision,
-                                logical_bytes: updated_payloads[leaf_idx].len() as u64,
-                            };
+                        Ok((resolved_ref, path_cids)) => {
+                            if mutated_set.contains(&leaf_idx) {
+                                *entry = LogicalLeafEntry {
+                                    cid: resolved_ref.cid().clone(),
+                                    leaf_position: leaf_idx,
+                                    revision,
+                                    logical_bytes: updated_payloads[leaf_idx].len() as u64,
+                                    path_cids,
+                                };
+                            } else {
+                                entry.path_cids = path_cids;
+                            }
                         }
                         Err(err) => {
                             record_fatal(&fatal_edits, err);
@@ -2596,6 +2636,21 @@ fn run_single_seed_inner(
         acc.total_remote_fetches,
     );
 
+    let durability = if manifest.has_stage2_durability() {
+        Some(
+            SeedDurability::from_departures(&stage2.departures)
+                .map_err(|err| RunError::new(err.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    let hosting_cost = if manifest.has_stage2_hosting_cost() {
+        Some(SeedHostingCost::from_stage2(&stage2).map_err(|err| RunError::new(err.to_string()))?)
+    } else {
+        None
+    };
+
     let safety = SeedSafetyInvariants {
         corrupt_accepted_count,
         storage_budget_violations,
@@ -2609,6 +2664,8 @@ fn run_single_seed_inner(
         trace_fingerprint,
         trace_events,
         opening_speed,
+        durability,
+        hosting_cost,
         safety,
         total_honest_tx_bytes,
         total_honest_rx_bytes,
@@ -2795,49 +2852,72 @@ fn materialize_edit_targets(
     out
 }
 
-fn resolve_dag_leaf_ref_from_store(
-    store: &SimLocalStore,
+fn resolve_dag_leaf_path(
+    primary_store: &SimLocalStore,
+    observer: Option<&Stage2Observer>,
     root_ref: &ObjectRef,
     path: &[Vec<u8>],
-) -> Result<ObjectRef, RunError> {
+    fallback_prev_path: Option<&[Cid]>,
+    branch_cache: &mut BTreeMap<Cid, BTreeMap<Vec<u8>, ObjectRef>>,
+) -> Result<(ObjectRef, Vec<Cid>), RunError> {
     let bounds = ObjectBounds::DRAFT_DEFAULT;
     let policy = FormatPolicy::AllowDraft;
     let mut current_ref = root_ref.clone();
+    let mut path_cids = Vec::with_capacity(path.len() + 1);
+    path_cids.push(current_ref.cid().clone());
+
     for (depth, key) in path.iter().enumerate() {
-        let raw = store
-            .get_durable_object(current_ref.cid())
-            .ok_or_else(|| {
-                RunError::new(format!(
-                    "internal error: edited DAG ancestor {} missing from durable store at depth {depth}",
-                    current_ref.cid()
-                ))
-            })?;
-        let decoded = decode_object_for_ref(&current_ref, &raw, &bounds, policy).map_err(|e| {
-            RunError::new(format!(
-                "internal error: failed to decode edited DAG ancestor at depth {depth}: {e}"
-            ))
-        })?;
-        let node = decode_dag_node_object(&decoded, &bounds, policy).map_err(|e| {
-            RunError::new(format!(
-                "internal error: failed to decode DagNode at depth {depth}: {e}"
-            ))
-        })?;
-        match node {
-            DagNode::Branch(children) => {
-                current_ref = children.get(key).cloned().ok_or_else(|| {
+        let cur_cid = current_ref.cid().clone();
+        if !branch_cache.contains_key(&cur_cid) {
+            let raw_opt = primary_store
+                .get_durable_object(&cur_cid)
+                .or_else(|| observer.and_then(|o| o.lookup_durable_object_any_honest(&cur_cid)));
+            let Some(raw) = raw_opt else {
+                // An unchanged interior branch may already have been lost in an
+                // earlier departure wave; preserve the exact expected suffix so
+                // subsequent Merkle-path checks accurately report the missing hop.
+                if let Some(prev) = fallback_prev_path
+                    && prev.len() == path.len() + 1
+                {
+                    path_cids.extend(prev[depth + 1..].iter().cloned());
+                    let leaf_cid = prev.last().expect("non-empty prev path").clone();
+                    return Ok((ObjectRef::public(leaf_cid), path_cids));
+                }
+                return Err(RunError::new(format!(
+                    "internal error: DAG ancestor {cur_cid} missing from durable store at depth {depth}"
+                )));
+            };
+            let decoded =
+                decode_object_for_ref(&current_ref, &raw, &bounds, policy).map_err(|e| {
                     RunError::new(format!(
-                        "internal error: edited DAG missing child key at depth {depth}"
+                        "internal error: failed to decode DAG ancestor at depth {depth}: {e}"
                     ))
                 })?;
-            }
-            DagNode::Leaf(_) => {
-                return Err(RunError::new(format!(
-                    "internal error: unexpected Leaf at interior depth {depth}"
-                )));
+            let node = decode_dag_node_object(&decoded, &bounds, policy).map_err(|e| {
+                RunError::new(format!(
+                    "internal error: failed to decode DagNode at depth {depth}: {e}"
+                ))
+            })?;
+            match node {
+                DagNode::Branch(children) => {
+                    branch_cache.insert(cur_cid.clone(), children);
+                }
+                DagNode::Leaf(_) => {
+                    return Err(RunError::new(format!(
+                        "internal error: unexpected Leaf at interior depth {depth}"
+                    )));
+                }
             }
         }
+        let children = branch_cache.get(&cur_cid).expect("branch cached above");
+        current_ref = children.get(key).cloned().ok_or_else(|| {
+            RunError::new(format!(
+                "internal error: DAG missing child key at depth {depth}"
+            ))
+        })?;
+        path_cids.push(current_ref.cid().clone());
     }
-    Ok(current_ref)
+    Ok((current_ref, path_cids))
 }
 
 fn collect_visible_member_cids_from_observer(
@@ -4368,6 +4448,7 @@ mod tests {
                     leaf_position: 0,
                     revision: 0,
                     logical_bytes: 10,
+                    path_cids: vec![cid.clone()],
                 }],
                 leaf_paths: vec![],
                 leaf_payloads: vec![b"leaf-bytes".to_vec()],
@@ -5235,6 +5316,7 @@ mod tests {
                     leaf_position: pos,
                     revision: 0,
                     logical_bytes: raw.len() as u64,
+                    path_cids: Vec::new(),
                 })
                 .collect(),
             leaf_paths: vec![],
@@ -5256,9 +5338,14 @@ mod tests {
         let err = exhausted_obs
             .begin_departure_wave(0, 1_000, 10_000, 2, &[HostId::new(4)], false)
             .expect_err("search exhaustion must error rather than downgrade k_target");
-        assert_eq!(err.configured_k_target, 2);
-        assert_eq!(err.unresolved_k, 2);
-        assert_eq!(err.node_budget, 1);
+        match err {
+            crate::stage2::DepartureWaveError::PlacementSearch(ps) => {
+                assert_eq!(ps.configured_k_target, 2);
+                assert_eq!(ps.unresolved_k, 2);
+                assert_eq!(ps.node_budget, 1);
+            }
+            other => panic!("expected PlacementSearch error, got {other:?}"),
+        }
         let finished_err = exhausted_obs.finish(0, 2_000, BTreeMap::new(), BTreeMap::new());
         assert!(
             finished_err.departures.is_empty(),
@@ -5277,5 +5364,799 @@ mod tests {
         assert_eq!(finished_ok.departures.len(), 1);
         assert_eq!(finished_ok.departures[0].k_target, 2);
         assert!(!finished_ok.departures[0].recovery_completed);
+    }
+
+    #[test]
+    fn durability_losing_interior_dag_node_marks_descendant_leaves_lost_even_when_leaf_bytes_survive_on_disk()
+     {
+        use crate::scorecard::RecoveryScope;
+        use crate::stage2::compute_verifiable_surviving_bytes;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        let encode = |links: &[Cid], payload: &[u8]| {
+            let mut sorted = links.to_vec();
+            sorted.sort();
+            let enc = encode_object(
+                &sorted,
+                payload,
+                CompressionCodec::NONE,
+                WriteEncryption::None,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("encode DAG node");
+            (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+        };
+
+        // Depth-2 Merkle DAG: R -> { B0 -> { L0, L1 }, B1 -> { L2, L3 } }, each leaf 1024 B.
+        let (l0_cid, l0_raw) = encode(&[], &vec![b'0'; 1024]);
+        let (l1_cid, l1_raw) = encode(&[], &vec![b'1'; 1024]);
+        let (l2_cid, l2_raw) = encode(&[], &vec![b'2'; 1024]);
+        let (l3_cid, l3_raw) = encode(&[], &vec![b'3'; 1024]);
+        let (b0_cid, b0_raw) = encode(&[l0_cid.clone(), l1_cid.clone()], b"branch-0");
+        let (b1_cid, b1_raw) = encode(&[l2_cid.clone(), l3_cid.clone()], b"branch-1");
+        let (r_cid, r_raw) = encode(&[b0_cid.clone(), b1_cid.clone()], b"root");
+
+        let mut sim = Simulator::new(SimConfig::new(6101));
+        let mut stores = BTreeMap::new();
+        let mut transports = BTreeMap::new();
+        for idx in 0..3u64 {
+            let ctx = sim
+                .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                .expect("add host");
+            stores.insert(ctx.host_id(), ctx.store().clone());
+            transports.insert(ctx.host_id(), ctx.transport().clone());
+        }
+
+        // Host 0 (departing): holds the entire DAG including the sole copy of B0.
+        // Host 1 (surviving): holds R, B1, L2, L3 AND orphaned leaf bytes L0, L1 (NO B0!).
+        // Host 2 (surviving): holds R, B1, L2, L3 (NO B0, NO L0/L1).
+        let seed_host = |sim: &mut Simulator, store: SimLocalStore, objs: Vec<(Cid, Arc<[u8]>)>| {
+            sim.block_on(async move {
+                for (cid, raw) in objs {
+                    store.put_object(&cid, raw).await.unwrap();
+                }
+                store.flush().await.unwrap();
+            })
+            .unwrap();
+        };
+        seed_host(
+            &mut sim,
+            stores[&HostId::new(0)].clone(),
+            vec![
+                (r_cid.clone(), Arc::clone(&r_raw)),
+                (b0_cid.clone(), Arc::clone(&b0_raw)),
+                (b1_cid.clone(), Arc::clone(&b1_raw)),
+                (l0_cid.clone(), Arc::clone(&l0_raw)),
+                (l1_cid.clone(), Arc::clone(&l1_raw)),
+                (l2_cid.clone(), Arc::clone(&l2_raw)),
+                (l3_cid.clone(), Arc::clone(&l3_raw)),
+            ],
+        );
+        seed_host(
+            &mut sim,
+            stores[&HostId::new(1)].clone(),
+            vec![
+                (r_cid.clone(), Arc::clone(&r_raw)),
+                (b1_cid.clone(), Arc::clone(&b1_raw)),
+                (l0_cid.clone(), Arc::clone(&l0_raw)),
+                (l1_cid.clone(), Arc::clone(&l1_raw)),
+                (l2_cid.clone(), Arc::clone(&l2_raw)),
+                (l3_cid.clone(), Arc::clone(&l3_raw)),
+            ],
+        );
+        seed_host(
+            &mut sim,
+            stores[&HostId::new(2)].clone(),
+            vec![
+                (r_cid.clone(), Arc::clone(&r_raw)),
+                (b1_cid.clone(), Arc::clone(&b1_raw)),
+                (l2_cid.clone(), Arc::clone(&l2_raw)),
+                (l3_cid.clone(), Arc::clone(&l3_raw)),
+            ],
+        );
+
+        let edition = ActiveEdition {
+            edition_index: 0,
+            root_ref: ObjectRef::public(r_cid.clone()),
+            envelope_cid: None,
+            leaf_entries: vec![
+                LogicalLeafEntry {
+                    cid: l0_cid.clone(),
+                    leaf_position: 0,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b0_cid.clone(), l0_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l1_cid.clone(),
+                    leaf_position: 1,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b0_cid.clone(), l1_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l2_cid.clone(),
+                    leaf_position: 2,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b1_cid.clone(), l2_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l3_cid.clone(),
+                    leaf_position: 3,
+                    revision: 0,
+                    logical_bytes: 1024,
+                    path_cids: vec![r_cid.clone(), b1_cid.clone(), l3_cid.clone()],
+                },
+            ],
+            leaf_paths: vec![],
+            leaf_payloads: vec![],
+            member_cids: BTreeSet::from([
+                r_cid.clone(),
+                b0_cid.clone(),
+                b1_cid.clone(),
+                l0_cid.clone(),
+                l1_cid.clone(),
+                l2_cid.clone(),
+                l3_cid.clone(),
+            ]),
+            retired: false,
+            in_u_corpus: true,
+        };
+
+        let observer = Stage2Observer::new(stores.clone(), transports, false, 2, 1_000);
+        observer.register_initial_edition(edition, 0);
+
+        // Permanently depart Host 0 (the sole holder of interior node B0).
+        sim.depart_host(HostId::new(0)).unwrap();
+        observer
+            .begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
+            .expect("departure wave begins");
+        observer.finalize_departure_wave(0, 6_000);
+        let telemetry = observer.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+
+        // Confirm L0 and L1 truly survive durably on Host 1's LocalStore while B0 is gone.
+        let h1_durable = stores[&HostId::new(1)].durable_object_cids();
+        assert!(h1_durable.contains(&l0_cid));
+        assert!(h1_durable.contains(&l1_cid));
+        assert!(!h1_durable.contains(&b0_cid));
+        assert!(!stores[&HostId::new(2)].contains_durable_object(&b0_cid));
+
+        // Yet ADR 0002 / ADR 0008 Merkle-path verifiability MUST count L0 and L1 as LOST!
+        let dur = SeedDurability::from_departures(&telemetry.departures).expect("durability");
+        assert_eq!(dur.pre_depart_bytes, 4096);
+        assert_eq!(dur.verifiable_surviving_bytes, 2048);
+        assert_eq!(dur.lost_bytes, 2048);
+        assert_eq!(dur.data_loss_fraction(), 0.5);
+        assert_eq!(dur.recovery_scope, RecoveryScope::PartialAfterLoss);
+        // Recoverable subset is {R, B1, L2, L3}; lost objects are {B0, L0, L1}.
+        assert_eq!(dur.recoverable_objects, 4);
+        assert_eq!(dur.permanently_lost_objects, 3);
+        assert!(dur.recovery_completed);
+        assert_eq!(dur.recovery_time_ns, Some(0));
+        assert_eq!(dur.time_below_k2_ns, Some(0));
+
+        // Part 2: DAG diamond / shared leaf CID under two distinct interior branches:
+        // losing B_left must mark B_left's leaf as LOST even though L_shared is
+        // still reachable from R_dup via surviving B_right!
+        let (l_shared_cid, l_shared_raw) = encode(&[], &vec![b'x'; 512]);
+        let (b_left_cid, _b_left_raw) = encode(std::slice::from_ref(&l_shared_cid), b"left-branch");
+        let (b_right_cid, b_right_raw) =
+            encode(std::slice::from_ref(&l_shared_cid), b"right-branch");
+        let (r_dup_cid, r_dup_raw) =
+            encode(&[b_left_cid.clone(), b_right_cid.clone()], b"dup-root");
+        let dup_edition = ActiveEdition {
+            edition_index: 0,
+            root_ref: ObjectRef::public(r_dup_cid.clone()),
+            envelope_cid: None,
+            leaf_entries: vec![
+                LogicalLeafEntry {
+                    cid: l_shared_cid.clone(),
+                    leaf_position: 0,
+                    revision: 0,
+                    logical_bytes: 512,
+                    path_cids: vec![r_dup_cid.clone(), b_left_cid, l_shared_cid.clone()],
+                },
+                LogicalLeafEntry {
+                    cid: l_shared_cid.clone(),
+                    leaf_position: 1,
+                    revision: 0,
+                    logical_bytes: 512,
+                    path_cids: vec![r_dup_cid.clone(), b_right_cid.clone(), l_shared_cid.clone()],
+                },
+            ],
+            leaf_paths: vec![],
+            leaf_payloads: vec![],
+            member_cids: BTreeSet::new(),
+            retired: false,
+            in_u_corpus: true,
+        };
+        let durable_union = BTreeMap::from([
+            (r_dup_cid, r_dup_raw),
+            (b_right_cid, b_right_raw),
+            (l_shared_cid, l_shared_raw),
+        ]);
+        assert_eq!(
+            compute_verifiable_surviving_bytes(&[dup_edition], &durable_union),
+            512,
+            "shared leaf under lost interior branch B_left must count as lost even when reachable via B_right"
+        );
+    }
+
+    #[test]
+    fn durability_unflushed_volatile_writes_never_count_toward_survival_or_k_target() {
+        use crate::scorecard::RecoveryScope;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        let encode = |links: &[Cid], payload: &[u8]| {
+            let enc = encode_object(
+                links,
+                payload,
+                CompressionCodec::NONE,
+                WriteEncryption::None,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("encode");
+            (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+        };
+        let (leaf_cid, leaf_raw) = encode(&[], &vec![b'v'; 2048]);
+        let (root_cid, root_raw) = encode(std::slice::from_ref(&leaf_cid), b"root");
+
+        let make_edition = || ActiveEdition {
+            edition_index: 0,
+            root_ref: ObjectRef::public(root_cid.clone()),
+            envelope_cid: None,
+            leaf_entries: vec![LogicalLeafEntry {
+                cid: leaf_cid.clone(),
+                leaf_position: 0,
+                revision: 0,
+                logical_bytes: 2048,
+                path_cids: vec![root_cid.clone(), leaf_cid.clone()],
+            }],
+            leaf_paths: vec![],
+            leaf_payloads: vec![],
+            member_cids: BTreeSet::from([root_cid.clone(), leaf_cid.clone()]),
+            retired: false,
+            in_u_corpus: true,
+        };
+
+        // Part A: Volatile unflushed copy on sole surviving host MUST NOT count toward survival.
+        {
+            let mut sim = Simulator::new(SimConfig::new(6102));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..2u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+
+            // Host 0: flushed durable copy. Host 1: volatile UNFLUSHED put_object only!
+            let s0 = stores[&HostId::new(0)].clone();
+            let s1 = stores[&HostId::new(1)].clone();
+            let (rc, rr, lc, lr) = (
+                root_cid.clone(),
+                Arc::clone(&root_raw),
+                leaf_cid.clone(),
+                Arc::clone(&leaf_raw),
+            );
+            sim.block_on(async move {
+                s0.put_object(&rc, Arc::clone(&rr)).await.unwrap();
+                s0.put_object(&lc, Arc::clone(&lr)).await.unwrap();
+                s0.flush().await.unwrap();
+
+                s1.put_object(&rc, rr).await.unwrap();
+                s1.put_object(&lc, lr).await.unwrap();
+                // Deliberately NO flush() on Host 1!
+            })
+            .unwrap();
+            assert_eq!(stores[&HostId::new(1)].live_object_cids().len(), 2);
+            assert!(stores[&HostId::new(1)].durable_object_cids().is_empty());
+
+            let obs = Stage2Observer::new(stores, transports, false, 2, 1_000);
+            obs.register_initial_edition(make_edition(), 0);
+            sim.depart_host(HostId::new(0)).unwrap();
+            obs.begin_departure_wave(0, 1_000, 5_000, 2, &[HostId::new(0)], true)
+                .expect("departure begins");
+            obs.finalize_departure_wave(0, 6_000);
+            let tel = obs.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+            let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
+
+            assert_eq!(dur.pre_depart_bytes, 2048);
+            assert_eq!(dur.verifiable_surviving_bytes, 0);
+            assert_eq!(dur.data_loss_fraction(), 1.0);
+            assert_eq!(dur.recovery_scope, RecoveryScope::PartialAfterLoss);
+            assert_eq!(dur.recoverable_objects, 0);
+            assert!(!dur.recovery_completed);
+            assert_eq!(dur.recovery_time_ns, None);
+            assert_eq!(dur.time_below_k2_ns, None);
+        }
+
+        // Part B: Unflushed volatile copies on surviving hosts MUST NOT satisfy k=2 or k_target=3
+        // until LocalStore::flush() commits them to durable storage.
+        {
+            let mut sim = Simulator::new(SimConfig::new(6103));
+            let mut stores = BTreeMap::new();
+            let mut transports = BTreeMap::new();
+            for idx in 0..4u64 {
+                let ctx = sim
+                    .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                    .expect("add host");
+                stores.insert(ctx.host_id(), ctx.store().clone());
+                transports.insert(ctx.host_id(), ctx.transport().clone());
+            }
+
+            // Hosts 0 and 1 start flushed; Hosts 2 and 3 get ONLY unflushed volatile writes.
+            for idx in 0..2u64 {
+                let s = stores[&HostId::new(idx)].clone();
+                let (rc, rr, lc, lr) = (
+                    root_cid.clone(),
+                    Arc::clone(&root_raw),
+                    leaf_cid.clone(),
+                    Arc::clone(&leaf_raw),
+                );
+                sim.block_on(async move {
+                    s.put_object(&rc, rr).await.unwrap();
+                    s.put_object(&lc, lr).await.unwrap();
+                    s.flush().await.unwrap();
+                })
+                .unwrap();
+            }
+            for idx in 2..4u64 {
+                let s = stores[&HostId::new(idx)].clone();
+                let (rc, rr, lc, lr) = (
+                    root_cid.clone(),
+                    Arc::clone(&root_raw),
+                    leaf_cid.clone(),
+                    Arc::clone(&leaf_raw),
+                );
+                sim.block_on(async move {
+                    s.put_object(&rc, rr).await.unwrap();
+                    s.put_object(&lc, lr).await.unwrap();
+                    // Deliberately NO flush() yet!
+                })
+                .unwrap();
+            }
+
+            let obs = Stage2Observer::new(stores.clone(), transports, false, 3, 1_000);
+            obs.register_initial_edition(make_edition(), 0);
+            sim.depart_host(HostId::new(0)).unwrap();
+            obs.begin_departure_wave(0, 1_000, 10_000, 3, &[HostId::new(0)], true)
+                .expect("departure begins");
+
+            // Unrelated check at t=2_000: Hosts 2 & 3 have volatile copies only -> still 1 durable copy!
+            obs.on_host_flushed(HostId::new(1), 2_000);
+
+            // Host 2 flushes at t=3_000 -> clears k=2 (time_below_k2 = 2_000 ns), still below k_target=3!
+            let s2 = stores[&HostId::new(2)].clone();
+            sim.block_on(async move { s2.flush().await.unwrap() })
+                .unwrap();
+            obs.on_host_flushed(HostId::new(2), 3_000);
+
+            // Finalize at t=11_000 while Host 3's copy is STILL volatile/unflushed:
+            // k=2 recovered at 3_000, k_target=3 remains UNRECOVERED!
+            obs.finalize_departure_wave(0, 11_000);
+            let tel = obs.finish(0, 11_000, BTreeMap::new(), BTreeMap::new());
+            let dur = SeedDurability::from_departures(&tel.departures).expect("durability");
+
+            assert_eq!(dur.data_loss_fraction(), 0.0);
+            assert_eq!(dur.recovery_scope, RecoveryScope::Full);
+            assert_eq!(dur.time_below_k2_ns, Some(2_000));
+            assert!(!dur.recovery_completed);
+            assert_eq!(dur.recovery_time_ns, None);
+            assert_eq!(dur.unrestored_objects_at_deadline, 2);
+            assert_eq!(dur.recoverable_objects, 2);
+            assert_eq!(dur.unrestored_object_fraction(), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn durability_unrecovered_redundancy_and_zero_corpus_or_pre_depart_rejection() {
+        use crate::scorecard::RecoveryScope;
+        use collective_object::{
+            CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+        };
+
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // 1. Unrecovered k_target = 3 when replication is disabled (2 copies remain -> time_below_k2_s = 0,
+        //    recovery_time_s = null, recovery_completed = false, unrestored_object_fraction = 1.0).
+        let unrecovered_k3 = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "durability-unrecovered-k3",
+                "windows": { "warmup_ms": 500, "measurement_ms": 4000 },
+                "hosts": {
+                    "count": 5,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty"
+                },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 2048,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1, 2]
+                },
+                "replication": { "enabled": false, "k_target": 3 },
+                "departures": [{
+                    "at_ms": 1000,
+                    "repair_horizon_ms": 2000,
+                    "hosts": [2]
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+        let res_k3 = run_single_seed(&unrecovered_k3, &profile, 6104).expect("run succeeds");
+        let dur_k3 = res_k3
+            .durability
+            .as_ref()
+            .expect("durability active for departure scenario");
+        assert_eq!(dur_k3.data_loss_fraction(), 0.0);
+        assert_eq!(dur_k3.recovery_scope, RecoveryScope::Full);
+        assert!(!dur_k3.recovery_completed);
+        assert_eq!(dur_k3.recovery_time_ns, None);
+        assert_eq!(dur_k3.time_below_k2_ns, Some(0));
+        assert_eq!(dur_k3.unrestored_objects_at_deadline, 3);
+        assert_eq!(dur_k3.recoverable_objects, 3);
+        assert_eq!(dur_k3.unrestored_object_fraction(), Some(1.0));
+
+        // 2. Unrecovered below k=2 (only 1 copy survives -> both recovery_time_s and time_below_k2_s are null).
+        let unrecovered_k1 = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "durability-unrecovered-k1",
+                "windows": { "warmup_ms": 500, "measurement_ms": 4000 },
+                "hosts": {
+                    "count": 4,
+                    "storage_budget_bytes": 1048576,
+                    "reader_initial_cache": "empty"
+                },
+                "dag": {
+                    "depth": 1,
+                    "fan_out": 2,
+                    "leaf_bytes": 2048,
+                    "publisher_hosts": [0],
+                    "initial_replica_hosts": [1]
+                },
+                "replication": { "enabled": false, "k_target": 3 },
+                "departures": [{
+                    "at_ms": 1000,
+                    "repair_horizon_ms": 2000,
+                    "hosts": [1]
+                }]
+            }"#,
+        )
+        .expect("valid manifest");
+        let res_k1 = run_single_seed(&unrecovered_k1, &profile, 6105).expect("run succeeds");
+        let dur_k1 = res_k1.durability.as_ref().expect("durability active");
+        assert!(!dur_k1.recovery_completed);
+        assert_eq!(dur_k1.recovery_time_ns, None);
+        assert_eq!(dur_k1.time_below_k2_ns, None);
+        assert_eq!(dur_k1.unrestored_object_fraction(), Some(1.0));
+
+        // 3. Exact fractional unrestored_object_fraction (1 of 3 recoverable objects below k_target = 3).
+        let encode = |links: &[Cid], payload: &[u8]| {
+            let mut sorted = links.to_vec();
+            sorted.sort();
+            let enc = encode_object(
+                &sorted,
+                payload,
+                CompressionCodec::NONE,
+                WriteEncryption::None,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .expect("encode");
+            (enc.cid().clone(), Arc::<[u8]>::from(enc.raw_bytes()))
+        };
+        let (l0_cid, l0_raw) = encode(&[], &vec![b'a'; 1024]);
+        let (l1_cid, l1_raw) = encode(&[], &vec![b'b'; 1024]);
+        let (r_cid, r_raw) = encode(&[l0_cid.clone(), l1_cid.clone()], b"root");
+        let mut sim = Simulator::new(SimConfig::new(6106));
+        let mut stores = BTreeMap::new();
+        let mut transports = BTreeMap::new();
+        for idx in 0..4u64 {
+            let ctx = sim
+                .add_host_with_id(HostId::new(idx), SimHostConfig::new(1024 * 1024))
+                .expect("add host");
+            stores.insert(ctx.host_id(), ctx.store().clone());
+            transports.insert(ctx.host_id(), ctx.transport().clone());
+        }
+        // Surviving hosts 0, 1, 2: R and L0 have 3 copies; L1 has only 2 copies (missing on host 2).
+        for idx in 0..3u64 {
+            let s = stores[&HostId::new(idx)].clone();
+            let mut objs = vec![
+                (r_cid.clone(), Arc::clone(&r_raw)),
+                (l0_cid.clone(), Arc::clone(&l0_raw)),
+            ];
+            if idx < 2 {
+                objs.push((l1_cid.clone(), Arc::clone(&l1_raw)));
+            }
+            sim.block_on(async move {
+                for (c, raw) in objs {
+                    s.put_object(&c, raw).await.unwrap();
+                }
+                s.flush().await.unwrap();
+            })
+            .unwrap();
+        }
+        let obs = Stage2Observer::new(stores, transports, false, 3, 1_000);
+        obs.register_initial_edition(
+            ActiveEdition {
+                edition_index: 0,
+                root_ref: ObjectRef::public(r_cid.clone()),
+                envelope_cid: None,
+                leaf_entries: vec![
+                    LogicalLeafEntry {
+                        cid: l0_cid.clone(),
+                        leaf_position: 0,
+                        revision: 0,
+                        logical_bytes: 1024,
+                        path_cids: vec![r_cid.clone(), l0_cid.clone()],
+                    },
+                    LogicalLeafEntry {
+                        cid: l1_cid.clone(),
+                        leaf_position: 1,
+                        revision: 0,
+                        logical_bytes: 1024,
+                        path_cids: vec![r_cid.clone(), l1_cid.clone()],
+                    },
+                ],
+                leaf_paths: vec![],
+                leaf_payloads: vec![],
+                member_cids: BTreeSet::from([r_cid, l0_cid, l1_cid]),
+                retired: false,
+                in_u_corpus: true,
+            },
+            0,
+        );
+        sim.depart_host(HostId::new(3)).unwrap();
+        obs.begin_departure_wave(0, 1_000, 5_000, 3, &[HostId::new(3)], false)
+            .expect("departure begins");
+        obs.finalize_departure_wave(0, 6_000);
+        let tel = obs.finish(0, 6_000, BTreeMap::new(), BTreeMap::new());
+        let dur_frac = SeedDurability::from_departures(&tel.departures).expect("durability");
+        assert!(!dur_frac.recovery_completed);
+        assert_eq!(dur_frac.recovery_time_ns, None);
+        assert_eq!(dur_frac.time_below_k2_ns, Some(0));
+        assert_eq!(dur_frac.unrestored_objects_at_deadline, 1);
+        assert_eq!(dur_frac.recoverable_objects, 3);
+        assert!((dur_frac.unrestored_object_fraction().unwrap() - (1.0 / 3.0)).abs() < 1e-12);
+
+        // 4. Reject pre_depart_bytes == 0 and U_corpus == 0 in end-to-end runs.
+        let zero_pre_depart = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "reject-zero-pre-depart",
+                "windows": { "warmup_ms": 100, "measurement_ms": 2000 },
+                "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+                "collection": {
+                    "books": [{ "title": "Empty", "pages": { "1": "" } }],
+                    "publisher_hosts": [0]
+                },
+                "departures": [{ "at_ms": 500, "repair_horizon_ms": 1000, "hosts": [1] }]
+            }"#,
+        )
+        .expect("parses");
+        let err_dep = run_single_seed(&zero_pre_depart, &profile, 6107)
+            .expect_err("must reject pre_depart_bytes == 0");
+        assert!(
+            err_dep.to_string().contains("pre_depart_bytes == 0"),
+            "unexpected error: {err_dep}"
+        );
+
+        let zero_u_corpus = ScenarioManifest::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "reject-zero-u-corpus",
+                "windows": { "warmup_ms": 100, "measurement_ms": 2000 },
+                "hosts": { "count": 2, "storage_budget_bytes": 1048576 },
+                "collection": {
+                    "books": [{ "title": "Empty", "pages": { "1": "" } }],
+                    "publisher_hosts": [0]
+                },
+                "replication": { "enabled": false, "k_target": 2 }
+            }"#,
+        )
+        .expect("parses");
+        let err_u =
+            run_single_seed(&zero_u_corpus, &profile, 6108).expect_err("must reject U_corpus == 0");
+        assert!(
+            err_u.to_string().contains("U_corpus == 0"),
+            "unexpected error: {err_u}"
+        );
+    }
+
+    #[test]
+    fn hosting_cost_time_weighted_storage_catches_last_second_deletion_and_deduplicates_u_corpus() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_link": { "preset": "ideal" }
+            }"#,
+        )
+        .expect("valid profile");
+
+        // Build three matched scenarios over [t_warm = 3s, t_end = 23s] (20s window)
+        // with 3 hosts all volunteering to hold full replicas (k_target = 3):
+        // - Early collect: retires edition 0 at 8s with collect_unreferenced.
+        // - Late delete: unpins edition 0 at 8s (dropping U_corpus at 8s identically
+        //   to early) but keeps orphaned durable objects until 22.5s (0.5s before t_end).
+        // - Unpin-only: unpins edition 0 at 8s and never reclaims orphans.
+        // All three keep edition 0 and edition 1 simultaneously during [4s, 8s],
+        // editing 1 of 8 leaves (4096 B each) so U_corpus = 32768 + 4096 = 36864 (not 65536!).
+        let build = |label: &str, retirements_json: &str| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "hosting-cost-{label}",
+                    "windows": {{ "warmup_ms": 3000, "measurement_ms": 20000 }},
+                    "hosts": {{ "count": 3, "storage_budget_bytes": 10485760 }},
+                    "dag": {{
+                        "depth": 2,
+                        "fan_out": 4,
+                        "leaf_count": 8,
+                        "leaf_bytes": 4096,
+                        "publish_mode": "keyed",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 3,
+                        "reconcile_interval_ms": 1000,
+                        "initial_jitter_max_ms": 200,
+                        "wake_jitter_max_ms": 100,
+                        "volunteer_all_tracked_roots": true,
+                        "warmup_convergence_ms": 3000
+                    }},
+                    "edits": [{{
+                        "at_ms": 4000,
+                        "convergence_deadline_ms": 3500,
+                        "editor_host": 0,
+                        "leaf_index": 2,
+                        "mutation": "in_place",
+                        "pin_new_root": true
+                    }}],
+                    "edition_retirements": [{retirements_json}]
+                }}"#
+            ))
+            .expect("valid hosting-cost manifest")
+        };
+
+        let early = run_single_seed(
+            &build(
+                "early",
+                r#"{ "at_ms": 8000, "edition": 0, "mode": "collect_unreferenced", "grace_period_ms": 0 }"#,
+            ),
+            &profile,
+            6109,
+        )
+        .expect("early run");
+        let late = run_single_seed(
+            &build(
+                "late",
+                r#"{ "at_ms": 8000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 0 },
+                   { "at_ms": 22500, "edition": 0, "mode": "collect_unreferenced", "grace_period_ms": 0, "remove_from_u_corpus": false }"#,
+            ),
+            &profile,
+            6109,
+        )
+        .expect("late run");
+        let orphan = run_single_seed(
+            &build(
+                "orphan",
+                r#"{ "at_ms": 8000, "edition": 0, "mode": "unpin_only", "grace_period_ms": 0 }"#,
+            ),
+            &profile,
+            6109,
+        )
+        .expect("orphan run");
+
+        let hc_early = early.hosting_cost.as_ref().expect("hosting_cost active");
+        let hc_late = late.hosting_cost.as_ref().expect("hosting_cost active");
+        let hc_orphan = orphan.hosting_cost.as_ref().expect("hosting_cost active");
+
+        // Verify U_corpus shared-object deduplication across retained editions:
+        // Initial edition 0 = 8 * 4096 = 32_768 B.
+        // After editing 1 leaf while retaining both editions: 32_768 + 4_096 = 36_864 B (never 65_536 B!).
+        // After retiring edition 0: back to 32_768 B, with identical U_corpus integral across all three runs.
+        assert_eq!(hc_early.u_corpus_at_warm_bytes, 32_768);
+        assert_eq!(hc_early.u_corpus_at_end_bytes, 32_768);
+        assert_eq!(
+            hc_early.window_u_corpus_byte_ns,
+            hc_late.window_u_corpus_byte_ns
+        );
+        assert_eq!(
+            hc_early.window_u_corpus_byte_ns,
+            hc_orphan.window_u_corpus_byte_ns
+        );
+        let peak_u_corpus = early
+            .stage2
+            .storage_timeline
+            .samples
+            .iter()
+            .map(|s| s.u_corpus_bytes)
+            .max()
+            .unwrap();
+        assert_eq!(peak_u_corpus, 36_864);
+
+        // Both early and late collect_unreferenced end with identical final durable bytes at t_end!
+        let early_end_bytes = early
+            .stage2
+            .storage_timeline
+            .samples
+            .last()
+            .unwrap()
+            .total_honest_durable_bytes;
+        let late_end_bytes = late
+            .stage2
+            .storage_timeline
+            .samples
+            .last()
+            .unwrap()
+            .total_honest_durable_bytes;
+        assert_eq!(
+            early_end_bytes, late_end_bytes,
+            "early and late deletion must converge to identical t_end durable bytes"
+        );
+
+        // Yet time-weighted storage_gb_per_useful_gb over [t_warm, t_end] catches the
+        // durable bytes held during [8s, 22.5s] even though deleted right before t_end,
+        // and unpin_only stays highest!
+        assert!(
+            hc_late.window_durable_byte_ns > hc_early.window_durable_byte_ns,
+            "late-deletion integral ({}) must exceed early-deletion integral ({})",
+            hc_late.window_durable_byte_ns,
+            hc_early.window_durable_byte_ns
+        );
+        assert!(
+            hc_late.storage_gb_per_useful_gb() > hc_early.storage_gb_per_useful_gb(),
+            "late-deletion storage_gb_per_useful_gb ({}) must exceed early ({})",
+            hc_late.storage_gb_per_useful_gb(),
+            hc_early.storage_gb_per_useful_gb()
+        );
+        assert!(
+            hc_orphan.storage_gb_per_useful_gb() > hc_late.storage_gb_per_useful_gb(),
+            "unpin_only hosting cost ({}) must exceed late-deletion ({})",
+            hc_orphan.storage_gb_per_useful_gb(),
+            hc_late.storage_gb_per_useful_gb()
+        );
+
+        // Traffic accounting, egress/ingress conservation, short-window daily rate omission,
+        // and diagnostics (control_traffic_fraction, state_bytes_per_host, index_entries_per_host).
+        assert!(!hc_early.steady_state_daily_rate_applicable);
+        assert_eq!(hc_early.traffic_gb_per_useful_gb_per_day(), None);
+        assert_eq!(
+            hc_early.window_egress_bytes + hc_early.window_ingress_bytes,
+            hc_early.window_total_wire_bytes
+        );
+        assert_eq!(
+            hc_early.window_control_bytes + hc_early.window_payload_bytes,
+            hc_early.window_total_wire_bytes
+        );
+        assert!(hc_early.window_total_wire_bytes > 0);
+        assert!(hc_early.control_traffic_pair().as_f64().unwrap() > 0.0);
+        assert!(hc_early.total_state_bytes > 0);
+        assert!(hc_early.total_index_entries > 0);
+        assert_eq!(hc_early.surviving_honest_hosts, 3);
     }
 }

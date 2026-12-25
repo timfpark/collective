@@ -814,6 +814,28 @@ impl ScenarioManifest {
             .as_ref()
             .map_or(DEFAULT_REPLICATION_K_TARGET, |r| r.k_target)
     }
+
+    /// Return `true` if this scenario schedules at least one permanent host
+    /// departure wave, activating ADR 0008 Dimension 2 (Durability) scoring.
+    #[must_use]
+    pub fn has_stage2_durability(&self) -> bool {
+        !self.departures.is_empty()
+    }
+
+    /// Return `true` if this scenario exercises Stage 2 datasets or lifecycle
+    /// schedules (`dag`, `replication`, `departures`, `sleep_outages`, `edits`,
+    /// or `edition_retirements`), activating ADR 0008 Dimension 3
+    /// (Hosting Cost) scoring while keeping Stage 1 `collection`-only smoke
+    /// scenarios compatible with `scorecard/baselines/smoke-stage1.json`.
+    #[must_use]
+    pub fn has_stage2_hosting_cost(&self) -> bool {
+        matches!(self.dataset, DatasetSpec::Dag(_))
+            || self.replication.is_some()
+            || !self.departures.is_empty()
+            || !self.sleep_outages.is_empty()
+            || !self.edits.is_empty()
+            || !self.edition_retirements.is_empty()
+    }
 }
 
 /// Loaded scenario manifest paired with its exact file-bytes SHA-256 provenance

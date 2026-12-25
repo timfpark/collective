@@ -76,7 +76,7 @@ fn sha256_hex_file(path: &Path) -> String {
 enum TestJson {
     Null,
     Bool(bool),
-    Uint(u64),
+    Uint(u128),
     Float(f64),
     Str(String),
     Arr(Vec<TestJson>),
@@ -123,8 +123,15 @@ impl TestJson {
 
     fn as_u64(&self) -> u64 {
         match *self {
-            Self::Uint(n) => n,
+            Self::Uint(n) => u64::try_from(n).expect("u128 fits u64"),
             ref other => panic!("expected u64, got {other:?}"),
+        }
+    }
+
+    fn as_u128(&self) -> u128 {
+        match *self {
+            Self::Uint(n) => n,
+            ref other => panic!("expected u128, got {other:?}"),
         }
     }
 
@@ -269,7 +276,7 @@ fn parse_val(src: &str, bytes: &[u8], pos: &mut usize) -> TestJson {
                 && !tok.contains('e')
                 && !tok.contains('E')
             {
-                TestJson::Uint(tok.parse::<u64>().expect("valid u64"))
+                TestJson::Uint(tok.parse::<u128>().expect("valid u128"))
             } else {
                 TestJson::Float(tok.parse::<f64>().expect("valid f64"))
             }
@@ -2021,9 +2028,296 @@ fn stage2_dag_dual_profile_separate_process_determinism_check() {
     assert!(proc2.status.success());
 
     let stdout1 = String::from_utf8_lossy(&proc1.stdout);
+    assert!(stdout1.contains("Dimension 2 (Durability):"));
+    assert!(stdout1.contains("Dimension 3 (Hosting Cost):"));
     assert!(stdout1.contains("Stage 2 Driver Telemetry:"));
     assert!(stdout1.contains("edit[0]: objects_changed=3"));
     assert!(stdout1.contains("departure[0]:"));
     assert_eq!(proc1.stdout, proc2.stdout);
-    assert_eq!(fs::read(&out1).unwrap(), fs::read(&out2).unwrap());
+    let json1_raw = fs::read_to_string(&out1).unwrap();
+    let json2_raw = fs::read_to_string(&out2).unwrap();
+    assert_eq!(json1_raw, json2_raw);
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(&json1_raw);
+    let dims =
+        parsed.obj()["scenarios"].obj()["stage2-dag-dual-e2e"].obj()["dual"].obj()["dimensions"]
+            .obj();
+    assert_eq!(dims["durability"].obj()["status"].as_str(), "active");
+    assert_eq!(dims["hosting_cost"].obj()["status"].as_str(), "active");
+    for stage3_4 in ["fairness", "attack_survival", "privacy", "ease_of_use"] {
+        assert_eq!(dims[stage3_4].obj()["status"].as_str(), "not_yet_active");
+    }
+}
+
+#[test]
+fn stage2_durability_and_hosting_cost_canonical_json_and_daily_rate() {
+    let dir = TempTestDir::new("stage2-dim2-dim3-e2e");
+    let direct_path = dir.write_file("direct.json", direct_profile_json());
+
+    // 1. Multi-seed Stage 2 durability + hosting cost scenario with edits,
+    //    edition retirement, and permanent departure (including publisher).
+    let multi_seed_scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-dim2-dim3-multi-seed",
+  "suite": "pr_smoke",
+  "windows": {
+    "warmup_ms": 5000,
+    "measurement_ms": 30000,
+    "read_timeout_ms": 4000
+  },
+  "hosts": {
+    "count": 8,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 2 },
+      { "cohort": "broadband", "count": 6 }
+    ],
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 2000,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 2,
+    "fan_out": 3,
+    "leaf_bytes": 4096,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 1500,
+    "initial_jitter_max_ms": 400,
+    "wake_jitter_max_ms": 150,
+    "warmup_convergence_ms": 5000
+  },
+  "edits": [
+    {
+      "at_ms": 7000,
+      "convergence_deadline_ms": 6000,
+      "editor_host": 0,
+      "leaf_index": 4,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 14000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 1000
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 18000,
+      "repair_horizon_ms": 16000,
+      "fraction_bps": 2500,
+      "include_original_publisher": true
+    }
+  ]
+}"#;
+    let multi_path = dir.write_file("multi.json", multi_seed_scenario);
+    let multi_out = dir.path("multi-out.json");
+    let multi_res = run_cli(&[
+        "run",
+        "--scenario",
+        multi_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "1000..=1002",
+        "--output",
+        multi_out.to_str().unwrap(),
+    ]);
+    assert!(
+        multi_res.status.success(),
+        "multi-seed Stage 2 run failed:\nstderr={}",
+        String::from_utf8_lossy(&multi_res.stderr)
+    );
+
+    let parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&multi_out).expect("read multi json"),
+    );
+    let dims = parsed.obj()["scenarios"].obj()["stage2-dim2-dim3-multi-seed"].obj()["direct"].obj()
+        ["dimensions"]
+        .obj();
+
+    // Dimension 2 (Durability) assertions.
+    let dur = dims["durability"].obj();
+    assert_eq!(dur["status"].as_str(), "active");
+    assert!(dur["recovery_completed"].as_bool());
+    assert_eq!(dur["recovery_scope"].as_str(), "full");
+    let dur_metrics = dur["metrics"].obj();
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["worst"].as_f64(),
+        0.0
+    );
+    assert_eq!(
+        dur_metrics["data_loss_fraction"].obj()["per_seed_bytes"]
+            .arr()
+            .len(),
+        3
+    );
+    assert!(dur_metrics["recovery_time_s"].obj()["recovery_completed"].as_bool());
+    assert_eq!(
+        dur_metrics["recovery_time_s"].obj()["per_seed_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    assert_eq!(
+        dur_metrics["time_below_k2_s"].obj()["per_seed_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    assert_eq!(
+        dur["diagnostics"].obj()["unrestored_object_fraction"].obj()["median"].as_f64(),
+        0.0
+    );
+
+    // Dimension 3 (Hosting Cost) assertions.
+    let hc = dims["hosting_cost"].obj();
+    assert_eq!(hc["status"].as_str(), "active");
+    let hc_metrics = hc["metrics"].obj();
+    assert!(hc_metrics["storage_gb_per_useful_gb"].obj()["median"].as_f64() >= 2.0);
+    assert_eq!(
+        hc_metrics["storage_gb_per_useful_gb"].obj()["per_seed_byte_ns"]
+            .arr()
+            .len(),
+        3
+    );
+    let traffic = hc_metrics["traffic_gb_per_useful_gb"].obj();
+    assert!(traffic["median"].as_f64() > 0.0);
+    let egress_bytes = traffic["egress"].obj()["per_seed_bytes"].arr()[0].as_u64();
+    let ingress_bytes = traffic["ingress"].obj()["per_seed_bytes"].arr()[0].as_u64();
+    let total_bytes = traffic["per_seed_wire_bytes"].arr()[0].as_u64();
+    assert_eq!(egress_bytes + ingress_bytes, total_bytes);
+    // Short window (30s < 0.25 days) omits daily traffic rate.
+    assert!(!hc_metrics.contains_key("traffic_gb_per_useful_gb_per_day"));
+
+    let hc_diag = hc["diagnostics"].obj();
+    assert!(!hc_diag["steady_state_daily_rate_applicable"].as_bool());
+    assert!(hc_diag["control_traffic_fraction"].obj()["median"].as_f64() > 0.0);
+    assert!(hc_diag["state_bytes_per_host"].obj()["median"].as_f64() > 0.0);
+    assert!(hc_diag["index_entries_per_host"].obj()["median"].as_f64() > 0.0);
+
+    // Stage 3-4 remain not_yet_active.
+    for inactive in ["fairness", "attack_survival", "privacy", "ease_of_use"] {
+        assert_eq!(dims[inactive].obj()["status"].as_str(), "not_yet_active");
+    }
+
+    // 2. Unrecovered redundancy + steady-state window (exact 0.25 days = 6h = 21_600_000ms)
+    //    proving recovery_time_s = null, recovery_completed = false, exact unrestored_object_fraction,
+    //    and traffic_gb_per_useful_gb_per_day == 4.0 * traffic_gb_per_useful_gb with u128 byte-ns!
+    let steady_unrecovered = r#"{
+  "schema_version": 1,
+  "name": "stage2-steady-daily-and-unrecovered",
+  "windows": {
+    "warmup_ms": 1000,
+    "measurement_ms": 21600000,
+    "read_timeout_ms": 4000
+  },
+  "hosts": {
+    "count": 4,
+    "storage_budget_bytes": 10485760,
+    "reader_initial_cache": "empty",
+    "cohorts": [
+      { "cohort": "fiber", "count": 1 },
+      { "cohort": "broadband", "count": 3 }
+    ],
+    "peer_order": "configured",
+    "request_timeout_ms": 2000
+  },
+  "dag": {
+    "depth": 1,
+    "fan_out": 2,
+    "leaf_bytes": 4096,
+    "publish_mode": "public",
+    "pin_published_roots": true,
+    "publisher_hosts": [0],
+    "initial_replica_hosts": [1, 2]
+  },
+  "replication": {
+    "enabled": false,
+    "k_target": 3
+  },
+  "departures": [
+    {
+      "at_ms": 5000,
+      "repair_horizon_ms": 10000,
+      "hosts": [2]
+    }
+  ],
+  "workload": {
+    "requests": [
+      { "at_ms": 2000, "reader_host": 3, "leaf_index": 0 }
+    ]
+  }
+}"#;
+    let steady_path = dir.write_file("steady.json", steady_unrecovered);
+    let steady_out = dir.path("steady-out.json");
+    let steady_res = run_cli(&[
+        "run",
+        "--scenario",
+        steady_path.to_str().unwrap(),
+        "--profile",
+        direct_path.to_str().unwrap(),
+        "--seeds",
+        "2000",
+        "--output",
+        steady_out.to_str().unwrap(),
+    ]);
+    assert!(
+        steady_res.status.success(),
+        "steady-state unrecovered run failed:\nstderr={}",
+        String::from_utf8_lossy(&steady_res.stderr)
+    );
+
+    let steady_parsed = TestJson::parse_and_assert_canonical_key_order(
+        &fs::read_to_string(&steady_out).expect("read steady json"),
+    );
+    let sdims = steady_parsed.obj()["scenarios"].obj()["stage2-steady-daily-and-unrecovered"].obj()
+        ["direct"]
+        .obj()["dimensions"]
+        .obj();
+
+    // Unrecovered durability checks.
+    let sdur = sdims["durability"].obj();
+    assert_eq!(sdur["status"].as_str(), "active");
+    assert!(!sdur["recovery_completed"].as_bool());
+    assert_eq!(sdur["recovery_scope"].as_str(), "full");
+    let sdur_m = sdur["metrics"].obj();
+    assert!(sdur_m["recovery_time_s"].obj()["median"].is_null());
+    assert!(!sdur_m["recovery_time_s"].obj()["recovery_completed"].as_bool());
+    assert_eq!(sdur_m["time_below_k2_s"].obj()["median"].as_f64(), 0.0);
+    assert_eq!(
+        sdur["diagnostics"].obj()["unrestored_object_fraction"].obj()["median"].as_f64(),
+        1.0
+    );
+
+    // Steady-state daily rate checks (exact 0.25 day window -> daily == 4 * window traffic).
+    let shc = sdims["hosting_cost"].obj();
+    assert_eq!(shc["status"].as_str(), "active");
+    assert!(shc["diagnostics"].obj()["steady_state_daily_rate_applicable"].as_bool());
+    let shc_m = shc["metrics"].obj();
+    let window_traffic = shc_m["traffic_gb_per_useful_gb"].obj()["median"].as_f64();
+    let daily_traffic = shc_m["traffic_gb_per_useful_gb_per_day"].obj()["median"].as_f64();
+    assert!(window_traffic > 0.0);
+    assert!(
+        (daily_traffic - 4.0 * window_traffic).abs() < 1e-9,
+        "expected daily traffic ({daily_traffic}) == 4 * window traffic ({window_traffic})"
+    );
+    // Verify u128 byte-ns integral fits > u64::MAX without precision loss!
+    let storage_pair = shc_m["storage_gb_per_useful_gb"].obj()["per_seed_byte_ns"].arr()[0].arr();
+    assert!(storage_pair[0].as_u128() > 0);
+    assert_eq!(
+        storage_pair[1].as_u128(),
+        8_192u128 * 21_600_000_000_000u128
+    );
 }

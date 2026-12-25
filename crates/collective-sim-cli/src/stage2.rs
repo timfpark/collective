@@ -194,7 +194,12 @@ impl DurableStorageTimeline {
             .find(|s| s.at_ns <= t_warm_ns)
             .or_else(|| samples.first())
             .map_or(0, |s| s.u_corpus_bytes);
-        let u_corpus_at_end_bytes = samples.last().map_or(0, |s| s.u_corpus_bytes);
+        let u_corpus_at_end_bytes = samples
+            .iter()
+            .rev()
+            .find(|s| s.at_ns <= t_end_ns)
+            .or_else(|| samples.last())
+            .map_or(0, |s| s.u_corpus_bytes);
 
         Self {
             t_warm_ns,
@@ -205,6 +210,29 @@ impl DurableStorageTimeline {
             u_corpus_at_warm_bytes,
             u_corpus_at_end_bytes,
         }
+    }
+
+    /// Return `true` if any positive-duration segment within `[t_warm, t_end]`
+    /// has `u_corpus_bytes == 0` (or if the window has no covering samples).
+    #[must_use]
+    pub fn has_zero_u_corpus_segment_in_window(&self) -> bool {
+        if self.t_end_ns <= self.t_warm_ns || self.samples.is_empty() {
+            return true;
+        }
+        let mut covered_ns: u64 = 0;
+        for idx in 0..self.samples.len() {
+            let s = &self.samples[idx];
+            let next_at = self.samples.get(idx + 1).map_or(self.t_end_ns, |n| n.at_ns);
+            let seg_start = s.at_ns.max(self.t_warm_ns);
+            let seg_end = next_at.min(self.t_end_ns);
+            if seg_end > seg_start {
+                if s.u_corpus_bytes == 0 {
+                    return true;
+                }
+                covered_ns = covered_ns.saturating_add(seg_end - seg_start);
+            }
+        }
+        covered_ns < self.window_duration_ns()
     }
 
     /// Return the duration of `[t_warm, t_end]` in exact nanoseconds.
@@ -404,6 +432,11 @@ pub(crate) struct LogicalLeafEntry {
     pub(crate) leaf_position: usize,
     pub(crate) revision: u64,
     pub(crate) logical_bytes: u64,
+    /// Exact Merkle-path CID sequence from the edition root `R` down to this
+    /// leaf (`[R, ..., leaf]`). When non-empty, durability survivability
+    /// requires every object and visible-link hop along this exact path to
+    /// verify in the surviving flushed durable union (ADR 0002, ADR 0008).
+    pub(crate) path_cids: Vec<Cid>,
 }
 
 #[derive(Clone, Debug)]
@@ -1131,7 +1164,7 @@ impl Stage2Observer {
         configured_k_target: usize,
         departed_host_ids: &[HostId],
         departed_original_publisher: bool,
-    ) -> Result<(), PlacementSearchError> {
+    ) -> Result<(), DepartureWaveError> {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
 
         // Close any open sleep timers on departing hosts and mark departed.
@@ -1169,24 +1202,46 @@ impl Stage2Observer {
                 inner.saturating_add(entry.logical_bytes)
             })
         });
+        if pre_depart_bytes == 0 {
+            return Err(DepartureWaveError::ZeroPreDepartBytes);
+        }
 
         let mut tracked_cids = BTreeSet::new();
         for ed in &active_editions_snapshot {
             tracked_cids.extend(ed.all_object_cids());
         }
-        let counts = state.count_durable_replicas_locked(&tracked_cids);
-        let mut recoverable_cids = BTreeSet::new();
-        let mut permanently_lost_objects = 0u64;
-        for (cid, count) in counts {
-            if count > 0 {
-                recoverable_cids.insert(cid);
+        let durable_union = collect_verified_durable_union(&state);
+        let mut present_cids = BTreeSet::new();
+        let mut missing_any = false;
+        for cid in &tracked_cids {
+            if durable_union.contains_key(cid) {
+                present_cids.insert(cid.clone());
             } else {
-                permanently_lost_objects = permanently_lost_objects.saturating_add(1);
+                missing_any = true;
             }
         }
 
+        // When any tracked object was permanently lost at departure, restrict
+        // the surviving recoverable subset to objects reachable from active
+        // edition roots through intact CID-verified visible links so orphaned
+        // descendants beneath a lost interior node count as permanently lost
+        // (ADR 0002, ADR 0008).
+        let recoverable_cids = if missing_any {
+            let verified_links = decode_verified_visible_links(&durable_union);
+            collect_reachable_recoverable_cids(
+                &active_editions_snapshot,
+                &present_cids,
+                &verified_links,
+            )
+        } else {
+            present_cids
+        };
+        let permanently_lost_objects =
+            tracked_cids.len().saturating_sub(recoverable_cids.len()) as u64;
+
         let effective_k_target = state
-            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids)?;
+            .compute_effective_departure_k_target_locked(configured_k_target, &recoverable_cids)
+            .map_err(DepartureWaveError::PlacementSearch)?;
 
         let tracker = ActiveDepartureTracker {
             departure_index,
@@ -1217,21 +1272,9 @@ impl Stage2Observer {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.update_active_departures_locked(at_ns, false, true);
 
-        // Build exact union of flushed durable objects across surviving honest
-        // hosts for ADR 0008 Merkle-path survivability verification.
-        let mut durable_union: BTreeMap<Cid, Arc<[u8]>> = BTreeMap::new();
-        for (&host_id, store) in &state.honest_stores {
-            if state.departed_hosts.contains(&host_id) {
-                continue;
-            }
-            for cid in store.durable_object_cids() {
-                if !durable_union.contains_key(&cid)
-                    && let Some(raw) = store.get_durable_object(&cid)
-                {
-                    durable_union.insert(cid, raw);
-                }
-            }
-        }
+        // Build exact union of CID-verified flushed durable objects across
+        // surviving honest hosts for ADR 0008 Merkle-path survivability.
+        let durable_union = collect_verified_durable_union(&state);
 
         let Some(dep) = state
             .departures
@@ -1577,64 +1620,172 @@ impl Stage2Observer {
     }
 }
 
+/// Collect the union of CID-verified **flushed durable** objects across all
+/// surviving honest hosts (ignoring departed hosts, volatile unflushed writes,
+/// and any locally corrupted copy).
+fn collect_verified_durable_union(state: &Stage2ObserverState) -> BTreeMap<Cid, Arc<[u8]>> {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    let mut durable_union: BTreeMap<Cid, Arc<[u8]>> = BTreeMap::new();
+    for (&host_id, store) in &state.honest_stores {
+        if state.departed_hosts.contains(&host_id) {
+            continue;
+        }
+        for cid in store.durable_object_cids() {
+            if !durable_union.contains_key(&cid)
+                && let Some(raw) = store.get_durable_object(&cid)
+                && verify_and_decode_envelope(&cid, &raw, &bounds, policy).is_ok()
+            {
+                durable_union.insert(cid, raw);
+            }
+        }
+    }
+    durable_union
+}
+
+/// Verify raw bytes and decode host-visible `links` for every valid object in
+/// `durable_union`.
+fn decode_verified_visible_links(
+    durable_union: &BTreeMap<Cid, Arc<[u8]>>,
+) -> BTreeMap<Cid, BTreeSet<Cid>> {
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    let mut verified_links = BTreeMap::new();
+    for (cid, raw) in durable_union {
+        if let Ok(envelope) = verify_and_decode_envelope(cid, raw, &bounds, policy) {
+            verified_links.insert(cid.clone(), envelope.links().iter().cloned().collect());
+        }
+    }
+    verified_links
+}
+
+/// Collect the subset of `present_cids` reachable from active edition roots
+/// via verified surviving visible links in `verified_links`.
+fn collect_reachable_recoverable_cids(
+    editions: &[ActiveEdition],
+    present_cids: &BTreeSet<Cid>,
+    verified_links: &BTreeMap<Cid, BTreeSet<Cid>>,
+) -> BTreeSet<Cid> {
+    let mut reachable = BTreeSet::new();
+    for ed in editions {
+        if let Some(env_cid) = &ed.envelope_cid {
+            let Some(env_links) = verified_links.get(env_cid) else {
+                continue;
+            };
+            if !env_links.contains(ed.root_ref.cid()) {
+                continue;
+            }
+            if present_cids.contains(env_cid) {
+                reachable.insert(env_cid.clone());
+            }
+        }
+
+        let mut queue = VecDeque::new();
+        let root_cid = ed.root_ref.cid().clone();
+        if verified_links.contains_key(&root_cid) {
+            queue.push_back(root_cid);
+        }
+        while let Some(cid) = queue.pop_front() {
+            if !present_cids.contains(&cid) || !reachable.insert(cid.clone()) {
+                continue;
+            }
+            if let Some(children) = verified_links.get(&cid) {
+                for child in children {
+                    if !reachable.contains(child) && verified_links.contains_key(child) {
+                        queue.push_back(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    reachable
+}
+
 /// Evaluate ADR 0008 `verifiable_surviving_bytes` across `editions` strictly
 /// through intact CID-verified host-visible Merkle paths present in
 /// `durable_union`.
-fn compute_verifiable_surviving_bytes(
+pub(crate) fn compute_verifiable_surviving_bytes(
     editions: &[ActiveEdition],
     durable_union: &BTreeMap<Cid, Arc<[u8]>>,
 ) -> u64 {
-    let bounds = ObjectBounds::DRAFT_DEFAULT;
-    let policy = FormatPolicy::AllowDraft;
+    let verified_links = decode_verified_visible_links(durable_union);
     let mut total_surviving = 0u64;
 
     for ed in editions {
         if let Some(env_cid) = &ed.envelope_cid {
-            let Some(env_raw) = durable_union.get(env_cid) else {
+            let Some(env_links) = verified_links.get(env_cid) else {
                 continue;
             };
-            let Ok(env_envelope) = verify_and_decode_envelope(env_cid, env_raw, &bounds, policy)
-            else {
-                continue;
-            };
-            if !env_envelope.links().contains(ed.root_ref.cid()) {
+            if !env_links.contains(ed.root_ref.cid()) {
                 continue;
             }
         }
 
-        let mut reachable = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        let root_cid = ed.root_ref.cid().clone();
-        if durable_union.contains_key(&root_cid) {
-            queue.push_back(root_cid);
-        }
-
-        while let Some(cid) = queue.pop_front() {
-            if !reachable.insert(cid.clone()) {
-                continue;
+        let needs_bfs_fallback = ed.leaf_entries.iter().any(|e| e.path_cids.is_empty());
+        let fallback_reachable = if needs_bfs_fallback {
+            let mut reachable = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            let root_cid = ed.root_ref.cid().clone();
+            if verified_links.contains_key(&root_cid) {
+                queue.push_back(root_cid);
             }
-            let Some(raw) = durable_union.get(&cid) else {
-                continue;
-            };
-            let Ok(envelope) = verify_and_decode_envelope(&cid, raw, &bounds, policy) else {
-                reachable.remove(&cid);
-                continue;
-            };
-            for child in envelope.links() {
-                if !reachable.contains(child) && durable_union.contains_key(child) {
-                    queue.push_back(child.clone());
+            while let Some(cid) = queue.pop_front() {
+                if !reachable.insert(cid.clone()) {
+                    continue;
+                }
+                if let Some(children) = verified_links.get(&cid) {
+                    for child in children {
+                        if !reachable.contains(child) && verified_links.contains_key(child) {
+                            queue.push_back(child.clone());
+                        }
+                    }
                 }
             }
-        }
+            reachable
+        } else {
+            BTreeSet::new()
+        };
 
         for entry in &ed.leaf_entries {
-            if reachable.contains(&entry.cid) {
+            let path_ok = if entry.path_cids.is_empty() {
+                fallback_reachable.contains(&entry.cid)
+            } else {
+                verify_exact_visible_path(
+                    ed.root_ref.cid(),
+                    &entry.cid,
+                    &entry.path_cids,
+                    &verified_links,
+                )
+            };
+            if path_ok {
                 total_surviving = total_surviving.saturating_add(entry.logical_bytes);
             }
         }
     }
 
     total_surviving
+}
+
+fn verify_exact_visible_path(
+    expected_root: &Cid,
+    expected_leaf: &Cid,
+    path_cids: &[Cid],
+    verified_links: &BTreeMap<Cid, BTreeSet<Cid>>,
+) -> bool {
+    if path_cids.first() != Some(expected_root) || path_cids.last() != Some(expected_leaf) {
+        return false;
+    }
+    for (idx, cid) in path_cids.iter().enumerate() {
+        let Some(links) = verified_links.get(cid) else {
+            return false;
+        };
+        if let Some(next) = path_cids.get(idx + 1)
+            && !links.contains(next)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1770,6 +1921,31 @@ impl LocalStore for SamplingLocalStore {
 
 const MAX_PLACEMENT_SEARCH_NODES: usize = 100_000;
 const MAX_PLACEMENT_MEMO_ENTRIES: usize = 50_000;
+
+/// Error returned when starting a Stage 2 permanent departure wave fails
+/// ADR 0008 validity or exact placement checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DepartureWaveError {
+    /// ADR 0008 Dimension 2 rejects durability evaluation when
+    /// `pre_depart_bytes == 0`.
+    ZeroPreDepartBytes,
+    /// Exact achievable redundancy search exhausted its node budget.
+    PlacementSearch(PlacementSearchError),
+}
+
+impl fmt::Display for DepartureWaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroPreDepartBytes => write!(
+                f,
+                "invalid durability scenario: pre_depart_bytes == 0 (ADR 0008 rejects zero retained bytes)"
+            ),
+            Self::PlacementSearch(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for DepartureWaveError {}
 
 /// Error returned when the bounded exact departure placement solver exhausts
 /// its node budget before proving a candidate redundancy target feasible or
