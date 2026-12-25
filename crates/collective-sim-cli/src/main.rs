@@ -35,11 +35,12 @@
 //! - `runner`: composition root wiring `collective-host::Host` instances into
 //!   `collective-sim::Simulator` capabilities, executing single scenarios with
 //!   runner-boundary no-op edit rejection.
-//! - `scorecard`: ADR 0008 Dimension 1 (Opening Speed), Dimension 2
-//!   (Durability), Dimension 3 (Hosting Cost, including edition-retirement
-//!   diagnostics), Dimension 4 (Edit Cost), and zero-tolerance
-//!   safety-invariant scorer using exact integer arithmetic (`u64`/`u128`) and
-//!   canonical sorted-key JSON output.
+//! - `scorecard` (`src/scorecard/`): ADR 0008 Dimension 1 (`opening_speed`),
+//!   Dimension 2 (`durability`), Dimension 3 (`hosting_cost`, including
+//!   edition-retirement diagnostics), Dimension 4 (`edit_cost`), exact integer
+//!   summaries (`summaries`), multi-profile suite reporting (`suite_report`),
+//!   terminal summary rendering (`render`), and zero-tolerance safety-invariant
+//!   scoring with canonical sorted-key JSON output.
 //! - `stage2`: zero-timer continuous durable-storage sampling, logical
 //!   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path
 //!   survival verification, control-vs.-payload wire telemetry, and Stage 2
