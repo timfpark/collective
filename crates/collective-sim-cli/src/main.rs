@@ -14,12 +14,17 @@
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
-//! - `compare`: ADR 0008 Dimensions 1–4 scorecard comparison, provenance and
-//!   unit/formula enforcement, suite-wide partial-dimension coverage,
-//!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
-//!   bootstrap confidence intervals, Full ADR paired Wilcoxon signed-rank and
-//!   diagnostic sign tests, separate `direct`/`tor`/`dual` floor evaluation,
-//!   and Markdown diff reporting.
+//! - `compare` (`src/compare/`): ADR 0008 Dimensions 1–4 scorecard comparison,
+//!   core types and constants (`mod.rs`), exact arbitrary-precision arithmetic
+//!   and lossless paired deltas (`exact.rs`), shared threshold schema and
+//!   coverage validation (`thresholds.rs`), canonical report parsing
+//!   (`report_parser.rs`), per-dimension consistency validators
+//!   (`report_validators.rs`), shared JSON extraction helpers
+//!   (`json_helpers.rs`), deterministic 95% paired ChaCha20 bootstrap CIs and
+//!   Full ADR paired Wilcoxon/sign tests (`stats.rs`), provenance, safety
+//!   invariants, and per-profile floor orchestration (`engine.rs`), Markdown
+//!   diff and canonical JSON rendering (`render.rs`), and separated unit tests
+//!   (`tests/`).
 //! - `config` (`src/config/`): versioned (`schema_version: 1`) JSON scenario
 //!   manifest (`scenario`), honest/hostile host (`hosts`), reader workload
 //!   (`workload`), Stage 2 synthetic DAG and opt-in bounded `dag.sharing`
