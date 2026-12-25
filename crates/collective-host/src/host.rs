@@ -19,11 +19,12 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
 use collective_object::{
-    AccessEnvelope, AccessSlot, Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, DecodedObject,
-    EncodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef,
-    WriteEncryption, canonicalize_links, decode_access_envelope_object, decode_envelope,
-    decode_object_for_ref, decode_object_ref, decrypt_draft_aead_v1, encode_access_envelope_object,
-    encode_object, encode_object_ref, encrypt_draft_aead_v1, verify_and_decode_envelope,
+    AccessEnvelope, AccessSlot, Cid, CommitBounds, CompressionCodec, DRAFT_AEAD_NONCE_LEN,
+    DecodedObject, EncodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError,
+    ObjectKey, ObjectRef, WriteEncryption, canonicalize_links, decode_access_envelope_object,
+    decode_envelope, decode_object_for_ref, decode_object_ref, decrypt_draft_aead_v1,
+    encode_access_envelope_object, encode_object, encode_object_ref, encrypt_draft_aead_v1,
+    verify_and_decode_envelope,
 };
 use collective_runtime::{
     CancellationToken, ChaCha20Rng, Clock, CryptoRng, CryptoRngStream, DeterministicRng,
@@ -31,7 +32,7 @@ use collective_runtime::{
     SemaphorePermit, SpawnError, TaskGroup, TaskGroupHandle, TaskHandle, WaitIdleFuture,
     bounded_channel, select_biased, timeout,
 };
-use collective_storage::{CompletenessStatus, LocalStore, LocalStoreError};
+use collective_storage::{CompletenessStatus, LocalStore, LocalStoreError, MetadataNamespace};
 use collective_transport::{
     Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, PeerHandler, PeerId, PeerTransport, TransportError,
 };
@@ -118,6 +119,9 @@ pub struct HostConfig {
     /// Normative [`ObjectBounds`] enforced across peer fetches and object
     /// encode/decode operations.
     pub bounds: ObjectBounds,
+    /// Normative [`CommitBounds`] enforced across ADR 0013 `Commit` and
+    /// `HistoryIndex` operations.
+    pub commit_bounds: CommitBounds,
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
     /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
@@ -143,6 +147,7 @@ impl HostConfig {
             peer_order: PeerOrder::SeededShuffle,
             pin_published_roots: true,
             bounds: ObjectBounds::DRAFT_DEFAULT,
+            commit_bounds: CommitBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
             replication: None,
         }
@@ -202,6 +207,14 @@ impl HostConfig {
     #[must_use]
     pub const fn with_bounds(mut self, bounds: ObjectBounds) -> Self {
         self.bounds = bounds;
+        self
+    }
+
+    /// Override the normative [`CommitBounds`] enforced by this host across
+    /// ADR 0013 `Commit` and `HistoryIndex` operations.
+    #[must_use]
+    pub const fn with_commit_bounds(mut self, commit_bounds: CommitBounds) -> Self {
+        self.commit_bounds = commit_bounds;
         self
     }
 
@@ -572,6 +585,12 @@ pub enum RollbackOperation {
     /// Deleting a newly inserted volatile object via
     /// [`LocalStore::delete_object`].
     DeleteObject,
+    /// Deleting a newly inserted mutable metadata entry via
+    /// [`LocalStore::delete_metadata`].
+    DeleteMetadata,
+    /// Restoring a previously overwritten or deleted mutable metadata entry via
+    /// [`LocalStore::put_metadata`].
+    RestoreMetadata,
 }
 
 impl fmt::Display for RollbackOperation {
@@ -579,6 +598,8 @@ impl fmt::Display for RollbackOperation {
         match self {
             Self::Unpin => f.write_str("unpin"),
             Self::DeleteObject => f.write_str("delete object"),
+            Self::DeleteMetadata => f.write_str("delete metadata"),
+            Self::RestoreMetadata => f.write_str("restore metadata"),
         }
     }
 }
@@ -1299,6 +1320,27 @@ impl ReachabilityIndex {
             Ok(known)
         }
     }
+}
+
+pub(crate) enum MetadataMutation {
+    Put {
+        namespace: MetadataNamespace,
+        key: Vec<u8>,
+        value: Arc<[u8]>,
+        audit_cid: Cid,
+    },
+    Delete {
+        namespace: MetadataNamespace,
+        key: Vec<u8>,
+        audit_cid: Cid,
+    },
+}
+
+struct AppliedMetadataMutation {
+    namespace: MetadataNamespace,
+    key: Vec<u8>,
+    previous: Option<Arc<[u8]>>,
+    audit_cid: Cid,
 }
 
 /// Core runtime-neutral Collective host (ADRs 0001, 0002, 0003, 0005, 0006,
@@ -3840,7 +3882,17 @@ impl Host {
         objects: &[EncodedObject],
         pins: &[Cid],
     ) -> Result<(), PublishError> {
-        self.write_pin_cache_and_flush_locked(objects, pins, &[])
+        self.write_pin_metadata_cache_and_flush_locked(objects, pins, &[], &[])
+            .await
+    }
+
+    pub(crate) async fn write_pin_metadata_and_flush_locked(
+        &self,
+        objects: &[EncodedObject],
+        pins: &[Cid],
+        metadata_ops: &[MetadataMutation],
+    ) -> Result<(), PublishError> {
+        self.write_pin_metadata_cache_and_flush_locked(objects, pins, metadata_ops, &[])
             .await
     }
 
@@ -3850,8 +3902,20 @@ impl Host {
         pins: &[Cid],
         staged_remote_cache: &[(Cid, Arc<[u8]>)],
     ) -> Result<(), PublishError> {
+        self.write_pin_metadata_cache_and_flush_locked(objects, pins, &[], staged_remote_cache)
+            .await
+    }
+
+    async fn write_pin_metadata_cache_and_flush_locked(
+        &self,
+        objects: &[EncodedObject],
+        pins: &[Cid],
+        metadata_ops: &[MetadataMutation],
+        staged_remote_cache: &[(Cid, Arc<[u8]>)],
+    ) -> Result<(), PublishError> {
         let mut newly_inserted_objects: Vec<Cid> = Vec::new();
         let mut newly_added_pins: Vec<Cid> = Vec::new();
+        let mut applied_metadata: Vec<AppliedMetadataMutation> = Vec::new();
         let mut written_cids: BTreeSet<Cid> = BTreeSet::new();
 
         for obj in objects {
@@ -3860,7 +3924,12 @@ impl Host {
                 Ok(present) => present,
                 Err(err) => {
                     return Err(self
-                        .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                        .fail_publish_with_rollback(
+                            err,
+                            &newly_added_pins,
+                            &newly_inserted_objects,
+                            &applied_metadata,
+                        )
                         .await);
                 }
             };
@@ -3872,7 +3941,12 @@ impl Host {
                     self.control_state.unmark_unflushed(cid);
                 }
                 return Err(self
-                    .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                    .fail_publish_with_rollback(
+                        err,
+                        &newly_added_pins,
+                        &newly_inserted_objects,
+                        &applied_metadata,
+                    )
                     .await);
             }
             written_cids.insert(cid.clone());
@@ -3886,17 +3960,110 @@ impl Host {
                 Ok(pinned) => pinned,
                 Err(err) => {
                     return Err(self
-                        .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                        .fail_publish_with_rollback(
+                            err,
+                            &newly_added_pins,
+                            &newly_inserted_objects,
+                            &applied_metadata,
+                        )
                         .await);
                 }
             };
             if let Err(err) = self.store.pin_object(cid).await {
                 return Err(self
-                    .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                    .fail_publish_with_rollback(
+                        err,
+                        &newly_added_pins,
+                        &newly_inserted_objects,
+                        &applied_metadata,
+                    )
                     .await);
             }
             if !already_pinned {
                 newly_added_pins.push(cid.clone());
+            }
+        }
+
+        for op in metadata_ops {
+            match op {
+                MetadataMutation::Put {
+                    namespace,
+                    key,
+                    value,
+                    audit_cid,
+                } => {
+                    let previous = match self.store.get_metadata(namespace, key).await {
+                        Ok(prev) => prev,
+                        Err(err) => {
+                            return Err(self
+                                .fail_publish_with_rollback(
+                                    err,
+                                    &newly_added_pins,
+                                    &newly_inserted_objects,
+                                    &applied_metadata,
+                                )
+                                .await);
+                        }
+                    };
+                    if let Err(err) = self
+                        .store
+                        .put_metadata(namespace, key, Arc::clone(value))
+                        .await
+                    {
+                        return Err(self
+                            .fail_publish_with_rollback(
+                                err,
+                                &newly_added_pins,
+                                &newly_inserted_objects,
+                                &applied_metadata,
+                            )
+                            .await);
+                    }
+                    applied_metadata.push(AppliedMetadataMutation {
+                        namespace: namespace.clone(),
+                        key: key.clone(),
+                        previous,
+                        audit_cid: audit_cid.clone(),
+                    });
+                }
+                MetadataMutation::Delete {
+                    namespace,
+                    key,
+                    audit_cid,
+                } => {
+                    let previous = match self.store.get_metadata(namespace, key).await {
+                        Ok(prev) => prev,
+                        Err(err) => {
+                            return Err(self
+                                .fail_publish_with_rollback(
+                                    err,
+                                    &newly_added_pins,
+                                    &newly_inserted_objects,
+                                    &applied_metadata,
+                                )
+                                .await);
+                        }
+                    };
+                    if previous.is_none() {
+                        continue;
+                    }
+                    if let Err(err) = self.store.delete_metadata(namespace, key).await {
+                        return Err(self
+                            .fail_publish_with_rollback(
+                                err,
+                                &newly_added_pins,
+                                &newly_inserted_objects,
+                                &applied_metadata,
+                            )
+                            .await);
+                    }
+                    applied_metadata.push(AppliedMetadataMutation {
+                        namespace: namespace.clone(),
+                        key: key.clone(),
+                        previous,
+                        audit_cid: audit_cid.clone(),
+                    });
+                }
             }
         }
 
@@ -3913,6 +4080,7 @@ impl Host {
                                 err,
                                 &newly_added_pins,
                                 &newly_inserted_objects,
+                                &applied_metadata,
                             )
                             .await);
                     }
@@ -3938,6 +4106,7 @@ impl Host {
                                 err,
                                 &newly_added_pins,
                                 &newly_inserted_objects,
+                                &applied_metadata,
                             )
                             .await);
                     }
@@ -3947,7 +4116,12 @@ impl Host {
 
         if let Err(err) = self.store.flush().await {
             return Err(self
-                .fail_publish_with_rollback(err, &newly_added_pins, &newly_inserted_objects)
+                .fail_publish_with_rollback(
+                    err,
+                    &newly_added_pins,
+                    &newly_inserted_objects,
+                    &applied_metadata,
+                )
                 .await);
         }
         self.control_state.clear_unflushed();
@@ -3980,8 +4154,25 @@ impl Host {
         source: LocalStoreError,
         newly_added_pins: &[Cid],
         newly_inserted_objects: &[Cid],
+        applied_metadata: &[AppliedMetadataMutation],
     ) -> PublishError {
         let mut cleanup_errors = Vec::new();
+        // 1. Delete newly inserted metadata entries first to release budget.
+        for applied in applied_metadata.iter().rev() {
+            if applied.previous.is_none()
+                && let Err(error) = self
+                    .store
+                    .delete_metadata(&applied.namespace, &applied.key)
+                    .await
+            {
+                cleanup_errors.push(RollbackFailure {
+                    cid: applied.audit_cid.clone(),
+                    operation: RollbackOperation::DeleteMetadata,
+                    error,
+                });
+            }
+        }
+        // 2. Remove newly added pins (unlocking newly inserted objects).
         for cid in newly_added_pins.iter().rev() {
             if let Err(error) = self.store.unpin_object(cid).await {
                 cleanup_errors.push(RollbackFailure {
@@ -3991,6 +4182,7 @@ impl Host {
                 });
             }
         }
+        // 3. Delete newly inserted volatile objects to release budget.
         for cid in newly_inserted_objects.iter().rev() {
             match self.store.delete_object(cid).await {
                 Ok(()) => {
@@ -4003,6 +4195,22 @@ impl Host {
                         error,
                     });
                 }
+            }
+        }
+        // 4. Restore overwritten or deleted pre-existing metadata entries now
+        //    that newly inserted objects/pins/metadata have been reclaimed.
+        for applied in applied_metadata.iter().rev() {
+            if let Some(prev) = &applied.previous
+                && let Err(error) = self
+                    .store
+                    .put_metadata(&applied.namespace, &applied.key, Arc::clone(prev))
+                    .await
+            {
+                cleanup_errors.push(RollbackFailure {
+                    cid: applied.audit_cid.clone(),
+                    operation: RollbackOperation::RestoreMetadata,
+                    error,
+                });
             }
         }
         if cleanup_errors.is_empty() {

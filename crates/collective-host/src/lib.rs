@@ -1,6 +1,7 @@
 //! Core runtime-neutral host orchestration, peer protocol facade, mandatory
-//! raw-byte CID verification, and schema-agnostic Merkle DAG operations for
-//! Collective (ADRs 0001, 0002, 0003, 0005, 0006, 0007, 0008, 0009, and 0010).
+//! raw-byte CID verification, schema-agnostic Merkle DAG operations, and
+//! ADR 0013 immutable commit history for Collective (ADRs 0001, 0002, 0003,
+//! 0005, 0006, 0007, 0008, 0009, 0010, 0012, and 0013).
 //!
 //! `collective-host` (`kind = "implementation"`, `runtime = "deterministic"`)
 //! depends strictly on `contract` and `kit` crates (`collective-object`,
@@ -9,7 +10,8 @@
 //!
 //! Per ADR 0003, `collective-host` contains zero application entity schemas:
 //! all public APIs operate strictly on generic Merkle DAG objects, bare
-//! `Cid`s, opaque payloads, `ObjectRef` capabilities, and `AccessEnvelope`s.
+//! `Cid`s, opaque payloads, `ObjectRef` capabilities, `AccessEnvelope`s,
+//! immutable `Commit` records, and opt-in blind archival `HistoryIndex` pages.
 //!
 //! Core components:
 //! - [`host`]: runtime-neutral [`Host`] orchestration constructed from
@@ -21,15 +23,22 @@
 //!   budget-aware caching, generic DAG path and subtree traversal helpers,
 //!   Stage 2 root tracking/announcement/reconciliation/diagnostics,
 //!   [`Host::peer_handler`], and structured task startup/shutdown.
-//! - [`dag`]: schema-agnostic canonical draft [`DagNode`] tree container and
-//!   minimal immutable [`Commit`] record (`0x80..=0xFE` draft namespace,
-//!   explicit canonical binary wire codecs, keeping historical `parent` commit
-//!   mentions strictly out of visible `links` per ADR 0003).
+//! - [`dag`]: schema-agnostic canonical draft [`DagNode`] tree container
+//!   (`0x80..=0xFE` draft namespace, explicit canonical binary wire codec).
 //! - [`edit`]: generic bottom-up Merkle DAG path-rewrite engine
-//!   ([`Host::edit_dag`], [`DagEditCodec`]), built-in [`DagNode`] read/edit
-//!   helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
-//!   [`Host::resolve_dag_node_path`]), and 100% offline immutable commit
-//!   chaining ([`Host::commit_edition`], [`Host::read_commit`]).
+//!   ([`Host::edit_dag`], [`DagEditCodec`]) and built-in [`DagNode`]
+//!   read/edit helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
+//!   [`Host::resolve_dag_node_path`]).
+//! - [`commit`]: strictly offline ADR 0013 immutable [`Commit`] write/read
+//!   orchestration (`Host::write_commit`, `Host::commit_edition`,
+//!   `Host::commit_eager_revocation`, `Host::read_commit`,
+//!   `Host::read_commit_via_envelope`, pending-local-tip persistence in
+//!   `collection.local_commits`), bounded cycle-safe history walking
+//!   (`Host::walk_commit_history`), opt-in blind archival `HistoryIndex`
+//!   rolling-window and paged-chain helpers, and the transitive
+//!   history-withholding reader enrollment guard
+//!   (`Host::enroll_commit_readers`,
+//!   `Host::enroll_commit_readers_via_envelope`).
 //! - [`retire`]: local-first edition unpinning and blind visible-link garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
 //!   [`Host::retire_roots`], [`RetireMode`], [`RetiredEdition`]).
@@ -49,6 +58,7 @@
 //!   `HostProtocolStateDiagnostics`, `ReconciliationReport`,
 //!   `ReplicationStats`, `AnnounceRootOutcome`, `ReplicationError`).
 
+pub mod commit;
 pub mod dag;
 pub mod edit;
 pub mod host;
@@ -57,17 +67,26 @@ pub mod replication;
 pub mod retire;
 pub mod wire;
 
+pub use commit::{
+    AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitHistoryEntry,
+    CommitHistoryWalk, CommitLoader, CommitOptions, CommitParentRef, CommitReadOutcome,
+    DEFAULT_MAX_HISTORY_INDEX_WALK_PAGES, DEFAULT_MAX_HISTORY_WALK_COMMITS, EnrollmentError,
+    EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome, FnCommitLoader, HistoryIndex,
+    HistoryIndexOptions, HistoryIndexPageEntry, HistoryIndexReadOutcome, HistoryIndexWalk,
+    HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions, LOCAL_COMMITS_NAMESPACE,
+    LoadedCommit, PendingLocalCommitTip, PublishedCommit, PublishedHistoryIndex,
+    PublishedHistoryIndexChain, StoppedParentCommit, UnauthorizedHistoryAction,
+    walk_commit_history_with_loader,
+};
 pub use dag::{
-    COMMIT_PARENT_ABSENT, COMMIT_PARENT_PRESENT, Commit, DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF,
-    DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_DAG_NODE_ENTITY_TYPE,
-    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_commit, decode_commit_object,
-    decode_dag_node, decode_dag_node_object, encode_commit, encode_commit_object, encode_dag_node,
-    encode_dag_node_object,
+    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DRAFT_DAG_NODE_ENTITY_TYPE,
+    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_dag_node, decode_dag_node_object,
+    encode_dag_node, encode_dag_node_object,
 };
 pub use edit::{
-    CommitOptions, CommitReadOutcome, DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec,
-    DagNodeEdit, DagNodeEditOp, DagNodeNavError, DagNodeReadOutcome, DagPathEdit, DagTransformFn,
-    EditDiff, EditError, EditOptions, EncodedNodeSpec, LeafTransformFn, PublishedCommit,
+    DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec, DagNodeEdit, DagNodeEditOp,
+    DagNodeNavError, DagNodeReadOutcome, DagPathEdit, DagTransformFn, EditDiff, EditError,
+    EditOptions, EncodedNodeSpec, LeafTransformFn,
 };
 pub use host::{
     AccessGrantBuilder, AccessGrantResolver, CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER,

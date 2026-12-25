@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use collective_host::{
-    CachePolicy, CommitOptions, DagNode, DagNodeEdit, DraftAccessGrantResolver, EditOptions,
-    GetObjectRequest, HasObjectResponse, Host, HostCapabilities, HostConfig,
+    CachePolicy, CommitOptions, CommitParentRef, DagNode, DagNodeEdit, DraftAccessGrantResolver,
+    EditOptions, GetObjectRequest, HasObjectResponse, Host, HostCapabilities, HostConfig,
     MAX_TRACKED_ROOTS_LIMIT, OP_ANNOUNCE_ROOT, OP_GET_OBJECT, OP_HAS_OBJECT, OP_LIST_ROOTS,
     ObjectEncryption, PeerOrder, PublishAccessEnvelope, PublishError, PublishOptions,
     ReplicationConfig, ReplicationError, RetireError, RetireMode, RetireOptions,
@@ -3139,8 +3139,9 @@ fn offline_edits_and_commits_stay_undiscoverable_until_explicit_publication_wrap
     );
     // Switch tracking from R1 to public commit C1 so C1 occupies the 1/1 slot.
     let c1 = block_on_ready(editor.commit_edition(
-        None,
+        Vec::new(),
         r1_tree.root_ref.clone(),
+        "initial",
         &CommitOptions::new().with_pin_roots(true),
     ))
     .unwrap();
@@ -3172,8 +3173,9 @@ fn offline_edits_and_commits_stay_undiscoverable_until_explicit_publication_wrap
     ))
     .unwrap();
     let c2 = block_on_ready(editor.commit_edition(
-        Some(c1.commit_ref.cid().clone()),
+        vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
         r2_edit.root_ref.clone(),
+        "v2",
         &CommitOptions::new().with_pin_roots(true),
     ))
     .unwrap();
@@ -3427,15 +3429,17 @@ fn offline_edits_and_commits_stay_undiscoverable_until_explicit_publication_wrap
     )
     .unwrap();
     let w_c2 = block_on_ready(w_editor.commit_edition(
-        None,
+        Vec::new(),
         w_r2.root_ref.clone(),
+        "keyed v2",
         &CommitOptions::new().with_pin_roots(true),
     ))
     .unwrap();
     let w_c2_wrapped = block_on_ready(
         w_editor.commit_edition(
-            None,
+            Vec::new(),
             w_r2.root_ref.clone(),
+            "keyed v2 wrapped",
             &CommitOptions::new()
                 .with_pin_roots(true)
                 .with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
