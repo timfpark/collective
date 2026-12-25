@@ -6,9 +6,58 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use collective_transport::TransportError;
+use collective_transport::{OperationId, TransportError};
 
 use crate::host::HostId;
+
+/// Exact integer wire bytes transmitted and received for one [`OperationId`]
+/// across both caller and responder roles on a simulated host (ADR 0008).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OperationWireTelemetry {
+    /// Exact wire bytes transmitted onto this host's uplink for this operation
+    /// (outbound request/stream-open payloads when acting as caller, plus
+    /// inbound response and stream-chunk payloads when acting as responder).
+    pub tx_bytes: u64,
+    /// Exact wire bytes received from this host's downlink for this operation
+    /// (inbound request/stream-open payloads when acting as responder, plus
+    /// outbound response and stream-chunk payloads when acting as caller).
+    pub rx_bytes: u64,
+}
+
+impl OperationWireTelemetry {
+    /// Return exact combined wire traffic (`tx_bytes + rx_bytes`) for this
+    /// operation.
+    #[must_use]
+    pub const fn total_wire_bytes(&self) -> u64 {
+        self.tx_bytes.saturating_add(self.rx_bytes)
+    }
+
+    pub(crate) fn add_tx(&mut self, bytes: u64) {
+        self.tx_bytes = self.tx_bytes.saturating_add(bytes);
+    }
+
+    pub(crate) fn add_rx(&mut self, bytes: u64) {
+        self.rx_bytes = self.rx_bytes.saturating_add(bytes);
+    }
+
+    /// Return element-wise saturating sum of `self` and `other`.
+    #[must_use]
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self {
+            tx_bytes: self.tx_bytes.saturating_add(other.tx_bytes),
+            rx_bytes: self.rx_bytes.saturating_add(other.rx_bytes),
+        }
+    }
+
+    /// Return element-wise saturating difference `self - earlier`.
+    #[must_use]
+    pub const fn saturating_sub(self, earlier: Self) -> Self {
+        Self {
+            tx_bytes: self.tx_bytes.saturating_sub(earlier.tx_bytes),
+            rx_bytes: self.rx_bytes.saturating_sub(earlier.rx_bytes),
+        }
+    }
+}
 
 /// Exact integer wire-byte counter attached to one or more simulated outbound
 /// [`collective_transport::PeerTransport`] calls (`request` or `open_stream`)
@@ -78,7 +127,7 @@ impl OutboundWireCounter {
 
 /// Exact integer network telemetry counters recorded for one simulated host
 /// (ADR 0008).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostNetworkTelemetry {
     /// Exact wire bytes transmitted onto this host's uplink (outbound request
     /// payloads plus inbound responses and stream chunks served to peers).
@@ -86,6 +135,10 @@ pub struct HostNetworkTelemetry {
     /// Exact wire bytes received from this host's downlink (inbound request
     /// payloads plus outbound responses and stream chunks received from peers).
     pub rx_bytes: u64,
+    /// Exact per-[`OperationId`] `tx_bytes` and `rx_bytes` breakdown covering
+    /// both caller-side and responder-side wire transfers (summing identically
+    /// to `tx_bytes` and `rx_bytes` at every virtual nanosecond).
+    pub per_operation: BTreeMap<OperationId, OperationWireTelemetry>,
     /// Total outbound `PeerTransport::request` calls initiated by this host.
     pub requests_sent: u64,
     /// Outbound `PeerTransport::request` calls completed with `Ok`.
@@ -137,6 +190,30 @@ impl HostNetworkTelemetry {
     #[must_use]
     pub const fn total_wire_bytes(&self) -> u64 {
         self.tx_bytes.saturating_add(self.rx_bytes)
+    }
+
+    /// Return exact [`OperationWireTelemetry`] recorded for `op` (zeroed when
+    /// no bytes crossed the wire for `op`).
+    #[must_use]
+    pub fn operation_telemetry(&self, op: &OperationId) -> OperationWireTelemetry {
+        self.per_operation.get(op).copied().unwrap_or_default()
+    }
+
+    /// Sum exact `tx_bytes` and `rx_bytes` across all [`OperationId`]s
+    /// satisfying `predicate` (for example, partitioning control-plane vs.
+    /// object-payload traffic per ADR 0008).
+    #[must_use]
+    pub fn wire_bytes_matching(
+        &self,
+        mut predicate: impl FnMut(&OperationId) -> bool,
+    ) -> OperationWireTelemetry {
+        let mut total = OperationWireTelemetry::default();
+        for (op, bytes) in &self.per_operation {
+            if predicate(op) {
+                total = total.saturating_add(*bytes);
+            }
+        }
+        total
     }
 
     /// Return the exact outbound error count for `err`.
@@ -203,5 +280,19 @@ impl NetworkTelemetrySnapshot {
         self.per_host
             .values()
             .fold(0u64, |acc, t| acc.saturating_add(t.total_wire_bytes()))
+    }
+
+    /// Aggregate exact per-[`OperationId`] `tx_bytes` and `rx_bytes` across
+    /// all recorded hosts in canonical [`OperationId`] order.
+    #[must_use]
+    pub fn per_operation_totals(&self) -> BTreeMap<OperationId, OperationWireTelemetry> {
+        let mut totals: BTreeMap<OperationId, OperationWireTelemetry> = BTreeMap::new();
+        for host_tel in self.per_host.values() {
+            for (op, bytes) in &host_tel.per_operation {
+                let entry = totals.entry(op.clone()).or_default();
+                *entry = entry.saturating_add(*bytes);
+            }
+        }
+        totals
     }
 }

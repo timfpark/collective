@@ -50,8 +50,9 @@ simulator and host code compile independently and are wired together inside
   6-hop `TorCircuitProfile` setup/reuse/idle-expiry/rotation and simulated
   onion services across NAT, symmetric and one-way partitions, pluggable
   fault/adversary hooks (`SimFaultAction`, `NetworkFaultHook`), and exact
-  per-host `tx_bytes`/`rx_bytes` telemetry (`HostNetworkTelemetry`,
-  `NetworkTelemetrySnapshot`).
+  per-host and per-`OperationId` `tx_bytes`/`rx_bytes` telemetry
+  (`HostNetworkTelemetry`, `OperationWireTelemetry`,
+  `NetworkTelemetrySnapshot`, `SimPeerTransport::telemetry`).
 - **Crash-consistent simulated storage (`store`):** `SimLocalStore`
   implementing `collective_storage::LocalStore` with separate volatile
   (unflushed) and crash-durable (flushed) snapshots, exact `CapacityBudget`
@@ -69,5 +70,5 @@ simulator and host code compile independently and are wired together inside
   state + recover flushed state), laptop sleep/wake (freeze tasks and timers
   and drop reachability while preserving memory and storage), permanent
   departure (destroy host and storage forever), scenario actions, and stepping
-  APIs (`step`, `run_until_stalled`, `run_until`, `run_for`, `run_until_idle`,
-  `block_on`).
+  APIs (`step`, `run_until_stalled`, `run_before`, `run_until`, `run_for`,
+  `run_until_idle`, `block_on`).

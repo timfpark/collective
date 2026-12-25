@@ -1909,3 +1909,121 @@ fn compare_enforces_provenance_floors_worst_seed_and_corrupt_accepted_invariant(
         );
     }
 }
+
+#[test]
+fn stage2_dag_dual_profile_separate_process_determinism_check() {
+    let dir = TempTestDir::new("stage2-dual-determinism");
+    let dual_profile_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/profiles/dual.json");
+
+    let scenario = r#"{
+  "schema_version": 1,
+  "name": "stage2-dag-dual-e2e",
+  "windows": {
+    "warmup_ms": 6000,
+    "measurement_ms": 34000,
+    "read_timeout_ms": 5000
+  },
+  "hosts": {
+    "count": 8,
+    "storage_budget_bytes": 10485760,
+    "cohorts": [
+      { "cohort": "fiber", "count": 2 },
+      { "cohort": "direct", "count": 2 },
+      { "cohort": "nat_broadband", "count": 2 },
+      { "cohort": "tor", "count": 2 }
+    ],
+    "peer_order": "seeded_shuffle",
+    "request_timeout_ms": 2500,
+    "max_retries_per_peer": 1
+  },
+  "dag": {
+    "depth": 2,
+    "fan_out": 3,
+    "leaf_bytes": 4096,
+    "publish_mode": "keyed_envelope",
+    "pin_published_roots": true,
+    "publisher_hosts": [0]
+  },
+  "replication": {
+    "k_target": 3,
+    "reconcile_interval_ms": 2000,
+    "initial_jitter_max_ms": 500,
+    "wake_jitter_max_ms": 200,
+    "warmup_convergence_ms": 6000
+  },
+  "sleep_outages": [
+    {
+      "hosts": [5, 7],
+      "sleep_at_ms": 8000,
+      "duration_ms": 2000
+    }
+  ],
+  "edits": [
+    {
+      "at_ms": 11000,
+      "convergence_deadline_ms": 10000,
+      "editor_host": 0,
+      "leaf_index": 4,
+      "mutation": "in_place"
+    }
+  ],
+  "edition_retirements": [
+    {
+      "at_ms": 22000,
+      "edition": 0,
+      "mode": "collect_unreferenced",
+      "grace_period_ms": 1000
+    }
+  ],
+  "departures": [
+    {
+      "at_ms": 25000,
+      "repair_horizon_ms": 14000,
+      "fraction_bps": 2500,
+      "include_original_publisher": true
+    }
+  ]
+}"#;
+
+    let scenario_path = dir.write_file("stage2-dag-dual.json", scenario);
+    let out1 = dir.path("proc1.json");
+    let out2 = dir.path("proc2.json");
+
+    let proc1 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        dual_profile_path.to_str().unwrap(),
+        "--seeds",
+        "4242",
+        "--output",
+        out1.to_str().unwrap(),
+    ]);
+    let proc2 = run_cli(&[
+        "run",
+        "--scenario",
+        scenario_path.to_str().unwrap(),
+        "--profile",
+        dual_profile_path.to_str().unwrap(),
+        "--seeds",
+        "4242",
+        "--output",
+        out2.to_str().unwrap(),
+    ]);
+
+    assert!(
+        proc1.status.success(),
+        "Stage 2 dual E2E proc1 failed:\nstderr={}",
+        String::from_utf8_lossy(&proc1.stderr)
+    );
+    assert!(proc2.status.success());
+
+    let stdout1 = String::from_utf8_lossy(&proc1.stdout);
+    assert!(stdout1.contains("Stage 2 Driver Telemetry:"));
+    assert!(stdout1.contains("edit[0]: objects_changed=3"));
+    assert!(stdout1.contains("departure[0]:"));
+    assert_eq!(proc1.stdout, proc2.stdout);
+    assert_eq!(fs::read(&out1).unwrap(), fs::read(&out2).unwrap());
+}

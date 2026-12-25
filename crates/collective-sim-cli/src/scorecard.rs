@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
+use crate::stage2::SeedStage2Telemetry;
 
 /// Scorecard schema version (ADR 0008).
 pub const SCORECARD_SCHEMA_VERSION: u64 = 1;
@@ -230,6 +231,7 @@ pub struct SeedRunResult {
     pub total_honest_tx_bytes: u64,
     pub total_honest_rx_bytes: u64,
     pub total_honest_requests_sent: u64,
+    pub stage2: SeedStage2Telemetry,
 }
 
 /// Duplicate same-seed trace-fingerprint repeatability result for a single seed.
@@ -1181,6 +1183,59 @@ impl ScorecardReport {
             );
         }
 
+        if self
+            .seed_results
+            .iter()
+            .any(|r| r.stage2.has_stage2_activity())
+        {
+            let _ = writeln!(out, "Stage 2 Driver Telemetry:");
+            for res in &self.seed_results {
+                let s2 = &res.stage2;
+                let st = &s2.storage_timeline;
+                let w = s2.community_window_wire;
+                let _ = writeln!(
+                    out,
+                    "  seed={}: window_ns={} mean_durable={}B storage_ratio={} wire_total={}B (tx={}B rx={}B ctrl={}B payload={}B ctrl_frac={}) sleeps={}/{}",
+                    res.seed,
+                    st.window_duration_ns(),
+                    st.time_weighted_mean_durable_bytes()
+                        .map_or_else(|| "UNMEASURABLE".to_owned(), |v| format!("{v:.1}")),
+                    fmt_opt_ratio(st.storage_gb_per_useful_gb()),
+                    w.total_wire_bytes(),
+                    w.total_tx_bytes(),
+                    w.total_rx_bytes(),
+                    w.control_total_bytes(),
+                    w.payload_total_bytes(),
+                    fmt_opt_pct(w.control_traffic_fraction()),
+                    s2.sleep_outages.total_sleep_events,
+                    s2.sleep_outages.total_wake_events,
+                );
+                for dep in &s2.departures {
+                    let _ = writeln!(
+                        out,
+                        "    departure[{}]: departed={:?} loss={} below_k2={} recovery={} completed={}",
+                        dep.departure_index,
+                        dep.departed_hosts,
+                        fmt_opt_pct(dep.data_loss_fraction()),
+                        fmt_opt_ms(dep.time_below_k2_ns),
+                        fmt_opt_ms(dep.recovery_time_ns),
+                        dep.recovery_completed,
+                    );
+                }
+                for edit in &s2.edits {
+                    let _ = writeln!(
+                        out,
+                        "    edit[{}]: objects_changed={} tx_bytes={} prop_time={} converged={}",
+                        edit.edit_index,
+                        edit.objects_changed,
+                        edit.bytes_sent_per_edit,
+                        fmt_opt_ms(edit.propagation_duration_ns),
+                        edit.converged,
+                    );
+                }
+            }
+        }
+
         out
     }
 }
@@ -1338,6 +1393,7 @@ mod tests {
                 total_honest_tx_bytes: 1200,
                 total_honest_rx_bytes: 0,
                 total_honest_requests_sent: 0,
+                stage2: SeedStage2Telemetry::default(),
             }],
         );
 

@@ -1186,6 +1186,35 @@ impl Simulator {
         Ok(ran)
     }
 
+    /// Execute all events scheduled strictly before `deadline`, then advance
+    /// the virtual clock to `deadline` without executing events scheduled at
+    /// `deadline`.
+    ///
+    /// Enables exact measurement-window boundary snapshots (such as `t_warm`)
+    /// without injecting extra events or perturbing tie-breaking or trace
+    /// fingerprints.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SimError::TimeMovedBackwards`] if `deadline < self.now()`.
+    pub fn run_before(&mut self, deadline: InstantNs) -> Result<u64, SimError> {
+        if deadline < self.now() {
+            return Err(SimError::TimeMovedBackwards {
+                current: self.now(),
+                requested: deadline,
+            });
+        }
+        let mut ran = 0u64;
+        if let Some(prev_ns) = deadline.as_nanos().checked_sub(1) {
+            let exclusive_limit = InstantNs::from_nanos(prev_ns);
+            while self.step_with_limit(Some(exclusive_limit))? {
+                ran += 1;
+            }
+        }
+        self.core.advance_clock_to(deadline)?;
+        Ok(ran)
+    }
+
     /// Execute all events within `duration` from [`Self::now`] and advance the
     /// virtual clock by `duration`.
     pub fn run_for(&mut self, duration: DurationNs) -> Result<u64, SimError> {
