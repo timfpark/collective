@@ -20,11 +20,15 @@ Under ADR 0007's zero-sibling-`implementation` rule, `collective-host` and
 instances into `collective-sim::Simulator` capabilities (`Clock`, `RngSource`,
 `TaskGroup`, `SimPeerTransport`, `SimLocalStore`), owns the internal Stage 1
 library workload fixture (`src/fixture.rs`) and generic Stage 2 synthetic
-`DagNode` Merkle DAG generator (`src/dag_workload.rs`) layered on top of
-`collective-host`'s generic Merkle DAG APIs, loads versioned JSON scenario
-manifests and network link profiles (`direct`, `tor`, and mixed `dual`), drives
-Stage 2 lifecycles (`replication`, `departures`, `sleep_outages`, `edits`,
-`edition_retirements`) with zero-timer continuous durable-storage sampling and
+`DagNode` Merkle DAG generator (`src/dag_workload.rs`, supporting unshared
+trees by default plus bounded opt-in shared-leaf and shared-subtree DAG
+diamonds for
+[ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)) layered on
+top of `collective-host`'s generic Merkle DAG APIs, loads versioned JSON
+scenario manifests and network link profiles (`direct`, `tor`, and mixed
+`dual`), drives Stage 2 lifecycles (`replication`, `departures`,
+`sleep_outages`, `edits`, `edition_retirements`) with zero-timer continuous
+durable-storage sampling, per-occurrence Merkle-path survival verification, and
 per-`OperationId` control-vs.-payload wire telemetry (`src/stage2.rs`), runs
 deterministic multi-seed evaluations, computes ADR 0008 Dimension 1 (Opening
 Speed), Dimension 2 (Durability), and Dimension 3 (Hosting Cost) scorecard
@@ -125,9 +129,11 @@ display units:
 - **Dimension 2 (Durability)** on scenarios declaring `departures`:
   - `data_loss_fraction = 1 - (verifiable_surviving_bytes / pre_depart_bytes)`
     evaluated at `t_depart + W_repair` strictly over CID-verified flushed
-    durable `LocalStore` objects across surviving honest hosts with full
-    Merkle-path verifiability from each retained edition's declared root down
-    to every leaf (rejecting `pre_depart_bytes == 0`).
+    durable `LocalStore` objects across surviving honest hosts with
+    path-specific Merkle verification along every declared `(edition, path)`
+    occurrence from its retained root (and `AccessEnvelope`, when present) down
+    to its leaf — a shared CID reachable along another path never repairs a
+    broken citation (rejecting `pre_depart_bytes == 0`).
   - `recovery_time_s = t_restored - t_depart` (`null`,
     `recovery_completed = false`, and diagnostic `unrestored_object_fraction`
     if unrecovered) and `time_below_k2_s = t_safe_k2 - t_depart` (`0` if no
@@ -242,6 +248,50 @@ non-zero on any violation:
 - `corrupt_accepted_count == 0`
 - Every honest host's `durable_bytes <= budget` (and `live_bytes <= budget`)
 - `pinned_eviction_count == 0`
+
+## Shared-DAG workloads and logical vs. physical accounting
+
+Stage 2 `dag` manifests default to strict unshared trees when `dag.sharing` is
+omitted or `null`, preserving prior behavior and Stage 1 provenance. Scenarios
+exercising intra-edition DAG diamonds
+([ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)) may opt
+into bounded cross-branch sharing via `dag.sharing`:
+
+- **Explicit regression rules:** `shared_leaves` (`{ "source": <idx>,
+  "targets": [<idx>, ...] }`, requiring `dag.depth >= 2`) and `shared_subtrees`
+  (`{ "source": [<digit>, ...], "targets": [[<digit>, ...], ...] }`, requiring
+  `dag.depth >= 3` and `2 <= prefix.len() < dag.depth`). All targets in a rule
+  must span distinct parent branches, match the source's exact depth and full
+  leaf span, avoid alias chains or nested target conflicts, and stay within
+  `max_fan_in` (`2..=64`, default `16`).
+- **Seeded parameterized sharing:** `subtree_share_bps` (at optional
+  `subtree_depth`, defaulting to `dag.depth - 1`) and `leaf_share_bps`
+  (`0..=10000`) deterministically generate highly shared DAG-diamond workloads
+  across distinct parent branches from a dedicated ChaCha20 substream while
+  strictly honoring `max_fan_in`.
+- **Real object sharing across encryption modes:** Target branches reuse the
+  canonical source's exact `ObjectRef` (identical `Cid` and `ObjectKey` in
+  `keyed` and `keyed_envelope` modes) without emitting unreachable orphan
+  objects, keeping the DAG acyclic and leaf path addressing deterministic. In
+  unencrypted `public` mode, validation, parameterized sharing, and DAG
+  construction enforce canonical branch uniqueness and `max_fan_in` against
+  actual generated `Cid`s, explicitly rejecting short-payload configurations or
+  resolved graphs that cannot satisfy those invariants.
+- **Separate logical vs. physical accounting:**
+  - *Path-specific survival:* The Stage 2 observer verifies every declared
+    `(edition_index, leaf_position)` occurrence along its own fixture
+    `path_cids` against blind host-visible `ObjectEnvelope::links` (zero entity
+    or key decoding in storage or transport). Losing the sole copy of one
+    parent breaks only the occurrence(s) traversing that parent even when the
+    same physical leaf CID remains reachable via another branch.
+  - *Logical corpus (`U_corpus`):* Counts the initial logical corpus across
+    declared occurrences plus net new/altered logical `(leaf_position,
+    revision)` bytes across retained editions — never multiplied by replicas,
+    `AccessEnvelope` wrappers, or unchanged editions.
+  - *Physical storage and edit diffs:* `LocalStore` durable bytes and
+    `EditDiff::Exact` changed-object sets remain strictly deduplicated by
+    physical `Cid`, and blind `CollectUnreferenced` retirement preserves any
+    shared child still referenced by another retained branch or edition.
 
 ## Determinism verification
 

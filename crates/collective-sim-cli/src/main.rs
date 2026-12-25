@@ -14,8 +14,13 @@
 //!   zero-tolerance safety-invariant checks, deterministic 95% paired ChaCha20
 //!   bootstrap confidence intervals, separate `direct`/`tor` floor evaluation,
 //!   and Markdown diff reporting.
-//! - `config`: versioned (`schema_version: 1`) JSON scenario manifest and
-//!   network link profile loader with SHA-256 provenance hashing.
+//! - `config`: versioned (`schema_version: 1`) JSON scenario manifest (including
+//!   opt-in bounded `dag.sharing` configurations) and network link profile
+//!   loader with SHA-256 provenance hashing.
+//! - `dag_workload`: generic Stage 2 synthetic `DagNode` (`0x85`) Merkle DAG
+//!   generator supporting unshared trees and acyclic intra-edition shared-leaf
+//!   / shared-subtree DAG diamonds across `public`, `keyed`, and
+//!   `keyed_envelope` modes.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
@@ -30,6 +35,10 @@
 //!   (Durability), Dimension 3 (Hosting Cost), and zero-tolerance
 //!   safety-invariant scorer using exact integer arithmetic (`u64`/`u128`) and
 //!   canonical sorted-key JSON output.
+//! - `stage2`: zero-timer continuous durable-storage sampling, logical
+//!   `U_corpus` vs. physical CID accounting, per-occurrence Merkle-path
+//!   survival verification, control-vs.-payload wire telemetry, and Stage 2
+//!   lifecycle timelines.
 
 mod cli;
 mod compare;
