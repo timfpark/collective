@@ -12,9 +12,10 @@ definitions or serialization library defaults
 | Specification | Stability | Scope |
 | --- | --- | --- |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
+| [`draft-commit-v0.md`](./draft-commit-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` (including canonical domain-separated signing transcript), and opt-in blind archival `HistoryIndex` |
 
 ## Status
 
-`draft-object-v0` is published strictly for unstable Stage 1–2 simulation and
-is rejected by durable readers. No frozen durable specifications are published
-yet.
+`draft-object-v0` and `draft-commit-v0` are published strictly for unstable
+Stage 1–2 simulation and are rejected by durable readers. No frozen durable
+specifications are published yet.

@@ -19,9 +19,12 @@ and produce identical bytes
 
 ## Status
 
-Unstable Stage 1 simulation draft format
-[`draft-object-v0`](./formats/draft-object-v0.md) and its language-neutral test
-vectors ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md)) are
+Unstable Stage 1–2 simulation draft formats
+[`draft-object-v0`](./formats/draft-object-v0.md) and
+[`draft-commit-v0`](./formats/draft-commit-v0.md) along with their
+language-neutral test vectors
+([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md),
+[`vectors/draft-commit-v0/`](./vectors/draft-commit-v0/README.md)) are
 published for in-memory simulation and conformance testing. No **durable**
 stored-format specifications are published yet; a `verifiers/` directory for
 independent second-language verifiers will be added before any format freezes

@@ -10,9 +10,10 @@ crates and independent decoders verify against these vectors
 
 | Suite | Specification | Coverage |
 | --- | --- | --- |
-| [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata |
+| [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for CIDs, envelopes, codecs, `ObjectRef`, and `AccessEnvelope` |
+| [`draft-commit-v0/`](./draft-commit-v0/README.md) | [`draft-commit-v0.md`](../formats/draft-commit-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` transcripts, and `HistoryIndex` |
 
 ## Status
 
-`draft-object-v0` simulation test vectors are committed and verified in CI. No
-frozen durable format vectors are committed yet.
+`draft-object-v0` and `draft-commit-v0` simulation test vectors are committed
+and verified in CI. No frozen durable format vectors are committed yet.

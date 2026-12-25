@@ -36,10 +36,23 @@ randomness, async runtimes, or application entity schemas:
   explicit `.cid() -> &Cid`, and recipient-anonymous access envelopes with
   bounded nesting depth
   ([ADR 0010](../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md)).
+- **Immutable commit history and blind archival indexes (`commit`):**
+  Schema-agnostic `Commit`, `CommitParentRef` (`Bare` / redacted `Keyed`),
+  `CommitAuthor` (`AdvisoryLabel` / callback-verified `Signed` over a canonical
+  domain-separated transcript), opt-in unencrypted `HistoryIndex` (rolling
+  window or paged archival chain), normative `CommitBounds`, and pure
+  validators (`verify_commit_links`, `verify_commit_codec`,
+  `verify_history_index_links`, `verify_history_index_codec`) implementing
+  [`spec/formats/draft-commit-v0.md`](../../spec/formats/draft-commit-v0.md)
+  and locked by
+  [`spec/vectors/draft-commit-v0/`](../../spec/vectors/draft-commit-v0/README.md)
+  ([ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
 - **Typed fault attribution (`ObjectError`):** Separates Step 1 raw-byte peer
   faults (`CidMismatch`, `RawObjectTooLarge`) and unverifiable CIDs from
-  post-CID writer, codec, permission, and link faults
-  ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+  post-CID writer, codec, permission, key-in-plaintext, signature, and link
+  faults
+  ([ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md),
+  [ADR 0013](../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
 - **Explicit canonical wire codec and six-step pipeline (`wire`, `pipeline`):**
   Hand-written canonical binary encoder/decoder and ADR 0009 six-step
   verification/decoding pipeline implementing
