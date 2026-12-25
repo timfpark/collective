@@ -16,8 +16,8 @@ use std::task::{Context, Poll};
 use collective_host::{
     DagNode, DagNodeEdit, DagTraversalError, DraftAccessGrantResolver, EditDiff, EditError,
     EditOptions, Host, HostCapabilities, HostConfig as CoreHostConfig, OP_GET_OBJECT,
-    PublishAccessEnvelope, ReadError, ReadTelemetry, ReplicationConfig, RetireError, RetireOptions,
-    decode_dag_node_object,
+    PublishAccessEnvelope, ReadError, ReadTelemetry, ReplicationConfig, ReplicationError,
+    RetireError, RetireOptions, decode_dag_node_object,
 };
 use collective_object::{
     Cid, FormatPolicy, ObjectBounds, ObjectKey, ObjectRef, decode_object_for_ref,
@@ -1602,6 +1602,8 @@ fn run_single_seed_inner(
         }
     }
 
+    let fatal_error: Arc<Mutex<Option<RunError>>> = Arc::new(Mutex::new(None));
+
     // Optionally announce the initial root at t = 0 when replication is active.
     if let Some(rep) = &manifest.replication
         && rep.enabled
@@ -1610,12 +1612,22 @@ fn run_single_seed_inner(
     {
         let pub_host = Arc::clone(&primary_pub);
         let root_cid = advertised_initial_root;
+        let fatal_init_announce = Arc::clone(&fatal_error);
         let _ = sim.spawn_scenario(async move {
-            let _ = pub_host.announce_root(&root_cid).await;
+            match pub_host.announce_root(&root_cid).await {
+                Ok(_) | Err(ReplicationError::ShutDown | ReplicationError::Cancelled) => {}
+                Err(err) => {
+                    record_fatal(
+                        &fatal_init_announce,
+                        RunError::new(format!(
+                            "failed to announce initial root on primary publisher host-{primary_pub_idx}: {err}"
+                        )),
+                    );
+                }
+            }
         });
     }
 
-    let fatal_error: Arc<Mutex<Option<RunError>>> = Arc::new(Mutex::new(None));
     let active_reads: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
     let tail_cancel = CancellationToken::new();
     let t_warm_ns = manifest.windows.t_warm_ns();
@@ -2040,8 +2052,21 @@ fn run_single_seed_inner(
                     if edit_spec.announce {
                         let announce_host = Arc::clone(&prepared.editor_host);
                         let announce_root_cid = advertised_root;
+                        let fatal_announce = Arc::clone(&fatal_edits);
                         let _ = prepared.editor_tasks.spawn(async move {
-                            let _ = announce_host.announce_root(&announce_root_cid).await;
+                            match announce_host.announce_root(&announce_root_cid).await {
+                                Ok(_)
+                                | Err(ReplicationError::ShutDown | ReplicationError::Cancelled) => {
+                                }
+                                Err(err) => {
+                                    record_fatal(
+                                        &fatal_announce,
+                                        RunError::new(format!(
+                                            "scheduled edit[{edit_idx}]: failed to announce new root on host-{editor_idx}: {err}"
+                                        )),
+                                    );
+                                }
+                            }
                         });
                     }
                 }
@@ -2138,6 +2163,7 @@ fn run_single_seed_inner(
                         }
                         let retire_opts = RetireOptions::new()
                             .with_mode(mode)
+                            .with_untrack_roots(untrack_root)
                             .with_retained_roots(retained_roots);
 
                         match host.retire_roots(&retired_roots, &retire_opts).await {
@@ -2150,11 +2176,6 @@ fn run_single_seed_inner(
                                 total_remaining_orphaned_bytes = total_remaining_orphaned_bytes
                                     .saturating_add(outcome.remaining_orphaned_bytes);
                                 obs_ret.remove_expected_pins(host_id, &outcome.unpinned_roots);
-                                if untrack_root {
-                                    for cid in &retired_roots {
-                                        let _ = host.untrack_root(cid);
-                                    }
-                                }
                             }
                             Err(RetireError::UnavailableRetainedObject { .. }) => {
                                 hosts_deferred_incomplete =
@@ -7616,5 +7637,201 @@ mod tests {
         assert_eq!(pre_warm_hc.window_total_wire_bytes, 0);
         assert_eq!(pre_warm_hc.repair_window_total_wire_bytes, 0);
         assert_eq!(pre_warm_hc.steady_state_total_wire_bytes, 0);
+    }
+
+    #[test]
+    fn stage2_partial_retirement_prevents_rediscovery_reuses_slots_and_preserves_runner_options() {
+        let profile = LinkProfileConfig::parse_str(
+            r#"{
+                "schema_version": 1,
+                "name": "direct",
+                "transport_mode": "direct",
+                "default_cohort": "fiber",
+                "cohorts": {
+                    "fiber": { "preset": "institutional_fiber" }
+                }
+            }"#,
+        )
+        .expect("valid profile");
+
+        let build_manifest = |mode: &str, untrack_root: bool, max_tracked_roots: usize| {
+            ScenarioManifest::parse_str(&format!(
+                r#"{{
+                    "schema_version": 1,
+                    "name": "stage2-partial-retire-{mode}-{untrack_root}-{max_tracked_roots}",
+                    "windows": {{
+                        "warmup_ms": 3000,
+                        "measurement_ms": 25000,
+                        "read_timeout_ms": 3000
+                    }},
+                    "hosts": {{
+                        "count": 4,
+                        "storage_budget_bytes": 10485760,
+                        "peer_order": "seeded_shuffle",
+                        "request_timeout_ms": 1500,
+                        "max_retries_per_peer": 1
+                    }},
+                    "dag": {{
+                        "depth": 2,
+                        "fan_out": 3,
+                        "leaf_bytes": 4096,
+                        "publish_mode": "keyed_envelope",
+                        "pin_published_roots": true,
+                        "publisher_hosts": [0]
+                    }},
+                    "replication": {{
+                        "k_target": 3,
+                        "reconcile_interval_ms": 1000,
+                        "initial_jitter_max_ms": 200,
+                        "wake_jitter_max_ms": 100,
+                        "warmup_convergence_ms": 3000,
+                        "volunteer_hosts": [0, 1, 2, 3],
+                        "max_tracked_roots": {max_tracked_roots}
+                    }},
+                    "edits": [
+                        {{
+                            "at_ms": 4000,
+                            "convergence_deadline_ms": 6000,
+                            "editor_host": 0,
+                            "leaf_index": 0,
+                            "mutation": "in_place",
+                            "pin_new_root": true,
+                            "announce": true
+                        }},
+                        {{
+                            "at_ms": 18000,
+                            "convergence_deadline_ms": 6000,
+                            "editor_host": 0,
+                            "leaf_index": 1,
+                            "mutation": "in_place",
+                            "pin_new_root": true,
+                            "announce": true
+                        }}
+                    ],
+                    "edition_retirements": [
+                        {{
+                            "at_ms": 12000,
+                            "edition": 0,
+                            "hosts": [0, 1, 2],
+                            "mode": "{mode}",
+                            "untrack_root": {untrack_root},
+                            "grace_period_ms": 1000
+                        }}
+                    ]
+                }}"#
+            ))
+            .expect("valid partial-retirement manifest")
+        };
+
+        // 1. CollectUnreferenced with untrack_root = true and tight max_tracked_roots = 2:
+        //    hosts [0, 1, 2] retire edition 0 while host-3 stays online listing it across
+        //    multiple reconciliation passes; retired hosts never re-fetch edition 0 and
+        //    reuse the freed tracked-root slot for edit[1].
+        let collect_manifest = build_manifest("collect_unreferenced", true, 2);
+        let collected = run_single_seed(&collect_manifest, &profile, 7501).expect("collect run");
+        let collected_dup =
+            run_single_seed(&collect_manifest, &profile, 7501).expect("collect dup run");
+        assert_eq!(collected, collected_dup);
+        assert!(collected.safety.all_passed());
+        assert!(collected.stage2.replication.initial_converged);
+        assert!(collected.stage2.edits[0].converged);
+        assert!(
+            collected.stage2.edits[1].converged,
+            "edit[1] must reuse the freed tracked-root slot and converge across retired hosts; edit1={:?} ret={:?} diag={:?}",
+            collected.stage2.edits[1],
+            collected.stage2.edition_retirements[0],
+            collected.stage2.replication.per_host_protocol_state,
+        );
+
+        let ret_collect = &collected.stage2.edition_retirements[0];
+        assert_eq!(ret_collect.hosts_retired, 3);
+        assert!(ret_collect.total_objects_deleted > 0);
+        assert!(ret_collect.total_bytes_reclaimed > 0);
+        assert_eq!(ret_collect.total_remaining_orphaned_bytes, 0);
+
+        for host_idx in 0u64..=2 {
+            let diag = collected.stage2.replication.per_host_protocol_state[&host_idx];
+            assert_eq!(diag.tracked_roots_count, 2);
+            assert_eq!(diag.retired_roots_count, 2); // R0 + E0 suppressed locally
+        }
+        let host3_diag = collected.stage2.replication.per_host_protocol_state[&3];
+        assert_eq!(host3_diag.tracked_roots_count, 2);
+        assert_eq!(host3_diag.retired_roots_count, 0);
+
+        // Verify zero resurrection in [12_000ms, 18_000ms): after retirement flushes finish
+        // at 12_000ms, honest durable bytes must stay flat (never climb back up).
+        let samples = &collected.stage2.storage_timeline.samples;
+        let post_retire_at_12s = samples
+            .iter()
+            .rev()
+            .find(|s| s.at_ns <= 12_000_000_000)
+            .expect("sample at/before 12s")
+            .total_honest_durable_bytes;
+        let pre_retire = samples
+            .iter()
+            .rev()
+            .find(|s| s.at_ns < 12_000_000_000)
+            .expect("sample before 12s")
+            .total_honest_durable_bytes;
+        assert!(post_retire_at_12s < pre_retire);
+        for sample in samples
+            .iter()
+            .filter(|s| s.at_ns > 12_000_000_000 && s.at_ns < 18_000_000_000)
+        {
+            assert_eq!(
+                sample.total_honest_durable_bytes, post_retire_at_12s,
+                "retired edition must not be resurrected by host-3 at {}ns",
+                sample.at_ns
+            );
+        }
+
+        // 2. UnpinOnly with untrack_root = true also clears tracking, suppresses
+        //    re-admission, and frees the slot for edit[1] while retaining orphans.
+        let unpin_manifest = build_manifest("unpin_only", true, 2);
+        let unpinned = run_single_seed(&unpin_manifest, &profile, 7501).expect("unpin run");
+        assert!(unpinned.safety.all_passed());
+        assert!(unpinned.stage2.edits[1].converged);
+        let ret_unpin = &unpinned.stage2.edition_retirements[0];
+        assert_eq!(ret_unpin.hosts_retired, 3);
+        assert_eq!(ret_unpin.total_objects_deleted, 0);
+        assert!(ret_unpin.total_remaining_orphaned_bytes > 0);
+        for host_idx in 0u64..=2 {
+            let diag = unpinned.stage2.replication.per_host_protocol_state[&host_idx];
+            assert_eq!(diag.tracked_roots_count, 2);
+            assert_eq!(diag.retired_roots_count, 2);
+        }
+        assert!(
+            unpinned
+                .stage2
+                .storage_timeline
+                .storage_gb_per_useful_gb()
+                .unwrap()
+                > collected
+                    .stage2
+                    .storage_timeline
+                    .storage_gb_per_useful_gb()
+                    .unwrap()
+        );
+
+        // 3. Explicit keep-tracking request (untrack_root = false) is NOT silently
+        //    overridden: at max_tracked_roots = 2, edit[1] surfaces the full-table error;
+        //    at max_tracked_roots = 4, edition 0 stays tracked with retired_roots_count = 0.
+        let keep_full = build_manifest("collect_unreferenced", false, 2);
+        let keep_err = run_single_seed(&keep_full, &profile, 7501)
+            .expect_err("untrack_root=false must keep slot occupied and fail edit[1] tracking");
+        assert!(
+            keep_err.to_string().contains("tracked root table full"),
+            "unexpected error: {keep_err}"
+        );
+
+        let keep_room = build_manifest("collect_unreferenced", false, 4);
+        let kept = run_single_seed(&keep_room, &profile, 7501).expect("keep-tracking run");
+        assert!(kept.safety.all_passed());
+        assert!(kept.stage2.edits[1].converged);
+        for host_idx in 0u64..=2 {
+            let diag = kept.stage2.replication.per_host_protocol_state[&host_idx];
+            assert_eq!(diag.tracked_roots_count, 3);
+            assert_eq!(diag.retired_roots_count, 0);
+        }
     }
 }
