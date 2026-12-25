@@ -156,6 +156,18 @@ impl fmt::Debug for DecodedObject {
 }
 
 impl DecodedObject {
+    pub(crate) const fn from_parts(
+        envelope: ObjectEnvelope,
+        codec_header: PayloadCodecHeader,
+        entity_bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            envelope,
+            codec_header,
+            entity_bytes,
+        }
+    }
+
     /// Returns the verified host-readable [`ObjectEnvelope`].
     #[must_use]
     pub const fn envelope(&self) -> &ObjectEnvelope {
@@ -555,7 +567,7 @@ pub fn decode_access_envelope_object(
     Ok((decoded, access_envelope))
 }
 
-fn decompress_stage(
+pub(crate) fn decompress_stage(
     compression: CompressionCodec,
     input: &[u8],
     max_decompressed_bytes: usize,

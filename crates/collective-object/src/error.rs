@@ -78,6 +78,18 @@ pub enum BoundKind {
     DigestBytes,
     /// Symmetric object key length exceeded the supported key bound.
     KeyBytes,
+    /// Commit parent count exceeded `max_commit_parents` (ADR 0013).
+    CommitParents,
+    /// Commit UTF-8 message byte length exceeded `max_commit_message_bytes` (ADR 0013).
+    CommitMessageBytes,
+    /// Commit advisory author label UTF-8 byte length exceeded `max_author_label_bytes` (ADR 0013).
+    CommitAuthorLabelBytes,
+    /// Commit signed author public key byte length exceeded `max_author_public_key_bytes` (ADR 0013).
+    CommitAuthorPublicKeyBytes,
+    /// Commit signed author signature byte length exceeded `max_author_signature_bytes` (ADR 0013).
+    CommitAuthorSignatureBytes,
+    /// HistoryIndex entry count exceeded `max_history_index_entries` (ADR 0013).
+    HistoryIndexEntries,
 }
 
 impl fmt::Display for BoundKind {
@@ -89,6 +101,12 @@ impl fmt::Display for BoundKind {
             Self::AccessEnvelopeDepth => f.write_str("access envelope nesting depth"),
             Self::DigestBytes => f.write_str("CID digest bytes"),
             Self::KeyBytes => f.write_str("object key bytes"),
+            Self::CommitParents => f.write_str("commit parent count"),
+            Self::CommitMessageBytes => f.write_str("commit message bytes"),
+            Self::CommitAuthorLabelBytes => f.write_str("commit author label bytes"),
+            Self::CommitAuthorPublicKeyBytes => f.write_str("commit author public key bytes"),
+            Self::CommitAuthorSignatureBytes => f.write_str("commit author signature bytes"),
+            Self::HistoryIndexEntries => f.write_str("history index entry count"),
         }
     }
 }
@@ -191,6 +209,17 @@ pub enum ObjectError {
     /// Step 6 post-CID fault: decoded entity's required child references disagree
     /// with the object envelope's visible `links`.
     LinkMismatch { missing: Vec<Cid>, extra: Vec<Cid> },
+
+    /// Post-CID / write-side security fault: an unencrypted object payload
+    /// (`encryption = none`) attempted to carry symmetric decryption key bytes
+    /// (such as `ObjectRef::Keyed` or `CommitParentRef::Keyed`), violating
+    /// ADR 0010, ADR 0012, and ADR 0013 zero-key-leak invariants.
+    KeyInPlaintext,
+
+    /// Post-CID fault: cryptographic signature verification failed over a
+    /// canonical domain-separated transcript (such as `CommitAuthor::Signed`
+    /// per ADR 0013).
+    InvalidSignature,
 }
 
 impl ObjectError {
@@ -217,7 +246,9 @@ impl ObjectError {
             | Self::DecryptionFailed
             | Self::DecompressionFailed
             | Self::MalformedEncoding { .. }
-            | Self::LinkMismatch { .. } => FaultAttribution::PostCid,
+            | Self::LinkMismatch { .. }
+            | Self::KeyInPlaintext
+            | Self::InvalidSignature => FaultAttribution::PostCid,
         }
     }
 
@@ -299,6 +330,12 @@ impl fmt::Display for ObjectError {
                     missing.len(),
                     extra.len()
                 )
+            }
+            Self::KeyInPlaintext => f.write_str(
+                "key in plaintext: unencrypted object payload must not carry decryption keys",
+            ),
+            Self::InvalidSignature => {
+                f.write_str("invalid signature: cryptographic signature verification failed")
             }
         }
     }

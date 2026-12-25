@@ -947,7 +947,9 @@ pub(crate) fn map_cid_err(err: ObjectError) -> ShardError {
         | ObjectError::ReferenceCodecMismatch
         | ObjectError::DecryptionFailed
         | ObjectError::DecompressionFailed
-        | ObjectError::LinkMismatch { .. } => ShardError::MalformedEncoding {
+        | ObjectError::LinkMismatch { .. }
+        | ObjectError::KeyInPlaintext
+        | ObjectError::InvalidSignature => ShardError::MalformedEncoding {
             detail: "malformed CID encoding inside shard record",
         },
     }

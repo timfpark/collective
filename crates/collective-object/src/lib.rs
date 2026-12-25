@@ -15,6 +15,9 @@
 //! - [`ObjectKey`], [`ObjectRef`], and [`AccessEnvelope`]: redacted,
 //!   zeroize-on-drop symmetric keys, tagged entity payload capabilities, and
 //!   recipient-anonymous access envelopes.
+//! - [`Commit`], [`CommitParentRef`], [`CommitAuthor`], and [`HistoryIndex`]:
+//!   schema-agnostic immutable commit history and opt-in blind archival index
+//!   entities with draft canonical codecs and pure validators (ADR 0013).
 //! - [`ObjectError`]: typed error hierarchy separating Step 1 serving-peer
 //!   faults ([`ObjectError::CidMismatch`], [`ObjectError::RawObjectTooLarge`])
 //!   from unverifiable CIDs and post-CID writer/codec/permission faults.
@@ -24,6 +27,7 @@ extern crate alloc;
 pub mod access;
 pub mod cid;
 pub mod codec;
+pub mod commit;
 pub mod envelope;
 pub mod error;
 pub mod id;
@@ -38,6 +42,21 @@ pub use cid::{
 };
 pub use codec::{
     CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion, SerializationCodec,
+};
+pub use commit::{
+    AuthorVerificationStatus, COMMIT_AUTHOR_SIGNING_DOMAIN, COMMIT_AUTHOR_TAG_ADVISORY_LABEL,
+    COMMIT_AUTHOR_TAG_NONE, COMMIT_AUTHOR_TAG_SIGNED, COMMIT_PARENT_REF_TAG_BARE,
+    COMMIT_PARENT_REF_TAG_KEYED, COMMITTED_AT_ABSENT, COMMITTED_AT_PRESENT, Commit, CommitAuthor,
+    CommitBounds, CommitParentRef, DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1,
+    DRAFT_HISTORY_INDEX_ENTITY_TYPE, DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1,
+    HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT, HistoryIndex, MIN_COMMIT_PARENT_REF_LEN,
+    commit_author_signing_transcript, decode_commit, decode_commit_object,
+    decode_commit_object_for_parent_ref, decode_commit_object_for_ref, decode_commit_parent_ref,
+    decode_commit_parent_ref_prefix, decode_history_index, decode_history_index_object,
+    encode_commit, encode_commit_object, encode_commit_parent_ref, encode_commit_parent_ref_into,
+    encode_history_index, encode_history_index_object, verify_commit_author_signature,
+    verify_commit_codec, verify_commit_links, verify_history_index_codec,
+    verify_history_index_links,
 };
 pub use envelope::{
     ENVELOPE_VERSION_LEN, EnvelopeVersion, MIN_LINK_COUNT_FRAMING_LEN, ObjectEnvelope,
