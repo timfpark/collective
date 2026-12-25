@@ -1,23 +1,61 @@
-//! Stage 1 Dimension 1 (Opening Speed) & zero-tolerance safety-invariant
-//! scorer and ADR 0008 canonical JSON serializer.
+//! ADR 0008 scorecard metrics (Dimension 1 Opening Speed, Dimension 2
+//! Durability, Dimension 3 Hosting Cost), zero-tolerance safety-invariant
+//! scorer, and canonical sorted-key JSON serializer.
 //!
 //! All percentile indexing, censoring checks, and across-seed ordering use
-//! exact integer arithmetic (`u64`/`u128`) so scores repeat bit-for-bit across
-//! CPUs and separate OS processes.
+//! exact integer arithmetic (`u64`/`u128` with 256-bit cross-multiplication)
+//! so scores repeat bit-for-bit across CPUs and separate OS processes.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use crate::config::sha256_hex;
 use crate::json::{JsonError, JsonValue};
-use crate::stage2::SeedStage2Telemetry;
+use crate::stage2::{DepartureRepairTelemetry, SeedStage2Telemetry, WireByteSplit};
 
 /// Scorecard schema version (ADR 0008).
 pub const SCORECARD_SCHEMA_VERSION: u64 = 1;
 
 /// Simulator version recorded in scorecard provenance.
 pub const SIMULATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Exact nanoseconds per virtual second (`10^9`).
+pub const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// Exact nanoseconds per virtual day (`86_400 * 10^9`).
+pub const NANOS_PER_DAY: u64 = 86_400 * NANOS_PER_SEC;
+
+/// Minimum steady-state measurement window duration for reporting
+/// `traffic_gb_per_useful_gb_per_day` (`0.25` days = 6 virtual hours, ADR 0008).
+pub const MIN_STEADY_STATE_WINDOW_NS: u64 = NANOS_PER_DAY / 4;
+
+/// Decimal gigabyte divisor (`1 GB = 10^9 bytes`, ADR 0008).
+pub const BYTES_PER_DECIMAL_GB: f64 = 1_000_000_000.0;
+
+/// Error returned when a scenario's raw measurements violate an ADR 0008
+/// scoring precondition (such as `pre_depart_bytes == 0` or `U_corpus == 0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScorecardError {
+    pub message: String,
+}
+
+impl ScorecardError {
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ScorecardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ScorecardError {}
 
 /// Compute exact nearest-rank percentile `p` in `1..=100` over a slice of
 /// `u64` values (sorted internally ascending).
@@ -62,6 +100,26 @@ pub const fn is_percentile_censored(verified: u64, eligible: u64, p: u8) -> bool
 #[must_use]
 pub fn nanos_to_ms(ns: u64) -> f64 {
     (ns as f64) / 1_000_000.0
+}
+
+/// Convert exact integer nanoseconds to floating-point virtual seconds for
+/// display alongside raw integer nanosecond fields.
+#[must_use]
+pub fn nanos_to_secs(ns: u64) -> f64 {
+    (ns as f64) / (NANOS_PER_SEC as f64)
+}
+
+/// Convert exact integer nanoseconds to floating-point virtual days.
+#[must_use]
+pub fn nanos_to_days(ns: u64) -> f64 {
+    (ns as f64) / (NANOS_PER_DAY as f64)
+}
+
+/// Convert exact integer bytes to decimal gigabytes (`1 GB = 10^9 bytes`,
+/// ADR 0008).
+#[must_use]
+pub fn bytes_to_decimal_gb(bytes: u64) -> f64 {
+    (bytes as f64) / BYTES_PER_DECIMAL_GB
 }
 
 /// Per-host durable storage snapshot for an honest host at scenario end.
@@ -220,6 +278,597 @@ impl SeedOpeningSpeed {
     }
 }
 
+/// Scope of post-departure recovery metrics (ADR 0008 Dimension 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryScope {
+    /// Zero permanent data loss (`data_loss_fraction == 0`).
+    Full,
+    /// Permanent data loss occurred (`data_loss_fraction > 0`); recovery
+    /// metrics evaluate the surviving recoverable subset.
+    PartialAfterLoss,
+}
+
+impl RecoveryScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::PartialAfterLoss => "partial_after_loss",
+        }
+    }
+}
+
+/// Exact integer ADR 0008 Dimension 2 (Durability) measurements for one seed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedDurability {
+    /// Total logical plaintext bytes across retained editions prior to departure (`> 0`).
+    pub pre_depart_bytes: u64,
+    /// Logical plaintext bytes whose complete Merkle paths from retained roots
+    /// survive in the flushed durable union across surviving honest hosts at
+    /// `t_depart + W_repair`.
+    pub verifiable_surviving_bytes: u64,
+    /// Exact lost logical bytes (`pre_depart_bytes - verifiable_surviving_bytes`).
+    pub lost_bytes: u64,
+    /// Exact `t_restored - t_depart` in nanoseconds (`None` if unrecovered by
+    /// `t_depart + W_repair`).
+    pub recovery_time_ns: Option<u64>,
+    /// Exact `t_safe_k2 - t_depart` in nanoseconds (`Some(0)` if no surviving
+    /// recoverable object ever fell to 1 copy; `None` if unrecovered).
+    pub time_below_k2_ns: Option<u64>,
+    /// `true` iff 100% of surviving recoverable objects reached `>= k_target`
+    /// flushed copies on distinct surviving honest hosts by `t_depart + W_repair`
+    /// without later dropping below `k_target` from non-departure actions.
+    pub recovery_completed: bool,
+    /// Tagged `PartialAfterLoss` whenever `data_loss_fraction > 0`.
+    pub recovery_scope: RecoveryScope,
+    /// Count of surviving recoverable objects tracked for redundancy repair.
+    pub recoverable_objects: u64,
+    /// Count of tracked objects permanently lost (including orphaned descendants
+    /// beneath a lost interior node).
+    pub permanently_lost_objects: u64,
+    /// Surviving recoverable objects still below `k_target` at `t_depart + W_repair`
+    /// (`0` whenever `recovery_completed == true`).
+    pub unrestored_objects_at_deadline: u64,
+    pub configured_k_target: u64,
+    pub effective_k_target: u64,
+    pub departed_host_count: u64,
+    pub departed_original_publisher: bool,
+    pub departure_wave_count: u64,
+}
+
+impl SeedDurability {
+    /// Compute per-seed Dimension 2 (Durability) metrics from finalized
+    /// post-departure repair wave telemetry.
+    ///
+    /// Rejects empty departure lists and any wave with `pre_depart_bytes == 0`
+    /// per ADR 0008.
+    pub fn from_departures(
+        departures: &[DepartureRepairTelemetry],
+    ) -> Result<Self, ScorecardError> {
+        if departures.is_empty() {
+            return Err(ScorecardError::new(
+                "durability scoring requires at least one finalized departure wave",
+            ));
+        }
+
+        for dep in departures {
+            if dep.pre_depart_bytes == 0 {
+                return Err(ScorecardError::new(format!(
+                    "invalid durability scenario: departure[{}] has pre_depart_bytes == 0 (ADR 0008)",
+                    dep.departure_index
+                )));
+            }
+        }
+
+        // Select the worst (maximum) data_loss_fraction across waves using
+        // exact integer ratio comparison (collapsing to wave 0 for single-wave
+        // scenarios; tie-breaking to the latest wave).
+        let mut worst_loss_wave = &departures[0];
+        let mut worst_loss_pair = RatioPair::new(
+            worst_loss_wave
+                .pre_depart_bytes
+                .saturating_sub(worst_loss_wave.verifiable_surviving_bytes),
+            worst_loss_wave.pre_depart_bytes,
+        );
+        for dep in &departures[1..] {
+            let pair = RatioPair::new(
+                dep.pre_depart_bytes
+                    .saturating_sub(dep.verifiable_surviving_bytes),
+                dep.pre_depart_bytes,
+            );
+            if pair.cmp_valid(worst_loss_pair) != Ordering::Less {
+                worst_loss_wave = dep;
+                worst_loss_pair = pair;
+            }
+        }
+
+        let any_loss = departures
+            .iter()
+            .any(|d| d.verifiable_surviving_bytes < d.pre_depart_bytes);
+        let recovery_scope = if any_loss {
+            RecoveryScope::PartialAfterLoss
+        } else {
+            RecoveryScope::Full
+        };
+
+        let recovery_completed = departures.iter().all(|d| d.recovery_completed);
+        let recovery_time_ns = if recovery_completed {
+            departures
+                .iter()
+                .try_fold(0u64, |acc, d| d.recovery_time_ns.map(|t| acc.max(t)))
+        } else {
+            None
+        };
+        let time_below_k2_ns = departures
+            .iter()
+            .try_fold(0u64, |acc, d| d.time_below_k2_ns.map(|t| acc.max(t)));
+
+        // Select the worst unrestored_object_fraction across waves so partial
+        // unrecovered redundancy is never diluted across waves.
+        let mut selected_unrestored = 0u64;
+        let mut selected_recoverable = departures.last().expect("non-empty").recoverable_objects;
+        let mut worst_unrestored_pair: Option<RatioPair> = None;
+        for dep in departures {
+            let unrestored = if dep.recovery_completed {
+                0
+            } else {
+                dep.unrestored_objects_at_deadline
+            };
+            let pair = RatioPair::new(unrestored, dep.recoverable_objects);
+            let is_worse = match worst_unrestored_pair {
+                None => true,
+                Some(prev) => match (pair.denominator > 0, prev.denominator > 0) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    (false, false) => true,
+                    (true, true) => pair.cmp_valid(prev) != Ordering::Less,
+                },
+            };
+            if is_worse {
+                worst_unrestored_pair = Some(pair);
+                selected_unrestored = unrestored;
+                selected_recoverable = dep.recoverable_objects;
+            }
+        }
+
+        let permanently_lost_objects = departures
+            .iter()
+            .map(|d| d.permanently_lost_objects)
+            .max()
+            .unwrap_or(0);
+        let configured_k_target = departures
+            .iter()
+            .map(|d| d.configured_k_target as u64)
+            .max()
+            .unwrap_or(0);
+        let effective_k_target = departures
+            .iter()
+            .map(|d| d.k_target as u64)
+            .min()
+            .unwrap_or(0);
+        let departed_host_count = departures
+            .iter()
+            .map(|d| d.departed_hosts.len() as u64)
+            .fold(0u64, u64::saturating_add);
+        let departed_original_publisher = departures.iter().any(|d| d.departed_original_publisher);
+
+        Ok(Self {
+            pre_depart_bytes: worst_loss_wave.pre_depart_bytes,
+            verifiable_surviving_bytes: worst_loss_wave.verifiable_surviving_bytes,
+            lost_bytes: worst_loss_pair.numerator,
+            recovery_time_ns,
+            time_below_k2_ns,
+            recovery_completed,
+            recovery_scope,
+            recoverable_objects: selected_recoverable,
+            permanently_lost_objects,
+            unrestored_objects_at_deadline: selected_unrestored,
+            configured_k_target,
+            effective_k_target,
+            departed_host_count,
+            departed_original_publisher,
+            departure_wave_count: departures.len() as u64,
+        })
+    }
+
+    /// Return `data_loss_fraction = 1 - (verifiable_surviving_bytes / pre_depart_bytes)`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn data_loss_fraction(&self) -> f64 {
+        (self.lost_bytes as f64) / (self.pre_depart_bytes as f64)
+    }
+
+    /// Return diagnostic `unrestored_object_fraction = unrestored / recoverable`,
+    /// or `None` when zero surviving recoverable objects remain.
+    #[cfg(test)]
+    #[must_use]
+    pub fn unrestored_object_fraction(&self) -> Option<f64> {
+        RatioPair::new(
+            self.unrestored_objects_at_deadline,
+            self.recoverable_objects,
+        )
+        .as_f64()
+    }
+
+    /// Return `recovery_time_s`, or `None` if unrecovered by `t_depart + W_repair`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn recovery_time_s(&self) -> Option<f64> {
+        self.recovery_time_ns.map(nanos_to_secs)
+    }
+
+    /// Return `time_below_k2_s`, or `None` if unrecovered by `t_depart + W_repair`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn time_below_k2_s(&self) -> Option<f64> {
+        self.time_below_k2_ns.map(nanos_to_secs)
+    }
+}
+
+/// Exact integer ADR 0008 Dimension 3 (Hosting Cost) measurements for one seed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedHostingCost {
+    /// Exact `[t_warm, t_end]` measurement window duration in nanoseconds (`> 0`).
+    pub window_duration_ns: u64,
+    /// `true` iff `window_days >= 0.25` (`window_duration_ns >= MIN_STEADY_STATE_WINDOW_NS`).
+    pub steady_state_daily_rate_applicable: bool,
+    /// Exact active retained corpus `U_corpus` at `t_warm` in logical plaintext bytes.
+    pub u_corpus_at_warm_bytes: u64,
+    /// Exact active retained corpus `U_corpus` at `t_end` in logical plaintext bytes.
+    pub u_corpus_at_end_bytes: u64,
+    /// Exact piecewise-constant integral `sum(total_honest_durable_bytes * dt_ns)`
+    /// over `[t_warm, t_end]`.
+    pub window_durable_byte_ns: u128,
+    /// Exact piecewise-constant integral `sum(u_corpus_bytes * dt_ns)` over
+    /// `[t_warm, t_end]` (`> 0`).
+    pub window_u_corpus_byte_ns: u128,
+    /// Number of durable storage samples recorded in the timeline.
+    pub durable_storage_samples: u64,
+    /// Total honest host egress (`tx`) wire bytes over `[t_warm, t_end]`.
+    pub window_egress_bytes: u64,
+    /// Total honest host ingress (`rx`) wire bytes over `[t_warm, t_end]`.
+    pub window_ingress_bytes: u64,
+    /// Total honest host wire bytes (`tx + rx`) over `[t_warm, t_end]`.
+    pub window_total_wire_bytes: u64,
+    /// Non-object-payload control-plane wire bytes (`tx + rx`) over `[t_warm, t_end]`.
+    pub window_control_bytes: u64,
+    /// Object-payload wire bytes (`tx + rx`) over `[t_warm, t_end]`.
+    pub window_payload_bytes: u64,
+    /// Exact deduplicated union of honest-host egress (`tx`) wire bytes accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_egress_bytes: u64,
+    /// Exact deduplicated union of honest-host ingress (`rx`) wire bytes accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_ingress_bytes: u64,
+    /// Exact deduplicated union of honest-host wire bytes (`tx + rx`) accrued
+    /// during active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_total_wire_bytes: u64,
+    /// Exact deduplicated union of control-plane wire bytes (`tx + rx`) during
+    /// active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_control_bytes: u64,
+    /// Exact deduplicated union of object-payload wire bytes (`tx + rx`) during
+    /// active departure repair windows within `[t_warm, t_end]`.
+    pub repair_window_payload_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host egress (`tx`) wire bytes
+    /// within `[t_warm, t_end]` (`window_egress_bytes - repair_window_egress_bytes`).
+    pub steady_state_egress_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host ingress (`rx`) wire bytes
+    /// within `[t_warm, t_end]` (`window_ingress_bytes - repair_window_ingress_bytes`).
+    pub steady_state_ingress_bytes: u64,
+    /// Exact non-repair (steady-state) honest-host wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]` (`window_total_wire_bytes - repair_window_total_wire_bytes`).
+    pub steady_state_total_wire_bytes: u64,
+    /// Exact non-repair (steady-state) control-plane wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]`.
+    pub steady_state_control_bytes: u64,
+    /// Exact non-repair (steady-state) object-payload wire bytes (`tx + rx`)
+    /// within `[t_warm, t_end]`.
+    pub steady_state_payload_bytes: u64,
+    /// Per-wave raw repair-window wire byte splits (`[t_depart, min(deadline, t_end)]`).
+    /// Overlapping waves may share bytes here; `repair_window_*` holds the
+    /// deduplicated union so bytes are never charged twice.
+    pub per_wave_repair_wire: Vec<WireByteSplit>,
+    /// Number of surviving honest hosts at `t_end` sampled for protocol state.
+    pub surviving_honest_hosts: u64,
+    /// Sum of canonical protocol state bytes across surviving honest hosts at `t_end`.
+    pub total_state_bytes: u64,
+    /// Nearest-rank median protocol state bytes across surviving honest hosts.
+    pub state_bytes_p50: Option<u64>,
+    /// Maximum protocol state bytes across surviving honest hosts.
+    pub state_bytes_max: u64,
+    /// Sum of protocol index entries across surviving honest hosts at `t_end`.
+    pub total_index_entries: u64,
+    /// Nearest-rank median protocol index entries across surviving honest hosts.
+    pub index_entries_p50: Option<u64>,
+    /// Maximum protocol index entries across surviving honest hosts.
+    pub index_entries_max: u64,
+}
+
+impl SeedHostingCost {
+    /// Compute per-seed Dimension 3 (Hosting Cost) metrics from Stage 2
+    /// continuous durable-storage, wire-split, and protocol-state telemetry.
+    ///
+    /// Rejects `window_duration_ns == 0` and `U_corpus == 0` per ADR 0008.
+    pub fn from_stage2(stage2: &SeedStage2Telemetry) -> Result<Self, ScorecardError> {
+        let tl = &stage2.storage_timeline;
+        let window_duration_ns = tl.window_duration_ns();
+        if window_duration_ns == 0 {
+            return Err(ScorecardError::new(
+                "invalid hosting cost scenario: measurement window [t_warm, t_end] has zero duration",
+            ));
+        }
+        if tl.window_u_corpus_byte_ns == 0 || tl.has_zero_u_corpus_segment_in_window() {
+            return Err(ScorecardError::new(
+                "invalid hosting cost scenario: U_corpus == 0 during [t_warm, t_end] (ADR 0008)",
+            ));
+        }
+
+        let steady_state_daily_rate_applicable = window_duration_ns >= MIN_STEADY_STATE_WINDOW_NS;
+        let w = stage2.community_window_wire;
+        let rw = WireByteSplit {
+            control_tx_bytes: stage2
+                .repair_window_wire
+                .control_tx_bytes
+                .min(w.control_tx_bytes),
+            control_rx_bytes: stage2
+                .repair_window_wire
+                .control_rx_bytes
+                .min(w.control_rx_bytes),
+            payload_tx_bytes: stage2
+                .repair_window_wire
+                .payload_tx_bytes
+                .min(w.payload_tx_bytes),
+            payload_rx_bytes: stage2
+                .repair_window_wire
+                .payload_rx_bytes
+                .min(w.payload_rx_bytes),
+        };
+        let ss = w.saturating_sub(rw);
+        let per_wave_repair_wire: Vec<WireByteSplit> = stage2
+            .departures
+            .iter()
+            .map(|d| d.repair_window_wire)
+            .collect();
+
+        let states = &stage2.replication.per_host_protocol_state;
+        let surviving_honest_hosts = states.len() as u64;
+        let state_samples: Vec<u64> = states.values().map(|d| d.state_bytes).collect();
+        let index_samples: Vec<u64> = states.values().map(|d| d.index_entries).collect();
+
+        let total_state_bytes = state_samples
+            .iter()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        let state_bytes_p50 = nearest_rank_u64(&state_samples, 50);
+        let state_bytes_max = state_samples.iter().copied().max().unwrap_or(0);
+
+        let total_index_entries = index_samples
+            .iter()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        let index_entries_p50 = nearest_rank_u64(&index_samples, 50);
+        let index_entries_max = index_samples.iter().copied().max().unwrap_or(0);
+
+        Ok(Self {
+            window_duration_ns,
+            steady_state_daily_rate_applicable,
+            u_corpus_at_warm_bytes: tl.u_corpus_at_warm_bytes,
+            u_corpus_at_end_bytes: tl.u_corpus_at_end_bytes,
+            window_durable_byte_ns: tl.window_durable_byte_ns,
+            window_u_corpus_byte_ns: tl.window_u_corpus_byte_ns,
+            durable_storage_samples: tl.samples.len() as u64,
+            window_egress_bytes: w.total_tx_bytes(),
+            window_ingress_bytes: w.total_rx_bytes(),
+            window_total_wire_bytes: w.total_wire_bytes(),
+            window_control_bytes: w.control_total_bytes(),
+            window_payload_bytes: w.payload_total_bytes(),
+            repair_window_egress_bytes: rw.total_tx_bytes(),
+            repair_window_ingress_bytes: rw.total_rx_bytes(),
+            repair_window_total_wire_bytes: rw.total_wire_bytes(),
+            repair_window_control_bytes: rw.control_total_bytes(),
+            repair_window_payload_bytes: rw.payload_total_bytes(),
+            steady_state_egress_bytes: ss.total_tx_bytes(),
+            steady_state_ingress_bytes: ss.total_rx_bytes(),
+            steady_state_total_wire_bytes: ss.total_wire_bytes(),
+            steady_state_control_bytes: ss.control_total_bytes(),
+            steady_state_payload_bytes: ss.payload_total_bytes(),
+            per_wave_repair_wire,
+            surviving_honest_hosts,
+            total_state_bytes,
+            state_bytes_p50,
+            state_bytes_max,
+            total_index_entries,
+            index_entries_p50,
+            index_entries_max,
+        })
+    }
+
+    /// Exact integer ratio for `storage_gb_per_useful_gb`.
+    #[must_use]
+    pub const fn storage_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(self.window_durable_byte_ns, self.window_u_corpus_byte_ns)
+    }
+
+    /// Exact integer ratio for `traffic_gb_per_useful_gb` (`(tx + rx) / U_corpus`).
+    #[must_use]
+    pub const fn traffic_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.window_total_wire_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for egress (`tx / U_corpus`).
+    #[must_use]
+    pub const fn egress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.window_egress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for ingress (`rx / U_corpus`).
+    #[must_use]
+    pub const fn ingress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.window_ingress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window wire traffic (`(tx + rx) / U_corpus`).
+    #[must_use]
+    pub const fn repair_traffic_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_total_wire_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window egress (`tx / U_corpus`).
+    #[must_use]
+    pub const fn repair_egress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_egress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for deduplicated repair-window ingress (`rx / U_corpus`).
+    #[must_use]
+    pub const fn repair_ingress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.repair_window_ingress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state wire traffic (`(tx + rx) / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_traffic_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_total_wire_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state egress (`tx / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_egress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_egress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for non-repair steady-state ingress (`rx / U_corpus`).
+    #[must_use]
+    pub const fn steady_state_ingress_ratio_pair(&self) -> RatioPairU128 {
+        RatioPairU128::new(
+            (self.steady_state_ingress_bytes as u128) * (self.window_duration_ns as u128),
+            self.window_u_corpus_byte_ns,
+        )
+    }
+
+    /// Exact integer ratio for `traffic_gb_per_useful_gb_per_day` when
+    /// `window_days >= 0.25`, else `None`.
+    #[must_use]
+    pub const fn traffic_per_day_ratio_pair(&self) -> Option<RatioPairU128> {
+        if self.steady_state_daily_rate_applicable {
+            Some(RatioPairU128::new(
+                (self.window_total_wire_bytes as u128) * (NANOS_PER_DAY as u128),
+                self.window_u_corpus_byte_ns,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Exact integer ratio for daily egress (`egress_gb_per_useful_gb / window_days`).
+    #[must_use]
+    pub const fn egress_per_day_ratio_pair(&self) -> Option<RatioPairU128> {
+        if self.steady_state_daily_rate_applicable {
+            Some(RatioPairU128::new(
+                (self.window_egress_bytes as u128) * (NANOS_PER_DAY as u128),
+                self.window_u_corpus_byte_ns,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Exact integer ratio for daily ingress (`ingress_gb_per_useful_gb / window_days`).
+    #[must_use]
+    pub const fn ingress_per_day_ratio_pair(&self) -> Option<RatioPairU128> {
+        if self.steady_state_daily_rate_applicable {
+            Some(RatioPairU128::new(
+                (self.window_ingress_bytes as u128) * (NANOS_PER_DAY as u128),
+                self.window_u_corpus_byte_ns,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Exact integer ratio for `control_traffic_fraction`.
+    #[must_use]
+    pub const fn control_traffic_pair(&self) -> RatioPair {
+        RatioPair::new(self.window_control_bytes, self.window_total_wire_bytes)
+    }
+
+    /// Exact integer ratio for mean `state_bytes_per_host`.
+    #[must_use]
+    pub const fn state_bytes_per_host_pair(&self) -> RatioPair {
+        RatioPair::new(self.total_state_bytes, self.surviving_honest_hosts)
+    }
+
+    /// Exact integer ratio for mean `index_entries_per_host`.
+    #[must_use]
+    pub const fn index_entries_per_host_pair(&self) -> RatioPair {
+        RatioPair::new(self.total_index_entries, self.surviving_honest_hosts)
+    }
+
+    /// Time-weighted mean durable bytes in decimal gigabytes (`1 GB = 10^9 B`).
+    #[must_use]
+    pub fn mean_durable_gb(&self) -> f64 {
+        ((self.window_durable_byte_ns as f64) / (self.window_duration_ns as f64))
+            / BYTES_PER_DECIMAL_GB
+    }
+
+    /// Time-weighted mean `U_corpus` in decimal gigabytes (`1 GB = 10^9 B`).
+    #[must_use]
+    pub fn u_corpus_mean_gb(&self) -> f64 {
+        ((self.window_u_corpus_byte_ns as f64) / (self.window_duration_ns as f64))
+            / BYTES_PER_DECIMAL_GB
+    }
+
+    /// Return `storage_gb_per_useful_gb`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn storage_gb_per_useful_gb(&self) -> f64 {
+        self.storage_ratio_pair()
+            .as_f64()
+            .expect("validated U_corpus > 0")
+    }
+
+    /// Return `traffic_gb_per_useful_gb`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn traffic_gb_per_useful_gb(&self) -> f64 {
+        self.traffic_ratio_pair()
+            .as_f64()
+            .expect("validated U_corpus > 0")
+    }
+
+    /// Return `traffic_gb_per_useful_gb_per_day` when `window_days >= 0.25`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn traffic_gb_per_useful_gb_per_day(&self) -> Option<f64> {
+        self.traffic_per_day_ratio_pair()
+            .and_then(RatioPairU128::as_f64)
+    }
+}
+
 /// Complete deterministic outcome of running one seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeedRunResult {
@@ -227,6 +876,8 @@ pub struct SeedRunResult {
     pub trace_fingerprint: String,
     pub trace_events: u64,
     pub opening_speed: SeedOpeningSpeed,
+    pub durability: Option<SeedDurability>,
+    pub hosting_cost: Option<SeedHostingCost>,
     pub safety: SeedSafetyInvariants,
     pub total_honest_tx_bytes: u64,
     pub total_honest_rx_bytes: u64,
@@ -748,7 +1399,7 @@ impl RatioMetricSummary {
     }
 
     #[must_use]
-    pub fn to_json(&self, per_seed_field: &str) -> JsonValue {
+    pub fn to_json_map(&self, per_seed_field: &str) -> BTreeMap<String, JsonValue> {
         let mut obj = BTreeMap::new();
         obj.insert("median".to_owned(), JsonValue::opt_float(self.median));
         obj.insert("p25".to_owned(), JsonValue::opt_float(self.p25));
@@ -772,11 +1423,1109 @@ impl RatioMetricSummary {
             JsonValue::Bool(self.unmeasurable),
         );
         obj.insert("worst".to_owned(), JsonValue::opt_float(self.worst));
+        obj
+    }
+
+    #[must_use]
+    pub fn to_json(&self, per_seed_field: &str) -> JsonValue {
+        JsonValue::Object(self.to_json_map(per_seed_field))
+    }
+}
+
+/// Exact overflow-free 256-bit product `(hi, lo)` of two `u128` integers.
+#[must_use]
+const fn mul_u128_wide(x: u128, y: u128) -> (u128, u128) {
+    let x_lo = (x as u64) as u128;
+    let x_hi = x >> 64;
+    let y_lo = (y as u64) as u128;
+    let y_hi = y >> 64;
+
+    let lo_lo = x_lo * y_lo;
+    let hi_lo = x_hi * y_lo;
+    let lo_hi = x_lo * y_hi;
+    let hi_hi = x_hi * y_hi;
+
+    let cross = (lo_lo >> 64) + ((hi_lo as u64) as u128) + ((lo_hi as u64) as u128);
+    let lo = ((lo_lo as u64) as u128) | (cross << 64);
+    let hi = hi_hi + (hi_lo >> 64) + (lo_hi >> 64) + (cross >> 64);
+    (hi, lo)
+}
+
+/// Exact 128-bit integer ratio `(numerator, denominator)` used for
+/// overflow-free across-seed ordering of byte-nanosecond integrals
+/// (`storage_gb_per_useful_gb`, `traffic_gb_per_useful_gb`, and
+/// `traffic_gb_per_useful_gb_per_day`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RatioPairU128 {
+    pub numerator: u128,
+    pub denominator: u128,
+}
+
+impl RatioPairU128 {
+    #[must_use]
+    pub const fn new(numerator: u128, denominator: u128) -> Self {
+        Self {
+            numerator,
+            denominator,
+        }
+    }
+
+    #[must_use]
+    pub fn as_f64(self) -> Option<f64> {
+        if self.denominator == 0 {
+            None
+        } else {
+            Some((self.numerator as f64) / (self.denominator as f64))
+        }
+    }
+
+    #[must_use]
+    pub const fn cmp_valid(self, other: Self) -> Ordering {
+        let lhs = mul_u128_wide(self.numerator, other.denominator);
+        let rhs = mul_u128_wide(other.numerator, self.denominator);
+        if lhs.0 < rhs.0 {
+            Ordering::Less
+        } else if lhs.0 > rhs.0 {
+            Ordering::Greater
+        } else if lhs.1 < rhs.1 {
+            Ordering::Less
+        } else if lhs.1 > rhs.1 {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    }
+}
+
+/// Across-seed summary for a 128-bit integer ratio metric (`storage_gb_per_useful_gb`,
+/// `traffic_gb_per_useful_gb`, `traffic_gb_per_useful_gb_per_day`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WideRatioMetricSummary {
+    pub median: Option<f64>,
+    pub p25: Option<f64>,
+    pub p75: Option<f64>,
+    pub worst: Option<f64>,
+    pub unmeasurable: bool,
+    pub per_seed_pairs: Vec<RatioPairU128>,
+}
+
+impl WideRatioMetricSummary {
+    /// Summarize a **lower-is-better** 128-bit ratio. Undefined ratios
+    /// (`denominator == 0`) sort as `+infinity` (worst).
+    #[must_use]
+    pub fn lower_is_better(per_seed_pairs: Vec<RatioPairU128>) -> Self {
+        let mut sorted: Vec<Option<RatioPairU128>> = per_seed_pairs
+            .iter()
+            .copied()
+            .map(|p| (p.denominator > 0).then_some(p))
+            .collect();
+        sorted.sort_by(|a, b| match (a, b) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(x), Some(y)) => x.cmp_valid(*y),
+        });
+
+        let (p25, median, p75, worst) = if sorted.is_empty() {
+            (None, None, None, None)
+        } else {
+            let n = sorted.len();
+            (
+                sorted[nearest_rank_index(n, 25)].and_then(RatioPairU128::as_f64),
+                sorted[nearest_rank_index(n, 50)].and_then(RatioPairU128::as_f64),
+                sorted[nearest_rank_index(n, 75)].and_then(RatioPairU128::as_f64),
+                sorted[n - 1].and_then(RatioPairU128::as_f64),
+            )
+        };
+
+        Self {
+            median,
+            p25,
+            p75,
+            worst,
+            unmeasurable: median.is_none(),
+            per_seed_pairs,
+        }
+    }
+
+    #[must_use]
+    pub fn to_json_map(&self, per_seed_field: &str) -> BTreeMap<String, JsonValue> {
+        let mut obj = BTreeMap::new();
+        obj.insert("median".to_owned(), JsonValue::opt_float(self.median));
+        obj.insert("p25".to_owned(), JsonValue::opt_float(self.p25));
+        obj.insert("p75".to_owned(), JsonValue::opt_float(self.p75));
+        obj.insert(
+            per_seed_field.to_owned(),
+            JsonValue::Array(
+                self.per_seed_pairs
+                    .iter()
+                    .map(|p| {
+                        JsonValue::Array(vec![
+                            JsonValue::uint128(p.numerator),
+                            JsonValue::uint128(p.denominator),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "unmeasurable".to_owned(),
+            JsonValue::Bool(self.unmeasurable),
+        );
+        obj.insert("worst".to_owned(), JsonValue::opt_float(self.worst));
+        obj
+    }
+
+    #[must_use]
+    pub fn to_json(&self, per_seed_field: &str) -> JsonValue {
+        JsonValue::Object(self.to_json_map(per_seed_field))
+    }
+}
+
+/// Across-seed duration summary displayed in virtual seconds (`median`, `p25`,
+/// `p75`, `worst`) alongside exact raw integer nanoseconds (`*_ns`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DurationSecondsMetricSummary {
+    pub median_ns: Option<u64>,
+    pub p25_ns: Option<u64>,
+    pub p75_ns: Option<u64>,
+    pub worst_ns: Option<u64>,
+    pub unmeasurable: bool,
+    pub per_seed_ns: Vec<Option<u64>>,
+}
+
+impl DurationSecondsMetricSummary {
+    /// Summarize lower-is-better per-seed nanosecond durations (`None` sorts as
+    /// `+infinity` so an unrecovered seed always surfaces in `worst`).
+    #[must_use]
+    pub fn from_per_seed(per_seed_ns: Vec<Option<u64>>) -> Self {
+        let mut sorted = per_seed_ns.clone();
+        sorted.sort_by(|a, b| match (a, b) {
+            (Some(x), Some(y)) => x.cmp(y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+
+        let (p25_ns, median_ns, p75_ns, worst_ns) = if sorted.is_empty() {
+            (None, None, None, None)
+        } else {
+            let n = sorted.len();
+            (
+                sorted[nearest_rank_index(n, 25)],
+                sorted[nearest_rank_index(n, 50)],
+                sorted[nearest_rank_index(n, 75)],
+                sorted[n - 1],
+            )
+        };
+
+        Self {
+            median_ns,
+            p25_ns,
+            p75_ns,
+            worst_ns,
+            unmeasurable: median_ns.is_none(),
+            per_seed_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn to_json_map(&self) -> BTreeMap<String, JsonValue> {
+        let mut obj = BTreeMap::new();
+        obj.insert(
+            "median".to_owned(),
+            JsonValue::opt_float(self.median_ns.map(nanos_to_secs)),
+        );
+        obj.insert("median_ns".to_owned(), JsonValue::opt_uint(self.median_ns));
+        obj.insert(
+            "p25".to_owned(),
+            JsonValue::opt_float(self.p25_ns.map(nanos_to_secs)),
+        );
+        obj.insert("p25_ns".to_owned(), JsonValue::opt_uint(self.p25_ns));
+        obj.insert(
+            "p75".to_owned(),
+            JsonValue::opt_float(self.p75_ns.map(nanos_to_secs)),
+        );
+        obj.insert("p75_ns".to_owned(), JsonValue::opt_uint(self.p75_ns));
+        obj.insert(
+            "per_seed_ns".to_owned(),
+            JsonValue::Array(
+                self.per_seed_ns
+                    .iter()
+                    .copied()
+                    .map(JsonValue::opt_uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "unmeasurable".to_owned(),
+            JsonValue::Bool(self.unmeasurable),
+        );
+        obj.insert(
+            "worst".to_owned(),
+            JsonValue::opt_float(self.worst_ns.map(nanos_to_secs)),
+        );
+        obj.insert("worst_ns".to_owned(), JsonValue::opt_uint(self.worst_ns));
+        obj
+    }
+}
+
+/// Aggregated multi-seed ADR 0008 Dimension 2 (Durability) report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DurabilityReport {
+    pub data_loss_fraction: RatioMetricSummary,
+    pub recovery_time_s: DurationSecondsMetricSummary,
+    pub time_below_k2_s: DurationSecondsMetricSummary,
+    pub recovery_completed: bool,
+    pub per_seed_recovery_completed: Vec<bool>,
+    pub recovery_scope: RecoveryScope,
+    pub per_seed_recovery_scope: Vec<RecoveryScope>,
+    pub unrestored_object_fraction: RatioMetricSummary,
+    pub pre_depart_bytes_per_seed: Vec<u64>,
+    pub verifiable_surviving_bytes_per_seed: Vec<u64>,
+    pub permanently_lost_objects_per_seed: Vec<u64>,
+    pub recoverable_objects_per_seed: Vec<u64>,
+    pub unrestored_objects_per_seed: Vec<u64>,
+    pub configured_k_target_per_seed: Vec<u64>,
+    pub effective_k_target_per_seed: Vec<u64>,
+    pub departed_host_count_per_seed: Vec<u64>,
+    pub departed_original_publisher_per_seed: Vec<bool>,
+    pub departure_waves_per_seed: Vec<u64>,
+}
+
+impl DurabilityReport {
+    #[must_use]
+    pub fn from_per_seed(seeds: &[&SeedDurability]) -> Self {
+        let data_loss_fraction = RatioMetricSummary::lower_is_better(
+            seeds
+                .iter()
+                .map(|d| RatioPair::new(d.lost_bytes, d.pre_depart_bytes))
+                .collect(),
+        );
+        let recovery_time_s = DurationSecondsMetricSummary::from_per_seed(
+            seeds.iter().map(|d| d.recovery_time_ns).collect(),
+        );
+        let time_below_k2_s = DurationSecondsMetricSummary::from_per_seed(
+            seeds.iter().map(|d| d.time_below_k2_ns).collect(),
+        );
+        let per_seed_recovery_completed: Vec<bool> =
+            seeds.iter().map(|d| d.recovery_completed).collect();
+        let recovery_completed = !per_seed_recovery_completed.is_empty()
+            && per_seed_recovery_completed.iter().all(|&c| c);
+        let per_seed_recovery_scope: Vec<RecoveryScope> =
+            seeds.iter().map(|d| d.recovery_scope).collect();
+        let recovery_scope = if per_seed_recovery_scope.contains(&RecoveryScope::PartialAfterLoss) {
+            RecoveryScope::PartialAfterLoss
+        } else {
+            RecoveryScope::Full
+        };
+        let unrestored_object_fraction = RatioMetricSummary::lower_is_better(
+            seeds
+                .iter()
+                .map(|d| RatioPair::new(d.unrestored_objects_at_deadline, d.recoverable_objects))
+                .collect(),
+        );
+
+        Self {
+            data_loss_fraction,
+            recovery_time_s,
+            time_below_k2_s,
+            recovery_completed,
+            per_seed_recovery_completed,
+            recovery_scope,
+            per_seed_recovery_scope,
+            unrestored_object_fraction,
+            pre_depart_bytes_per_seed: seeds.iter().map(|d| d.pre_depart_bytes).collect(),
+            verifiable_surviving_bytes_per_seed: seeds
+                .iter()
+                .map(|d| d.verifiable_surviving_bytes)
+                .collect(),
+            permanently_lost_objects_per_seed: seeds
+                .iter()
+                .map(|d| d.permanently_lost_objects)
+                .collect(),
+            recoverable_objects_per_seed: seeds.iter().map(|d| d.recoverable_objects).collect(),
+            unrestored_objects_per_seed: seeds
+                .iter()
+                .map(|d| d.unrestored_objects_at_deadline)
+                .collect(),
+            configured_k_target_per_seed: seeds.iter().map(|d| d.configured_k_target).collect(),
+            effective_k_target_per_seed: seeds.iter().map(|d| d.effective_k_target).collect(),
+            departed_host_count_per_seed: seeds.iter().map(|d| d.departed_host_count).collect(),
+            departed_original_publisher_per_seed: seeds
+                .iter()
+                .map(|d| d.departed_original_publisher)
+                .collect(),
+            departure_waves_per_seed: seeds.iter().map(|d| d.departure_wave_count).collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut recovery_time_map = self.recovery_time_s.to_json_map();
+        recovery_time_map.insert(
+            "per_seed_recovery_completed".to_owned(),
+            JsonValue::Array(
+                self.per_seed_recovery_completed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::Bool)
+                    .collect(),
+            ),
+        );
+        recovery_time_map.insert(
+            "per_seed_recovery_scope".to_owned(),
+            JsonValue::Array(
+                self.per_seed_recovery_scope
+                    .iter()
+                    .map(|s| JsonValue::string(s.as_str()))
+                    .collect(),
+            ),
+        );
+        recovery_time_map.insert(
+            "recovery_completed".to_owned(),
+            JsonValue::Bool(self.recovery_completed),
+        );
+        recovery_time_map.insert(
+            "recovery_scope".to_owned(),
+            JsonValue::string(self.recovery_scope.as_str()),
+        );
+
+        let mut time_below_k2_map = self.time_below_k2_s.to_json_map();
+        time_below_k2_map.insert(
+            "per_seed_recovery_scope".to_owned(),
+            JsonValue::Array(
+                self.per_seed_recovery_scope
+                    .iter()
+                    .map(|s| JsonValue::string(s.as_str()))
+                    .collect(),
+            ),
+        );
+        time_below_k2_map.insert(
+            "recovery_scope".to_owned(),
+            JsonValue::string(self.recovery_scope.as_str()),
+        );
+
+        let mut metrics = BTreeMap::new();
+        metrics.insert(
+            "data_loss_fraction".to_owned(),
+            self.data_loss_fraction.to_json("per_seed_bytes"),
+        );
+        metrics.insert(
+            "recovery_time_s".to_owned(),
+            JsonValue::Object(recovery_time_map),
+        );
+        metrics.insert(
+            "time_below_k2_s".to_owned(),
+            JsonValue::Object(time_below_k2_map),
+        );
+
+        let mut diagnostics = BTreeMap::new();
+        diagnostics.insert(
+            "configured_k_target_per_seed".to_owned(),
+            JsonValue::Array(
+                self.configured_k_target_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "departed_host_count_per_seed".to_owned(),
+            JsonValue::Array(
+                self.departed_host_count_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "departed_original_publisher_per_seed".to_owned(),
+            JsonValue::Array(
+                self.departed_original_publisher_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::Bool)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "departure_waves_per_seed".to_owned(),
+            JsonValue::Array(
+                self.departure_waves_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "effective_k_target_per_seed".to_owned(),
+            JsonValue::Array(
+                self.effective_k_target_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "permanently_lost_objects_per_seed".to_owned(),
+            JsonValue::Array(
+                self.permanently_lost_objects_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "pre_depart_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.pre_depart_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "recoverable_objects_per_seed".to_owned(),
+            JsonValue::Array(
+                self.recoverable_objects_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "unrestored_object_fraction".to_owned(),
+            self.unrestored_object_fraction.to_json("per_seed_counts"),
+        );
+        diagnostics.insert(
+            "unrestored_objects_per_seed".to_owned(),
+            JsonValue::Array(
+                self.unrestored_objects_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "verifiable_surviving_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.verifiable_surviving_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+
+        let mut dim = BTreeMap::new();
+        dim.insert("diagnostics".to_owned(), JsonValue::Object(diagnostics));
+        dim.insert("metrics".to_owned(), JsonValue::Object(metrics));
+        dim.insert(
+            "recovery_completed".to_owned(),
+            JsonValue::Bool(self.recovery_completed),
+        );
+        dim.insert(
+            "recovery_scope".to_owned(),
+            JsonValue::string(self.recovery_scope.as_str()),
+        );
+        dim.insert("status".to_owned(), JsonValue::string("active"));
+        JsonValue::Object(dim)
+    }
+}
+
+/// Across-seed Hosting Cost traffic summary pairing total (`tx + rx`) wire
+/// ratios with separate `egress` (`tx`) and `ingress` (`rx`) breakdowns
+/// (ADR 0008 Dimension 3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrafficMetricSummary {
+    pub total: WideRatioMetricSummary,
+    pub egress: WideRatioMetricSummary,
+    pub ingress: WideRatioMetricSummary,
+    pub per_seed_wire_bytes: Vec<u64>,
+    pub per_seed_egress_bytes: Vec<u64>,
+    pub per_seed_ingress_bytes: Vec<u64>,
+}
+
+impl TrafficMetricSummary {
+    #[must_use]
+    pub fn to_json_map(&self) -> BTreeMap<String, JsonValue> {
+        let mut egress_map = self.egress.to_json_map("per_seed_byte_ns");
+        egress_map.insert(
+            "per_seed_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_egress_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+
+        let mut ingress_map = self.ingress.to_json_map("per_seed_byte_ns");
+        ingress_map.insert(
+            "per_seed_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_ingress_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+
+        let mut obj = self.total.to_json_map("per_seed_byte_ns");
+        obj.insert("egress".to_owned(), JsonValue::Object(egress_map));
+        obj.insert("ingress".to_owned(), JsonValue::Object(ingress_map));
+        obj.insert(
+            "per_seed_wire_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_wire_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(self.to_json_map())
+    }
+}
+
+/// Across-seed wire breakdown for an isolated sub-window (`repair_window_traffic`
+/// or `steady_state_traffic`), pairing exact `TrafficMetricSummary` ratios with
+/// control-vs.-payload byte totals and optional per-wave raw deltas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrafficWindowBreakdown {
+    pub traffic: TrafficMetricSummary,
+    pub per_seed_control_bytes: Vec<u64>,
+    pub per_seed_payload_bytes: Vec<u64>,
+    pub per_seed_waves: Option<Vec<Vec<WireByteSplit>>>,
+}
+
+impl TrafficWindowBreakdown {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = self.traffic.to_json_map();
+        obj.insert(
+            "per_seed_control_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_control_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "per_seed_payload_bytes".to_owned(),
+            JsonValue::Array(
+                self.per_seed_payload_bytes
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        if let Some(waves_per_seed) = &self.per_seed_waves {
+            obj.insert(
+                "per_seed_waves".to_owned(),
+                JsonValue::Array(
+                    waves_per_seed
+                        .iter()
+                        .map(|waves| {
+                            JsonValue::Array(
+                                waves
+                                    .iter()
+                                    .map(|w| {
+                                        let mut m = BTreeMap::new();
+                                        m.insert(
+                                            "control_rx_bytes".to_owned(),
+                                            JsonValue::uint(w.control_rx_bytes),
+                                        );
+                                        m.insert(
+                                            "control_tx_bytes".to_owned(),
+                                            JsonValue::uint(w.control_tx_bytes),
+                                        );
+                                        m.insert(
+                                            "egress_bytes".to_owned(),
+                                            JsonValue::uint(w.total_tx_bytes()),
+                                        );
+                                        m.insert(
+                                            "ingress_bytes".to_owned(),
+                                            JsonValue::uint(w.total_rx_bytes()),
+                                        );
+                                        m.insert(
+                                            "payload_rx_bytes".to_owned(),
+                                            JsonValue::uint(w.payload_rx_bytes),
+                                        );
+                                        m.insert(
+                                            "payload_tx_bytes".to_owned(),
+                                            JsonValue::uint(w.payload_tx_bytes),
+                                        );
+                                        m.insert(
+                                            "total_wire_bytes".to_owned(),
+                                            JsonValue::uint(w.total_wire_bytes()),
+                                        );
+                                        JsonValue::Object(m)
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                ),
+            );
+        }
         JsonValue::Object(obj)
     }
 }
 
-/// Aggregated multi-seed ADR 0008 Stage 1 scorecard report.
+/// Across-seed summary for per-host protocol state diagnostics
+/// (`state_bytes_per_host` and `index_entries_per_host`, ADR 0008 Dimension 3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProtocolStateMetricSummary {
+    pub summary: RatioMetricSummary,
+    pub per_seed_p50: Vec<Option<u64>>,
+    pub per_seed_max: Vec<u64>,
+}
+
+impl ProtocolStateMetricSummary {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut obj = self.summary.to_json_map("per_seed_counts");
+        obj.insert(
+            "per_seed_max".to_owned(),
+            JsonValue::Array(
+                self.per_seed_max
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        obj.insert(
+            "per_seed_p50".to_owned(),
+            JsonValue::Array(
+                self.per_seed_p50
+                    .iter()
+                    .copied()
+                    .map(JsonValue::opt_uint)
+                    .collect(),
+            ),
+        );
+        JsonValue::Object(obj)
+    }
+}
+
+/// Aggregated multi-seed ADR 0008 Dimension 3 (Hosting Cost) report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostingCostReport {
+    pub window_duration_ns: u64,
+    pub steady_state_daily_rate_applicable: bool,
+    pub storage_gb_per_useful_gb: WideRatioMetricSummary,
+    pub traffic_gb_per_useful_gb: TrafficMetricSummary,
+    pub traffic_gb_per_useful_gb_per_day: Option<TrafficMetricSummary>,
+    pub repair_window_traffic: TrafficWindowBreakdown,
+    pub steady_state_traffic: TrafficWindowBreakdown,
+    pub control_traffic_fraction: RatioMetricSummary,
+    pub state_bytes_per_host: ProtocolStateMetricSummary,
+    pub index_entries_per_host: ProtocolStateMetricSummary,
+    pub u_corpus_at_warm_bytes_per_seed: Vec<u64>,
+    pub u_corpus_at_end_bytes_per_seed: Vec<u64>,
+    pub u_corpus_mean_gb_per_seed: Vec<f64>,
+    pub mean_durable_gb_per_seed: Vec<f64>,
+    pub window_egress_bytes_per_seed: Vec<u64>,
+    pub window_ingress_bytes_per_seed: Vec<u64>,
+    pub window_control_bytes_per_seed: Vec<u64>,
+    pub window_payload_bytes_per_seed: Vec<u64>,
+    pub durable_storage_samples_per_seed: Vec<u64>,
+}
+
+impl HostingCostReport {
+    #[must_use]
+    pub fn from_per_seed(seeds: &[&SeedHostingCost]) -> Self {
+        let window_duration_ns = seeds.first().map_or(0, |s| s.window_duration_ns);
+        let steady_state_daily_rate_applicable =
+            !seeds.is_empty() && seeds.iter().all(|s| s.steady_state_daily_rate_applicable);
+
+        let storage_gb_per_useful_gb = WideRatioMetricSummary::lower_is_better(
+            seeds.iter().map(|s| s.storage_ratio_pair()).collect(),
+        );
+
+        let per_seed_wire_bytes: Vec<u64> =
+            seeds.iter().map(|s| s.window_total_wire_bytes).collect();
+        let per_seed_egress_bytes: Vec<u64> = seeds.iter().map(|s| s.window_egress_bytes).collect();
+        let per_seed_ingress_bytes: Vec<u64> =
+            seeds.iter().map(|s| s.window_ingress_bytes).collect();
+
+        let traffic_gb_per_useful_gb = TrafficMetricSummary {
+            total: WideRatioMetricSummary::lower_is_better(
+                seeds.iter().map(|s| s.traffic_ratio_pair()).collect(),
+            ),
+            egress: WideRatioMetricSummary::lower_is_better(
+                seeds.iter().map(|s| s.egress_ratio_pair()).collect(),
+            ),
+            ingress: WideRatioMetricSummary::lower_is_better(
+                seeds.iter().map(|s| s.ingress_ratio_pair()).collect(),
+            ),
+            per_seed_wire_bytes: per_seed_wire_bytes.clone(),
+            per_seed_egress_bytes: per_seed_egress_bytes.clone(),
+            per_seed_ingress_bytes: per_seed_ingress_bytes.clone(),
+        };
+
+        let traffic_gb_per_useful_gb_per_day = if steady_state_daily_rate_applicable {
+            Some(TrafficMetricSummary {
+                total: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| {
+                            s.traffic_per_day_ratio_pair()
+                                .expect("steady-state daily rate verified applicable")
+                        })
+                        .collect(),
+                ),
+                egress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| {
+                            s.egress_per_day_ratio_pair()
+                                .expect("steady-state daily rate verified applicable")
+                        })
+                        .collect(),
+                ),
+                ingress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| {
+                            s.ingress_per_day_ratio_pair()
+                                .expect("steady-state daily rate verified applicable")
+                        })
+                        .collect(),
+                ),
+                per_seed_wire_bytes,
+                per_seed_egress_bytes: per_seed_egress_bytes.clone(),
+                per_seed_ingress_bytes: per_seed_ingress_bytes.clone(),
+            })
+        } else {
+            None
+        };
+
+        let repair_window_traffic = TrafficWindowBreakdown {
+            traffic: TrafficMetricSummary {
+                total: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.repair_traffic_ratio_pair())
+                        .collect(),
+                ),
+                egress: WideRatioMetricSummary::lower_is_better(
+                    seeds.iter().map(|s| s.repair_egress_ratio_pair()).collect(),
+                ),
+                ingress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.repair_ingress_ratio_pair())
+                        .collect(),
+                ),
+                per_seed_wire_bytes: seeds
+                    .iter()
+                    .map(|s| s.repair_window_total_wire_bytes)
+                    .collect(),
+                per_seed_egress_bytes: seeds.iter().map(|s| s.repair_window_egress_bytes).collect(),
+                per_seed_ingress_bytes: seeds
+                    .iter()
+                    .map(|s| s.repair_window_ingress_bytes)
+                    .collect(),
+            },
+            per_seed_control_bytes: seeds
+                .iter()
+                .map(|s| s.repair_window_control_bytes)
+                .collect(),
+            per_seed_payload_bytes: seeds
+                .iter()
+                .map(|s| s.repair_window_payload_bytes)
+                .collect(),
+            per_seed_waves: Some(
+                seeds
+                    .iter()
+                    .map(|s| s.per_wave_repair_wire.clone())
+                    .collect(),
+            ),
+        };
+
+        let steady_state_traffic = TrafficWindowBreakdown {
+            traffic: TrafficMetricSummary {
+                total: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_traffic_ratio_pair())
+                        .collect(),
+                ),
+                egress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_egress_ratio_pair())
+                        .collect(),
+                ),
+                ingress: WideRatioMetricSummary::lower_is_better(
+                    seeds
+                        .iter()
+                        .map(|s| s.steady_state_ingress_ratio_pair())
+                        .collect(),
+                ),
+                per_seed_wire_bytes: seeds
+                    .iter()
+                    .map(|s| s.steady_state_total_wire_bytes)
+                    .collect(),
+                per_seed_egress_bytes: seeds.iter().map(|s| s.steady_state_egress_bytes).collect(),
+                per_seed_ingress_bytes: seeds
+                    .iter()
+                    .map(|s| s.steady_state_ingress_bytes)
+                    .collect(),
+            },
+            per_seed_control_bytes: seeds.iter().map(|s| s.steady_state_control_bytes).collect(),
+            per_seed_payload_bytes: seeds.iter().map(|s| s.steady_state_payload_bytes).collect(),
+            per_seed_waves: None,
+        };
+
+        let control_traffic_fraction = RatioMetricSummary::lower_is_better(
+            seeds.iter().map(|s| s.control_traffic_pair()).collect(),
+        );
+
+        let state_bytes_per_host = ProtocolStateMetricSummary {
+            summary: RatioMetricSummary::lower_is_better(
+                seeds
+                    .iter()
+                    .map(|s| s.state_bytes_per_host_pair())
+                    .collect(),
+            ),
+            per_seed_p50: seeds.iter().map(|s| s.state_bytes_p50).collect(),
+            per_seed_max: seeds.iter().map(|s| s.state_bytes_max).collect(),
+        };
+
+        let index_entries_per_host = ProtocolStateMetricSummary {
+            summary: RatioMetricSummary::lower_is_better(
+                seeds
+                    .iter()
+                    .map(|s| s.index_entries_per_host_pair())
+                    .collect(),
+            ),
+            per_seed_p50: seeds.iter().map(|s| s.index_entries_p50).collect(),
+            per_seed_max: seeds.iter().map(|s| s.index_entries_max).collect(),
+        };
+
+        Self {
+            window_duration_ns,
+            steady_state_daily_rate_applicable,
+            storage_gb_per_useful_gb,
+            traffic_gb_per_useful_gb,
+            traffic_gb_per_useful_gb_per_day,
+            repair_window_traffic,
+            steady_state_traffic,
+            control_traffic_fraction,
+            state_bytes_per_host,
+            index_entries_per_host,
+            u_corpus_at_warm_bytes_per_seed: seeds
+                .iter()
+                .map(|s| s.u_corpus_at_warm_bytes)
+                .collect(),
+            u_corpus_at_end_bytes_per_seed: seeds.iter().map(|s| s.u_corpus_at_end_bytes).collect(),
+            u_corpus_mean_gb_per_seed: seeds.iter().map(|s| s.u_corpus_mean_gb()).collect(),
+            mean_durable_gb_per_seed: seeds.iter().map(|s| s.mean_durable_gb()).collect(),
+            window_egress_bytes_per_seed: per_seed_egress_bytes,
+            window_ingress_bytes_per_seed: per_seed_ingress_bytes,
+            window_control_bytes_per_seed: seeds.iter().map(|s| s.window_control_bytes).collect(),
+            window_payload_bytes_per_seed: seeds.iter().map(|s| s.window_payload_bytes).collect(),
+            durable_storage_samples_per_seed: seeds
+                .iter()
+                .map(|s| s.durable_storage_samples)
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut metrics = BTreeMap::new();
+        metrics.insert(
+            "storage_gb_per_useful_gb".to_owned(),
+            self.storage_gb_per_useful_gb.to_json("per_seed_byte_ns"),
+        );
+        metrics.insert(
+            "traffic_gb_per_useful_gb".to_owned(),
+            self.traffic_gb_per_useful_gb.to_json(),
+        );
+        if let Some(daily) = &self.traffic_gb_per_useful_gb_per_day {
+            metrics.insert(
+                "traffic_gb_per_useful_gb_per_day".to_owned(),
+                daily.to_json(),
+            );
+        }
+
+        let mut diagnostics = BTreeMap::new();
+        diagnostics.insert(
+            "control_traffic_fraction".to_owned(),
+            self.control_traffic_fraction.to_json("per_seed_bytes"),
+        );
+        diagnostics.insert(
+            "durable_storage_samples_per_seed".to_owned(),
+            JsonValue::Array(
+                self.durable_storage_samples_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "index_entries_per_host".to_owned(),
+            self.index_entries_per_host.to_json(),
+        );
+        diagnostics.insert(
+            "mean_durable_gb_per_seed".to_owned(),
+            JsonValue::Array(
+                self.mean_durable_gb_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::float)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "repair_window_traffic".to_owned(),
+            self.repair_window_traffic.to_json(),
+        );
+        diagnostics.insert(
+            "state_bytes_per_host".to_owned(),
+            self.state_bytes_per_host.to_json(),
+        );
+        diagnostics.insert(
+            "steady_state_daily_rate_applicable".to_owned(),
+            JsonValue::Bool(self.steady_state_daily_rate_applicable),
+        );
+        diagnostics.insert(
+            "steady_state_traffic".to_owned(),
+            self.steady_state_traffic.to_json(),
+        );
+        diagnostics.insert(
+            "u_corpus_at_end_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.u_corpus_at_end_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "u_corpus_at_warm_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.u_corpus_at_warm_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "u_corpus_mean_gb_per_seed".to_owned(),
+            JsonValue::Array(
+                self.u_corpus_mean_gb_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::float)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_control_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_control_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_days".to_owned(),
+            JsonValue::float(nanos_to_days(self.window_duration_ns)),
+        );
+        diagnostics.insert(
+            "window_duration_ns".to_owned(),
+            JsonValue::uint(self.window_duration_ns),
+        );
+        diagnostics.insert(
+            "window_egress_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_egress_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_egress_gb_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_egress_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(|b| JsonValue::float(bytes_to_decimal_gb(b)))
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_ingress_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_ingress_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_ingress_gb_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_ingress_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(|b| JsonValue::float(bytes_to_decimal_gb(b)))
+                    .collect(),
+            ),
+        );
+        diagnostics.insert(
+            "window_payload_bytes_per_seed".to_owned(),
+            JsonValue::Array(
+                self.window_payload_bytes_per_seed
+                    .iter()
+                    .copied()
+                    .map(JsonValue::uint)
+                    .collect(),
+            ),
+        );
+
+        let mut dim = BTreeMap::new();
+        dim.insert("diagnostics".to_owned(), JsonValue::Object(diagnostics));
+        dim.insert("metrics".to_owned(), JsonValue::Object(metrics));
+        dim.insert("status".to_owned(), JsonValue::string("active"));
+        JsonValue::Object(dim)
+    }
+}
+
+/// Aggregated multi-seed ADR 0008 scorecard report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScorecardReport {
     pub provenance: ScorecardProvenance,
@@ -787,11 +2536,13 @@ pub struct ScorecardReport {
     pub read_success_rate: RatioMetricSummary,
     pub read_bandwidth_amplification: RatioMetricSummary,
     pub local_hit_rate: RatioMetricSummary,
+    pub durability: Option<DurabilityReport>,
+    pub hosting_cost: Option<HostingCostReport>,
     pub all_safety_invariants_passed: bool,
 }
 
 impl ScorecardReport {
-    /// Aggregate per-seed results into a complete Stage 1 scorecard report.
+    /// Aggregate per-seed results into a complete ADR 0008 scorecard report.
     #[must_use]
     pub fn from_seed_results(
         provenance: ScorecardProvenance,
@@ -868,6 +2619,28 @@ impl ScorecardReport {
                 .collect(),
         );
 
+        let durability =
+            if !seed_results.is_empty() && seed_results.iter().all(|r| r.durability.is_some()) {
+                let per_seed: Vec<&SeedDurability> = seed_results
+                    .iter()
+                    .filter_map(|r| r.durability.as_ref())
+                    .collect();
+                Some(DurabilityReport::from_per_seed(&per_seed))
+            } else {
+                None
+            };
+
+        let hosting_cost =
+            if !seed_results.is_empty() && seed_results.iter().all(|r| r.hosting_cost.is_some()) {
+                let per_seed: Vec<&SeedHostingCost> = seed_results
+                    .iter()
+                    .filter_map(|r| r.hosting_cost.as_ref())
+                    .collect();
+                Some(HostingCostReport::from_per_seed(&per_seed))
+            } else {
+                None
+            };
+
         let all_safety_invariants_passed = seed_results.iter().all(|r| r.safety.all_passed());
 
         Self {
@@ -879,6 +2652,8 @@ impl ScorecardReport {
             read_success_rate,
             read_bandwidth_amplification,
             local_hit_rate,
+            durability,
+            hosting_cost,
             all_safety_invariants_passed,
         }
     }
@@ -984,11 +2759,21 @@ impl ScorecardReport {
 
         let mut dimensions = BTreeMap::new();
         dimensions.insert("attack_survival".to_owned(), not_yet_active());
-        dimensions.insert("durability".to_owned(), not_yet_active());
+        dimensions.insert(
+            "durability".to_owned(),
+            self.durability
+                .as_ref()
+                .map_or_else(&not_yet_active, DurabilityReport::to_json),
+        );
         dimensions.insert("ease_of_use".to_owned(), not_yet_active());
         dimensions.insert("edit_cost".to_owned(), not_yet_active());
         dimensions.insert("fairness".to_owned(), not_yet_active());
-        dimensions.insert("hosting_cost".to_owned(), not_yet_active());
+        dimensions.insert(
+            "hosting_cost".to_owned(),
+            self.hosting_cost
+                .as_ref()
+                .map_or_else(&not_yet_active, HostingCostReport::to_json),
+        );
         dimensions.insert(
             "opening_speed".to_owned(),
             JsonValue::Object(opening_speed_dim),
@@ -1130,6 +2915,93 @@ impl ScorecardReport {
             fmt_opt_ratio(self.read_bandwidth_amplification.p75),
             fmt_opt_ratio(self.read_bandwidth_amplification.worst),
         );
+
+        if let Some(dur) = &self.durability {
+            let _ = writeln!(out, "Dimension 2 (Durability):");
+            let _ = writeln!(
+                out,
+                "  data_loss_fraction:           median={} p25={} p75={} worst={}",
+                fmt_opt_pct(dur.data_loss_fraction.median),
+                fmt_opt_pct(dur.data_loss_fraction.p25),
+                fmt_opt_pct(dur.data_loss_fraction.p75),
+                fmt_opt_pct(dur.data_loss_fraction.worst),
+            );
+            let _ = writeln!(
+                out,
+                "  recovery_time_s:              median={} p25={} p75={} worst={} completed={} scope={}",
+                fmt_opt_secs(dur.recovery_time_s.median_ns),
+                fmt_opt_secs(dur.recovery_time_s.p25_ns),
+                fmt_opt_secs(dur.recovery_time_s.p75_ns),
+                fmt_opt_secs(dur.recovery_time_s.worst_ns),
+                dur.recovery_completed,
+                dur.recovery_scope.as_str(),
+            );
+            let _ = writeln!(
+                out,
+                "  time_below_k2_s:              median={} p25={} p75={} worst={} scope={}",
+                fmt_opt_secs(dur.time_below_k2_s.median_ns),
+                fmt_opt_secs(dur.time_below_k2_s.p25_ns),
+                fmt_opt_secs(dur.time_below_k2_s.p75_ns),
+                fmt_opt_secs(dur.time_below_k2_s.worst_ns),
+                dur.recovery_scope.as_str(),
+            );
+            let _ = writeln!(
+                out,
+                "  unrestored_object_fraction:   median={} worst={}",
+                fmt_opt_pct(dur.unrestored_object_fraction.median),
+                fmt_opt_pct(dur.unrestored_object_fraction.worst),
+            );
+        }
+
+        if let Some(hc) = &self.hosting_cost {
+            let _ = writeln!(out, "Dimension 3 (Hosting Cost):");
+            let _ = writeln!(
+                out,
+                "  storage_gb_per_useful_gb:     median={} p25={} p75={} worst={}",
+                fmt_opt_gb_ratio(hc.storage_gb_per_useful_gb.median),
+                fmt_opt_gb_ratio(hc.storage_gb_per_useful_gb.p25),
+                fmt_opt_gb_ratio(hc.storage_gb_per_useful_gb.p75),
+                fmt_opt_gb_ratio(hc.storage_gb_per_useful_gb.worst),
+            );
+            let _ = writeln!(
+                out,
+                "  traffic_gb_per_useful_gb:     median={} (egress={}, ingress={}) p25={} p75={} worst={}",
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.total.median),
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.egress.median),
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.ingress.median),
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.total.p25),
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.total.p75),
+                fmt_opt_gb_ratio(hc.traffic_gb_per_useful_gb.total.worst),
+            );
+            if let Some(daily) = &hc.traffic_gb_per_useful_gb_per_day {
+                let _ = writeln!(
+                    out,
+                    "  traffic_gb_per_useful_gb/day: median={} p25={} p75={} worst={}",
+                    fmt_opt_gb_ratio(daily.total.median),
+                    fmt_opt_gb_ratio(daily.total.p25),
+                    fmt_opt_gb_ratio(daily.total.p75),
+                    fmt_opt_gb_ratio(daily.total.worst),
+                );
+            }
+            let _ = writeln!(
+                out,
+                "  control_traffic_fraction:     median={} worst={}",
+                fmt_opt_pct(hc.control_traffic_fraction.median),
+                fmt_opt_pct(hc.control_traffic_fraction.worst),
+            );
+            let _ = writeln!(
+                out,
+                "  state_bytes_per_host:         median={} worst={}",
+                fmt_opt_scalar(hc.state_bytes_per_host.summary.median, "B"),
+                fmt_opt_scalar(hc.state_bytes_per_host.summary.worst, "B"),
+            );
+            let _ = writeln!(
+                out,
+                "  index_entries_per_host:       median={} worst={}",
+                fmt_opt_scalar(hc.index_entries_per_host.summary.median, ""),
+                fmt_opt_scalar(hc.index_entries_per_host.summary.worst, ""),
+            );
+        }
 
         let total_corrupt_accepted: u64 = self
             .seed_results
@@ -1310,6 +3182,13 @@ fn fmt_opt_ms(ns: Option<u64>) -> String {
     }
 }
 
+fn fmt_opt_secs(ns: Option<u64>) -> String {
+    match ns {
+        Some(v) => format!("{:.3}s", nanos_to_secs(v)),
+        None => "UNMEASURABLE".to_owned(),
+    }
+}
+
 fn fmt_opt_pct(rate: Option<f64>) -> String {
     match rate {
         Some(v) => format!("{:.2}%", v * 100.0),
@@ -1320,6 +3199,21 @@ fn fmt_opt_pct(rate: Option<f64>) -> String {
 fn fmt_opt_ratio(ratio: Option<f64>) -> String {
     match ratio {
         Some(v) => format!("{v:.3}x"),
+        None => "UNMEASURABLE".to_owned(),
+    }
+}
+
+fn fmt_opt_gb_ratio(ratio: Option<f64>) -> String {
+    match ratio {
+        Some(v) => format!("{v:.3} GB/GB"),
+        None => "UNMEASURABLE".to_owned(),
+    }
+}
+
+fn fmt_opt_scalar(val: Option<f64>, suffix: &str) -> String {
+    match val {
+        Some(v) if suffix.is_empty() => format!("{v:.2}"),
+        Some(v) => format!("{v:.2} {suffix}"),
         None => "UNMEASURABLE".to_owned(),
     }
 }
@@ -1383,6 +3277,8 @@ mod tests {
                 trace_fingerprint: "c".repeat(64),
                 trace_events: 10,
                 opening_speed: seed_os,
+                durability: None,
+                hosting_cost: None,
                 safety: SeedSafetyInvariants {
                     corrupt_accepted_count: 0,
                     storage_budget_violations: 0,
@@ -1436,5 +3332,325 @@ mod tests {
         assert_eq!(summary.worst_ns, None);
         assert!(summary.censored);
         assert!(!summary.unmeasurable);
+    }
+
+    #[test]
+    fn wide_u128_ratio_comparison_avoids_overflow_at_extremes() {
+        let big_num: u128 = 10u128.pow(30);
+        let big_den: u128 = 3 * 10u128.pow(29);
+        let a = RatioPairU128::new(big_num, big_den);
+        let b = RatioPairU128::new(big_num + 1, big_den);
+        assert_eq!(a.cmp_valid(b), Ordering::Less);
+        assert_eq!(b.cmp_valid(a), Ordering::Greater);
+        assert_eq!(a.cmp_valid(a), Ordering::Equal);
+
+        let max_pair = RatioPairU128::new(u128::MAX, u128::MAX);
+        let one = RatioPairU128::new(1, 1);
+        assert_eq!(max_pair.cmp_valid(one), Ordering::Equal);
+    }
+
+    #[test]
+    fn durability_rejects_zero_pre_depart_bytes_and_scores_unrecovered_and_partial_loss() {
+        let zero_dep = DepartureRepairTelemetry {
+            departure_index: 0,
+            t_depart_ns: 1_000,
+            repair_horizon_ns: 10_000,
+            deadline_ns: 11_000,
+            configured_k_target: 3,
+            k_target: 3,
+            departed_hosts: vec![0],
+            departed_original_publisher: true,
+            pre_depart_bytes: 0,
+            verifiable_surviving_bytes: 0,
+            permanently_lost_objects: 0,
+            recoverable_objects: 0,
+            unrestored_objects_at_deadline: 0,
+            t_safe_k2_ns: None,
+            time_below_k2_ns: None,
+            t_restored_ns: None,
+            recovery_time_ns: None,
+            recovery_completed: false,
+            repair_window_wire: WireByteSplit::default(),
+            replica_timeline: Vec::new(),
+        };
+        assert!(SeedDurability::from_departures(&[]).is_err());
+        assert!(SeedDurability::from_departures(&[zero_dep]).is_err());
+
+        // Partial loss + unrecovered redundancy (2 of 8 surviving objects still < k_target).
+        let unrecovered_partial = DepartureRepairTelemetry {
+            departure_index: 0,
+            t_depart_ns: 10 * NANOS_PER_SEC,
+            repair_horizon_ns: 60 * NANOS_PER_SEC,
+            deadline_ns: 70 * NANOS_PER_SEC,
+            configured_k_target: 3,
+            k_target: 3,
+            departed_hosts: vec![0, 1],
+            departed_original_publisher: true,
+            pre_depart_bytes: 16_384,
+            verifiable_surviving_bytes: 12_288,
+            permanently_lost_objects: 2,
+            recoverable_objects: 8,
+            unrestored_objects_at_deadline: 2,
+            t_safe_k2_ns: Some(15 * NANOS_PER_SEC),
+            time_below_k2_ns: Some(5 * NANOS_PER_SEC),
+            t_restored_ns: None,
+            recovery_time_ns: None,
+            recovery_completed: false,
+            repair_window_wire: WireByteSplit::default(),
+            replica_timeline: Vec::new(),
+        };
+        let scored =
+            SeedDurability::from_departures(&[unrecovered_partial]).expect("valid durability");
+        assert_eq!(scored.lost_bytes, 4_096);
+        assert_eq!(scored.data_loss_fraction(), 0.25);
+        assert_eq!(scored.recovery_scope, RecoveryScope::PartialAfterLoss);
+        assert!(!scored.recovery_completed);
+        assert_eq!(scored.recovery_time_ns, None);
+        assert_eq!(scored.recovery_time_s(), None);
+        assert_eq!(scored.time_below_k2_ns, Some(5 * NANOS_PER_SEC));
+        assert_eq!(scored.time_below_k2_s(), Some(5.0));
+        assert_eq!(scored.unrestored_object_fraction(), Some(0.25));
+    }
+
+    #[test]
+    fn hosting_cost_rejects_zero_u_corpus_and_handles_daily_rate_threshold_and_compare_parse() {
+        use crate::compare::ParsedScorecardReport;
+        use crate::stage2::{
+            DurableStorageSample, DurableStorageTimeline, ReplicationConvergenceTelemetry,
+            WireByteSplit,
+        };
+        use collective_host::HostProtocolStateDiagnostics;
+
+        // 1. Reject U_corpus == 0.
+        let zero_stage2 = SeedStage2Telemetry {
+            storage_timeline: DurableStorageTimeline::from_samples(
+                1_000,
+                10_000,
+                vec![DurableStorageSample {
+                    at_ns: 1_000,
+                    total_honest_durable_bytes: 5_000,
+                    total_honest_durable_object_bytes: 5_000,
+                    total_honest_durable_metadata_bytes: 0,
+                    surviving_honest_hosts: 2,
+                    u_corpus_bytes: 0,
+                }],
+            ),
+            ..SeedStage2Telemetry::default()
+        };
+        assert!(SeedHostingCost::from_stage2(&zero_stage2).is_err());
+
+        // 2. Reject a scenario where U_corpus drops to 0 partway through [t_warm, t_end].
+        let partial_zero = SeedStage2Telemetry {
+            storage_timeline: DurableStorageTimeline::from_samples(
+                1_000,
+                10_000,
+                vec![
+                    DurableStorageSample {
+                        at_ns: 1_000,
+                        total_honest_durable_bytes: 5_000,
+                        total_honest_durable_object_bytes: 5_000,
+                        total_honest_durable_metadata_bytes: 0,
+                        surviving_honest_hosts: 2,
+                        u_corpus_bytes: 2_000,
+                    },
+                    DurableStorageSample {
+                        at_ns: 6_000,
+                        total_honest_durable_bytes: 5_000,
+                        total_honest_durable_object_bytes: 5_000,
+                        total_honest_durable_metadata_bytes: 0,
+                        surviving_honest_hosts: 2,
+                        u_corpus_bytes: 0,
+                    },
+                ],
+            ),
+            ..SeedStage2Telemetry::default()
+        };
+        assert!(SeedHostingCost::from_stage2(&partial_zero).is_err());
+
+        // 3. Steady-state window at exact 0.25 days (6h) computes exact daily rate
+        //    and round-trips through canonical JSON and ParsedScorecardReport.
+        let t_warm = 60 * NANOS_PER_SEC;
+        let t_end = t_warm + MIN_STEADY_STATE_WINDOW_NS; // exact 0.25 days
+        let mut state_map = BTreeMap::new();
+        for host_id in 0..3u64 {
+            state_map.insert(
+                host_id,
+                HostProtocolStateDiagnostics {
+                    state_bytes: 200 + host_id * 100,
+                    index_entries: 4 + host_id * 2,
+                    known_peers_count: 2,
+                    tracked_roots_count: 2 + host_id * 2,
+                    volunteered_roots_count: 0,
+                    retired_roots_count: 0,
+                    unflushed_objects_count: 0,
+                },
+            );
+        }
+        let steady = SeedStage2Telemetry {
+            storage_timeline: DurableStorageTimeline::from_samples(
+                t_warm,
+                t_end,
+                vec![
+                    DurableStorageSample {
+                        at_ns: 0,
+                        total_honest_durable_bytes: 3_300_000,
+                        total_honest_durable_object_bytes: 3_200_000,
+                        total_honest_durable_metadata_bytes: 100_000,
+                        surviving_honest_hosts: 3,
+                        u_corpus_bytes: 1_000_000,
+                    },
+                    DurableStorageSample {
+                        at_ns: t_end,
+                        total_honest_durable_bytes: 3_300_000,
+                        total_honest_durable_object_bytes: 3_200_000,
+                        total_honest_durable_metadata_bytes: 100_000,
+                        surviving_honest_hosts: 3,
+                        u_corpus_bytes: 1_000_000,
+                    },
+                ],
+            ),
+            community_window_wire: WireByteSplit {
+                control_tx_bytes: 50_000,
+                control_rx_bytes: 50_000,
+                payload_tx_bytes: 200_000,
+                payload_rx_bytes: 200_000,
+            },
+            replication: ReplicationConvergenceTelemetry {
+                enabled: true,
+                k_target: 3,
+                per_host_protocol_state: state_map,
+                ..ReplicationConvergenceTelemetry::default()
+            },
+            ..SeedStage2Telemetry::default()
+        };
+
+        let hc = SeedHostingCost::from_stage2(&steady).expect("valid steady-state hosting cost");
+        assert!(hc.steady_state_daily_rate_applicable);
+        assert!((hc.storage_gb_per_useful_gb() - 3.3).abs() < 1e-12);
+        assert!((hc.traffic_gb_per_useful_gb() - 0.5).abs() < 1e-12);
+        // 0.5 GB/useful GB over 0.25 days == 2.0 GB/useful GB/day.
+        assert!((hc.traffic_gb_per_useful_gb_per_day().unwrap() - 2.0).abs() < 1e-12);
+        assert!((hc.mean_durable_gb() - 0.0033).abs() < 1e-12);
+        assert!((hc.u_corpus_mean_gb() - 0.001).abs() < 1e-12);
+
+        // Short window (< 0.25 days) omits daily rate.
+        let mut short = steady.clone();
+        short.storage_timeline = DurableStorageTimeline::from_samples(
+            t_warm,
+            t_warm + MIN_STEADY_STATE_WINDOW_NS - 1,
+            steady.storage_timeline.samples.clone(),
+        );
+        let hc_short = SeedHostingCost::from_stage2(&short).expect("valid short hosting cost");
+        assert!(!hc_short.steady_state_daily_rate_applicable);
+        assert_eq!(hc_short.traffic_gb_per_useful_gb_per_day(), None);
+
+        let dep_ok = DepartureRepairTelemetry {
+            departure_index: 0,
+            t_depart_ns: t_warm + 10 * NANOS_PER_SEC,
+            repair_horizon_ns: 60 * NANOS_PER_SEC,
+            deadline_ns: t_warm + 70 * NANOS_PER_SEC,
+            configured_k_target: 3,
+            k_target: 3,
+            departed_hosts: vec![2],
+            departed_original_publisher: false,
+            pre_depart_bytes: 1_000_000,
+            verifiable_surviving_bytes: 1_000_000,
+            permanently_lost_objects: 0,
+            recoverable_objects: 10,
+            unrestored_objects_at_deadline: 0,
+            t_safe_k2_ns: Some(t_warm + 10 * NANOS_PER_SEC),
+            time_below_k2_ns: Some(0),
+            t_restored_ns: Some(t_warm + 14 * NANOS_PER_SEC),
+            recovery_time_ns: Some(4 * NANOS_PER_SEC),
+            recovery_completed: true,
+            repair_window_wire: WireByteSplit::default(),
+            replica_timeline: Vec::new(),
+        };
+        let dur = SeedDurability::from_departures(&[dep_ok]).expect("valid durability");
+
+        let report = ScorecardReport::from_seed_results(
+            ScorecardProvenance {
+                simulator_version: "0.1.0".to_owned(),
+                suite: "full_adr".to_owned(),
+                scenario_name: "steady-stage2".to_owned(),
+                profile_name: "direct".to_owned(),
+                scenario_manifest_sha256: "a".repeat(64),
+                link_profile_sha256: "b".repeat(64),
+                seed_set_id: "test-v1".to_owned(),
+                seeds: vec![1000],
+            },
+            vec![SeedRunResult {
+                seed: 1000,
+                trace_fingerprint: "c".repeat(64),
+                trace_events: 100,
+                opening_speed: SeedOpeningSpeed::from_raw(
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    vec![10_000_000],
+                    2000,
+                    1000,
+                    1,
+                ),
+                durability: Some(dur),
+                hosting_cost: Some(hc),
+                safety: SeedSafetyInvariants {
+                    corrupt_accepted_count: 0,
+                    storage_budget_violations: 0,
+                    pinned_eviction_count: 0,
+                    max_honest_durable_bytes: 1_100_000,
+                    honest_host_checks: Vec::new(),
+                },
+                total_honest_tx_bytes: 250_000,
+                total_honest_rx_bytes: 250_000,
+                total_honest_requests_sent: 10,
+                stage2: steady,
+            }],
+        );
+
+        let canonical = report.to_canonical_json().expect("canonical json");
+        let parsed_cmp = ParsedScorecardReport::parse_str(&canonical)
+            .expect("compare::ParsedScorecardReport must parse active Dimension 2 & 3 metrics");
+        let entry = &parsed_cmp.scenarios["steady-stage2"]["direct"];
+        assert_eq!(
+            entry.dimensions["durability"].metrics["recovery_time_s"].median,
+            Some(4.0)
+        );
+        assert_eq!(
+            entry.dimensions["durability"].metrics["time_below_k2_s"].median,
+            Some(0.0)
+        );
+        assert_eq!(
+            entry.dimensions["durability"].metrics["data_loss_fraction"].median,
+            Some(0.0)
+        );
+        assert!(
+            (entry.dimensions["hosting_cost"].metrics["storage_gb_per_useful_gb"]
+                .median
+                .unwrap()
+                - 3.3)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (entry.dimensions["hosting_cost"].metrics["traffic_gb_per_useful_gb"]
+                .median
+                .unwrap()
+                - 0.5)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (entry.dimensions["hosting_cost"].metrics["traffic_gb_per_useful_gb_per_day"]
+                .median
+                .unwrap()
+                - 2.0)
+                .abs()
+                < 1e-12
+        );
     }
 }

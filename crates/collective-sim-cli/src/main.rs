@@ -26,9 +26,10 @@
 //!   `collective-sim::Simulator` capabilities, executing single scenarios and
 //!   the paired `direct`/`tor` Stage 1 PR smoke suite with duplicate-seed trace
 //!   repeatability checks.
-//! - `scorecard`: Stage 1 Dimension 1 (Opening Speed) and zero-tolerance
-//!   safety-invariant scorer using exact integer-nanosecond arithmetic and
-//!   canonical JSON output.
+//! - `scorecard`: ADR 0008 Dimension 1 (Opening Speed), Dimension 2
+//!   (Durability), Dimension 3 (Hosting Cost), and zero-tolerance
+//!   safety-invariant scorer using exact integer arithmetic (`u64`/`u128`) and
+//!   canonical sorted-key JSON output.
 
 mod cli;
 mod compare;
