@@ -24,7 +24,7 @@ scenarios
 [`smoke/stage2-edits-and-departures.json`](./smoke/stage2-edits-and-departures.json))
 are active and run automatically via [`./tools/check`](../tools/check). Until
 the standalone Stage 2 re-baseline lands, `./tools/check` validates safety
-invariants and determinism across all `smoke/*.json` scenarios and compares
-`--scenario stage1-opening-speed` against the locked Stage 1 baseline. `full/`
-and protected `holdout/` scenario tiers will be added in later scorecard
-rollout stages.
+invariants, determinism, and the 120 s PR smoke runtime budget across all
+`smoke/*.json` scenarios and compares `--scenario stage1-opening-speed` against
+the locked Stage 1 baseline. `full/` and protected `holdout/` scenario tiers
+will be added in later scorecard rollout stages.
