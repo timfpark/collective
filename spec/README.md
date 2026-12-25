@@ -19,12 +19,14 @@ and produce identical bytes
 
 ## Status
 
-Unstable Stage 1 simulation draft format
-[`draft-object-v0`](./formats/draft-object-v0.md) and its language-neutral test
-vectors ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md)) are
-published for in-memory simulation and conformance testing. No **durable**
-stored-format specifications are published yet; a `verifiers/` directory for
-independent second-language verifiers will be added before any format freezes
-for durable retention
+Unstable Stage 1–2 simulation draft formats
+[`draft-object-v0`](./formats/draft-object-v0.md) and
+[`draft-shard-v0`](./formats/draft-shard-v0.md) and their language-neutral test
+vectors ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md),
+[`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md)) are published
+for in-memory simulation and conformance testing. No **durable** stored-format
+specifications are published yet; a `verifiers/` directory for independent
+second-language verifiers will be added before any format freezes for durable
+retention
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).

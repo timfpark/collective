@@ -49,6 +49,16 @@ randomness, async runtimes, or application entity schemas:
   stand-in), locked by language-neutral fixtures under
   [`spec/vectors/draft-object-v0/`](../../spec/vectors/draft-object-v0/README.md)
   ([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md)).
+- **Bare-CID shard descriptors and canonical paged Merkle manifests
+  (`shard`):** Domain-separated host-layer `ShardDescriptor`, `ShardId`,
+  `ManifestPage` (`Leaf` and `Internal`), deterministic builder, bounded pure
+  verifier (single-leaf fast path, version-fixed balanced layout, pre-descent
+  depth/page/metadata-byte checks), and typed peer-vs-publisher-vs-policy fault
+  attribution (`ShardError`, `ShardFaultAttribution`) implementing
+  [`spec/formats/draft-shard-v0.md`](../../spec/formats/draft-shard-v0.md),
+  locked by language-neutral fixtures under
+  [`spec/vectors/draft-shard-v0/`](../../spec/vectors/draft-shard-v0/README.md)
+  ([ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)).
 
 ## Boundary
 
