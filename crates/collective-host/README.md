@@ -114,7 +114,9 @@ identically inside the deterministic simulator and production binaries.
     mode while preserving unchanged sibling capabilities (ADR 0010 lazy
     revocation) and optionally writing an updated `AccessEnvelope` `E2`,
     verifies every newly introduced subtree before writing or pinning, flushes
-    atomically with rollback, and returns typed `EditDiff::Exact` (`new_cids`,
+    atomically with rollback, keeps edits strictly local (never reserving
+    tracked-root slots or advertising in `OP_LIST_ROOTS` until explicit
+    publication per ADR 0013), and returns typed `EditDiff::Exact` (`new_cids`,
     `new_bytes`) via maintained or supplied reachability membership or
     `EditDiff::Uncertain` (failing closed under `require_exact_diff`).
   - Built-in `DagNode` helpers (`Host::encode_dag_node`, `Host::read_dag_node`,
@@ -122,20 +124,28 @@ identically inside the deterministic simulator and production binaries.
     `Host::edit_dag_nodes`, `DagNodeCodec`, `DagNodeEdit`, `DagNodeEditOp`,
     `DagNodeNavError`, `DagNodeReadOutcome`) and 100% offline immutable commit
     APIs (`Host::encode_commit`, `Host::commit_edition`, `Host::read_commit`,
-    `CommitOptions`, `PublishedCommit`, `CommitReadOutcome`).
+    `CommitOptions`, `PublishedCommit`, `CommitReadOutcome`, staying strictly
+    local and undiscoverable until explicit publication per ADR 0013).
 - **Edition retirement & blind visible-link garbage collection (`retire`):**
   - `Host::unpin_root`, `Host::retire_root`, `Host::retire_roots`,
-    `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`,
-    `RetiredEdition`, `RetireError`, `RetireRollbackOperation`,
-    `RetireRollbackFailure`: unpins obsolete root(s) and optionally reclaims
-    locally held objects no longer reachable from any remaining pinned CID or
-    explicit `retained_roots` (operating strictly on bare `Cid` visible links
-    with zero decryption keys, failing closed under `CollectUnreferenced`
-    whenever retained reachability is incomplete due to unavailable objects,
-    unverifiable CIDs, or unfamiliar envelope versions per ADR 0003/0009,
-    reporting uncertain objects separately from definitive orphans under
-    `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, and rolling back atomically
-    on storage failure).
+    `RetireMode` (`UnpinOnly`, `CollectUnreferenced`), `RetireOptions`
+    (including `untrack_roots`, default `true` for deliberate retirement and
+    `false` for mere unpinning via `Host::unpin_root` or explicit keep-tracking
+    requests), `RetiredEdition` (including `untracked_roots`), `RetireError`,
+    `RetireRollbackOperation`, `RetireRollbackFailure`: unpins obsolete root(s)
+    and optionally reclaims locally held objects no longer reachable from any
+    remaining pinned CID or explicit `retained_roots` (operating strictly on
+    bare `Cid` visible links with zero decryption keys, failing closed under
+    `CollectUnreferenced` whenever retained reachability is incomplete due to
+    unavailable objects, unverifiable CIDs, or unfamiliar envelope versions per
+    ADR 0003/0009, reporting uncertain objects separately from definitive
+    orphans under `UnpinOnly` for ADR 0008 Stage 2 Hosting Cost, rolling back
+    atomically on storage failure while preserving prior tracking, volunteering,
+    suppression, and publication state, and on successful deliberate retirement
+    clearing tracking/volunteering, releasing tracked-root slots, aborting stale
+    in-flight reconciliation work, and recording bounded local re-admission
+    suppression against peer `OP_LIST_ROOTS` and inbound `OP_ANNOUNCE_ROOT`
+    until explicit local opt-in).
 
 - **Peer wire codec (`wire`):** Canonical Stage 1 data-plane and Stage 2
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw
@@ -178,19 +188,26 @@ identically inside the deterministic simulator and production binaries.
     mutating, or streaming peer requests with `TransportError::Rejected`.
 - **Stage 2 naive Merkle DAG replication & repair baseline (`replication`):**
   - `ReplicationConfig`, `MAX_TRACKED_ROOTS_LIMIT`,
-    `HostProtocolStateDiagnostics`, `ReplicationStats`,
-    `ReconciliationReport`, `RootReconciliationReport`, `AnnounceRootOutcome`,
-    `ReplicationError`, and `Host` methods (`track_root`, `untrack_root`,
-    `tracked_roots`, `max_tracked_roots`, `volunteer_root`, `unvolunteer_root`,
+    `DEFAULT_MAX_RETIRED_ROOTS`, `HostProtocolStateDiagnostics`,
+    `ReplicationStats`, `ReconciliationReport`, `RootReconciliationReport`,
+    `AnnounceRootOutcome`, `ReplicationError`, and `Host` methods
+    (`track_root`, `untrack_root`, `tracked_roots`, `max_tracked_roots`,
+    `retired_roots`, `max_retired_roots`, `volunteer_root`, `unvolunteer_root`,
     `volunteered_roots`, `announce_root`, `announce_root_with_cancel`,
     `reconcile_once`, `reconcile_once_with_cancel`, `root_completeness`,
     `protocol_state_diagnostics`, `replication_stats`,
     `last_replication_error`): spawns a periodic
     background reconciliation task inside `Host`'s `TaskGroup` (cancelled
     cleanly on sleep, crash, or shutdown with zero ghost wakeups), enforces
-    per-CID durable presence (`LocalStore::is_object_durable`) and wire-consistent
+    per-CID durable presence (`LocalStore::is_object_durable`), wire-consistent
     tracked-root limits (`<= MAX_LIST_ROOTS_ENTRIES`, reporting overflow via
     `PublishError::TrackedRootsFull` / `ReplicationError::TrackedRootsFull`),
+    bounded local retirement-suppression state (`max_retired_roots`,
+    preflighted before storage mutation and returning
+    `RetireError::RetiredRootsFull` without evicting existing suppression
+    entries, keeping deliberately retired roots out of `OP_LIST_ROOTS`
+    discovery, stale reconciliation/broadcast work, and inbound
+    `OP_ANNOUNCE_ROOT` until explicit local opt-in),
     walks visible `links` of tracked bare root `Cid`s blindly without
     decryption keys or entity schemas (handling `UnknownEnvelopeVersion` per
     ADR 0003 by refusing to claim a complete copy), maintains `k_target`
@@ -202,4 +219,5 @@ identically inside the deterministic simulator and production binaries.
     data while propagating and recording non-capacity `LocalStoreError`s, calls
     `LocalStore::flush()` for crash-durable replicas, and reports exact
     canonical per-host protocol state diagnostics (`state_bytes`,
-    `index_entries`) for ADR 0008 Hosting Cost reporting.
+    `index_entries`, including `retired_roots_count`) for ADR 0008 Hosting Cost
+    reporting.
