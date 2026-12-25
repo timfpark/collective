@@ -27,9 +27,10 @@ Stage 2 lifecycles (`replication`, `departures`, `sleep_outages`, `edits`,
 `edition_retirements`) with zero-timer continuous durable-storage sampling and
 per-`OperationId` control-vs.-payload wire telemetry (`src/stage2.rs`), runs
 deterministic multi-seed evaluations, computes ADR 0008 Dimension 1 (Opening
-Speed), Dimension 2 (Durability), and Dimension 3 (Hosting Cost) scorecard
-metrics, enforces zero-tolerance safety invariants, and emits canonical
-sorted-key JSON.
+Speed), Dimension 2 (Durability), Dimension 3 (Hosting Cost), and Dimension 4
+(Edit Cost) scorecard metrics, enforces zero-tolerance safety invariants,
+compares Dimensions 1–4 with deterministic paired bootstrap CIs and Full ADR
+Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 
 `collective-sim-cli` never depends on `runtime = "io"` or
 `runtime = "isolated"` `implementation` crates (`collective-tokio`,
@@ -96,13 +97,24 @@ collective-sim-cli compare \
 
 Verifies exact provenance compatibility (`simulator_version`, `suite`,
 `scenario_manifest_sha256`, `link_profile_sha256`, `seed_set_id`, and `seeds`
-unless `--allow-rebaseline-audit` is passed), enforces zero-tolerance safety
-and duplicate-seed trace invariants on 100% of seeds, evaluates separate
-`direct` and `tor` floors (including worst-seed bounds for
-`read_success_rate`), computes paired per-seed deltas with deterministic 95%
-ChaCha20 bootstrap CIs, prints a Markdown comparison table (never collapsing
-dimensions into a composite number), and exits non-zero on any provenance,
-invariant, or floor failure.
+unless `--allow-rebaseline-audit` is passed), recomputes scores from exact raw
+integer fields with metric-aware unit and formula validation (rejecting
+incompatible units such as `objects_pre_sharding` vs. `shards`), enforces
+suite-wide active dimension coverage across focused scenarios with mandatory
+`direct` and `tor` profiles (plus optional separate `dual`), enforces
+zero-tolerance safety and duplicate-seed trace invariants on 100% of seeds,
+evaluates separate per-profile floors across Dimensions 1–4 (auto-failing any
+active `null` / `UNMEASURABLE` value, `recovery_completed == false`, or
+`edit_converged == false`, enforcing worst-seed bounds on `read_success_rate`
+and `data_loss_fraction`, and warning when `> 10%` of individual seeds breach a
+latency or cost floor), computes paired per-seed deltas with deterministic 95%
+ChaCha20 bootstrap CIs, Full ADR (`n >= 20`) exact two-sided paired Wilcoxon
+signed-rank (`alpha = 0.05`, zeros excluded, exact mid-rank tie permutation DP
+for `m <= 64`), diagnostic-only exact paired sign tests, and
+`max(abs, rel * |baseline_median|)` practical-effect checks, prints a Markdown
+comparison table (never collapsing dimensions into a composite number), and
+exits non-zero strictly on invalid inputs/coverage, provenance drift,
+invariant/determinism failures, or floor breaches.
 
 ## Stage 1 and Stage 2 scorecard metrics and safety invariants
 
@@ -147,8 +159,27 @@ display units:
     wire breakdowns (unioned across overlapping departure waves so bytes are
     never charged twice), `control_traffic_fraction`, `state_bytes_per_host`,
     and `index_entries_per_host` (with decimal gigabytes `1 GB = 10^9 bytes`).
+- **Dimension 4 (Edit Cost)** on scenarios declaring `edits`:
+  - Rejects any committed no-op edit (`R2 == R1` or `0` changed objects) at
+    both the runner boundary and scorer while preserving uncommitted edits as
+    convergence failures (`edit_converged = false`).
+  - Emits flat per-seed nearest-rank `p50` and `p95` metrics across scheduled
+    edits (never summing edits): `shards_changed_per_edit_p50` and
+    `shards_changed_per_edit_p95` counting `|Objects(R2) \ Objects(R1)|` with
+    `unit: "objects_pre_sharding"`, `bytes_sent_per_edit_p50` and
+    `bytes_sent_per_edit_p95` measuring all honest-host `PeerTransport` `tx`
+    bytes (including normal control traffic during quiet edit windows without
+    unrelated concurrent reads) from local commit `t_edit` to `t_propagated`
+    (`k_target >= 2` CID-verified flushed copies on distinct honest hosts), and
+    `edit_propagation_time_p50_s` / `edit_propagation_time_p95_s`
+    (`t_propagated - t_edit`).
+  - Any uncommitted or unconverged edit sets `edit_converged = false` (per-seed
+    and aggregate), nulls that seed's propagation and completed-transfer byte
+    percentiles (and `shards_changed` when uncommitted), preserves observed
+    per-edit work in `diagnostics.per_seed_edits`, and fails all applicable
+    Edit Cost floors in `compare`.
 
-### Raw JSON contract (Dimensions 2 and 3)
+### Raw JSON contract (Dimensions 2, 3, and 4)
 
 All `per_seed_*` and `*_per_seed` arrays follow the exact order of
 `provenance.seeds`. Across-seed `median`, `p25`, `p75`, and `worst` summaries
@@ -235,6 +266,31 @@ when the median is undefined.
     `window_egress_gb_per_seed`, `window_ingress_gb_per_seed`,
     `window_control_bytes_per_seed`, `window_payload_bytes_per_seed`, and
     `durable_storage_samples_per_seed` (`1 GB = 10^9 bytes`).
+- **`dimensions.edit_cost`:**
+  - Dimension-level fields: `status: "active"`, `edit_converged` (`true` iff
+    every seed's scheduled edits committed and converged), and
+    `per_seed_edit_converged: [bool, ...]`.
+  - `metrics.shards_changed_per_edit_p50` and
+    `metrics.shards_changed_per_edit_p95`: exact integer summaries
+    (`median`/`p25`/`p75`/`worst`, nullable when uncommitted),
+    `per_seed_counts: [u64 | null, ...]`, `unit: "objects_pre_sharding"`, and
+    `unmeasurable`.
+  - `metrics.bytes_sent_per_edit_p50` and `metrics.bytes_sent_per_edit_p95`:
+    exact integer summaries (`median`/`p25`/`p75`/`worst`, nullable when
+    uncommitted or unconverged), `per_seed_bytes: [u64 | null, ...]`,
+    `unit: "bytes"`, and `unmeasurable`.
+  - `metrics.edit_propagation_time_p50_s` and
+    `metrics.edit_propagation_time_p95_s`: virtual-second display summaries
+    paired with exact nullable integer nanoseconds (`median_ns`, `p25_ns`,
+    `p75_ns`, `worst_ns`, `per_seed_ns: [u64 | null, ...]`), `unit: "s"`,
+    `unmeasurable`, `edit_converged`, and `per_seed_edit_converged`.
+  - `diagnostics`: `scheduled_edits_per_seed`, `committed_edits_per_seed`,
+    `converged_edits_per_seed`, and `per_seed_edits` preserving every
+    scheduled edit's raw `edit_index`, `scheduled_at_ns`, `committed`,
+    `converged`, `k_target`, `objects_changed`, `new_object_bytes`,
+    `observed_tx_bytes`, `observed_control_tx_bytes`,
+    `observed_payload_tx_bytes`, `bytes_sent_per_edit`, and
+    `propagation_duration_ns`.
 
 Zero-tolerance safety invariants are verified on 100% of seeds, exiting
 non-zero on any violation:

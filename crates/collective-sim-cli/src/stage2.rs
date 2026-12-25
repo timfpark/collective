@@ -691,7 +691,7 @@ impl Stage2ObserverState {
                 continue;
             }
             let counts = self.count_durable_replicas_locked(&edit.target_cids);
-            if counts.values().all(|&c| c >= edit.k_target) {
+            if !edit.target_cids.is_empty() && counts.values().all(|&c| c >= edit.k_target) {
                 newly_converged.push(idx);
                 needs_wire = true;
             }
