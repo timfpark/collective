@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use collective_object::{
-    BuiltShard, Cid, CidVersion, CompressionCodec, EnvelopeVersion, FormatPolicy, HashAlgorithm,
-    ManifestEntry, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, SHARD_DOMAIN_MAGIC,
-    ShardBoundKind, ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardError, ShardFormat,
-    ShardId, WriteEncryption, build_shard, canonicalize_links, decode_envelope, encode_envelope,
-    encode_object, encode_uvarint, verify_and_decode_shard_descriptor,
+    BoundKind, BuiltShard, Cid, CidVersion, CompressionCodec, EnvelopeVersion, FormatPolicy,
+    HashAlgorithm, ManifestEntry, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey,
+    SHARD_DOMAIN_MAGIC, ShardBoundKind, ShardBounds, ShardDescriptor, ShardDescriptorVersion,
+    ShardError, ShardFormat, ShardId, WriteEncryption, build_shard, canonicalize_links,
+    decode_envelope, encode_envelope, encode_object, encode_uvarint,
+    verify_and_decode_shard_descriptor,
 };
 use collective_runtime::BoxFuture;
 use collective_storage::{
@@ -19,8 +20,9 @@ use collective_storage::{
     inspect_link_graph_with_policy, verify_edition_coverage, verify_edition_coverage_with_policy,
     verify_shard_inventory, verify_shard_inventory_in_store,
     verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
-    verify_shard_link_graph, verify_shard_structural, verify_shard_structural_in_store,
-    verify_shard_structural_in_store_with_policy, verify_shard_structural_with_policy,
+    verify_shard_link_graph, verify_shard_link_graph_with_policy, verify_shard_structural,
+    verify_shard_structural_in_store, verify_shard_structural_in_store_with_policy,
+    verify_shard_structural_with_policy,
 };
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -1877,15 +1879,23 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
 
     // 7. Synthetic internal cycles via verify_shard_link_graph (defense in depth):
     //    self-loop, cycle through entry_root, reachable cycle, and detached cycle —
-    //    all requiring a genuine descriptor-bound ShardInventoryReport!
-    let ab_raw_map = BTreeMap::from([
-        (cid_a.clone(), raw_a.clone()),
-        (cid_b.clone(), raw_b.clone()),
+    //    all requiring a genuine descriptor-bound ShardInventoryReport with raw
+    //    lengths large enough to house a 1-link envelope under validate_with_encoded_len!
+    let (cid_cyc_a, raw_cyc_a) = make_plain_object([], &[b'a'; 64]);
+    let (cid_cyc_b, raw_cyc_b) = make_plain_object([cid_cyc_a.clone()], &[b'b'; 64]);
+    let cyc_ab_shard = build_draft_shard(
+        &[(&cid_cyc_b, &raw_cyc_b), (&cid_cyc_a, &raw_cyc_a)],
+        [cid_cyc_b.clone()],
+        [],
+    );
+    let cyc_ab_raw_map = BTreeMap::from([
+        (cid_cyc_a.clone(), raw_cyc_a.clone()),
+        (cid_cyc_b.clone(), raw_cyc_b.clone()),
     ]);
     let inv_ab = verify_shard_inventory(
-        valid_ab_shard.descriptor(),
-        valid_ab_shard.manifest().pages(),
-        &ab_raw_map,
+        cyc_ab_shard.descriptor(),
+        cyc_ab_shard.manifest().pages(),
+        &cyc_ab_raw_map,
     )
     .unwrap();
     assert!(inv_ab.is_complete());
@@ -1893,53 +1903,64 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
     // 7a. Two-node cycle involving entry_root: B -> A -> B.
     let env_cycle_root = BTreeMap::from([
         (
-            cid_b.clone(),
-            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_a.clone()], vec![]).unwrap(),
+            cid_cyc_b.clone(),
+            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_cyc_a.clone()], vec![])
+                .unwrap(),
         ),
         (
-            cid_a.clone(),
-            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_b.clone()], vec![]).unwrap(),
+            cid_cyc_a.clone(),
+            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_cyc_b.clone()], vec![])
+                .unwrap(),
         ),
     ]);
     let cyc_root_err =
-        verify_shard_link_graph(valid_ab_shard.descriptor(), &inv_ab, &env_cycle_root).unwrap_err();
+        verify_shard_link_graph(cyc_ab_shard.descriptor(), &inv_ab, &env_cycle_root).unwrap_err();
     assert_eq!(
         cyc_root_err,
         ShardVerificationError::InternalCycle {
-            cycle_members: canonicalize_links([cid_a.clone(), cid_b.clone()]),
+            cycle_members: canonicalize_links([cid_cyc_a.clone(), cid_cyc_b.clone()]),
         }
     );
     assert!(cyc_root_err.should_quarantine_shard());
 
     // 7b. Self-loop: A -> A.
-    let single_a = build_draft_shard(&[(&cid_a, &raw_a)], [cid_a.clone()], []);
-    let inv_a = verify_shard_inventory(single_a.descriptor(), single_a.manifest().pages(), &pure_a)
-        .unwrap();
+    let single_a = build_draft_shard(&[(&cid_cyc_a, &raw_cyc_a)], [cid_cyc_a.clone()], []);
+    let pure_cyc_a = BTreeMap::from([(cid_cyc_a.clone(), raw_cyc_a.clone())]);
+    let inv_a = verify_shard_inventory(
+        single_a.descriptor(),
+        single_a.manifest().pages(),
+        &pure_cyc_a,
+    )
+    .unwrap();
     assert!(inv_a.is_complete());
     let env_self_loop = BTreeMap::from([(
-        cid_a.clone(),
-        ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_a.clone()], vec![]).unwrap(),
+        cid_cyc_a.clone(),
+        ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_cyc_a.clone()], vec![]).unwrap(),
     )]);
     let self_loop_err =
         verify_shard_link_graph(single_a.descriptor(), &inv_a, &env_self_loop).unwrap_err();
     assert_eq!(
         self_loop_err,
         ShardVerificationError::InternalCycle {
-            cycle_members: vec![cid_a.clone()],
+            cycle_members: vec![cid_cyc_a.clone()],
         }
     );
 
     // 7c. Detached cycle inside M(S): R -> [], A -> B -> A.
     let (cid_r0, raw_r0) = make_plain_object([], b"detached-cycle-root");
     let three_shard = build_draft_shard(
-        &[(&cid_r0, &raw_r0), (&cid_a, &raw_a), (&cid_b, &raw_b)],
+        &[
+            (&cid_r0, &raw_r0),
+            (&cid_cyc_a, &raw_cyc_a),
+            (&cid_cyc_b, &raw_cyc_b),
+        ],
         [cid_r0.clone()],
         [],
     );
     let three_raw_map = BTreeMap::from([
         (cid_r0.clone(), raw_r0.clone()),
-        (cid_a.clone(), raw_a.clone()),
-        (cid_b.clone(), raw_b.clone()),
+        (cid_cyc_a.clone(), raw_cyc_a.clone()),
+        (cid_cyc_b.clone(), raw_cyc_b.clone()),
     ]);
     let inv_three = verify_shard_inventory(
         three_shard.descriptor(),
@@ -1954,12 +1975,14 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
             ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![], vec![]).unwrap(),
         ),
         (
-            cid_a.clone(),
-            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_b.clone()], vec![]).unwrap(),
+            cid_cyc_a.clone(),
+            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_cyc_b.clone()], vec![])
+                .unwrap(),
         ),
         (
-            cid_b.clone(),
-            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_a.clone()], vec![]).unwrap(),
+            cid_cyc_b.clone(),
+            ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![cid_cyc_a.clone()], vec![])
+                .unwrap(),
         ),
     ]);
     let detached_err =
@@ -1968,7 +1991,7 @@ fn all_publisher_faults_quarantine_and_claims_never_assert_durable_retention() {
     assert_eq!(
         detached_err,
         ShardVerificationError::InternalCycle {
-            cycle_members: canonicalize_links([cid_a.clone(), cid_b.clone()]),
+            cycle_members: canonicalize_links([cid_cyc_a, cid_cyc_b]),
         }
     );
     assert!(detached_err.should_quarantine_shard());
@@ -2353,4 +2376,332 @@ fn unreached_unknown_envelope_behind_missing_or_corrupt_node_preserves_incomplet
         ShardVerificationFault::Publisher
     );
     assert!(unlinked_err.should_quarantine_shard());
+}
+
+#[test]
+fn verify_shard_link_graph_enforces_tightened_max_manifest_page_bytes() {
+    // 1. Single-leaf shard verified under default bounds, then re-verified with ONLY
+    //    max_manifest_page_bytes tightened one byte below the leaf's encoded length.
+    let (cid_a, raw_a) = make_plain_object([], b"single-leaf-page-cap");
+    let shard = build_draft_shard(&[(&cid_a, &raw_a)], [cid_a.clone()], []);
+    let leaf_len = shard
+        .manifest()
+        .pages()
+        .get(shard.descriptor().manifest_root())
+        .unwrap()
+        .len();
+    let objs = BTreeMap::from([(cid_a.clone(), raw_a.clone())]);
+    let envs = BTreeMap::from([(
+        cid_a.clone(),
+        decode_envelope(
+            &raw_a,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap(),
+    )]);
+
+    let inv = verify_shard_inventory(shard.descriptor(), shard.manifest().pages(), &objs).unwrap();
+    assert!(inv.is_complete());
+    assert_eq!(inv.max_manifest_page_bytes(), leaf_len);
+
+    // Exact boundary passes on both direct and reused paths.
+    let exact_bounds = ShardBounds {
+        max_manifest_page_bytes: leaf_len,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let direct_ok = verify_shard_structural_with_policy(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &objs,
+        &exact_bounds,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert_eq!(direct_ok.status, ShardStructuralStatus::CompleteCopy);
+
+    let reused_ok = verify_shard_link_graph_with_policy(
+        shard.descriptor(),
+        &inv,
+        &envs,
+        &exact_bounds,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert_eq!(reused_ok.status, ShardStructuralStatus::CompleteCopy);
+
+    // Tightening ONLY max_manifest_page_bytes by 1 byte rejects on BOTH direct and reused paths.
+    let tight_bounds = ShardBounds {
+        max_manifest_page_bytes: leaf_len - 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let direct_err = verify_shard_structural_with_policy(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &objs,
+        &tight_bounds,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        direct_err,
+        ShardVerificationError::Shard(ShardError::RawRecordTooLarge {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual,
+            limit,
+        }) if actual == leaf_len && limit == leaf_len - 1
+    ));
+
+    let reused_err = verify_shard_link_graph_with_policy(
+        shard.descriptor(),
+        &inv,
+        &envs,
+        &tight_bounds,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        reused_err,
+        ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual,
+            limit,
+        }) if actual == leaf_len as u64 && limit == (leaf_len - 1) as u64
+    ));
+
+    // 2. Multi-page manifest (depth >= 1): tightening max_manifest_page_bytes 1 byte below
+    //    the largest page rejects on both direct and reused paths (including incomplete
+    //    manifests whose verified root internal page exceeds the tightened cap).
+    let mut leaves = Vec::with_capacity(260);
+    for idx in 0u16..260 {
+        let payload = format!("multi-page-leaf-{idx:04}");
+        leaves.push(make_plain_object([], payload.as_bytes()));
+    }
+    let leaf_cids: Vec<Cid> = leaves.iter().map(|(cid, _)| cid.clone()).collect();
+    let (root_cid, root_raw) = make_plain_object(leaf_cids, b"multi-page-root");
+
+    let mut all_objs: Vec<(&Cid, &Vec<u8>)> = leaves.iter().map(|(cid, raw)| (cid, raw)).collect();
+    all_objs.push((&root_cid, &root_raw));
+    let multi_shard = build_draft_shard(&all_objs, [root_cid.clone()], []);
+    assert!(multi_shard.manifest().depth() >= 1);
+
+    let max_page_len = multi_shard
+        .manifest()
+        .pages()
+        .values()
+        .map(Vec::len)
+        .max()
+        .unwrap();
+    let multi_raw_map: BTreeMap<Cid, Vec<u8>> = all_objs
+        .iter()
+        .map(|(cid, raw)| ((*cid).clone(), (*raw).clone()))
+        .collect();
+    let multi_env_map: BTreeMap<Cid, ObjectEnvelope> = multi_raw_map
+        .iter()
+        .map(|(cid, raw)| {
+            (
+                cid.clone(),
+                decode_envelope(raw, &ObjectBounds::DRAFT_DEFAULT, FormatPolicy::AllowDraft)
+                    .unwrap(),
+            )
+        })
+        .collect();
+
+    let multi_inv = verify_shard_inventory(
+        multi_shard.descriptor(),
+        multi_shard.manifest().pages(),
+        &multi_raw_map,
+    )
+    .unwrap();
+    assert!(multi_inv.is_complete());
+    assert_eq!(multi_inv.max_manifest_page_bytes(), max_page_len);
+
+    let multi_tight_bounds = ShardBounds {
+        max_manifest_page_bytes: max_page_len - 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    assert!(
+        verify_shard_structural_with_policy(
+            multi_shard.descriptor(),
+            multi_shard.manifest().pages(),
+            &multi_raw_map,
+            &multi_tight_bounds,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .is_err()
+    );
+    let multi_reused_err = verify_shard_link_graph_with_policy(
+        multi_shard.descriptor(),
+        &multi_inv,
+        &multi_env_map,
+        &multi_tight_bounds,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        multi_reused_err,
+        ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual,
+            limit,
+        }) if actual == max_page_len as u64 && limit == (max_page_len - 1) as u64
+    ));
+
+    // Partial manifest containing only the root internal page also rejects when tightened
+    // below the root page's encoded length.
+    let root_page_cid = multi_shard.descriptor().manifest_root().clone();
+    let root_page_bytes = multi_shard
+        .manifest()
+        .pages()
+        .get(&root_page_cid)
+        .unwrap()
+        .clone();
+    let root_page_len = root_page_bytes.len();
+    let partial_pages = BTreeMap::from([(root_page_cid, root_page_bytes)]);
+    let partial_inv =
+        verify_shard_inventory(multi_shard.descriptor(), &partial_pages, &multi_raw_map).unwrap();
+    assert!(partial_inv.status().is_incomplete());
+    assert_eq!(partial_inv.max_manifest_page_bytes(), root_page_len);
+
+    let partial_tight = ShardBounds {
+        max_manifest_page_bytes: root_page_len - 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let partial_err = verify_shard_link_graph_with_policy(
+        multi_shard.descriptor(),
+        &partial_inv,
+        &multi_env_map,
+        &partial_tight,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        partial_err,
+        ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual,
+            limit,
+        }) if actual == root_page_len as u64 && limit == (root_page_len - 1) as u64
+    ));
+}
+
+#[test]
+fn verify_shard_link_graph_enforces_exact_encoded_len_on_128_link_envelope() {
+    // Authentic 128-link object: link_count = 128 occupies a 2-byte LEB128 varint,
+    // making actual wire length strictly 1 byte larger than ObjectEnvelope::min_encoded_len().
+    let mut stop_cids = Vec::with_capacity(128);
+    for idx in 0u16..128 {
+        let payload = format!("boundary-leaf-{idx:03}");
+        let (cid, _) = make_plain_object([], payload.as_bytes());
+        stop_cids.push(cid);
+    }
+    let canonical_stops = canonicalize_links(stop_cids);
+    assert_eq!(canonical_stops.len(), 128);
+
+    let (root_cid, root_raw) = make_plain_object(canonical_stops.clone(), b"128-link-root");
+    let root_env = decode_envelope(
+        &root_raw,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert_eq!(root_env.links().len(), 128);
+    assert_eq!(
+        root_raw.len(),
+        root_env.min_encoded_len().unwrap() + 1,
+        "128-link varint must exceed min_encoded_len by exactly 1 byte"
+    );
+
+    let shard = build_draft_shard(
+        &[(&root_cid, &root_raw)],
+        [root_cid.clone()],
+        canonical_stops.clone(),
+    );
+    let raw_map = BTreeMap::from([(root_cid.clone(), root_raw.clone())]);
+    let env_map = BTreeMap::from([(root_cid.clone(), root_env)]);
+
+    let inv =
+        verify_shard_inventory(shard.descriptor(), shard.manifest().pages(), &raw_map).unwrap();
+    assert!(inv.is_complete());
+
+    // Cap ObjectBounds.max_raw_object_bytes one byte below actual encoded length while keeping
+    // ShardBounds::DRAFT_DEFAULT: both direct and reused verification must reject identically!
+    let tight_obj_bounds = ObjectBounds {
+        max_raw_object_bytes: root_raw.len() - 1,
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let direct_err = verify_shard_structural_with_policy(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &raw_map,
+        &ShardBounds::DRAFT_DEFAULT,
+        &tight_obj_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+    let reused_err = verify_shard_link_graph_with_policy(
+        shard.descriptor(),
+        &inv,
+        &env_map,
+        &ShardBounds::DRAFT_DEFAULT,
+        &tight_obj_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap_err();
+
+    let expected_err = ShardVerificationError::MalformedObjectEnvelope {
+        object_cid: root_cid.clone(),
+        error: ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: root_raw.len(),
+            limit: root_raw.len() - 1,
+        },
+    };
+    assert_eq!(direct_err, expected_err);
+    assert_eq!(reused_err, expected_err);
+    assert!(direct_err.should_quarantine_shard());
+    assert!(reused_err.should_quarantine_shard());
+
+    // At the exact encoded length, both direct and reused verification certify WholeShard.
+    let exact_obj_bounds = ObjectBounds {
+        max_raw_object_bytes: root_raw.len(),
+        ..ObjectBounds::DRAFT_DEFAULT
+    };
+    let direct_ok = verify_shard_structural_with_policy(
+        shard.descriptor(),
+        shard.manifest().pages(),
+        &raw_map,
+        &ShardBounds::DRAFT_DEFAULT,
+        &exact_obj_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    let reused_ok = verify_shard_link_graph_with_policy(
+        shard.descriptor(),
+        &inv,
+        &env_map,
+        &ShardBounds::DRAFT_DEFAULT,
+        &exact_obj_bounds,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    assert_eq!(
+        direct_ok.status,
+        ShardStructuralStatus::WholeShard {
+            boundaries: canonical_stops.clone(),
+        }
+    );
+    assert_eq!(
+        reused_ok.status,
+        ShardStructuralStatus::WholeShard {
+            boundaries: canonical_stops,
+        }
+    );
 }

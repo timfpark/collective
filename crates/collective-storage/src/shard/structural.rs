@@ -23,8 +23,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use collective_object::{
-    Cid, FormatPolicy, ManifestPageLookup, ObjectBounds, ObjectError, ShardBoundKind, ShardBounds,
-    ShardDescriptor, ShardError, decode_envelope,
+    BoundKind, Cid, FormatPolicy, ManifestPageLookup, ObjectBounds, ObjectError, ShardBoundKind,
+    ShardBounds, ShardDescriptor, ShardError, decode_envelope,
 };
 
 use crate::completeness::{CompletenessStatus, EnvelopeLookup};
@@ -478,10 +478,12 @@ where
 /// and [`FormatPolicy`].
 ///
 /// Enforces exact descriptor binding (`inventory.descriptor() == descriptor`),
-/// re-checks descriptor and manifest bounds under `shard_bounds`/`policy`, and
-/// only queries `envelopes` for CIDs already present in
-/// `inventory.verified_objects` (never fabricating inventory completeness or
-/// querying `stop_boundaries`).
+/// re-checks descriptor and manifest bounds (including per-page
+/// `max_manifest_page_bytes`) under `shard_bounds`/`policy`, validates each
+/// decoded envelope against its exact inventory-verified `raw_byte_length`
+/// under `object_bounds`/`policy`, and only queries `envelopes` for CIDs
+/// already present in `inventory.verified_objects` (never fabricating
+/// inventory completeness or querying `stop_boundaries`).
 ///
 /// # Errors
 ///
@@ -508,6 +510,25 @@ where
     descriptor.validate_with_policy(shard_bounds, policy)?;
 
     let mut working_inventory = inventory.clone();
+    if let Some(ref draft_page_cid) = working_inventory.first_draft_manifest_page_cid {
+        check_cid_verifiable(draft_page_cid, policy)?;
+    }
+    if working_inventory.max_manifest_page_bytes > shard_bounds.max_manifest_page_bytes {
+        return Err(ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestPageBytes,
+            actual: working_inventory.max_manifest_page_bytes as u64,
+            limit: shard_bounds.max_manifest_page_bytes as u64,
+        }));
+    }
+    if working_inventory.observed_manifest_metadata_bytes > shard_bounds.max_manifest_metadata_bytes
+    {
+        return Err(ShardVerificationError::Shard(ShardError::BoundsExceeded {
+            kind: ShardBoundKind::ManifestMetadataBytes,
+            actual: working_inventory.observed_manifest_metadata_bytes as u64,
+            limit: shard_bounds.max_manifest_metadata_bytes as u64,
+        }));
+    }
+
     let Some(verified_manifest) = working_inventory.manifest.clone() else {
         return StructuralAccumulator::default().finalize(descriptor, working_inventory);
     };
@@ -565,20 +586,31 @@ where
         }
 
         match envelopes.lookup_envelope(cid) {
-            Ok(Some(envelope)) => match envelope.validate_with_policy(object_bounds, policy) {
-                Ok(()) => {
-                    acc.parsed_links
-                        .insert(cid.clone(), envelope.links().to_vec());
-                }
-                Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
-                    acc.unknown_children.insert(cid.clone());
-                }
-                Err(error) => {
-                    if acc.first_malformed_envelope.is_none() {
-                        acc.first_malformed_envelope = Some((cid.clone(), error));
+            Ok(Some(envelope)) => {
+                let validation = usize::try_from(entry.raw_byte_length())
+                    .map_err(|_| ObjectError::BoundsExceeded {
+                        kind: BoundKind::RawObjectBytes,
+                        actual: usize::MAX,
+                        limit: object_bounds.max_raw_object_bytes,
+                    })
+                    .and_then(|encoded_len| {
+                        envelope.validate_with_encoded_len(encoded_len, object_bounds, policy)
+                    });
+                match validation {
+                    Ok(()) => {
+                        acc.parsed_links
+                            .insert(cid.clone(), envelope.links().to_vec());
+                    }
+                    Err(ObjectError::UnknownEnvelopeVersion { .. }) => {
+                        acc.unknown_children.insert(cid.clone());
+                    }
+                    Err(error) => {
+                        if acc.first_malformed_envelope.is_none() {
+                            acc.first_malformed_envelope = Some((cid.clone(), error));
+                        }
                     }
                 }
-            },
+            }
             Ok(None) => {
                 working_inventory.verified_objects.remove(cid);
                 working_inventory.verified_bytes = working_inventory

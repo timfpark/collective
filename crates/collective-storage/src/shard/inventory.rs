@@ -12,6 +12,7 @@
 //! across [`LocalStore::flush`] (claim 4).
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -280,6 +281,9 @@ pub struct ShardInventoryReport {
     descriptor: ShardDescriptor,
     pub(crate) status: ShardInventoryStatus,
     pub(crate) manifest: Option<VerifiedManifest>,
+    pub(crate) max_manifest_page_bytes: usize,
+    pub(crate) observed_manifest_metadata_bytes: usize,
+    pub(crate) first_draft_manifest_page_cid: Option<Cid>,
     pub(crate) verified_objects: BTreeSet<Cid>,
     pub(crate) verified_bytes: u64,
     pub(crate) missing_manifest_pages: BTreeSet<Cid>,
@@ -308,6 +312,13 @@ impl ShardInventoryReport {
     #[must_use]
     pub const fn manifest(&self) -> Option<&VerifiedManifest> {
         self.manifest.as_ref()
+    }
+
+    /// Returns the largest raw encoded manifest page length in bytes observed
+    /// across verified manifest pages (`0` if no manifest pages were present).
+    #[must_use]
+    pub const fn max_manifest_page_bytes(&self) -> usize {
+        self.max_manifest_page_bytes
     }
 
     /// Returns owned CIDs in `M(S)` that passed both bare-CID hash
@@ -521,6 +532,57 @@ where
         .await
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ObservedManifestStats {
+    pub(crate) max_page_bytes: usize,
+    pub(crate) observed_metadata_bytes: usize,
+    pub(crate) first_draft_page_cid: Option<Cid>,
+}
+
+struct TrackingManifestPageLookup<'a, M: ManifestPageLookup + ?Sized> {
+    inner: &'a M,
+    max_page_bytes: Cell<usize>,
+    observed_metadata_bytes: Cell<usize>,
+    first_draft_page_cid: RefCell<Option<Cid>>,
+}
+
+impl<'a, M: ManifestPageLookup + ?Sized> TrackingManifestPageLookup<'a, M> {
+    const fn new(inner: &'a M) -> Self {
+        Self {
+            inner,
+            max_page_bytes: Cell::new(0),
+            observed_metadata_bytes: Cell::new(0),
+            first_draft_page_cid: RefCell::new(None),
+        }
+    }
+
+    fn finish(self) -> ObservedManifestStats {
+        ObservedManifestStats {
+            max_page_bytes: self.max_page_bytes.get(),
+            observed_metadata_bytes: self.observed_metadata_bytes.get(),
+            first_draft_page_cid: self.first_draft_page_cid.into_inner(),
+        }
+    }
+}
+
+impl<M: ManifestPageLookup + ?Sized> ManifestPageLookup for TrackingManifestPageLookup<'_, M> {
+    fn lookup_manifest_page(&self, page_cid: &Cid) -> Option<Cow<'_, [u8]>> {
+        let bytes = self.inner.lookup_manifest_page(page_cid)?;
+        let len = bytes.len();
+        if len > self.max_page_bytes.get() {
+            self.max_page_bytes.set(len);
+        }
+        self.observed_metadata_bytes
+            .set(self.observed_metadata_bytes.get().saturating_add(len));
+        if self.first_draft_page_cid.borrow().is_none()
+            && check_cid_verifiable(page_cid, FormatPolicy::DurableOnly).is_err()
+        {
+            *self.first_draft_page_cid.borrow_mut() = Some(page_cid.clone());
+        }
+        Some(bytes)
+    }
+}
+
 pub(crate) fn collect_shard_inventory_pure<M, O, F>(
     descriptor: &ShardDescriptor,
     manifest_pages: &M,
@@ -534,10 +596,17 @@ where
     O: RawObjectLookup + ?Sized,
     F: FnMut(&Cid, &[u8]),
 {
-    let verified_manifest = match verify_manifest(descriptor, manifest_pages, bounds, policy)? {
+    let tracker = TrackingManifestPageLookup::new(manifest_pages);
+    let verification = verify_manifest(descriptor, &tracker, bounds, policy)?;
+    let manifest_stats = tracker.finish();
+    let verified_manifest = match verification {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
-            return Ok(incomplete_manifest_report(descriptor, missing_pages));
+            return Ok(incomplete_manifest_report(
+                descriptor,
+                missing_pages,
+                manifest_stats,
+            ));
         }
     };
 
@@ -582,6 +651,7 @@ where
     Ok(finish_inventory_report(
         descriptor,
         verified_manifest,
+        manifest_stats,
         verified_objects,
         verified_bytes,
         missing_objects,
@@ -603,10 +673,17 @@ where
     S: LocalStore + ?Sized,
     F: FnMut(&Cid, &[u8]),
 {
-    let verified_manifest = match verify_manifest(descriptor, manifest_pages, bounds, policy)? {
+    let tracker = TrackingManifestPageLookup::new(manifest_pages);
+    let verification = verify_manifest(descriptor, &tracker, bounds, policy)?;
+    let manifest_stats = tracker.finish();
+    let verified_manifest = match verification {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
-            return Ok(incomplete_manifest_report(descriptor, missing_pages));
+            return Ok(incomplete_manifest_report(
+                descriptor,
+                missing_pages,
+                manifest_stats,
+            ));
         }
     };
 
@@ -679,6 +756,7 @@ where
     Ok(finish_inventory_report(
         descriptor,
         verified_manifest,
+        manifest_stats,
         verified_objects,
         verified_bytes,
         missing_objects,
@@ -690,6 +768,7 @@ where
 fn incomplete_manifest_report(
     descriptor: &ShardDescriptor,
     missing_pages: Vec<Cid>,
+    manifest_stats: ObservedManifestStats,
 ) -> ShardInventoryReport {
     let missing_manifest_pages: BTreeSet<Cid> = missing_pages.into_iter().collect();
     ShardInventoryReport {
@@ -701,6 +780,9 @@ fn incomplete_manifest_report(
             unverifiable_objects: Vec::new(),
         },
         manifest: None,
+        max_manifest_page_bytes: manifest_stats.max_page_bytes,
+        observed_manifest_metadata_bytes: manifest_stats.observed_metadata_bytes,
+        first_draft_manifest_page_cid: manifest_stats.first_draft_page_cid,
         verified_objects: BTreeSet::new(),
         verified_bytes: 0,
         missing_manifest_pages,
@@ -710,15 +792,21 @@ fn incomplete_manifest_report(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_inventory_report(
     descriptor: &ShardDescriptor,
     verified_manifest: VerifiedManifest,
+    manifest_stats: ObservedManifestStats,
     verified_objects: BTreeSet<Cid>,
     verified_bytes: u64,
     missing_objects: BTreeSet<Cid>,
     corrupt_local_objects: BTreeSet<Cid>,
     unverifiable_objects: BTreeSet<Cid>,
 ) -> ShardInventoryReport {
+    debug_assert_eq!(
+        manifest_stats.observed_metadata_bytes,
+        verified_manifest.manifest_metadata_bytes()
+    );
     let status = if missing_objects.is_empty()
         && corrupt_local_objects.is_empty()
         && unverifiable_objects.is_empty()
@@ -742,6 +830,9 @@ fn finish_inventory_report(
         descriptor: descriptor.clone(),
         status,
         manifest: Some(verified_manifest),
+        max_manifest_page_bytes: manifest_stats.max_page_bytes,
+        observed_manifest_metadata_bytes: manifest_stats.observed_metadata_bytes,
+        first_draft_manifest_page_cid: manifest_stats.first_draft_page_cid,
         verified_objects,
         verified_bytes,
         missing_manifest_pages: BTreeSet::new(),
