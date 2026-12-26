@@ -8,12 +8,12 @@ use crate::json::JsonValue;
 use super::ScorecardReport;
 use super::summaries::{is_percentile_censored, nearest_rank_u64};
 
-/// Exact integer Stage 1 Opening Speed measurements for a single seed.
+/// Exact integer Opening Speed measurements for a single seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeedOpeningSpeed {
     /// Total eligible honest read attempts initiated during `[t_warm, t_end - T_read_max]`.
     pub eligible_read_attempts: u64,
-    /// Eligible attempts that received, decoded, and CID-verified the full path `R -> B -> P`.
+    /// Eligible attempts that decoded and CID-verified the path to a page or DAG leaf.
     pub verified_complete_reads: u64,
     /// Completed eligible reads that issued at least one outbound `PeerTransport` call.
     pub completed_remote_reads: u64,
@@ -43,7 +43,7 @@ pub struct SeedOpeningSpeed {
     /// eligible remote read attempts (including retries, corrupt responses, and
     /// failed/aborted attempts).
     pub total_honest_read_wire_bytes: u64,
-    /// Total verified plaintext page bytes delivered by completed eligible
+    /// Total verified plaintext page or leaf bytes delivered by completed eligible
     /// remote reads.
     pub verified_useful_read_bytes: u64,
     /// Total CID-verified remote path objects fetched across eligible reads.
@@ -51,7 +51,7 @@ pub struct SeedOpeningSpeed {
 }
 
 impl SeedOpeningSpeed {
-    /// Compute per-seed Stage 1 Opening Speed metrics from raw integer samples.
+    /// Compute per-seed Opening Speed metrics from raw integer samples.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn from_raw(
@@ -129,6 +129,13 @@ impl SeedOpeningSpeed {
 
 /// Build the canonical JSON object for an active Dimension 1 (`opening_speed`)
 /// section on a [`ScorecardReport`].
+///
+/// `read_success_rate.per_seed_counts` pairs verified completions with eligible
+/// attempts. `read_bandwidth_amplification.per_seed_bytes` pairs all eligible
+/// remote wire bytes with useful bytes from successful remote reads only.
+/// `ttfp_p50_ms` and `ttfp_p95_ms` use verified completions; `censored` flags
+/// any seed below the corresponding success percentile. No completions means
+/// null latency, not zero. The p99 and local hit rate are diagnostics.
 #[must_use]
 pub(super) fn opening_speed_dimension_to_json(report: &ScorecardReport) -> JsonValue {
     let mut metrics = BTreeMap::new();

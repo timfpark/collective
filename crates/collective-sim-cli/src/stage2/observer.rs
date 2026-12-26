@@ -222,6 +222,11 @@ struct Stage2ObserverState {
 }
 
 impl Stage2ObserverState {
+    /// Count logical plaintext once per `(leaf_position, revision)` across
+    /// editions still in the corpus, including any retirement grace period.
+    /// Shared CIDs at different positions count separately; replicas and
+    /// access envelopes add no useful bytes. In contrast, `pre_depart_bytes`
+    /// counts every occurrence in every active edition at departure.
     fn current_u_corpus_bytes(&self) -> u64 {
         let mut unique_logical_leaves: BTreeMap<(usize, u64), u64> = BTreeMap::new();
         for edition in &self.editions {
@@ -238,6 +243,9 @@ impl Stage2ObserverState {
             .fold(0u64, |acc, &len| acc.saturating_add(len))
     }
 
+    /// Charge each surviving honest store's actual durable usage, including
+    /// metadata, corrupt bytes, and unreclaimed orphans. Only the last sample
+    /// at one instant contributes to the next nonzero time interval.
     fn record_storage_sample_locked(&mut self, at_ns: u64) {
         let mut total_durable = 0u64;
         let mut total_obj = 0u64;

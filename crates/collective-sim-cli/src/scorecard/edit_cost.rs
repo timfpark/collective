@@ -295,6 +295,17 @@ impl SeedEditCost {
 }
 
 /// Aggregated multi-seed ADR 0008 Dimension 4 (Edit Cost) report.
+///
+/// Each seed contributes p50 and p95 across scheduled edits, never sums.
+/// `shards_changed_per_edit_*` stores `per_seed_counts` in `objects_pre_sharding`
+/// (the exact CID set difference). `bytes_sent_per_edit_*` stores `per_seed_bytes`.
+/// `edit_propagation_time_*_s` pairs raw `per_seed_ns` with summaries in seconds.
+/// Transmissions include normal control traffic but exclude reader-scoped calls.
+///
+/// An uncommitted edit nulls all six values for that seed. A committed edit
+/// that misses convergence nulls only bytes and durations. Either clears
+/// `edit_converged` for the seed and dimension. `diagnostics.per_seed_edits`
+/// retains observed work even when no completed transfer can be reported.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditCostReport {
     pub edit_converged: bool,

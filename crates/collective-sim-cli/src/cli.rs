@@ -1,4 +1,9 @@
 //! Command-line argument parsing for `collective-sim-cli`.
+//!
+//! [`usage_text`] lists required flags and defaults. [`parse_cli_args`] errors
+//! exit with code 2; file validation and execution happen after parsing and
+//! fail with code 1. A report can be written before a safety or floor failure
+//! is reported, so callers must check the exit code, not just file existence.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,6 +33,12 @@ pub enum CliCommand {
 }
 
 /// Arguments for `collective-sim-cli run`.
+///
+/// Pass paths for `--scenario` and `--profile`; only suites interpret
+/// `--scenario` as a name filter. The explicit `--seeds` list determines
+/// report order even if the manifest declares seeds. Without `--seed-set-id`,
+/// the runner labels the list `seed-N` or `seeds-FIRST-LAST-nCOUNT`.
+/// `--output` writes JSON separately from the human summary on stdout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunArgs {
     pub scenario: PathBuf,
@@ -970,7 +981,8 @@ fn parse_history_args(items: &[String]) -> Result<CliCommand, CliError> {
 }
 
 /// Parse a comma-separated list of unique `u64` seeds (allowing inclusive
-/// `start..=end` ranges).
+/// `start..=end` ranges). Preserve input order, reject overlaps within a
+/// list, and limit each range to 10,000 seeds.
 pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
     parse_seed_list_for_flag(raw, "--seeds")
 }

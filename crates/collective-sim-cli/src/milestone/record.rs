@@ -128,6 +128,17 @@ enum PreviousSource {
 /// Record a canonical sorted-key JSON milestone snapshot from `--baseline`
 /// and `--thresholds` (with optional `--previous` deltas) and write it to
 /// `options.out`.
+///
+/// `--definition-override` and `--amendment` prefer a `dimension.metric`
+/// selector over a `dimension` selector. An unscoped amendment is the CLI
+/// fallback. CLI values (including `--rebaseline-id`) take precedence over
+/// threshold metadata, then canonical defaults. Unmatched selectors are errors.
+///
+/// A previous milestone supplies a difference of medians (`median_diff`).
+/// A raw baseline supplies per-seed pairs for a `paired_median` and bootstrap
+/// interval. Activation, incompatible series identities, and failed or
+/// unmeasurable measurements produce a `not_comparable` reason instead.
+/// Success means the snapshot was written, not that every floor passed.
 pub fn record_milestone(options: &RecordOptions) -> Result<RecordSummary, MilestoneError> {
     validate_milestone_id(&options.id)?;
     if options.title.trim().is_empty() {
@@ -1073,7 +1084,7 @@ fn compute_paired_bootstrap_delta(
 }
 
 /// Evaluate the status of one milestone metric against a current
-/// [`HistoryMetricThreshold`], honoring profile safety invariants,
+/// [`HistoryMetricThreshold`](super::HistoryMetricThreshold), honoring profile safety invariants,
 /// unmeasurability, convergence failure, censoring, floor, worst-seed floor,
 /// and target.
 #[must_use]

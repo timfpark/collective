@@ -106,8 +106,9 @@ impl SuiteProfileEntry {
     }
 }
 
-/// Combined canonical ADR 0008 scorecard report spanning all active scenarios
-/// across both `direct` and `tor` link profiles.
+/// Combined canonical ADR 0008 scorecard report spanning selected scenarios
+/// across `direct` and `tor`, plus a separate `dual` profile for Full ADR and
+/// Holdout. Provenance includes both per-file and aggregate input hashes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SuiteScorecardReport {
     pub provenance: SuiteProvenance,
