@@ -17,7 +17,9 @@ edition without changing its identity
 - Start with the [`CollectionId`](../../src/collection/id.rs) derived from
   the initial policy. Use [`verify_policy_chain`](../../src/collection/verify.rs)
   to check governance endorsements before `verify_signed_head` checks the
-  publishers' signatures against that chain.
+  publishers' signatures against that chain. For paged input, start with
+  genesis and call `VerifiedPolicyChain::verify_and_append` for each next
+  record with the same bounds, format policy and governance verifier.
 - Check [head freshness](../../src/collection/head.rs) separately with
   `evaluate_head_freshness`. A stale head warrants a warning, not rejection.
 

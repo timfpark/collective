@@ -167,6 +167,42 @@ impl VerifiedPolicyChain {
     pub fn as_anchor(&self) -> PolicyAnchor {
         PolicyAnchor::new(self.active_policy_seq(), self.active_policy_cid().clone())
     }
+
+    /// Authenticate the next contiguous step of a paged chain without
+    /// rechecking the prefix. Use the same bounds, policy and verifier as
+    /// for genesis. A failed step leaves the verified prefix unchanged.
+    pub fn verify_and_append<F>(
+        &mut self,
+        step: PolicyChainStep<'_>,
+        object_bounds: &ObjectBounds,
+        collection_bounds: &CollectionBounds,
+        policy: FormatPolicy,
+        mut verify_governance: F,
+    ) -> Result<(), CollectionError>
+    where
+        F: FnMut(&GovernancePublicKey, &[u8], &[u8]) -> bool,
+    {
+        collection_bounds.validate()?;
+        if self.entries.len() >= collection_bounds.max_policy_chain_len {
+            return Err(CollectionError::BoundsExceeded {
+                kind: CollectionBoundKind::PolicyChainLength,
+                actual: self.entries.len() + 1,
+                limit: collection_bounds.max_policy_chain_len,
+            });
+        }
+        let entry = verify_successor_step(
+            self.collection_id(),
+            self.entries.len() as u64,
+            self.active_entry(),
+            step,
+            object_bounds,
+            collection_bounds,
+            policy,
+            &mut verify_governance,
+        )?;
+        self.entries.push(entry);
+        Ok(())
+    }
 }
 
 /// Relationship between a verified [`SignedHead`]'s position `(policy_seq, seq)`
@@ -251,24 +287,22 @@ where
     )?;
     entries.push(genesis_entry);
 
-    for (idx, step) in input.successors.iter().enumerate() {
-        let expected_seq = (idx + 1) as u64;
-        let prev = &entries[idx];
-        let entry = verify_successor_step(
-            expected_collection_id,
-            expected_seq,
-            prev,
-            *step,
+    let mut chain = VerifiedPolicyChain {
+        collection_id: expected_collection_id.clone(),
+        entries,
+    };
+    for &step in input.successors {
+        chain.verify_and_append(
+            step,
             object_bounds,
             collection_bounds,
             policy,
             &mut verify_governance,
         )?;
-        entries.push(entry);
     }
 
     if let Some(anchor) = anchor {
-        let tip_seq = (entries.len() - 1) as u64;
+        let tip_seq = chain.active_policy_seq();
         if tip_seq < anchor.accepted_policy_seq {
             return Err(CollectionError::PolicyRollback {
                 incoming_policy_seq: tip_seq,
@@ -281,7 +315,7 @@ where
                 accepted_policy_seq: anchor.accepted_policy_seq,
             }
         })?;
-        let at_anchor = &entries[anchor_idx];
+        let at_anchor = &chain.entries[anchor_idx];
         if at_anchor.policy_cid != anchor.accepted_policy_cid {
             return Err(CollectionError::PolicyAnchorMismatch {
                 policy_seq: anchor.accepted_policy_seq,
@@ -291,10 +325,7 @@ where
         }
     }
 
-    Ok(VerifiedPolicyChain {
-        collection_id: expected_collection_id.clone(),
-        entries,
-    })
+    Ok(chain)
 }
 
 fn verify_genesis_step(

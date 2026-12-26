@@ -1,9 +1,9 @@
 //! Position-scoped publisher evidence and atomic supersession.
 
 use collective_object::{
-    CollectionError, CollectionId, EquivocationProof, HeadConflictClassification, SignedHead,
-    VerifiedPolicyChain, classify_head_conflict, decode_signed_head, encode_signed_head,
-    encode_signed_head_body, verify_equivocation_proof,
+    Cid, CollectionError, CollectionId, EquivocationProof, HeadConflictClassification,
+    HeadPosition, SignedHead, VerifiedPolicyChain, classify_head_conflict, decode_signed_head,
+    encode_signed_head, encode_signed_head_body, verify_equivocation_proof,
 };
 
 use crate::{Host, host::MetadataMutation};
@@ -14,18 +14,18 @@ use super::super::{
 };
 use super::{SupersededConflict, decode_records, encode_records};
 
-fn position_key(head: &SignedHead) -> Vec<u8> {
+fn position_key(id: &CollectionId, position: HeadPosition) -> Vec<u8> {
     [
-        head.collection_id().as_canonical_bytes(),
-        &head.policy_seq().to_be_bytes(),
-        &head.seq().to_be_bytes(),
+        id.as_canonical_bytes(),
+        &position.policy_seq.to_be_bytes(),
+        &position.seq.to_be_bytes(),
     ]
     .concat()
 }
 
 // An operator can select the other governance branch at this same epoch.
 pub(in crate::collection) fn conflict_key(head: &SignedHead) -> Vec<u8> {
-    let mut key = position_key(head);
+    let mut key = position_key(head.collection_id(), head.position());
     key.extend_from_slice(head.policy_cid().as_canonical_bytes());
     key
 }
@@ -121,25 +121,13 @@ impl Host {
         verifier: &dyn CollectionVerifier,
     ) -> Result<bool, CollectionStateError> {
         let first = &incoming[0];
-        let mut key = conflict_key(first);
         let current = state.latest_verified_head.as_ref().filter(|head| {
             head.position() == first.position() && head.policy_cid() == first.policy_cid()
         });
         let mut ops = Vec::new();
-        let mut heads = Vec::new();
-        if let Some(bytes) = self.store.get_metadata(&CONFLICTS, &key).await? {
-            heads = self.decode_candidates(&bytes)?;
-        } else if let Some(bytes) = self
-            .store
-            .get_metadata(&CONFLICTS, &position_key(first))
-            .await?
-        {
-            let old = self.decode_candidates(&bytes)?;
-            if old[0].policy_cid() == first.policy_cid() {
-                heads = old;
-                key = position_key(first);
-            }
-        }
+        let (key, mut heads) = self
+            .retained_heads_locked(first.collection_id(), first.position(), first.policy_cid())
+            .await?;
         if heads.is_empty()
             && let Some(head) = current
         {
@@ -182,6 +170,27 @@ impl Host {
         Ok(conflict)
     }
 
+    /// Direct proofs may precede or outlive the local head at this position.
+    pub(in crate::collection) async fn retained_heads_locked(
+        &self,
+        id: &CollectionId,
+        position: HeadPosition,
+        policy_cid: &Cid,
+    ) -> Result<(Vec<u8>, Vec<SignedHead>), CollectionStateError> {
+        let legacy = position_key(id, position);
+        let key = [legacy.as_slice(), policy_cid.as_canonical_bytes()].concat();
+        if let Some(bytes) = self.store.get_metadata(&CONFLICTS, &key).await? {
+            return Ok((key, self.decode_candidates(&bytes)?));
+        }
+        if let Some(bytes) = self.store.get_metadata(&CONFLICTS, &legacy).await? {
+            let old = self.decode_candidates(&bytes)?;
+            if old[0].policy_cid() == policy_cid {
+                return Ok((legacy, old));
+            }
+        }
+        Ok((key, Vec::new()))
+    }
+
     fn decode_candidates(&self, bytes: &[u8]) -> Result<Vec<SignedHead>, CollectionStateError> {
         let heads = decode_records(bytes, CONFLICT_BOUNDS.max_head_candidates + 2, |record| {
             decode_signed_head(record, &BOUNDS, self.config.policy)
@@ -202,7 +211,7 @@ impl Host {
         let heads = self.decode_candidates(bytes)?;
         let first = &heads[0];
         let canonical_key = conflict_key(first);
-        let legacy = key == position_key(first);
+        let legacy = key == position_key(first.collection_id(), first.position());
         if !legacy && key != canonical_key {
             return Err(corrupt("head conflict at wrong position"));
         }

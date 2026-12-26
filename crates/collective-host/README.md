@@ -10,8 +10,9 @@
 `collective-host` coordinates local-first reads, writes, edits, commits, and
 publication over immutable Merkle directed acyclic graphs (DAGs). It keeps
 [living collection heads](./docs/external/collection.md) separate from
-offline commits and the last readable edition. It preserves conflicting
-signatures and lets authorized editors reconcile and audit competing heads. `Host`
+offline commits and the last readable edition. It exchanges policies, heads,
+and proofs with [peers in the collection's scope](./docs/external/peer.md#living-collections)
+and lets authorized editors reconcile and audit competing heads. `Host`
 uses injected runtime, storage, and transport capabilities, so the same
 protocol runs in simulation without depending on the simulator
 ([ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).

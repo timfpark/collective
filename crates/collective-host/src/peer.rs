@@ -16,6 +16,9 @@ use collective_transport::{
     PeerHandler, PeerId, PeerTransport, TransportError,
 };
 
+use crate::collection::wire::{
+    CollectionAccess, CollectionService, is_collection_control_operation,
+};
 use crate::replication::{CompletenessCheckError, HostControlState, evaluate_has_object_durable};
 use crate::shard::state::ShardHostState;
 use crate::shard_replication::ShardControlState;
@@ -358,9 +361,13 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 ///   strictly opaque), surfacing [`PeerClientError::UnknownEnvelopeVersion`]
 ///   and [`PeerClientError::InvalidEnvelope`] without penalizing the serving
 ///   peer.
+///
+/// Living-collection control calls require [`Self::with_collection_scope`]
+/// or a client from [`crate::Host::new_for_collection`].
 #[derive(Clone)]
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
     pub(crate) transport: T,
+    pub(crate) collection: Option<CollectionAccess>,
     pub(crate) bounds: ObjectBounds,
     pub(crate) shard_bounds: ShardBounds,
     pub(crate) policy: FormatPolicy,
@@ -386,6 +393,7 @@ impl<T: PeerTransport> PeerClient<T> {
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
+            collection: None,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
@@ -843,9 +851,13 @@ impl<T: PeerTransport> PeerClient<T> {
 ///   object with an unfamiliar envelope is present but cannot establish
 ///   `complete_copy`. `OP_LIST_ROOTS` lists tracked CIDs in canonical order
 ///   (none on a standalone handler), not confirmed durable copies.
+/// - [`crate::Host::new_for_collection`] enables read-only collection calls.
+///   On a private endpoint, check the authenticated caller before dispatching
+///   any operation, including untyped object and shard probes.
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
     pub(crate) store: Arc<S>,
+    pub(crate) collection: Option<CollectionService>,
     pub(crate) bounds: ObjectBounds,
     pub(crate) shard_bounds: ShardBounds,
     pub(crate) policy: FormatPolicy,
@@ -876,6 +888,7 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
     pub fn new(store: S) -> Self {
         Self {
             store: Arc::new(store),
+            collection: None,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
@@ -977,6 +990,13 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
         Box::pin(async move {
             if ctx.is_cancelled() {
                 return Err(TransportError::Cancelled);
+            }
+
+            if let Some(service) = &self.collection {
+                service.admit(ctx.peer_id())?;
+                if is_collection_control_operation(&op) {
+                    return service.handle_request(ctx, &op, &payload).await;
+                }
             }
 
             if op == OP_GET_OBJECT {
@@ -1083,6 +1103,9 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
         Box::pin(async move {
             if ctx.is_cancelled() {
                 return Err(TransportError::Cancelled);
+            }
+            if let Some(service) = &self.collection {
+                service.admit(ctx.peer_id())?;
             }
             self.handle_shard_stream(ctx, &op, payload).await
         })

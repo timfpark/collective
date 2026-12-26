@@ -11,6 +11,7 @@ exercise it.
 | [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire/dag_edits.rs) |
 | [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history/main.rs), [DAG and commit codecs](../../tests/dag_edits_commits_retire/codecs_and_security.rs) |
 | [Living collection state and publication](./collection.md) | [Collection restarts and transitions](../../tests/collection.rs) |
+| [Scoped collection wire exchange](./peer.md#living-collection-dispatch) | [Admission, paging and peer faults](../../tests/collection/wire.rs) |
 | [Conflict quarantine, resolution and audit](./collection.md#conflict-evidence-and-review) | [Forks and recovery](../../tests/collection/conflicts.rs), [Resolution and warnings](../../tests/collection/resolution.rs) |
 | [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs), [Commit chaining and retirement](../../tests/dag_edits_commits_retire/commits_and_retire.rs) |
 | [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |

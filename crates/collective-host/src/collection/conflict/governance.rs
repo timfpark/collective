@@ -256,6 +256,33 @@ impl Host {
         Ok(())
     }
 
+    /// Recheck only the requested epoch, never enumerate unrelated evidence
+    /// on behalf of a peer.
+    pub(in crate::collection) async fn load_fork_at_locked(
+        &self,
+        state: &mut CollectionState,
+        epoch: u64,
+        verifier: &dyn CollectionVerifier,
+    ) -> Result<(), CollectionStateError> {
+        let id = state.policy_chain.collection_id();
+        if let Some(bytes) = self
+            .store
+            .get_metadata(&CONFLICTS, &epoch_key(id, epoch))
+            .await?
+        {
+            self.restore_fork_locked(state, &epoch.to_be_bytes(), &bytes, verifier)
+                .await?;
+        } else if let Some(bytes) = self
+            .store
+            .get_metadata(&CONFLICTS, id.as_canonical_bytes())
+            .await?
+        {
+            self.restore_fork_locked(state, &[], &bytes, verifier)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn restore_fork_locked(
         &self,
         state: &mut CollectionState,

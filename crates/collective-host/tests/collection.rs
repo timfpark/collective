@@ -4,6 +4,8 @@
 mod conflicts;
 #[path = "collection/resolution.rs"]
 mod resolution;
+#[path = "collection/wire.rs"]
+mod wire;
 
 use std::future::Future;
 use std::pin::pin;
@@ -77,18 +79,22 @@ impl Fixture {
         }
     }
 
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::new(
+            self.clock.clone(),
+            Arc::new(ChaCha20RngSource::new(7)),
+            TaskGroup::new(Arc::new(Offline)),
+            self.network.clone(),
+            self.store.clone(),
+        )
+    }
+
     fn host(&self) -> Host {
         Host::new(
             HostConfig::new(PeerId::new("local"))
                 .with_known_peers([PeerId::new("unscoped")])
                 .with_commit_bounds(self.bounds),
-            HostCapabilities::new(
-                self.clock.clone(),
-                Arc::new(ChaCha20RngSource::new(7)),
-                TaskGroup::new(Arc::new(Offline)),
-                self.network.clone(),
-                self.store.clone(),
-            ),
+            self.capabilities(),
         )
     }
 

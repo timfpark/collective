@@ -462,20 +462,14 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
         &bad_enc2.policy_cid,
         &[gov_key(0x20), gov_key(0x30)],
     );
-    let err = verify_policy_chain(
+    let mut prefix = verify_policy_chain(
         &enc0.collection_id,
         PolicyChainInput::new(
             &enc0.raw_bytes,
-            &[
-                PolicyChainStep {
-                    raw_policy_bytes: &enc1.raw_bytes,
-                    endorsement: &end1,
-                },
-                PolicyChainStep {
-                    raw_policy_bytes: &bad_enc2.raw_bytes,
-                    endorsement: &bad_end2,
-                },
-            ],
+            &[PolicyChainStep {
+                raw_policy_bytes: &enc1.raw_bytes,
+                endorsement: &end1,
+            }],
         ),
         None,
         &obj_bounds,
@@ -483,7 +477,19 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
         FormatPolicy::AllowDraft,
         fixture_verify_governance,
     )
-    .expect_err("wrong hash must be NonCanonicalFormat");
+    .expect("verified prefix");
+    let err = prefix
+        .verify_and_append(
+            PolicyChainStep {
+                raw_policy_bytes: &bad_enc2.raw_bytes,
+                endorsement: &bad_end2,
+            },
+            &obj_bounds,
+            &col_bounds,
+            FormatPolicy::AllowDraft,
+            fixture_verify_governance,
+        )
+        .expect_err("wrong hash must be NonCanonicalFormat");
     assert_eq!(
         err,
         CollectionError::NonCanonicalFormat {
@@ -492,6 +498,20 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
             actual: HashAlgorithm::DRAFT_SHA256.as_u8(),
         }
     );
+    assert_eq!(prefix.active_policy_cid(), &enc1.policy_cid);
+    prefix
+        .verify_and_append(
+            PolicyChainStep {
+                raw_policy_bytes: &enc2.raw_bytes,
+                endorsement: &end2,
+            },
+            &obj_bounds,
+            &col_bounds,
+            FormatPolicy::AllowDraft,
+            fixture_verify_governance,
+        )
+        .expect("a rejected page leaves the prefix usable");
+    assert_eq!(prefix, chain);
 
     // UnsupportedFormat: P0 scheduling unknown hash 0x82 is accepted at epoch 0,
     // and verifying epoch 1 yields UnsupportedFormat (PolicyGap), never NonCanonicalFormat.

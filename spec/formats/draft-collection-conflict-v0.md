@@ -428,6 +428,11 @@ decisions, not additional wire fields. Resolution uses ordinary
 `SignedHead`. Intermediate commits still link only their data roots. Reader
 rosters remain opaque inside [`AccessEnvelope`](./draft-object-v0.md);
 neither roster identities nor read keys enter conflict records.
+The [scoped peer exchange](../../crates/collective-host/src/collection/wire/mod.rs)
+serves publisher proofs by position. Governance replies carry the canonical
+proof or disjoint fork alongside the exact competing policy objects in
+endorsement order. These objects are verified against the shared parent;
+they are not new fields of the conflict record.
 
 ## 9. Normative `draft-collection-conflict-v0` bounds and fault attribution
 
