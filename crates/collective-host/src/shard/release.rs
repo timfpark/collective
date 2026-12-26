@@ -382,7 +382,7 @@ impl Host {
         //    (a) surviving retained shards (fail-closed),
         //    (b) active concurrent shard admissions & cache reservations, and
         //    (c) independent pins + explicit retained_roots (fail-closed,
-        //        sharing retire.rs's blind visible-link GC contract).
+        //        sharing the `retire` module's blind visible-link GC contract).
         let mut protected_objects = self.shard_state.protected_object_cids(None);
         let mut protected_manifest_pages = self.shard_state.protected_manifest_page_cids(None);
 
