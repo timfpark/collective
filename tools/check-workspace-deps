@@ -12,6 +12,7 @@ const {
 
 const VALID_KINDS = new Set(["kit", "contract", "implementation", "binary"]);
 const VALID_RUNTIMES = new Set(["no_std", "deterministic", "io", "isolated"]);
+const CRATE_DOC_DIRS = ["docs/external", "docs/internal"];
 const LIB_TARGET_KINDS = new Set([
   "lib",
   "rlib",
@@ -96,7 +97,7 @@ function parseArgs(argv) {
       process.stdout.write(
         "Usage: check-workspace-deps [--manifest-path <path>] [--print-check-plan]\n\n" +
           "Enforce ADR 0007 Cargo workspace kind, runtime, target, lint, feature,\n" +
-          "and transitive external-dependency policies.\n"
+          "and transitive external-dependency policies, plus crate documentation layout.\n"
       );
       process.exit(0);
     }
@@ -1317,6 +1318,29 @@ function computeEdgeClippyPlan(
   return { edgeClippyAllFeatures, edgeClippyCustom };
 }
 
+function readRequiredCrateDoc({ name, pkgDirReal, relDir }, file, errors) {
+  const filePath = path.join(pkgDirReal, file);
+  try {
+    // Only the original crate README check follows symlinks.
+    const stat =
+      file === "README.md" ? fs.statSync(filePath) : fs.lstatSync(filePath);
+    if (stat.isFile()) {
+      const text = fs.readFileSync(filePath, "utf8");
+      if (text.trim().length > 0) {
+        return text;
+      }
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") {
+      throw err;
+    }
+  }
+  errors.push(
+    `crate "${name}" (${relDir}): missing non-empty ${path.join(relDir, file)}`
+  );
+  return null;
+}
+
 function parseCrateReadmeMetadata(readmeText) {
   const masked = maskIgnoredMarkdown(readmeText);
   const kinds = [];
@@ -1336,6 +1360,44 @@ function parseCrateReadmeMetadata(readmeText) {
   }
 
   return { kinds, runtimes };
+}
+
+function decodedRelativeLinkPath(target) {
+  const pathPart = extractRelativePath(target);
+  if (pathPart === null) {
+    return null;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch (err) {
+    if (!(err instanceof URIError)) {
+      throw err;
+    }
+    decoded = pathPart;
+  }
+  return path.isAbsolute(decoded) ? null : decoded;
+}
+
+function validateCrateDocLinks({ name, pkgDirReal, relDir }, file, text, errors) {
+  if (text === null) {
+    return;
+  }
+  const targets = new Set();
+  for (const link of extractMarkdownLinks(text)) {
+    const relative = decodedRelativeLinkPath(link.target);
+    if (relative !== null) {
+      targets.add(path.resolve(pkgDirReal, relative));
+    }
+  }
+  for (const dir of CRATE_DOC_DIRS) {
+    const dirPath = path.join(pkgDirReal, dir);
+    if (!targets.has(dirPath) && !targets.has(path.join(dirPath, "README.md"))) {
+      errors.push(
+        `crate "${name}" (${relDir}): ${path.join(relDir, file)}: missing relative Markdown link to ${dir}/ or ${dir}/README.md`
+      );
+    }
+  }
 }
 
 function validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors) {
@@ -1364,16 +1426,9 @@ function validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors) {
   const crateReadmeRe = /^crates\/[^/]+\/README\.md$/;
 
   for (const link of links) {
-    const relPathPart = extractRelativePath(link.target);
-    if (relPathPart === null) {
+    const decoded = decodedRelativeLinkPath(link.target);
+    if (decoded === null) {
       continue;
-    }
-
-    let decoded = relPathPart;
-    try {
-      decoded = decodeURIComponent(relPathPart);
-    } catch {
-      decoded = relPathPart;
     }
 
     const normalized = path.posix.normalize(decoded);
@@ -1659,26 +1714,18 @@ function main() {
       }
     }
 
-    // 5. Required per-crate README.md and Kind/Runtime metadata sync
-    const readmePath = path.join(pkgDirReal, "README.md");
-    const readmeRel = path.join(relDir, "README.md");
-    let readmeText = null;
-    try {
-      const stat = fs.statSync(readmePath);
-      if (stat.isFile()) {
-        const content = fs.readFileSync(readmePath, "utf8");
-        if (content.trim().length > 0) {
-          readmeText = content;
-        }
+    // 5. Required per-crate documentation and Kind/Runtime metadata sync
+    const readmeText = readRequiredCrateDoc(member, "README.md", errors);
+    if (relDir.startsWith(`crates${path.sep}`)) {
+      const agentsText = readRequiredCrateDoc(member, "AGENTS.md", errors);
+      for (const dir of CRATE_DOC_DIRS) {
+        readRequiredCrateDoc(member, `${dir}/README.md`, errors);
       }
-    } catch {
-      readmeText = null;
+      validateCrateDocLinks(member, "AGENTS.md", agentsText, errors);
+      validateCrateDocLinks(member, "README.md", readmeText, errors);
     }
-    if (readmeText === null) {
-      errors.push(
-        `crate "${name}" (${relDir}): missing non-empty ${readmeRel}`
-      );
-    } else {
+    if (readmeText !== null) {
+      const readmeRel = path.join(relDir, "README.md");
       const { kinds, runtimes } = parseCrateReadmeMetadata(readmeText);
       if (member.kind) {
         if (kinds.length === 0) {
