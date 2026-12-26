@@ -54,12 +54,15 @@ objects and draft format test vectors, local storage and peer transport
 contracts, schema-agnostic Merkle DAG host orchestration (including edits,
 commits, retirement, and naive replication), and the deterministic simulator
 with Stage 1 pull-request scorecard comparison — are implemented and tested in
-CI. The [Tokio adapter](./crates/collective-tokio/README.md) supplies clocks,
-randomness, and task scheduling for standalone hosts. Frozen durable stored
-formats, HTTP, disk storage, Tor, and user-facing CLI/mount workflows are not
-yet built. The [architecture decision records](./docs/adrs/README.md) track
-the choices we make, the alternatives we consider, and the trade-offs we
-accept along the way.
+CI. The [filesystem contract](./crates/collective-fs/README.md) checks
+namespaced application schemas and child links, but does not yet implement
+files or directories. The [Tokio adapter](./crates/collective-tokio/README.md)
+supplies clocks, randomness, and task scheduling for standalone hosts.
+Frozen durable formats, HTTP, disk storage, Tor, and user-facing CLI/mount
+workflows are not yet built. The
+[architecture decision records](./docs/adrs/README.md) track the choices we
+make, the alternatives we consider, and the trade-offs we accept along the
+way.
 
 ## Repository layout
 

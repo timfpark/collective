@@ -75,6 +75,9 @@ impl SerializationCodec {
     /// Unstable Stage 1 draft canonical serializer identifier (draft namespace).
     pub const DRAFT_CANONICAL_V1: Self = Self(0x81);
 
+    /// Draft namespaced entity serialization (ADR 0016), shared across applications.
+    pub const DRAFT_NAMESPACED_V1: Self = Self(0x82);
+
     /// Wraps a raw numeric serialization codec identifier.
     #[must_use]
     pub const fn from_u8(raw: u8) -> Self {
@@ -102,7 +105,7 @@ impl SerializationCodec {
     /// Returns `true` if this build supports this serialization algorithm.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_CANONICAL_V1)
+        matches!(self, Self::DRAFT_CANONICAL_V1 | Self::DRAFT_NAMESPACED_V1)
     }
 }
 
@@ -110,6 +113,7 @@ impl fmt::Debug for SerializationCodec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::DRAFT_CANONICAL_V1 => f.write_str("SerializationCodec::DRAFT_CANONICAL_V1"),
+            Self::DRAFT_NAMESPACED_V1 => f.write_str("SerializationCodec::DRAFT_NAMESPACED_V1"),
             Self(raw) => write!(f, "SerializationCodec(0x{raw:02x})"),
         }
     }
@@ -399,6 +403,15 @@ impl PayloadCodecHeader {
     ///   uses the reserved `0x00` sentinel.
     /// - [`ObjectError::UnsupportedCodec`] naming the exact failing stage and reason.
     pub fn validate(&self, policy: FormatPolicy) -> Result<(), ObjectError> {
+        self.validate_for_serialization(self.serialization, policy)
+    }
+
+    /// A reader must support the declared layout before it asks for a key.
+    pub(crate) fn validate_for_serialization(
+        &self,
+        expected: SerializationCodec,
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
         if self.version.as_u8() == RESERVED_ZERO {
             return Err(ObjectError::MalformedEncoding {
                 detail: "payload codec version 0x00 is reserved",
@@ -424,7 +437,7 @@ impl PayloadCodecHeader {
                 detail: "serialization codec identifier 0x00 is reserved",
             });
         }
-        if !self.serialization.is_supported() {
+        if self.serialization != expected || !self.serialization.is_supported() {
             return Err(ObjectError::UnsupportedCodec {
                 stage: CodecStage::Serialization,
                 id: self.serialization.as_u8(),

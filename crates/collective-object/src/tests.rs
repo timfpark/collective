@@ -1222,6 +1222,47 @@ fn draft_aead_v1_detects_key_commit_auth_ad_and_ciphertext_tampering() {
 }
 
 #[test]
+fn one_byte_entity_readers_do_not_accept_a_namespaced_serialization() {
+    use crate::{
+        CommitBounds, WriteEncryption, decode_access_envelope_object, decode_history_index_object,
+        decode_object_for_ref, encode_object_with_serialization,
+    };
+
+    let bounds = ObjectBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    let object = encode_object_with_serialization(
+        &[],
+        &[0x81, 0x81],
+        SerializationCodec::DRAFT_NAMESPACED_V1,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &bounds,
+        policy,
+    )
+    .unwrap();
+    let raw = object.raw_bytes();
+    let cid = object.cid();
+    let expected = ObjectError::UnsupportedCodec {
+        stage: CodecStage::Serialization,
+        id: 0x82,
+        reason: UnsupportedCodecReason::Unknown,
+    };
+    assert_eq!(
+        decode_object_for_ref(&object.public_ref(), raw, &bounds, policy).unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        decode_access_envelope_object(cid, raw, 1, &bounds, policy).unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        decode_history_index_object(cid, raw, &bounds, &CommitBounds::DRAFT_DEFAULT, policy)
+            .unwrap_err(),
+        expected
+    );
+}
+
+#[test]
 fn decoded_object_debug_redacts_entity_bytes_and_payload_section() {
     use crate::{
         DRAFT_AEAD_NONCE_LEN, WriteEncryption, decode_object_for_ref, encode_object,

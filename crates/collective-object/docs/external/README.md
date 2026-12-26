@@ -3,8 +3,9 @@
 Start at the [crate root](../../src/lib.rs) for re-exports. Follow the Rust
 `//!` and `///` comments for API contracts and the
 [format specifications](../../../../spec/formats/README.md) for exact bytes.
-All current formats are simulation drafts. Use
-[`FormatPolicy::AllowDraft`](../../src/id.rs) only for simulation and tests.
+All current formats are non-durable drafts. Use
+[`FormatPolicy::AllowDraft`](../../src/id.rs) only for simulation, tests or
+the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md#a-narrow-draft-exception).
 
 ## Stored objects and access
 
@@ -22,6 +23,10 @@ All current formats are simulation drafts. Use
   [`canonical_links_from_refs`](../../src/envelope.rs). Pass them and the
   serialized entity to [`encode_object`](../../src/pipeline.rs). The
   [codec header](../../src/codec.rs) names the stages, not keys or schemas.
+- **Serialization:** The original entrypoints require `draft-canonical-v1`.
+  For [namespaced entities](../../../../spec/formats/draft-entity-v0.md),
+  use `encode_object_with_serialization` and `decode_object_with_serialization`
+  with `DRAFT_NAMESPACED_V1`. Applications own the actual entity codecs.
 - **Errors:** Use [`ObjectError::fault_attribution`](../../src/error.rs) to
   distinguish invalid peer bytes from an unverifiable CID or a failure after
   verification, such as a missing key.
