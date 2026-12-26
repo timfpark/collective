@@ -22,6 +22,7 @@ function writeFile(filePath, content) {
 function withTempWorkspace(fn) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "collective-ws-test-"));
   const wsDir = path.join(tmpRoot, "workspace");
+  const catalogPath = path.join(wsDir, "crates", "README.md");
   const extDir = path.join(tmpRoot, "external");
   fs.mkdirSync(wsDir, { recursive: true });
   fs.mkdirSync(extDir, { recursive: true });
@@ -188,6 +189,16 @@ function withTempWorkspace(fn) {
       lines.push(opts.extraRootToml, "");
     }
     writeFile(path.join(wsDir, "Cargo.toml"), lines.join("\n"));
+
+    const catalog = ["# Workspace crates", ""];
+    for (const member of members) {
+      const dir = member.split(path.sep).join("/");
+      if (dir.startsWith("crates/")) {
+        const crate = dir.slice("crates/".length);
+        catalog.push(`- [${crate}](./${crate}/README.md)`);
+      }
+    }
+    writeFile(catalogPath, `${catalog.join("\n")}\n`);
   }
 
   function generateLockfile() {
@@ -220,6 +231,7 @@ function withTempWorkspace(fn) {
     fn({
       tmpRoot,
       wsDir,
+      catalogPath,
       extDir,
       addExternalCrate,
       addCrate,
@@ -255,10 +267,12 @@ function assertFailsWith(res, pattern, context = "") {
 }
 
 describe("tools/check-workspace-deps", () => {
-  it("passes cleanly on an empty workspace", () => {
-    withTempWorkspace(({ writeRootCargo, runChecker }) => {
+  it("checks the catalog even on an empty workspace", () => {
+    withTempWorkspace(({ catalogPath, writeRootCargo, runChecker }) => {
       writeRootCargo({ members: [], defaultMembers: [] });
       assertPasses(runChecker(), "empty workspace");
+      writeFile(catalogPath, "[Removed](./removed/README.md)\n");
+      assertFailsWith(runChecker(), /removed.*does not match any workspace member/);
     });
   });
 
@@ -815,129 +829,136 @@ describe("tools/check-workspace-deps", () => {
     });
   });
 
-  it("validates workspace member README links in root AGENTS.md when present", () => {
-    withTempWorkspace(({ wsDir, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
-      addCrate("collective-runtime", { kind: "kit", runtime: "deterministic" });
-      addCrate("collective-object", { kind: "contract", runtime: "no_std" });
-      const members = ["crates/collective-runtime", "crates/collective-object"];
-      writeRootCargo({ members, defaultMembers: members });
-      generateLockfile();
+  it("requires a non-empty regular crates/README.md", () => {
+    withTempWorkspace(({ wsDir, catalogPath, addCrate, writeRootCargo, runChecker }) => {
+      writeRootCargo({ members: [addCrate("one").relDir] });
+      const required = /missing non-empty crates\/README\.md/;
+      const copy = path.join(wsDir, "copy.md");
+      fs.renameSync(catalogPath, copy);
+      assertFailsWith(runChecker(), required, "missing catalog");
+      writeFile(catalogPath, "  \n\t\n");
+      assertFailsWith(runChecker(), required, "blank catalog");
+      fs.unlinkSync(catalogPath);
+      fs.symlinkSync(copy, catalogPath);
+      assertFailsWith(runChecker(), required, "symlinked catalog");
+    });
+  });
 
-      // Valid root AGENTS.md using both `./crates/...` and `crates/...`, plus
-      // placeholder inline code and a fenced code example that must be ignored.
+  it("matches catalog links to member directories under crates/ only", () => {
+    withTempWorkspace(({ catalogPath, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      const members = [
+        addCrate("one").relDir,
+        addCrate("two", { relDir: "crates/group/second" }).relDir,
+        addCrate("other", { relDir: "packages/other" }).relDir,
+      ];
+      writeRootCargo({ members });
+      generateLockfile();
       writeFile(
-        path.join(wsDir, "AGENTS.md"),
+        catalogPath,
         [
-          "# Workspace Guide",
-          "",
-          "See `./crates/<crate>/README.md` for details.",
+          "# Workspace crates",
           "",
           "| Crate | Link |",
           "| --- | --- |",
-          "| runtime | [`collective-runtime`](./crates/collective-runtime/README.md) |",
-          "| object | [`collective-object`](crates/collective-object/README.md) |",
+          "| one | [`one`](./one/README.md) |",
+          "| two | [Second][two] |",
           "",
-          "```markdown",
-          "[example](./crates/not-a-member/README.md)",
-          "```",
+          "[two]: group/%73econd/README.md#overview",
+          "",
+          "[Project](../README.md) [API](./one/docs/external/README.md)",
           "",
         ].join("\n")
       );
-      assertPasses(runChecker(), "complete root AGENTS.md");
+      assertPasses(runChecker(), "complete catalog without root AGENTS.md");
+    });
+  });
 
-      // Missing workspace member link and stale non-member links (inline + reference).
+  it("reports missing members and stale inline and reference links in crates/README.md", () => {
+    withTempWorkspace(({ catalogPath, addCrate, writeRootCargo, runChecker }) => {
+      writeRootCargo({ members: [addCrate("one").relDir, addCrate("two").relDir] });
       writeFile(
-        path.join(wsDir, "AGENTS.md"),
+        catalogPath,
         [
-          "# Workspace Guide",
+          "# Workspace crates",
           "",
-          "- [`collective-runtime`](./crates/collective-runtime/README.md)",
-          "- [`collective-ghost`](./crates/collective-ghost/README.md)",
-          "- [ref-stale][stale]",
+          "- [One](./one/README.md)",
+          "- [Ghost](./ghost/README.md)",
+          "- [Removed][stale]",
           "",
-          "[stale]: crates/collective-removed/README.md",
+          "[stale]: removed/README.md",
           "",
         ].join("\n")
       );
       const res = runChecker();
       assertFailsWith(
         res,
-        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
-        "missing member in AGENTS.md"
+        /crates\/README\.md: missing relative Markdown link to workspace member "two" \(two\/README\.md\)/
       );
       assertFailsWith(
         res,
-        /AGENTS\.md:4: crate README link "\.\/crates\/collective-ghost\/README\.md" \(crates\/collective-ghost\/README\.md\) does not match any workspace member/,
-        "stale inline crate link in AGENTS.md"
+        /crates\/README\.md:4: crate README link "\.\/ghost\/README\.md" .*does not match any workspace member/
       );
       assertFailsWith(
         res,
-        /AGENTS\.md:7: crate README link "crates\/collective-removed\/README\.md" \(crates\/collective-removed\/README\.md\) does not match any workspace member/,
-        "stale reference crate link in AGENTS.md"
+        /crates\/README\.md:7: crate README link "removed\/README\.md" .*does not match any workspace member/
       );
+    });
+  });
 
-      // Commented-out member links must NOT satisfy workspace membership, and
-      // commented-out stale links must NOT trigger false errors.
+  it("ignores non-relative, commented and fenced catalog links", () => {
+    withTempWorkspace(({ catalogPath, addCrate, writeRootCargo, runChecker }) => {
+      const hidden = addCrate("hidden");
+      writeRootCargo({ members: [addCrate("visible").relDir, hidden.relDir] });
       writeFile(
-        path.join(wsDir, "AGENTS.md"),
+        catalogPath,
         [
-          "# Workspace Guide",
-          "",
-          "- [`collective-runtime`](./crates/collective-runtime/README.md)",
-          "<!-- [`collective-object`](./crates/collective-object/README.md) -->",
-          "<!--",
-          "- [`collective-removed`](./crates/collective-removed/README.md)",
-          "-->",
+          "[Visible][ref]",
+          "[Remote](https://example.org/hidden/README.md)",
+          `[Absolute](<${path.join(hidden.dir, "README.md")}>)`,
+          "<!-- [Hidden](./hidden/README.md) -->",
           "- ```markdown",
-          "  [`collective-object`](./crates/collective-object/README.md)",
-          "  [`collective-example`](./crates/collective-example/README.md)",
+          "  [Hidden](./hidden/README.md)",
+          "  [Example](./example/README.md)",
           "  ```",
           "",
-        ].join("\n")
-      );
-      const commentedRes = runChecker();
-      assertFailsWith(
-        commentedRes,
-        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
-        "commented-out and list-fenced member links do not satisfy AGENTS.md membership"
-      );
-      assert.doesNotMatch(
-        `${commentedRes.stdout}\n${commentedRes.stderr}`,
-        /collective-removed|collective-example/,
-        "commented-out and list-fenced stale links must not trigger false failures"
-      );
-
-      // An incomplete reference label followed by a multiline HTML comment with
-      // a blank line must still mask hidden member/stale links, while a valid
-      // indented reference destination continues to satisfy membership.
-      writeFile(
-        path.join(wsDir, "AGENTS.md"),
-        [
-          "# Workspace Guide",
-          "",
-          "[runtime-ref]:",
-          "    ./crates/collective-runtime/README.md",
+          "[ref]:",
+          "    ./visible/README.md",
           "",
           "[id]:",
           "<!--",
           "",
-          "[`collective-object`](crates/collective-object/README.md)",
-          "[`collective-removed`](crates/collective-removed/README.md)",
+          "[Hidden](hidden/README.md)",
+          "[Removed](removed/README.md)",
           "-->",
           "",
         ].join("\n")
       );
-      const pendingRefRes = runChecker();
-      assertFailsWith(
-        pendingRefRes,
-        /AGENTS\.md: missing relative Markdown link to workspace member "collective-object" \(crates\/collective-object\/README\.md\)/,
-        "hidden link inside multiline comment after pending ref label must not satisfy AGENTS.md membership"
+      const res = runChecker();
+      assertFailsWith(res, /missing relative Markdown link to workspace member "hidden"/);
+      assert.doesNotMatch(res.stderr, /visible|removed|example/);
+    });
+  });
+
+  it("requires an active relative catalog link in root AGENTS.md when present", () => {
+    withTempWorkspace(({ wsDir, catalogPath, addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      writeRootCargo({ members: [addCrate("one").relDir] });
+      generateLockfile();
+      const agentsPath = path.join(wsDir, "AGENTS.md");
+      writeFile(
+        agentsPath,
+        [
+          "[One](./crates/one/README.md)",
+          `[Absolute](<${catalogPath}>)`,
+          "<!-- [Catalog](./crates/README.md) -->",
+          "```md",
+          "[Catalog](./crates/README.md)",
+          "```",
+          "",
+        ].join("\n")
       );
-      assert.doesNotMatch(
-        `${pendingRefRes.stdout}\n${pendingRefRes.stderr}`,
-        /collective-runtime|collective-removed/,
-        "valid indented reference destination satisfies membership and hidden stale link is ignored"
-      );
+      assertFailsWith(runChecker(), /AGENTS\.md: missing relative Markdown link to crates\/README\.md/);
+      writeFile(agentsPath, "[Workspace crates](./crates/README.md)\n");
+      assertPasses(runChecker(), "catalog link without individual member links");
     });
   });
 

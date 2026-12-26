@@ -14,25 +14,12 @@ not guarantees about the current implementation.
 
 | Path | Entrypoint | Scoped guide | Purpose |
 | --- | --- | --- | --- |
-| `crates/` | [`Cargo.toml`](./Cargo.toml), `crates/<crate>/README.md`, `crates/<crate>/docs/` | [`crates/AGENTS.md`](./crates/AGENTS.md), `crates/<crate>/AGENTS.md` | Rust workspace crates (`kit`, `contract`, `implementation`, `binary`) |
+| `crates/` | [`crates/README.md`](./crates/README.md), [`Cargo.toml`](./Cargo.toml) | [`crates/AGENTS.md`](./crates/AGENTS.md), `crates/<crate>/AGENTS.md` | Rust workspace crates (`kit`, `contract`, `implementation`, `binary`) |
 | `spec/` | [`spec/README.md`](./spec/README.md) | [`spec/AGENTS.md`](./spec/AGENTS.md) | Language-neutral stored-format byte specs and test vectors |
 | `scenarios/` | [`scenarios/README.md`](./scenarios/README.md) | [`scenarios/AGENTS.md`](./scenarios/AGENTS.md) | Versioned deterministic simulation manifests and calibrated link profiles |
 | `scorecard/` | [`scorecard/README.md`](./scorecard/README.md) | [`scorecard/AGENTS.md`](./scorecard/AGENTS.md) | Eight-dimension scorecard thresholds, locked baselines, and ADR records |
 | `docs/adrs/` | [`docs/adrs/README.md`](./docs/adrs/README.md) | [`docs/AGENTS.md`](./docs/AGENTS.md), [`docs/adrs/AGENTS.md`](./docs/adrs/AGENTS.md) | Architecture decision records and cross-crate documentation |
 | `tools/` | [`tools/check`](./tools/check), [`tools/check-workspace-deps`](./tools/check-workspace-deps) | — | Workspace policy checks, dual-pass Clippy edge config, and self-tests |
-
-## Workspace crates
-
-| Crate | `kind` | `runtime` | Responsibility |
-| --- | --- | --- | --- |
-| [`collective-runtime`](./crates/collective-runtime/README.md) | `kit` | `deterministic` | Runtime-neutral clock, ChaCha20 RNG, cancellation/task groups, FIFO channels/semaphores, and biased `select` |
-| [`collective-object`](./crates/collective-object/README.md) | `contract` | `no_std` | `#![no_std]` `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`/`ObjectKey`/`AccessEnvelope`, wire codec, and six-step pipeline |
-| [`collective-storage`](./crates/collective-storage/README.md) | `contract` | `deterministic` | `LocalStore` trait, error model, exact capacity-budget math, visible-link completeness evaluator, and `MemoryLocalStore` double |
-| [`collective-transport`](./crates/collective-transport/README.md) | `contract` | `deterministic` | `PeerTransport`/`PeerHandler` traits, `TransportError`, chunked streams, `TransportRouter`, byte-stream seams, and `LoopbackPeerTransport` |
-| [`collective-host`](./crates/collective-host/README.md) | `implementation` | `deterministic` | Schema-agnostic `Host` orchestration, peer wire codecs, CID-verified `PeerClient`/`HostPeerHandler`, Merkle DAG edits/commits/GC, and naive replication |
-| [`collective-sim`](./crates/collective-sim/README.md) | `implementation` | `deterministic` | Single-threaded discrete-event executor, virtual clock, per-host ChaCha20 RNG, crash-consistent `SimLocalStore`, direct/Tor `SimPeerTransport`, and trace fingerprints |
-| [`collective-tokio`](./crates/collective-tokio/README.md) | `implementation` | `io` | Standalone host adapter for monotonic time, OS-seeded random streams, and Tokio-backed task groups |
-| [`collective-sim-cli`](./crates/collective-sim-cli/README.md) | `binary` | `io` | Composition root wiring `collective-host` into `collective-sim`, Stage 1 library fixture, scenario runner, and ADR 0008 scorecard comparator |
 
 ## Key architectural invariants
 

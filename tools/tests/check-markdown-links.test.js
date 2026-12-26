@@ -768,6 +768,7 @@ describe("tools/check-markdown-links", () => {
         path.join(repoDir, "Cargo.toml"),
         '[workspace]\nmembers = []\ndefault-members = []\nresolver = "2"\n'
       );
+      writeFile(path.join(repoDir, "crates", "README.md"), "# Workspace crates\n");
       writeFile(
         path.join(repoDir, "README.md"),
         "# Test\n\nSee [broken](./missing.md).\n"

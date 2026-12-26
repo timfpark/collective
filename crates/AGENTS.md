@@ -39,10 +39,10 @@ deep Rust doc comments:
   [ADR 0007](../docs/adrs/0007-workspace-layout-and-dependency-rules.md) and
   enforced by [`tools/check-workspace-deps`](../tools/check-workspace-deps)),
   workspace dependencies, a concise responsibility summary, and relative links
-  to `./docs/external/README.md` and `./docs/internal/README.md`. Keep root
-  [`AGENTS.md`](../AGENTS.md)'s workspace crate table links to
-  `./crates/<crate>/README.md` intact (enforced by
-  `tools/check-workspace-deps`).
+  to `./docs/external/README.md` and `./docs/internal/README.md`. Keep the
+  corresponding row in [`crates/README.md`](./README.md) up to date.
+  `tools/check-workspace-deps` checks that the catalog links to each
+  `./<crate>/README.md`.
 - **Static per-crate `crates/<crate>/AGENTS.md`:** Every workspace crate
   maintains a short, static `crates/<crate>/AGENTS.md` pointing agents to
   `../AGENTS.md`, `./README.md`, `./docs/external/README.md`, and
@@ -60,21 +60,22 @@ deep Rust doc comments:
 
 ## Workspace rules (ADR 0007)
 
-Every workspace member declares `kind` and `runtime` under
+Use [`crates/README.md`](./README.md) as the authoritative workspace crate
+catalog. Every member declares `kind` and `runtime` under
 `[package.metadata.collective]` in `Cargo.toml`. Rules apply uniformly across
 `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, and
 target-specific dependencies with zero allowlists:
 
 - **Kinds:**
-  - `kit` (`lib` only, zero workspace dependencies): `collective-runtime`.
-  - `contract` (`lib` only, depends only on `contract`/`kit`):
-    `collective-object`, `collective-storage`, `collective-transport`.
-    `collective-storage` and `collective-transport` never depend on each other.
-  - `implementation` (`lib` only, depends only on `contract`/`kit`):
-    `collective-host`, `collective-sim`, `collective-tokio`, and future
-    storage/network/OS adapters. **Zero sibling `implementation` dependencies.**
-  - `binary` (`bin` only, never depended on): composition roots
-    (`collective-sim-cli`, future `collective-cli` and `collective-parity`).
+  - `kit` (`lib` only, zero workspace dependencies): reusable primitives
+    such as `collective-runtime`.
+  - `contract` (`lib` only, depends only on `contract`/`kit`): shared types
+    and interfaces. `collective-storage` and `collective-transport` never
+    depend on each other.
+  - `implementation` (`lib` only, depends only on `contract`/`kit`): protocol
+    logic and adapters. **Zero sibling `implementation` dependencies.**
+  - `binary` (`bin` only, never depended on): composition roots such as
+    `collective-sim-cli`.
 - **Runtime tiers:**
   - `no_std`: compiles as `#![no_std]` + `alloc` with `--no-default-features`
     (`collective-object`).

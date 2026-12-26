@@ -1318,22 +1318,23 @@ function computeEdgeClippyPlan(
   return { edgeClippyAllFeatures, edgeClippyCustom };
 }
 
-function readRequiredCrateDoc({ name, pkgDirReal, relDir }, file, errors) {
-  const filePath = path.join(pkgDirReal, file);
+function readDocFile(filePath, followSymlinks = false) {
   try {
-    // Only the original crate README check follows symlinks.
-    const stat =
-      file === "README.md" ? fs.statSync(filePath) : fs.lstatSync(filePath);
-    if (stat.isFile()) {
-      const text = fs.readFileSync(filePath, "utf8");
-      if (text.trim().length > 0) {
-        return text;
-      }
-    }
+    const stat = followSymlinks ? fs.statSync(filePath) : fs.lstatSync(filePath);
+    return stat.isFile() ? fs.readFileSync(filePath, "utf8") : null;
   } catch (err) {
     if (err.code !== "ENOENT" && err.code !== "ENOTDIR") {
       throw err;
     }
+    return null;
+  }
+}
+
+function readRequiredCrateDoc({ name, pkgDirReal, relDir }, file, errors) {
+  // Within a crate, only its top-level README may be a symlink.
+  const text = readDocFile(path.join(pkgDirReal, file), file === "README.md");
+  if (text?.trim()) {
+    return text;
   }
   errors.push(
     `crate "${name}" (${relDir}): missing non-empty ${path.join(relDir, file)}`
@@ -1379,17 +1380,22 @@ function decodedRelativeLinkPath(target) {
   return path.isAbsolute(decoded) ? null : decoded;
 }
 
+function markdownLinksByPath(baseDir, text) {
+  const targets = new Map();
+  for (const link of extractMarkdownLinks(text)) {
+    const relative = decodedRelativeLinkPath(link.target);
+    if (relative !== null) {
+      targets.set(path.resolve(baseDir, relative), link);
+    }
+  }
+  return targets;
+}
+
 function validateCrateDocLinks({ name, pkgDirReal, relDir }, file, text, errors) {
   if (text === null) {
     return;
   }
-  const targets = new Set();
-  for (const link of extractMarkdownLinks(text)) {
-    const relative = decodedRelativeLinkPath(link.target);
-    if (relative !== null) {
-      targets.add(path.resolve(pkgDirReal, relative));
-    }
-  }
+  const targets = markdownLinksByPath(pkgDirReal, text);
   for (const dir of CRATE_DOC_DIRS) {
     const dirPath = path.join(pkgDirReal, dir);
     if (!targets.has(dirPath) && !targets.has(path.join(dirPath, "README.md"))) {
@@ -1400,56 +1406,46 @@ function validateCrateDocLinks({ name, pkgDirReal, relDir }, file, text, errors)
   }
 }
 
-function validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors) {
-  const agentsPath = path.join(workspaceRootReal, "AGENTS.md");
-  let agentsText = null;
-  try {
-    const stat = fs.statSync(agentsPath);
-    if (stat.isFile()) {
-      agentsText = fs.readFileSync(agentsPath, "utf8");
-    }
-  } catch {
+function validateWorkspaceCatalog(workspaceRootReal, memberByRealpath, errors) {
+  const cratesDir = path.join(workspaceRootReal, "crates");
+  const catalogPath = path.join(cratesDir, "README.md");
+  const agentsText = readDocFile(path.join(workspaceRootReal, "AGENTS.md"), true);
+  if (
+    agentsText !== null &&
+    !markdownLinksByPath(workspaceRootReal, agentsText).has(catalogPath)
+  ) {
+    errors.push("AGENTS.md: missing relative Markdown link to crates/README.md");
+  }
+
+  const catalog = readDocFile(catalogPath);
+  if (!catalog?.trim()) {
+    errors.push("missing non-empty crates/README.md");
     return;
   }
-  if (agentsText === null) {
-    return;
-  }
 
-  const expectedMemberReadmes = new Set();
-  for (const member of members) {
-    const relDirPosix = member.relDir.split(path.sep).join("/");
-    expectedMemberReadmes.add(path.posix.join(relDirPosix, "README.md"));
-  }
-
-  const linkedTargets = new Set();
-  const links = extractMarkdownLinks(agentsText);
-  const crateReadmeRe = /^crates\/[^/]+\/README\.md$/;
-
-  for (const link of links) {
-    const decoded = decodedRelativeLinkPath(link.target);
-    if (decoded === null) {
+  const links = markdownLinksByPath(cratesDir, catalog);
+  for (const { name, pkgDirReal, relDir } of memberByRealpath.values()) {
+    if (!relDir.startsWith(`crates${path.sep}`)) {
       continue;
     }
-
-    const normalized = path.posix.normalize(decoded);
-    linkedTargets.add(normalized);
-
-    if (
-      crateReadmeRe.test(normalized) &&
-      !expectedMemberReadmes.has(normalized)
-    ) {
+    const readme = path.join(pkgDirReal, "README.md");
+    if (!links.has(readme)) {
+      const expected = path.relative(cratesDir, readme).split(path.sep).join("/");
       errors.push(
-        `AGENTS.md:${link.line}: crate README link "${link.target}" (${normalized}) does not match any workspace member`
+        `crates/README.md: missing relative Markdown link to workspace member "${name}" (${expected})`
       );
     }
   }
 
-  for (const member of members) {
-    const relDirPosix = member.relDir.split(path.sep).join("/");
-    const expectedReadme = path.posix.join(relDirPosix, "README.md");
-    if (!linkedTargets.has(expectedReadme)) {
+  for (const [target, link] of links) {
+    const dir = path.dirname(target);
+    if (
+      path.basename(target) === "README.md" &&
+      path.dirname(dir) === cratesDir &&
+      !memberByRealpath.has(dir)
+    ) {
       errors.push(
-        `AGENTS.md: missing relative Markdown link to workspace member "${member.name}" (${expectedReadme})`
+        `crates/README.md:${link.line}: crate README link "${link.target}" (${path.basename(dir)}/README.md) does not match any workspace member`
       );
     }
   }
@@ -1480,7 +1476,7 @@ function main() {
 
   if (workspaceMemberIds.size === 0) {
     const emptyErrors = [];
-    validateRootAgentsWorkspaceMap(workspaceRootReal, [], emptyErrors);
+    validateWorkspaceCatalog(workspaceRootReal, new Map(), emptyErrors);
     if (emptyErrors.length > 0) {
       process.stderr.write(
         `workspace dependency policy check failed (${emptyErrors.length} error${emptyErrors.length === 1 ? "" : "s"}):\n`
@@ -1836,8 +1832,7 @@ function main() {
     }
   }
 
-  // Verify root AGENTS.md workspace crate map when AGENTS.md is present
-  validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors);
+  validateWorkspaceCatalog(workspaceRootReal, memberByRealpath, errors);
 
   // Pass 1 workspace dependency graph checks (matched by canonical realpath across all tables)
   const workspaceAdjacency = new Map();
