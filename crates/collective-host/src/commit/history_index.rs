@@ -419,29 +419,8 @@ impl Host {
             }
         }
 
-        // Partition newest-to-oldest chunks, then encode oldest-to-newest so
-        // each newer page's `prev_index` commits to the canonical CID of its
-        // immediately older page.
-        let chunks: Vec<Vec<Cid>> = entries.chunks(page_size).map(<[Cid]>::to_vec).collect();
-        let mut encoded_pages: Vec<EncodedObject> = Vec::with_capacity(chunks.len());
-        let mut published_rev: Vec<PublishedHistoryIndex> = Vec::with_capacity(chunks.len());
-        let mut current_prev = prev_index;
-
-        for chunk in chunks.into_iter().rev() {
-            let index = HistoryIndex::new(chunk, current_prev, &self.config.commit_bounds)?;
-            let encoded = self.encode_history_index(&index, options.compression)?;
-            let cid = encoded.cid().clone();
-            let bytes_written = encoded.raw_bytes().len() as u64;
-            current_prev = Some(cid.clone());
-            encoded_pages.push(encoded);
-            published_rev.push(PublishedHistoryIndex {
-                cid,
-                index,
-                bytes_written,
-            });
-        }
-
-        published_rev.reverse();
+        let (encoded_pages, published_rev) =
+            self.encode_history_pages(&entries, page_size, prev_index, options.compression)?;
         let head_cid = published_rev[0].cid.clone();
 
         let pin_root = options.pin_root.unwrap_or(self.config.pin_published_roots);
@@ -462,6 +441,33 @@ impl Host {
             objects_written,
             bytes_written,
         })
+    }
+
+    /// Encode older pages first so each newer page commits its predecessor.
+    /// The caller validates entries and page size and owns the flush.
+    pub(crate) fn encode_history_pages(
+        &self,
+        entries: &[Cid],
+        page_size: usize,
+        mut prev: Option<Cid>,
+        compression: CompressionCodec,
+    ) -> Result<(Vec<EncodedObject>, Vec<PublishedHistoryIndex>), ObjectError> {
+        let mut objects = Vec::new();
+        let mut pages = Vec::new();
+        for chunk in entries.chunks(page_size).rev() {
+            let index = HistoryIndex::new(chunk.to_vec(), prev, &self.config.commit_bounds)?;
+            let encoded = self.encode_history_index(&index, compression)?;
+            let cid = encoded.cid().clone();
+            prev = Some(cid.clone());
+            pages.push(PublishedHistoryIndex {
+                cid,
+                index,
+                bytes_written: encoded.raw_bytes().len() as u64,
+            });
+            objects.push(encoded);
+        }
+        pages.reverse();
+        Ok((objects, pages))
     }
 
     /// Local-first verified opt-in blind archival [`HistoryIndex`] read

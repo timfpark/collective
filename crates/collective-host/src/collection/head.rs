@@ -2,12 +2,11 @@
 //! the second operation depends on the availability of any target bytes.
 
 use collective_object::{
-    CollectionError, CollectionId, DecodedObject, HeadConflictClassification, HeadOrdering,
-    HeadPosition, ObjectRef, SignedHead, VerifiedSignedHead, classify_head_conflict,
-    decode_object_for_ref, decode_signed_head, decode_uvarint, encode_signed_head,
-    encode_signed_head_body, encode_uvarint, verify_signed_head,
+    CollectionError, CollectionId, DecodedObject, HeadOrdering, HeadPosition, ObjectRef,
+    SignedHead, VerifiedSignedHead, decode_object_for_ref, decode_signed_head, encode_signed_head,
+    verify_signed_head,
 };
-use collective_storage::{LocalStoreError, MetadataNamespace};
+use collective_storage::LocalStoreError;
 
 use crate::host::{MetadataMutation, map_local_decode_error};
 use crate::{
@@ -15,24 +14,12 @@ use crate::{
 };
 
 use super::{
-    BOUNDS, CONFLICT_BOUNDS, CollectionState, CollectionStateError, CollectionVerifier,
-    HeadRejection, corrupt, put,
+    BOUNDS, CollectionState, CollectionStateError, CollectionVerifier, ConflictAccess,
+    ConflictAudit, HEADS, HeadRejection, corrupt, put,
 };
-
-const HEADS: MetadataNamespace = MetadataNamespace::COLLECTION_HEADS;
-const CONFLICTS: MetadataNamespace = MetadataNamespace::COLLECTION_EQUIVOCATIONS;
 
 fn active_key(id: &CollectionId) -> Vec<u8> {
     [id.as_canonical_bytes(), &[1]].concat()
-}
-
-fn conflict_key(head: &SignedHead) -> Vec<u8> {
-    [
-        head.collection_id().as_canonical_bytes(),
-        &head.policy_seq().to_be_bytes(),
-        &head.seq().to_be_bytes(),
-    ]
-    .concat()
 }
 
 impl Host {
@@ -48,11 +35,18 @@ impl Host {
     ) -> Result<HeadOrdering, CollectionStateError> {
         let _permit = self.acquire_storage_write_permit().await?;
         let state = self.load_collection_locked(id, verifier).await?;
-        let verified = self.check_head(&state, head, verifier)?;
+        let verified = match self.check_head(&state, head, verifier) {
+            Err(err @ CollectionStateError::Head(HeadRejection::Rollback { .. })) => {
+                self.retain_late_signatures_locked(&state, head, verifier)
+                    .await?;
+                return Err(err);
+            }
+            result => result?,
+        };
         match verified.ordering {
             HeadOrdering::Advances => {
-                let op = self.latest_head_mutation(head)?;
-                self.write_pin_metadata_and_flush_locked(&[], &[], &[op])
+                let ops = self.advance_head_mutations(&state, head)?;
+                self.write_pin_metadata_and_flush_locked(&[], &[], &ops)
                     .await?;
             }
             HeadOrdering::Equal => self.merge_head_locked(&state, head, verifier).await?,
@@ -65,12 +59,43 @@ impl Host {
     /// or `None` for a public commit. Fetch missing objects through the
     /// collection's own peer scope before retrying. Never fall back to the
     /// host's unscoped peer list or promote a superseded head.
+    ///
+    /// If an audit yields warnings, keep the prior readable pointer and
+    /// surface them. Use [`Self::promote_readable_head_with_audits`] to supply
+    /// editor credentials and handle advisory warnings alongside a promotion.
     pub async fn promote_readable_head(
         &self,
         id: &CollectionId,
         verifier: &dyn CollectionVerifier,
         resolver: Option<&dyn AccessGrantResolver>,
     ) -> Result<SignedHead, CollectionStateError> {
+        let access = ConflictAccess {
+            grants: resolver,
+            ..Default::default()
+        };
+        self.promote_with_review(id, verifier, access, false)
+            .await
+            .map(|(head, _)| head)
+    }
+
+    /// Promote a readable edition and return every outstanding audit for
+    /// display. Warnings are advisory here; promotion never acknowledges them.
+    pub async fn promote_readable_head_with_audits(
+        &self,
+        id: &CollectionId,
+        verifier: &dyn CollectionVerifier,
+        access: ConflictAccess<'_>,
+    ) -> Result<(SignedHead, Vec<ConflictAudit>), CollectionStateError> {
+        self.promote_with_review(id, verifier, access, true).await
+    }
+
+    async fn promote_with_review(
+        &self,
+        id: &CollectionId,
+        verifier: &dyn CollectionVerifier,
+        access: ConflictAccess<'_>,
+        return_audits: bool,
+    ) -> Result<(SignedHead, Vec<ConflictAudit>), CollectionStateError> {
         let _permit = self.acquire_storage_write_permit().await?;
         let state = self.load_collection_locked(id, verifier).await?;
         let head = state
@@ -81,7 +106,23 @@ impl Host {
         if state.head_conflict.is_some() {
             return Err(HeadRejection::Conflict.into());
         }
-        self.local_head_target(head, resolver, false).await?;
+        if !state.quarantined_publishers.is_empty() {
+            return Err(HeadRejection::EpochFrozen.into());
+        }
+        let mut audits = Vec::new();
+        for conflict in &state.superseded {
+            audits.push(self.audit_locked(conflict, access).await?);
+        }
+        if !return_audits {
+            let warnings: Vec<_> = audits
+                .iter()
+                .flat_map(|audit| audit.warnings().iter().cloned())
+                .collect();
+            if !warnings.is_empty() {
+                return Err(CollectionStateError::ResolutionWarnings(warnings));
+            }
+        }
+        self.local_head_target(head, access.grants, false).await?;
         let op = self.active_head_mutation(head)?;
         self.write_pin_metadata_and_flush_locked(
             &[],
@@ -89,7 +130,7 @@ impl Host {
             &[op],
         )
         .await?;
-        Ok(head.clone())
+        Ok((head.clone(), audits))
     }
 
     pub(super) fn check_head(
@@ -119,81 +160,10 @@ impl Host {
             }
             result => result?,
         };
-        if verified.ordering == HeadOrdering::Advances
-            && matches!(
-                state.head_conflict,
-                Some(HeadConflictClassification::Equivocation { .. })
-            )
-            && state
-                .local_head_pos()
-                .is_some_and(|pos| pos.policy_seq == head.policy_seq())
-        {
+        if verified.ordering == HeadOrdering::Advances && !state.quarantined_publishers.is_empty() {
             return Err(HeadRejection::EpochFrozen.into());
         }
         Ok(verified)
-    }
-
-    async fn merge_head_locked(
-        &self,
-        state: &CollectionState,
-        incoming: &SignedHead,
-        verifier: &dyn CollectionVerifier,
-    ) -> Result<(), CollectionStateError> {
-        let current = state
-            .latest_verified_head
-            .as_ref()
-            .ok_or(HeadRejection::NoVerifiedHead)?;
-        let mut heads = match &state.head_conflict {
-            Some(conflict) => conflict
-                .candidates()
-                .iter()
-                .map(|c| c.head.clone())
-                .collect(),
-            None => vec![current.clone()],
-        };
-        heads.push(incoming.clone());
-        let merged = self.classify_heads(state, &heads, verifier)?;
-        let body = encode_signed_head_body(current);
-        let retained = merged
-            .candidates()
-            .iter()
-            .find(|candidate| encode_signed_head_body(&candidate.head) == body)
-            .ok_or_else(|| corrupt("missing current head after signer merge"))?;
-        let mut ops = Vec::new();
-        if retained.head != *current {
-            ops.push(self.latest_head_mutation(&retained.head)?);
-            if state.active_readable_head.as_ref() == Some(current) {
-                ops.push(self.active_head_mutation(&retained.head)?);
-            }
-        }
-        let conflict = !matches!(merged, HeadConflictClassification::Equivalent { .. });
-        if conflict && state.head_conflict.as_ref() != Some(&merged) {
-            // Keep every body, not only the pair selected for a wire proof.
-            // A final overlapping candidate can exceed the disjoint bound by one.
-            if merged.candidates().len() > CONFLICT_BOUNDS.max_head_candidates + 1 {
-                return Err(HeadRejection::EpochFrozen.into());
-            }
-            let mut bytes = Vec::new();
-            for candidate in merged.candidates() {
-                let record = encode_signed_head(&candidate.head, &BOUNDS, self.config.policy)?;
-                encode_uvarint(record.len() as u64, &mut bytes);
-                bytes.extend_from_slice(&record);
-            }
-            ops.push(put(
-                CONFLICTS,
-                conflict_key(current),
-                bytes,
-                current.target_cid(),
-            ));
-        }
-        if !ops.is_empty() {
-            self.write_pin_metadata_and_flush_locked(&[], &[], &ops)
-                .await?;
-        }
-        if conflict {
-            return Err(HeadRejection::Conflict.into());
-        }
-        Ok(())
     }
 
     pub(super) async fn load_heads_locked(
@@ -207,74 +177,35 @@ impl Host {
             .get_metadata(&HEADS, id.as_canonical_bytes())
             .await?;
         let active = self.store.get_metadata(&HEADS, &active_key(id)).await?;
-        let Some(latest) = latest else {
-            if active.is_some() {
-                return Err(corrupt("readable head without a verified floor"));
-            }
-            return Ok(());
-        };
-        let latest = decode_signed_head(&latest, &BOUNDS, self.config.policy)?;
-        // Historical heads remain verifiable under their own policy entries.
-        // Never apply today's rollback floor to yesterday's readable body.
-        if let Some(bytes) = self
-            .store
-            .get_metadata(&CONFLICTS, &conflict_key(&latest))
-            .await?
-        {
-            let mut rest = bytes.as_ref();
-            let mut heads = Vec::new();
-            while !rest.is_empty() {
-                if heads.len() > CONFLICT_BOUNDS.max_head_candidates {
-                    return Err(corrupt("too many retained head candidates"));
-                }
-                let (len, tail) =
-                    decode_uvarint(rest).map_err(|_| corrupt("invalid head candidate length"))?;
-                let (record, tail) = usize::try_from(len)
-                    .ok()
-                    .and_then(|len| tail.split_at_checked(len))
-                    .ok_or_else(|| corrupt("truncated head candidate"))?;
-                heads.push(decode_signed_head(record, &BOUNDS, self.config.policy)?);
-                rest = tail;
-            }
-            if heads.len() < 2 || !heads.contains(&latest) {
-                return Err(corrupt("invalid candidate set for verified head"));
-            }
-            let conflict = self.classify_heads(state, &heads, verifier)?;
-            if conflict.candidates().len() != heads.len() {
-                return Err(corrupt("duplicate stored head candidates"));
-            }
-            state.head_conflict = Some(conflict);
-        } else {
-            self.classify_heads(state, std::slice::from_ref(&latest), verifier)?;
+        if let Some(bytes) = latest {
+            let latest = decode_signed_head(&bytes, &BOUNDS, self.config.policy)?;
+            self.classify_heads(&state.policy_chain, std::slice::from_ref(&latest), verifier)?;
+            state.latest_verified_head = Some(latest);
         }
         if let Some(active) = active {
             let active = decode_signed_head(&active, &BOUNDS, self.config.policy)?;
-            if active != latest {
-                if active.position() >= latest.position() {
+            if state.latest_verified_head.as_ref() != Some(&active) {
+                // A branch switch can discard the former rollback floor.
+                // Its readable body remains verifiable, but never authoritative.
+                let predates_pin = state
+                    .trusted_policy
+                    .as_ref()
+                    .is_some_and(|pin| active.policy_seq() < pin.accepted_policy_seq);
+                if state.on_accepted_branch(&active)
+                    && state
+                        .local_head_pos()
+                        .map_or(!predates_pin, |pos| active.position() >= pos)
+                {
                     return Err(corrupt("readable head conflicts with verified floor"));
                 }
-                self.classify_heads(state, std::slice::from_ref(&active), verifier)?;
+                let chain = self
+                    .historical_chain_locked(state, &active, verifier)
+                    .await?;
+                self.classify_heads(&chain, std::slice::from_ref(&active), verifier)?;
             }
             state.active_readable_head = Some(active);
         }
-        state.latest_verified_head = Some(latest);
         Ok(())
-    }
-
-    fn classify_heads(
-        &self,
-        state: &CollectionState,
-        heads: &[SignedHead],
-        verifier: &dyn CollectionVerifier,
-    ) -> Result<HeadConflictClassification, CollectionError> {
-        classify_head_conflict(
-            heads,
-            &state.policy_chain,
-            &BOUNDS,
-            &CONFLICT_BOUNDS,
-            self.config.policy,
-            |key, body, sig| verifier.verify_publisher(key, body, sig),
-        )
     }
 
     pub(super) fn latest_head_mutation(

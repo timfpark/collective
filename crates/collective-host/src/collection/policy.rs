@@ -1,27 +1,50 @@
-//! `collection.policies[id]` anchors the chain. Keys suffixed by the epoch
-//! hold the genesis CID at zero and canonical detached certificates thereafter.
-//! The immutable objects themselves remain in the ordinary CID store.
+//! `collection.policies[id]` anchors the chain. Detached certificates are
+//! addressed by policy CID so an operator can change branches without losing
+//! the verification path for a prior readable edition or outstanding audit.
+
+use std::borrow::Cow;
 
 use collective_object::{
     Cid, CollectionError, CollectionId, PolicyAnchor, PolicyChainInput, PolicyChainStep,
-    PolicyConflictClassification, VerifiedPolicyChain, classify_policy_conflict,
-    decode_policy_endorsement, decode_uvarint, encode_policy_endorsement, encode_uvarint,
-    verify_policy_chain,
+    PolicyConflictClassification, PolicyEndorsement, PolicyRecord, SignedHead, VerifiedPolicyChain,
+    classify_policy_conflict, decode_policy_endorsement, decode_uvarint, encode_policy_endorsement,
+    encode_uvarint, verify_and_decode_envelope, verify_policy_chain,
 };
-use collective_storage::MetadataNamespace;
 
-use crate::Host;
+use crate::{Host, PublishError, host::MetadataMutation};
 
 use super::{
-    BOUNDS, CONFLICT_BOUNDS, CollectionState, CollectionStateError, CollectionVerifier, corrupt,
-    put,
+    BOUNDS, CONFLICT_BOUNDS, CONFLICTS, CollectionState, CollectionStateError, CollectionVerifier,
+    HeadRejection, POLICIES, corrupt, put,
 };
 
-const POLICIES: MetadataNamespace = MetadataNamespace::COLLECTION_POLICIES;
-const FORKS: MetadataNamespace = MetadataNamespace::COLLECTION_EQUIVOCATIONS;
-
-fn epoch_key(id: &CollectionId, epoch: u64) -> Vec<u8> {
+pub(super) fn epoch_key(id: &CollectionId, epoch: u64) -> Vec<u8> {
     [id.as_canonical_bytes(), &epoch.to_be_bytes()].concat()
+}
+
+fn certificate_key(id: &CollectionId, cid: &Cid) -> Vec<u8> {
+    [id.as_canonical_bytes(), cid.as_canonical_bytes()].concat()
+}
+
+pub(super) fn trust_key(id: &CollectionId) -> Vec<u8> {
+    [id.as_canonical_bytes(), &[1]].concat()
+}
+
+pub(super) fn anchor_mutation(key: Vec<u8>, anchor: &PolicyAnchor) -> MetadataMutation {
+    let mut bytes = Vec::new();
+    encode_uvarint(anchor.accepted_policy_seq, &mut bytes);
+    bytes.extend_from_slice(anchor.accepted_policy_cid.as_canonical_bytes());
+    put(POLICIES, key, bytes, &anchor.accepted_policy_cid)
+}
+
+fn decode_anchor(bytes: &[u8]) -> Result<PolicyAnchor, CollectionStateError> {
+    let (seq, rest) =
+        decode_uvarint(bytes).map_err(|_| corrupt("invalid policy anchor sequence"))?;
+    if seq >= BOUNDS.max_policy_chain_len as u64 {
+        return Err(corrupt("policy anchor exceeds chain bound"));
+    }
+    let cid = Cid::from_canonical_bytes(rest).map_err(|_| corrupt("invalid policy anchor CID"))?;
+    Ok(PolicyAnchor::new(seq, cid))
 }
 
 impl Host {
@@ -42,7 +65,7 @@ impl Host {
         let mut rejection = None;
         let mut retained = 0;
 
-        match self.load_policies_locked(id, verifier).await {
+        match self.load_collection_locked(id, verifier).await {
             Ok(local) => {
                 retained = local.policy_chain.entries().len();
                 if local.governance_conflict.is_some() {
@@ -57,56 +80,71 @@ impl Host {
                     );
                 }
 
+                let mut rival = None;
                 for (old, &step) in local.endorsements.iter().zip(input.successors) {
                     if old == step.endorsement {
                         continue;
                     }
                     let cid = step.endorsement.policy_cid();
                     if old.policy_cid() != cid {
-                        // The first divergence has a shared, authenticated parent.
-                        // Persist the competing step, never the rival suffix.
-                        if local.governance_conflict.is_none() {
-                            objects.push((cid, step.raw_policy_bytes));
-                            pins.push(cid.clone());
-                            ops.push(put(
-                                FORKS,
-                                id.as_canonical_bytes().to_vec(),
-                                encode_policy_endorsement(
-                                    step.endorsement,
-                                    &BOUNDS,
-                                    self.config.policy,
-                                )?,
-                                cid,
-                            ));
+                        if local
+                            .trusted_policy
+                            .as_ref()
+                            .is_some_and(|pin| old.policy_seq() <= pin.accepted_policy_seq)
+                        {
+                            rejection = Some(CollectionStateError::UntrustedPolicy);
+                            break;
                         }
+                        rival = Some(step);
                         rejection = Some(CollectionStateError::GovernanceFrozen);
                         break;
                     }
 
                     let merged = self.classify_policies(
                         &local.policy_chain,
-                        PolicyChainStep {
-                            endorsement: old,
-                            ..step
-                        },
-                        step,
+                        &[
+                            PolicyChainStep {
+                                endorsement: old,
+                                ..step
+                            },
+                            step,
+                        ],
                         verifier,
                     )?;
                     let PolicyConflictClassification::Equivalent { candidate } = merged else {
                         return Err(corrupt("conflicting policies for one policy CID"));
                     };
                     if candidate.endorsement != *old {
-                        ops.push(put(
-                            POLICIES,
-                            epoch_key(id, old.policy_seq()),
-                            encode_policy_endorsement(
-                                &candidate.endorsement,
-                                &BOUNDS,
-                                self.config.policy,
-                            )?,
-                            cid,
-                        ));
+                        ops.push(self.certificate_mutation(&candidate.endorsement)?);
                     }
+                }
+                // A direct proof can freeze the next epoch before we have
+                // accepted either branch. Keep merging evidence, not suffixes.
+                if rival.is_none()
+                    && local.governance_conflict.is_some()
+                    && incoming
+                        .entry_at(local.policy_chain.active_policy_seq())
+                        .is_some_and(|entry| {
+                            &entry.policy_cid == local.policy_chain.active_policy_cid()
+                        })
+                    && self
+                        .store
+                        .get_metadata(&CONFLICTS, &epoch_key(id, retained as u64))
+                        .await?
+                        .is_some()
+                {
+                    rival = input.successors.get(local.endorsements.len()).copied();
+                }
+                if let Some(step) = rival {
+                    self.retain_rivals_locked(&local, &[step], verifier, &mut ops)
+                        .await?;
+                    let cid = step.endorsement.policy_cid();
+                    objects.push((cid, step.raw_policy_bytes));
+                    pins.push(cid.clone());
+                } else if rejection.is_none()
+                    && let Some(next) = incoming.entries().get(retained)
+                {
+                    rejection = local.check_publisher_recovery(&next.record).err();
                 }
             }
             Err(CollectionStateError::UnknownCollection) => {
@@ -136,18 +174,13 @@ impl Host {
             for step in input.successors.iter().skip(retained.saturating_sub(1)) {
                 let cert = step.endorsement;
                 objects.push((cert.policy_cid(), step.raw_policy_bytes));
-                ops.push(put(
-                    POLICIES,
-                    epoch_key(id, cert.policy_seq()),
-                    encode_policy_endorsement(cert, &BOUNDS, self.config.policy)?,
-                    cert.policy_cid(),
-                ));
+                ops.push(self.certificate_mutation(cert)?);
             }
             let tip = incoming.active_policy_cid();
-            let mut anchor = Vec::new();
-            encode_uvarint(incoming.active_policy_seq(), &mut anchor);
-            anchor.extend_from_slice(tip.as_canonical_bytes());
-            ops.push(put(POLICIES, id.as_canonical_bytes().to_vec(), anchor, tip));
+            ops.push(anchor_mutation(
+                id.as_canonical_bytes().to_vec(),
+                &incoming.as_anchor(),
+            ));
             pins.push(tip.clone());
         }
 
@@ -161,6 +194,18 @@ impl Host {
         Ok(incoming.as_anchor())
     }
 
+    pub(super) fn certificate_mutation(
+        &self,
+        cert: &PolicyEndorsement,
+    ) -> Result<MetadataMutation, CollectionError> {
+        Ok(put(
+            POLICIES,
+            certificate_key(cert.collection_id(), cert.policy_cid()),
+            encode_policy_endorsement(cert, &BOUNDS, self.config.policy)?,
+            cert.policy_cid(),
+        ))
+    }
+
     pub(super) async fn policy_anchor_locked(
         &self,
         id: &CollectionId,
@@ -170,14 +215,7 @@ impl Host {
             .get_metadata(&POLICIES, id.as_canonical_bytes())
             .await?
             .ok_or(CollectionStateError::UnknownCollection)?;
-        let (seq, rest) =
-            decode_uvarint(&bytes).map_err(|_| corrupt("invalid policy anchor sequence"))?;
-        if seq >= BOUNDS.max_policy_chain_len as u64 {
-            return Err(corrupt("policy anchor exceeds chain bound"));
-        }
-        let cid =
-            Cid::from_canonical_bytes(rest).map_err(|_| corrupt("invalid policy anchor CID"))?;
-        Ok(PolicyAnchor::new(seq, cid))
+        decode_anchor(&bytes)
     }
 
     pub(super) async fn load_policies_locked(
@@ -187,6 +225,64 @@ impl Host {
     ) -> Result<CollectionState, CollectionStateError> {
         id.check_verifiable(self.config.policy)?;
         let anchor = self.policy_anchor_locked(id).await?;
+        let (policy_chain, endorsements) = self.load_chain_locked(id, &anchor, verifier).await?;
+        let trusted_policy = self
+            .store
+            .get_metadata(&POLICIES, &trust_key(id))
+            .await?
+            .as_deref()
+            .map(decode_anchor)
+            .transpose()?;
+        if let Some(pin) = &trusted_policy
+            && policy_chain
+                .entry_at(pin.accepted_policy_seq)
+                .map(|entry| &entry.policy_cid)
+                != Some(&pin.accepted_policy_cid)
+        {
+            return Err(corrupt(
+                "accepted chain does not contain the trusted policy",
+            ));
+        }
+        Ok(CollectionState {
+            policy_chain,
+            endorsements,
+            trusted_policy,
+            governance_conflict: None,
+            quarantined_governors: Default::default(),
+            quarantined_publishers: Default::default(),
+            latest_verified_head: None,
+            active_readable_head: None,
+            head_conflict: None,
+            superseded: Vec::new(),
+        })
+    }
+
+    pub(super) async fn historical_chain_locked<'a>(
+        &self,
+        state: &'a CollectionState,
+        head: &SignedHead,
+        verifier: &dyn CollectionVerifier,
+    ) -> Result<Cow<'a, VerifiedPolicyChain>, CollectionStateError> {
+        if state.on_accepted_branch(head) {
+            return Ok(Cow::Borrowed(&state.policy_chain));
+        }
+        if state.trusted_policy.is_none() || head.policy_seq() >= BOUNDS.max_policy_chain_len as u64
+        {
+            return Err(corrupt("historical head outside the accepted chain"));
+        }
+        let anchor = PolicyAnchor::new(head.policy_seq(), head.policy_cid().clone());
+        let (chain, _) = self
+            .load_chain_locked(state.policy_chain.collection_id(), &anchor, verifier)
+            .await?;
+        Ok(Cow::Owned(chain))
+    }
+
+    async fn load_chain_locked(
+        &self,
+        id: &CollectionId,
+        anchor: &PolicyAnchor,
+        verifier: &dyn CollectionVerifier,
+    ) -> Result<(VerifiedPolicyChain, Vec<PolicyEndorsement>), CollectionStateError> {
         let genesis = self
             .store
             .get_metadata(&POLICIES, &epoch_key(id, 0))
@@ -197,16 +293,35 @@ impl Host {
         let genesis_raw = self.store.get_object(&genesis_cid).await?;
         let mut endorsements = Vec::new();
         let mut records = Vec::new();
-        for epoch in 1..=anchor.accepted_policy_seq {
-            let bytes = self
+        let mut cid = anchor.accepted_policy_cid.clone();
+        for epoch in (1..=anchor.accepted_policy_seq).rev() {
+            let bytes = match self
                 .store
-                .get_metadata(&POLICIES, &epoch_key(id, epoch))
+                .get_metadata(&POLICIES, &certificate_key(id, &cid))
                 .await?
-                .ok_or_else(|| corrupt("missing policy endorsement"))?;
+            {
+                Some(bytes) => bytes,
+                // Earlier local stores keyed certificates by epoch alone.
+                None => self
+                    .store
+                    .get_metadata(&POLICIES, &epoch_key(id, epoch))
+                    .await?
+                    .ok_or_else(|| corrupt("missing policy endorsement"))?,
+            };
             let cert = decode_policy_endorsement(&bytes, &BOUNDS, self.config.policy)?;
-            records.push(self.store.get_object(cert.policy_cid()).await?);
+            let raw = self.store.get_object(&cid).await?;
+            let envelope =
+                verify_and_decode_envelope(&cid, &raw, &self.config.bounds, self.config.policy)
+                    .map_err(PublishError::Object)?;
+            let [prev] = envelope.links() else {
+                return Err(corrupt("invalid policy predecessor link"));
+            };
+            cid = prev.clone();
+            records.push(raw);
             endorsements.push(cert);
         }
+        records.reverse();
+        endorsements.reverse();
         let steps: Vec<_> = records
             .iter()
             .zip(&endorsements)
@@ -218,7 +333,7 @@ impl Host {
         let chain = self.verify_chain(
             id,
             PolicyChainInput::new(&genesis_raw, &steps),
-            Some(&anchor),
+            Some(anchor),
             verifier,
         )?;
         if chain.entries()[0].policy_cid != genesis_cid {
@@ -227,40 +342,7 @@ impl Host {
             ));
         }
 
-        let governance_conflict = if let Some(bytes) = self
-            .store
-            .get_metadata(&FORKS, id.as_canonical_bytes())
-            .await?
-        {
-            let rival = decode_policy_endorsement(&bytes, &BOUNDS, self.config.policy)?;
-            let accepted = steps
-                .iter()
-                .find(|step| step.endorsement.policy_seq() == rival.policy_seq())
-                .ok_or_else(|| corrupt("governance conflict outside the accepted chain"))?;
-            if rival.policy_cid() == accepted.endorsement.policy_cid() {
-                return Err(corrupt("governance conflict lacks a distinct policy"));
-            }
-            let raw = self.store.get_object(rival.policy_cid()).await?;
-            Some(self.classify_policies(
-                &chain,
-                *accepted,
-                PolicyChainStep {
-                    raw_policy_bytes: &raw,
-                    endorsement: &rival,
-                },
-                verifier,
-            )?)
-        } else {
-            None
-        };
-        Ok(CollectionState {
-            policy_chain: chain,
-            endorsements,
-            governance_conflict,
-            latest_verified_head: None,
-            active_readable_head: None,
-            head_conflict: None,
-        })
+        Ok((chain, endorsements))
     }
 
     fn verify_chain(
@@ -281,16 +363,15 @@ impl Host {
         )
     }
 
-    fn classify_policies(
+    pub(super) fn classify_policies(
         &self,
         chain: &VerifiedPolicyChain,
-        accepted: PolicyChainStep<'_>,
-        incoming: PolicyChainStep<'_>,
+        steps: &[PolicyChainStep<'_>],
         verifier: &dyn CollectionVerifier,
     ) -> Result<PolicyConflictClassification, CollectionError> {
         classify_policy_conflict(
-            accepted.endorsement.policy_seq(),
-            &[accepted, incoming],
+            steps[0].endorsement.policy_seq(),
+            steps,
             chain,
             &self.config.bounds,
             &BOUNDS,
@@ -298,5 +379,29 @@ impl Host {
             self.config.policy,
             |key, body, sig| verifier.verify_governance(key, body, sig),
         )
+    }
+}
+
+impl CollectionState {
+    pub(super) fn check_publisher_recovery(
+        &self,
+        next: &PolicyRecord,
+    ) -> Result<(), CollectionStateError> {
+        if !self.quarantined_publishers.is_empty()
+            && (next.min_head_seq() != 1
+                || next
+                    .publisher_keys()
+                    .iter()
+                    .any(|key| self.quarantined_publishers.contains(key)))
+        {
+            return Err(HeadRejection::EpochFrozen.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn on_accepted_branch(&self, head: &SignedHead) -> bool {
+        self.policy_chain
+            .entry_at(head.policy_seq())
+            .is_some_and(|entry| &entry.policy_cid == head.policy_cid())
     }
 }

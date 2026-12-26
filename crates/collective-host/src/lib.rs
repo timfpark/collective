@@ -42,7 +42,8 @@
 //!   (`Host::enroll_commit_readers`,
 //!   `Host::enroll_commit_readers_via_envelope`).
 //! - [`collection`]: durable ADR 0013 policy and head verification, separate
-//!   readable-head promotion, local petnames, and explicit [`Host::publish_head`].
+//!   readable-head promotion, local petnames, explicit [`Host::publish_head`],
+//!   quarantine, [`Host::prepare_head_resolution`] and [`Host::audit_conflict_resolution`].
 //! - [`retire`]: local-first edition unpinning, opt-in history pins, active
 //!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
@@ -101,8 +102,9 @@ pub mod shard_wire;
 pub mod wire;
 
 pub use collection::{
-    CollectionState, CollectionStateError, CollectionVerifier, HeadDurability,
-    HeadFlushConfirmation, HeadRejection,
+    CollectionState, CollectionStateError, CollectionVerifier, ConflictAccess, ConflictAudit,
+    HeadDurability, HeadFlushConfirmation, HeadRejection, HeadResolution, ReaderRoster,
+    ResolutionOptions, ResolutionWarning, RosterResolver, SupersededConflict,
 };
 pub use commit::{
     AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitHistoryEntry,

@@ -695,61 +695,9 @@ impl Host {
         // 2. Validate locally retained keyed ancestors (including
         //    confidentiality-downgrade checks under GrantAllReachableKeyedHistory)
         //    and enforce ADR 0013's transitive history-withholding guard.
-        let authorized_ancestors = match &options.history_policy {
-            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => None,
-            EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
-                authorized_ancestors,
-                ..
-            } => Some(authorized_ancestors),
-        };
-        let inspection = self
-            .inspect_transitive_keyed_ancestors(
-                commit_ref,
-                &commit,
-                authorized_ancestors,
-                options.max_ancestors_checked,
-            )
+        let need_fresh_commit = self
+            .check_enrollment_history(commit_ref, &commit, options)
             .await?;
-
-        let need_fresh_commit: Option<&UnauthorizedHistoryAction> = match &options.history_policy {
-            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => {
-                if !inspection.budget_exhausted.is_empty() {
-                    return Err(EnrollmentError::InspectionLimitExceeded {
-                        commit_cid: commit_ref.cid().clone(),
-                        max_ancestors_checked: options.max_ancestors_checked,
-                        unchecked_keyed_ancestors: inspection.budget_exhausted,
-                    });
-                }
-                None
-            }
-            EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
-                on_unauthorized, ..
-            } => {
-                let unverified: Vec<Cid> = inspection
-                    .unavailable
-                    .into_iter()
-                    .chain(inspection.budget_exhausted)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                if inspection.unauthorized.is_empty() && unverified.is_empty() {
-                    None
-                } else {
-                    match on_unauthorized {
-                        UnauthorizedHistoryAction::Reject => {
-                            return Err(EnrollmentError::HistoryWithholdingRequired {
-                                commit_cid: commit_ref.cid().clone(),
-                                unauthorized_keyed_ancestors: inspection.unauthorized,
-                                unverified_keyed_ancestors: unverified,
-                            });
-                        }
-                        action @ UnauthorizedHistoryAction::AuthorBareParentCommit { .. } => {
-                            Some(action)
-                        }
-                    }
-                }
-            }
-        };
 
         // 3a. Safe membership-only rewrap: E_k -> E_k' (C_k and R_k unchanged).
         let Some(action) = need_fresh_commit else {
@@ -833,6 +781,70 @@ impl Host {
             previous_commit_cid: commit_ref.cid().clone(),
             published,
         })
+    }
+
+    /// Shared by enrollment and conflict resolution before releasing an
+    /// existing capability to a reconciled roster. Caller holds the write gate.
+    pub(crate) async fn check_enrollment_history<'a>(
+        &self,
+        commit_ref: &ObjectRef,
+        commit: &Commit,
+        options: &'a EnrollmentOptions,
+    ) -> Result<Option<&'a UnauthorizedHistoryAction>, EnrollmentError> {
+        let authorized_ancestors = match &options.history_policy {
+            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => None,
+            EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
+                authorized_ancestors,
+                ..
+            } => Some(authorized_ancestors),
+        };
+        let inspection = self
+            .inspect_transitive_keyed_ancestors(
+                commit_ref,
+                commit,
+                authorized_ancestors,
+                options.max_ancestors_checked,
+            )
+            .await?;
+
+        match &options.history_policy {
+            EnrollmentHistoryPolicy::GrantAllReachableKeyedHistory => {
+                if !inspection.budget_exhausted.is_empty() {
+                    return Err(EnrollmentError::InspectionLimitExceeded {
+                        commit_cid: commit_ref.cid().clone(),
+                        max_ancestors_checked: options.max_ancestors_checked,
+                        unchecked_keyed_ancestors: inspection.budget_exhausted,
+                    });
+                }
+                Ok(None)
+            }
+            EnrollmentHistoryPolicy::WithholdUnauthorizedHistory {
+                on_unauthorized, ..
+            } => {
+                let unverified: Vec<Cid> = inspection
+                    .unavailable
+                    .into_iter()
+                    .chain(inspection.budget_exhausted)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if inspection.unauthorized.is_empty() && unverified.is_empty() {
+                    return Ok(None);
+                }
+                match on_unauthorized {
+                    UnauthorizedHistoryAction::Reject => {
+                        Err(EnrollmentError::HistoryWithholdingRequired {
+                            commit_cid: commit_ref.cid().clone(),
+                            unauthorized_keyed_ancestors: inspection.unauthorized,
+                            unverified_keyed_ancestors: unverified,
+                        })
+                    }
+                    action @ UnauthorizedHistoryAction::AuthorBareParentCommit { .. } => {
+                        Ok(Some(action))
+                    }
+                }
+            }
+        }
     }
 
     async fn inspect_transitive_keyed_ancestors(
