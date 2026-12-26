@@ -9,8 +9,8 @@ use collective_object::{
     decode_object_for_ref, verify_and_decode_envelope,
 };
 use collective_runtime::{
-    CancellationToken, DeterministicRng, DeterministicRngExt, DurationNs, Either, select_biased,
-    timeout,
+    BoxFuture, CancellationToken, DeterministicRng, DeterministicRngExt, DurationNs, Either,
+    select_biased, timeout,
 };
 use collective_storage::LocalStoreError;
 use collective_transport::{Bytes, CallOptions, PeerId, TransportError};
@@ -22,8 +22,35 @@ use super::{
     ObjectReadOutcome, PeerOrder, ReadError, ReadTelemetry, StepError,
 };
 
+/// Optional bare-CID routing advice on a local miss. Only currently eligible
+/// peers can be preferred; an empty result preserves normal failover order.
+/// Hints never confer trust in a provider or in the returned object.
+pub trait ReadPeerHints: Send + Sync {
+    fn preferred_peers<'a>(
+        &'a self,
+        cid: &'a Cid,
+        context: ReadHintContext<'a>,
+    ) -> BoxFuture<'a, BTreeSet<PeerId>>;
+}
+
+/// Advice stays scoped to one traversal, including concurrent reads of
+/// different editions. The host never uses the hint cache for verification.
+pub struct ReadHintContext<'a> {
+    /// First requested CID, even if it was available locally.
+    pub root: &'a Cid,
+    /// Last successful remote provider, if any.
+    pub previous: Option<&'a PeerId>,
+    /// Untainted known peers, in normal failover order.
+    pub eligible: &'a [PeerId],
+    /// Routing blocks already verified by the advisor during this read.
+    pub cached_blocks: &'a mut BTreeSet<Cid>,
+}
+
 #[derive(Default)]
 pub(crate) struct ReadState {
+    hint_root: Option<Cid>,
+    hint_blocks: BTreeSet<Cid>,
+    previous_provider: Option<PeerId>,
     pub(crate) tainted_peers: BTreeSet<PeerId>,
     pub(crate) last_taint_error: Option<PeerClientError>,
     pub(crate) telemetry: ReadTelemetry,
@@ -80,6 +107,14 @@ pub(crate) enum RawSource {
 }
 
 impl Host {
+    /// Prefer hinted peers within the existing configured or seeded order.
+    /// Advice is optional and bounded by the request timeout and read lifetime.
+    #[must_use]
+    pub fn with_read_peer_hints(mut self, hints: Arc<dyn ReadPeerHints>) -> Self {
+        self.read_hints = Some(hints);
+        self
+    }
+
     /// Host-level local-first verified raw object fetch for bare `cid`
     /// (ADR 0001, ADR 0002, ADR 0003, ADR 0009 Steps 1–2 only).
     ///
@@ -629,6 +664,9 @@ impl Host {
 
         // 1. Always check LocalStore first (ADR 0001), awaiting cancellation
         // alongside the asynchronous storage lookup.
+        if self.read_hints.is_some() && state.hint_root.is_none() {
+            state.hint_root = Some(cid.clone());
+        }
         let local_lookup =
             match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
                 Either::First(()) => {
@@ -668,7 +706,7 @@ impl Host {
             });
         }
 
-        let candidates = self.order_candidate_peers(&known, &state.tainted_peers);
+        let mut candidates = self.order_candidate_peers(&known, &state.tainted_peers);
         if candidates.is_empty() {
             return Err(ReadError::FetchFailed {
                 cid: cid.clone(),
@@ -678,6 +716,36 @@ impl Host {
                     .unwrap_or(PeerClientError::Transport(TransportError::Unreachable)),
                 telemetry: state.telemetry,
             });
+        }
+
+        if let (Some(hints), Some(root)) = (&self.read_hints, &state.hint_root) {
+            let result = {
+                let advice = hints.preferred_peers(
+                    cid,
+                    ReadHintContext {
+                        root,
+                        previous: state.previous_provider.as_ref(),
+                        eligible: &candidates,
+                        cached_blocks: &mut state.hint_blocks,
+                    },
+                );
+                select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(timeout(&*self.clock, self.config.request_timeout, advice)),
+                )
+                .await
+            };
+            match result {
+                Either::First(()) => {
+                    return Err(ReadError::Cancelled {
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(Ok(preferred)) => {
+                    candidates.sort_by_key(|peer| !preferred.contains(peer));
+                }
+                Either::Second(Err(_)) => {} // Discovery timed out; try the original peers.
+            }
         }
 
         // 3. Fetch missing object one peer at a time.
@@ -717,6 +785,9 @@ impl Host {
 
                 match call_result {
                     Ok(raw_bytes) => {
+                        if self.read_hints.is_some() {
+                            state.previous_provider = Some(peer);
+                        }
                         state.telemetry.remote_fetches =
                             state.telemetry.remote_fetches.saturating_add(1);
                         state.telemetry.bytes_fetched = state

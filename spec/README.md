@@ -46,4 +46,26 @@ still uses balanced splits, 32 entries per leaf, fanout 8 and a direct leaf
 through 32 entries. Other layouts are out-of-band simulator inputs. The
 implicit control counts two lists (entry roots, then stop boundaries), each
 prefixed by its minimal unsigned LEB128 count and containing sorted, distinct
-binary CIDs. It has no manifest, record ID or peer encoding.
+binary CIDs. It has no manifest, record ID or production peer encoding.
+
+[Paired shard trials](../crates/collective-sim-cli/docs/external/shard-experiments.md)
+also measure external [directory blocks](../crates/collective-storage/src/shard_index/mod.rs).
+These are simulator metadata, **not** stored-format assignments. They never
+enter edition objects, descriptors or manifests. For byte accounting:
+
+- A flat block (`0x80`) carries the edition CID and sorted entry rows.
+  A row is a bare CID followed by sorted distinct shard IDs. The implicit
+  arm uses the same IDs solely as paired labels, not as hashes of the
+  implicit lists or claims of manifest-backed retention.
+- A paged block (`0x81`) or optional object-prefix hint (`0x82`) carries the
+  edition CID and sorted pairs of one prefix byte and a child block CID.
+  Each child (`0x83`) carries the prefix and sorted rows. The prefix is the
+  high digest nibble (`0..15`); empty buckets are omitted. The hint indexes
+  all owned CIDs, not just entries.
+- A Bloom hint (`0x84`) carries the edition CID and sorted pairs of shard ID
+  and 32 filter bytes. Each of the first three SHA-256 bytes of a member's
+  binary CID selects one bit, least-significant bit first within each byte.
+
+Each list starts with its minimal unsigned LEB128 count. CIDs use canonical
+binary form. The fixture hashes entire blocks with draft SHA-256 and checks
+received bytes before using them. Neither hint determines membership.

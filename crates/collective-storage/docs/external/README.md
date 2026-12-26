@@ -68,3 +68,18 @@ result identifies reused shards and pairs each manifest with a local
 [`ImplicitCut`](../../src/partition/implicit.rs) over the same members.
 `implicit_descriptor_bytes` counts just the two framed CID lists per cut.
 Neither representation changes default whole-DAG replication.
+
+## Index an edition
+
+Build a [`ShardIndex`](../../src/shard_index/mod.rs) from a verified
+partition. Choose a flat entry directory or independently reusable prefix
+pages. `advance` takes a new bare root and a lookup for new bytes; retain
+the previous snapshot for older citations. Advance from the data root to
+each outer wrapper separately. An archival history root is a separate
+snapshot, never an implicit traversal of commit parents.
+
+`query` gives exact boundary handoffs and optional
+[Bloom or Merkle prefix candidates](../../src/shard_index/hints.rs) inside
+cuts. Neither a positive nor a miss proves membership. Authenticate the
+indicated blocks, keep other peers eligible and verify the requested CID.
+See the [paired simulator commands](../../../collective-sim-cli/docs/external/shard-experiments.md).

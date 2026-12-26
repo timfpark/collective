@@ -142,8 +142,8 @@ pub use host::{
     DraftAccessGrantResolver, FetchedObjectBytes, Host, HostCapabilities, HostConfig,
     ObjectEncryption, ObjectReadOutcome, PeerOrder, PublishAccessEnvelope, PublishError,
     PublishOptions, PublishedAccessEnvelope, PublishedBatch, PublishedDag, PublishedObject,
-    ReadError, ReadTelemetry, ResolvedAccessEnvelope, RollbackFailure, RollbackOperation,
-    StepError,
+    ReadError, ReadHintContext, ReadPeerHints, ReadTelemetry, ResolvedAccessEnvelope,
+    RollbackFailure, RollbackOperation, StepError,
 };
 pub use peer::{FetchAndStoreError, HostPeerHandler, PeerClient, PeerClientError};
 pub use replication::{

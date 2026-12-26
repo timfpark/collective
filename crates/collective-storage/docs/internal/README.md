@@ -30,6 +30,10 @@ and report [local failures](../../src/error.rs) without inferring peer state.
   stops independently of each manifest. Both representations use the same
   [handoff checks](../../src/shard/coverage.rs). See the
   [partition tests](../../tests/partition.rs) for edits and wrapper changes.
+- [Edition index](../../src/shard_index/mod.rs): Apply added and removed
+  cut IDs to the entry rows. Copy only touched prefix buckets. The optional
+  [hints](../../src/shard_index/hints.rs) use all owned CIDs, including
+  overlaps, but never feed back into the partition or its descriptors.
 
 ## Account for capacity and pins
 

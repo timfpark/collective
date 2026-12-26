@@ -175,6 +175,7 @@ struct ActiveEditTracker {
     objects_changed: u64,
     new_object_bytes: u64,
     target_cids: BTreeSet<Cid>,
+    target_metadata: Vec<(MetadataNamespace, Cid)>,
     wire_at_edit: WireByteSplit,
     t_propagated_ns: Option<u64>,
     window_wire: Option<WireByteSplit>,
@@ -344,7 +345,21 @@ impl Stage2ObserverState {
                 continue;
             }
             let counts = self.count_durable_replicas_locked(&edit.target_cids);
-            if !edit.target_cids.is_empty() && counts.values().all(|&c| c >= edit.k_target) {
+            if !edit.target_cids.is_empty()
+                && counts.values().all(|&c| c >= edit.k_target)
+                && edit.target_metadata.iter().all(|(ns, key)| {
+                    self.honest_stores
+                        .iter()
+                        .filter(|(id, store)| {
+                            !self.departed_hosts.contains(id)
+                                && store
+                                    .get_durable_metadata(ns, key.as_canonical_bytes())
+                                    .is_some()
+                        })
+                        .count()
+                        >= edit.k_target
+                })
+            {
                 newly_converged.push(idx);
                 needs_wire = true;
             }
@@ -1009,12 +1024,24 @@ impl Stage2Observer {
             objects_changed: 0,
             new_object_bytes: 0,
             target_cids: BTreeSet::new(),
+            target_metadata: Vec::new(),
             wire_at_edit: WireByteSplit::default(),
             t_propagated_ns: None,
             window_wire: None,
             converged_signal: None,
             finalized: false,
         });
+    }
+
+    /// Experimental copies must flush their index and new shard retention
+    /// records too. Whole-DAG edits leave this additional target set empty.
+    pub(crate) fn require_edit_metadata(
+        &self,
+        edit: usize,
+        targets: Vec<(MetadataNamespace, Cid)>,
+    ) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.edits[edit].target_metadata = targets;
     }
 
     pub(crate) fn active_quiet_edit_window(&self) -> Option<(usize, u64, u64)> {

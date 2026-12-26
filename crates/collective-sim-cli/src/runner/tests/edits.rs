@@ -1071,7 +1071,7 @@ fn edit_cost_runner_multi_level_dag_mixed_unconverged_uncommitted_and_noop_rejec
         .is_ok()
     );
 
-    let noop_err = run_single_seed_inner(&mixed_manifest, &fast_profile, 7101, None, true)
+    let noop_err = run_single_seed_inner(&mixed_manifest, &fast_profile, 7101, None, None, true)
         .expect_err("runner must reject committed no-op (R2 == R1) as invalid benchmark");
     assert!(
         noop_err.to_string().contains("no-op") && noop_err.to_string().contains("R2 == R1"),

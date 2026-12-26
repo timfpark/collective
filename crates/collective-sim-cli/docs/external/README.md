@@ -45,6 +45,9 @@ Stdout is a human summary; use `--output <path>` for a
 [JSON scorecard](./reports.md). For permanent snapshots and the Markdown
 ledger, see [`record` and `history`](./milestones.md).
 
+Use [`shard-experiment`](./shard-experiments.md) for paired partition,
+index and routing trials. These reports are not `compare` inputs.
+
 ## Exit codes
 
 The [entrypoint](../../src/main.rs) writes errors to stderr. Check the exit

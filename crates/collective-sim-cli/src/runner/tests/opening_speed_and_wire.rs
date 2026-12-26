@@ -753,7 +753,7 @@ fn observer_state_released_after_seed_completion_and_error_exit() {
     .expect("valid manifest");
 
     let mut weak_ok = None;
-    let res = run_single_seed_inner(&ok_manifest, &profile, 101, Some(&mut weak_ok), false)
+    let res = run_single_seed_inner(&ok_manifest, &profile, 101, Some(&mut weak_ok), None, false)
         .expect("seed should succeed");
     assert!(res.safety.all_passed());
     assert!(
@@ -779,8 +779,15 @@ fn observer_state_released_after_seed_completion_and_error_exit() {
     .expect("valid manifest");
 
     let mut weak_err = None;
-    let err = run_single_seed_inner(&err_manifest, &profile, 101, Some(&mut weak_err), false)
-        .expect_err("edit on sleeping editor must error");
+    let err = run_single_seed_inner(
+        &err_manifest,
+        &profile,
+        101,
+        Some(&mut weak_err),
+        None,
+        false,
+    )
+    .expect_err("edit on sleeping editor must error");
     assert!(err.to_string().contains("not running"));
     assert!(
         weak_err

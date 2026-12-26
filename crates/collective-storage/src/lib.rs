@@ -19,6 +19,7 @@ pub mod memory;
 pub mod metadata;
 pub mod partition;
 pub mod shard;
+pub mod shard_index;
 
 pub use budget::{
     CapacityBudget, EvictionCandidate, EvictionPlan, StorageUsage, len_to_u64,

@@ -43,3 +43,23 @@ The [living collection tests](../../tests/collection_wire_sim.rs) replay
 explicit peer pulls on direct and Tor links, including rollback, proof relay,
 rotation and private-pool admission. They audit request and reply bytes
 without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
+
+## Follow a shard experiment
+
+- [`experiment`](../../src/experiment/mod.rs) uses the suite loader and
+  worker pool but keeps its reports out of the pre-sharding comparator.
+  [`args`](../../src/experiment/args.rs) changes one factor at a time.
+- [`placement`](../../src/experiment/placement.rs) substitutes fixed
+  full-copy assignments for the whole-DAG background loop. A simulated
+  provider directory knows which hosts flushed each cut. Discovery is
+  held constant, not proposed as a production protocol.
+- [`transfer`](../../src/experiment/transfer.rs) uses host admission with
+  real descriptor/page requests versus an implicit verified link crawl.
+  Both use `GetObject` for payloads. The
+  [metadata handler](../../src/experiment/wire.rs) only serves flushed
+  experiment blocks. The fixture knows their hashes; a reader must fetch
+  or hold the matching bytes before using an index or hint.
+- [`report`](../../src/experiment/report.rs) joins actual store and wire
+  samples to verified partitions. The [observer](./stage2.md) waits for
+  durable index blocks and new retention markers as well as objects for
+  experimental edit convergence.

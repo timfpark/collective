@@ -40,6 +40,7 @@ pub use self::access::{
     AccessGrantBuilder, AccessGrantResolver, DraftAccessGrantBuilder, DraftAccessGrantResolver,
     PublishAccessEnvelope,
 };
+pub use self::read::{ReadHintContext, ReadPeerHints};
 pub use self::types::{
     CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RETRY_BACKOFF_BASE,
     DEFAULT_RETRY_BACKOFF_MAX, DagPathOutcome, DagPathStep, DagSubtreeBytesOutcome,
@@ -94,6 +95,7 @@ pub struct Host {
     pub(crate) reachability: Mutex<ReachabilityIndex>,
     pub(crate) transport: Arc<dyn PeerTransport>,
     pub(crate) peer_client: PeerClient<Arc<dyn PeerTransport>>,
+    read_hints: Option<Arc<dyn ReadPeerHints>>,
     pub(crate) peer_handler: Arc<HostPeerHandler<Arc<dyn LocalStore>>>,
     pub(crate) known_peers: Arc<Mutex<Vec<PeerId>>>,
     pub(crate) control_state: Arc<HostControlState>,
@@ -278,6 +280,7 @@ impl Host {
             reachability: Mutex::new(ReachabilityIndex::default()),
             transport,
             peer_client,
+            read_hints: None,
             peer_handler,
             known_peers,
             control_state,
