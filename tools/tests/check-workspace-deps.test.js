@@ -11,6 +11,8 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHECKER_BIN = path.join(REPO_ROOT, "tools", "check-workspace-deps");
 const LINK_CHECKER_BIN = path.join(REPO_ROOT, "tools", "check-markdown-links");
 const CHECK_SCRIPT = path.join(REPO_ROOT, "tools", "check");
+const DOC_LINKS =
+  "[External](./docs/external/README.md)\n[Internal](./docs/internal/README.md)\n";
 
 function writeFile(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -114,10 +116,19 @@ function withTempWorkspace(fn) {
           defaultReadme += `${metaLines.join("\n")}\n\n`;
         }
       }
-      defaultReadme += "Single-responsibility test crate.\n";
+      defaultReadme += "Single-responsibility test crate.\n\n";
+      defaultReadme += opts.readmeLinks ?? DOC_LINKS;
       const readmeContent =
         opts.readmeContent !== undefined ? opts.readmeContent : defaultReadme;
       writeFile(path.join(dir, "README.md"), readmeContent);
+    }
+
+    writeFile(
+      path.join(dir, "AGENTS.md"),
+      `# ${name}\n\n${opts.agentsLinks ?? DOC_LINKS}`
+    );
+    for (const area of ["external", "internal"]) {
+      writeFile(path.join(dir, "docs", area, "README.md"), `# ${name} ${area}\n`);
     }
 
     const wantBin =
@@ -520,6 +531,82 @@ describe("tools/check-workspace-deps", () => {
     });
   });
 
+  it("accepts crate documentation links to directories or their README indexes", () => {
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      const directories = "[External](./docs/external/)\n[Internal](./docs/internal/)\n";
+      const indexes = [
+        "[External][api] and [Internal](docs/internal/README.md#layout)",
+        "",
+        "[api]: ./docs/external/README.md",
+        "",
+      ].join("\n");
+      addCrate("one", { agentsLinks: directories, readmeLinks: indexes });
+      addCrate("two", { agentsLinks: indexes, readmeLinks: directories });
+      const members = ["crates/one", "crates/two"];
+      writeRootCargo({ members, defaultMembers: members });
+      generateLockfile();
+      assertPasses(runChecker());
+    });
+  });
+
+  it("requires non-empty regular crate AGENTS.md and documentation index files", () => {
+    withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
+      const missing = addCrate("missing");
+      const empty = addCrate("empty");
+      const linked = addCrate("linked");
+      const files = ["AGENTS.md", "docs/external/README.md", "docs/internal/README.md"];
+      for (const file of files) {
+        fs.unlinkSync(path.join(missing.dir, file));
+        writeFile(path.join(empty.dir, file), " \n\t\n");
+        fs.unlinkSync(path.join(linked.dir, file));
+        fs.symlinkSync(path.join(linked.dir, "README.md"), path.join(linked.dir, file));
+      }
+      const members = [missing.relDir, empty.relDir, linked.relDir];
+      writeRootCargo({ members, defaultMembers: members });
+      const res = runChecker();
+      assert.notEqual(res.status, 0);
+      for (const member of members) {
+        for (const file of files) {
+          const expected = `missing non-empty ${path.join(member, file)}`;
+          assert.ok(res.stderr.includes(expected), `expected ${expected}:\n${res.stderr}`);
+        }
+      }
+    });
+  });
+
+  it("ignores non-local, commented and fenced links in crate AGENTS.md and README.md", () => {
+    withTempWorkspace(({ wsDir, addCrate, writeRootCargo, runChecker }) => {
+      const internal = path.join(wsDir, "crates", "partial", "docs", "internal");
+      addCrate("partial", {
+        agentsLinks: "[Internal](./docs/internal/) [Other](../hidden/docs/external/)\n",
+        readmeLinks: [
+          "[External](./docs/external/)",
+          "[Remote](https://example.org/docs/internal/)",
+          `[Absolute](<${internal}>)`,
+          "",
+        ].join("\n"),
+      });
+      addCrate("hidden", {
+        agentsLinks: "[External](./docs/external/)\n<!-- [Internal](./docs/internal/) -->\n",
+        readmeLinks: [
+          "[Internal](./docs/internal/)",
+          "",
+          "```md",
+          "[External](./docs/external/README.md)",
+          "```",
+          "",
+        ].join("\n"),
+      });
+      const members = ["crates/partial", "crates/hidden"];
+      writeRootCargo({ members, defaultMembers: members });
+      const res = runChecker();
+      assertFailsWith(res, /partial.*AGENTS\.md: missing relative Markdown link to docs\/external/);
+      assertFailsWith(res, /partial.*README\.md: missing relative Markdown link to docs\/internal/);
+      assertFailsWith(res, /hidden.*AGENTS\.md: missing relative Markdown link to docs\/internal/);
+      assertFailsWith(res, /hidden.*README\.md: missing relative Markdown link to docs\/external/);
+    });
+  });
+
   it("enforces crate README Kind and Runtime metadata matching Cargo.toml", () => {
     withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
       addCrate("good-crate", {
@@ -557,6 +644,7 @@ describe("tools/check-workspace-deps", () => {
           "- **Runtime:** `isolated`",
           "-->",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       writeRootCargo({
@@ -574,7 +662,7 @@ describe("tools/check-workspace-deps", () => {
       addCrate("missing-meta", {
         kind: "kit",
         runtime: "deterministic",
-        readmeContent: "# missing-meta\n\nNo metadata lines.\n",
+        readmeContent: `# missing-meta\n\nNo metadata lines.\n\n${DOC_LINKS}`,
       });
       addCrate("commented-meta", {
         kind: "contract",
@@ -587,6 +675,7 @@ describe("tools/check-workspace-deps", () => {
           "- **Runtime:** `no_std`",
           "-->",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       addCrate("pending-ref-commented-meta", {
@@ -602,6 +691,7 @@ describe("tools/check-workspace-deps", () => {
           "- **Runtime:** `no_std`",
           "-->",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       addCrate("inline-commented-meta", {
@@ -613,6 +703,7 @@ describe("tools/check-workspace-deps", () => {
           "<!-- - **Kind:** `kit` -->",
           "<!-- - **Runtime:** `deterministic` -->",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       addCrate("noncanonical-meta", {
@@ -624,6 +715,7 @@ describe("tools/check-workspace-deps", () => {
           "- **`kind`:** `contract`",
           "- **`runtime`:** `no_std`",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       addCrate("mismatched-meta", {
@@ -635,6 +727,7 @@ describe("tools/check-workspace-deps", () => {
           "- **Kind:** `contract`",
           "- **Runtime:** `io`",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       addCrate("duplicate-meta", {
@@ -648,6 +741,7 @@ describe("tools/check-workspace-deps", () => {
           "- **Runtime:** `deterministic`",
           "- **Runtime:** `io`",
           "",
+          DOC_LINKS,
         ].join("\n"),
       });
       const members = [
