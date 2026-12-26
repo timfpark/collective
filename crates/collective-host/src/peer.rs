@@ -839,6 +839,10 @@ impl<T: PeerTransport> PeerClient<T> {
 ///   [`TransportError::Overloaded`].
 /// - Returns raw stored object bytes directly in `OP_GET_OBJECT` responses
 ///   without redundant outer framing.
+/// - `OP_HAS_OBJECT` checks per-CID durability, not just presence. A flushed
+///   object with an unfamiliar envelope is present but cannot establish
+///   `complete_copy`. `OP_LIST_ROOTS` lists tracked CIDs in canonical order
+///   (none on a standalone handler), not confirmed durable copies.
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
     pub(crate) store: Arc<S>,

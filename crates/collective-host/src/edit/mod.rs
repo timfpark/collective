@@ -53,11 +53,11 @@ impl Host {
     ///
     /// Applies one or more non-overlapping path mutations in a single merged
     /// pass:
-    /// - reads **only** the affected ancestor nodes (strictly from
-    ///   `LocalStore` by default; `0` peer bytes offline),
+    /// - reads locally by default; with [`EditOptions::allow_remote_fetch`],
+    ///   stages remote cache candidates until the final write transaction,
     /// - rewrites **only** the affected ancestor path(s) up to a new root
     ///   `R2`, copying all unchanged sibling [`ObjectRef`] values verbatim
-    ///   without re-fetching or re-encoding them,
+    ///   without reading or re-encoding untouched sibling subtrees,
     /// - uses fresh random keys and nonces for newly written objects in
     ///   [`crate::ObjectEncryption::Keyed`] mode while preserving existing
     ///   [`ObjectRef::Keyed`] capabilities for unchanged siblings (ADR 0010
@@ -66,10 +66,18 @@ impl Host {
     ///   mutating `LocalStore`,
     /// - optionally wraps a keyed `R2` in an updated recipient-anonymous
     ///   [`collective_object::AccessEnvelope`] `E2`,
-    /// - writes all newly created objects to `LocalStore`, pins `R2` (and `E2`)
-    ///   if configured, calls `LocalStore::flush()` atomically with rollback
-    ///   on failure, and returns the exact changed-object set
-    ///   (`|Objects(R2) \ Objects(R1)|`, `new_cids`, `new_bytes`).
+    /// - verifies newly introduced subtrees before writing, persists reachable
+    ///   objects, pins `R2` (and `E2`) if configured, and calls
+    ///   `LocalStore::flush()` with rollback on failure.
+    ///
+    /// [`DagEditOutcome::diff`] counts `Objects(R2) \ Objects(R1)`, not
+    /// writes. In a mixed batch, even an unchanged [`DagMutation::ReplaceRef`]
+    /// can supply missing reachable objects already belonging to `R1`.
+    /// The host uses [`EditOptions::previous_root_members`] when supplied,
+    /// otherwise combining its verified index (see [`Self::edition_members`])
+    /// with links observed during the edit. If the difference cannot be
+    /// determined exactly, the result is [`EditDiff::Uncertain`]. Set
+    /// [`EditOptions::require_exact_diff`] to fail before writing instead.
     ///
     /// Per ADR 0013, this operation is a **strictly local save**: it never
     /// reserves a tracked-root slot, never adds `R2` or `E2` to

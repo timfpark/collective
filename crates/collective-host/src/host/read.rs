@@ -83,13 +83,17 @@ impl Host {
     /// Host-level local-first verified raw object fetch for bare `cid`
     /// (ADR 0001, ADR 0002, ADR 0003, ADR 0009 Steps 1–2 only).
     ///
-    /// Checks [`collective_storage::LocalStore`] first (`0` peer bytes offline), fails over across
-    /// known peers with deterministic/seeded ordering, bounded retries on
-    /// `TimedOut`/`Overloaded`, immediate failover and per-read quarantine on
-    /// `IntegrityMismatch`/`MalformedResponse`, validates raw-byte CID and
-    /// host-visible [`ObjectEnvelope`] while keeping `payload_section`
-    /// strictly opaque, and opportunistically caches verified bytes within
-    /// budget without evicting pinned data.
+    /// A local hit requires no peer traffic. Only
+    /// [`LocalStoreError::UnavailableLocally`] triggers lookup according to
+    /// [`PeerOrder`]. `NotFound` and `Unreachable` move immediately to the
+    /// next peer. `TimedOut` and `Overloaded` allow bounded retries with
+    /// backoff. `IntegrityMismatch` and `MalformedResponse` exclude the peer
+    /// for the rest of this read, including later hops in a traversal.
+    ///
+    /// The host verifies the raw bytes against the CID before parsing the
+    /// [`ObjectEnvelope`] and never interprets `payload_section`. Caching
+    /// skips insertions that would consume space reserved for shard admissions
+    /// or exceed the storage budget, without evicting pinned data.
     ///
     /// # Errors
     ///
@@ -103,6 +107,10 @@ impl Host {
 
     /// Host-level local-first verified raw object fetch bound to both
     /// [`Host::shutdown`] and an explicit caller [`CancellationToken`].
+    ///
+    /// Cancellation interrupts pending local lookups, peer calls, retry
+    /// timers, and waits for the write gate, cache insertion, or durable
+    /// flush. [`ReadError::Cancelled`] retains the telemetry so far.
     ///
     /// # Errors
     ///

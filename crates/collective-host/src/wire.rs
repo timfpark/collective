@@ -1,5 +1,5 @@
-//! Canonical Stage 1 peer wire request/response codecs and operation
-//! identifiers (ADR 0004, ADR 0006, ADR 0009).
+//! Canonical peer request/response codecs and operation identifiers for
+//! Stage 1 data and Stage 2 control traffic (ADRs 0004, 0006, 0008, and 0009).
 //!
 //! Every peer request uses an explicit, definite-length canonical byte
 //! encoding — never derived serialization traits. For `GetObject`, the
