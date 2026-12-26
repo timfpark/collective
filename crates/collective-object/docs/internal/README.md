@@ -1,0 +1,56 @@
+# Working on `collective-object`
+
+The [crate root](../../src/lib.rs) declares `#![no_std]` with `alloc` and
+re-exports the public API. Keep I/O, clocks, and ambient randomness outside
+the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
+
+## Shared framing and identifiers
+
+- Reuse [`wire.rs`](../../src/wire.rs) for minimal unsigned LEB128
+  (`encode_uvarint` and `decode_uvarint`) and envelope prefixes.
+  [`Cid::decode_prefix`](../../src/cid.rs) consumes one self-delimiting
+  child CID even when its hash is unfamiliar. Standalone records must reject
+  trailing bytes.
+- Keep [format policy](../../src/id.rs) separate from framing. `DurableOnly`
+  rejects simulation IDs (`0x80..=0xFE`). Never promote them in place.
+  Durable IDs (`0x01..=0x7F`) require the
+  [ADR 0004](../../../../docs/adrs/0004-implementation-language-and-stored-formats.md)
+  publication and independent verification checks.
+
+## Object verification order
+
+Preserve the [pipeline](../../src/pipeline.rs) order from
+[ADR 0009](../../../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md):
+
+1. Check CID version and hash support, enforce the raw size limit, then
+   verify the exact received bytes against the expected CID.
+2. Parse the [envelope](../../src/envelope.rs) and reject unsorted or
+   duplicate links. Hosts stop here; unknown versions mean unknown children.
+3. Validate the [codec header](../../src/codec.rs) before checking keys.
+4. Check that the [`ObjectRef`](../../src/access.rs) agrees with the codec.
+   Reject keyed references to plaintext. For encrypted payloads, require a
+   key and authenticate before releasing plaintext.
+5. Enforce the decompressed size bound even for uncompressed data.
+6. Deserialize the entity and compare its required children with the links.
+
+[`ObjectError::fault_attribution`](../../src/error.rs) assigns `Peer` only
+to oversized raw input or a CID mismatch. Unsupported CIDs are `Unverifiable`.
+Failures in steps 2 through 6 are `PostCid`, never the serving peer's fault.
+
+## Format changes and conformance tests
+
+Keep the [byte specs](../../../../spec/formats/README.md) and
+[vectors](../../../../spec/vectors/README.md) in sync. The vector tests load
+each suite's `manifest.json` and `.bin` fixtures to check exact bytes,
+boundary cases, and errors with fault attribution.
+
+| Vector suite | Implementation | Integration test |
+| --- | --- | --- |
+| [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
+| [Commits](../../../../spec/vectors/draft-commit-v0/README.md) | [Link and codec validators](../../src/commit/mod.rs) and [object wrappers](../../src/commit/wire.rs) | [Commit vectors](../../tests/draft_commit_v0_vectors.rs) |
+| [Collections](../../../../spec/vectors/draft-collection-v0/README.md) | [Policy records](../../src/collection/policy.rs), [signing transcripts](../../src/collection/wire.rs), and [chain verification](../../src/collection/verify.rs) | [Collection vectors](../../tests/draft_collection_v0_vectors.rs) |
+| [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
+| [Shards](../../../../spec/vectors/draft-shard-v0/README.md) | [Tree layout](../../src/shard/types.rs) and [bounded traversal](../../src/shard/manifest.rs) | [Shard vectors](../../tests/draft_shard_v0_vectors.rs) |
+
+Run `cargo test --locked -p collective-object` for these suites, unit tests,
+and [conflict evidence regressions](../../tests/conflict_evidence_selection.rs).
