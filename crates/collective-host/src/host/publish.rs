@@ -117,6 +117,11 @@ impl Host {
     /// order, write into [`collective_storage::LocalStore`], pin `pins`, and call
     /// [`collective_storage::LocalStore::flush`] atomically with transactional rollback on failure.
     ///
+    /// This batch and [`Self::publish_dag`] share a storage write gate with
+    /// read-cache inserts and flushes. The host holds the permit through
+    /// flush or rollback so another operation cannot commit a partial batch.
+    /// Rollback removes only newly added pins and objects.
+    ///
     /// # Errors
     ///
     /// - [`PublishError::ShutDown`] if the host has been shut down.

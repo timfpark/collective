@@ -1,0 +1,19 @@
+# `collective-host` internals
+
+The [crate root](../../src/lib.rs) re-exports the public interface. Several
+modules implement methods on the same [`Host`](../../src/host/mod.rs).
+Follow the operation below to find the state it shares and the tests that
+exercise it.
+
+| Implementation guide | Contract tests |
+| --- | --- |
+| [Write transactions and read caching](./host.md) | [Host orchestration](../../tests/host_orchestration.rs) |
+| [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire.rs) |
+| [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history.rs) |
+| [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs) |
+| [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs) |
+| [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication.rs) |
+| [Shard admission, quarantine, and release](./shard.md) | [Shard admission](../../tests/shard_admission.rs) |
+
+Keep single-crate tests on contract doubles. See the
+[public guide](../external/README.md) for caller-facing behavior.

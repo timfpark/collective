@@ -1,7 +1,8 @@
 //! Core runtime-neutral host orchestration, peer protocol facade, mandatory
-//! raw-byte CID verification, schema-agnostic Merkle DAG operations, and
-//! ADR 0013 immutable commit history for Collective (ADRs 0001, 0002, 0003,
-//! 0005, 0006, 0007, 0008, 0009, 0010, 0012, and 0013).
+//! raw-byte CID verification, schema-agnostic Merkle DAG operations,
+//! immutable commit history, and local shard management for Collective
+//! (ADRs 0001, 0002, 0003, 0005, 0006, 0007, 0008, 0009, 0010, 0012, 0013,
+//! and 0014).
 //!
 //! `collective-host` (`kind = "implementation"`, `runtime = "deterministic"`)
 //! depends strictly on `contract` and `kit` crates (`collective-object`,
@@ -29,11 +30,11 @@
 //!   ([`Host::edit_dag`], [`DagEditCodec`]) and built-in [`DagNode`]
 //!   read/edit helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
 //!   [`Host::resolve_dag_node_path`]).
-//! - [`commit`]: strictly offline ADR 0013 immutable [`Commit`] write/read
-//!   orchestration (`Host::write_commit`, `Host::commit_edition`,
-//!   `Host::commit_eager_revocation`, `Host::read_commit`,
-//!   `Host::read_commit_via_envelope`, pending-local-tip persistence in
-//!   `collection.local_commits`), bounded cycle-safe history walking
+//! - [`commit`]: strictly offline ADR 0013 immutable [`Commit`] saves
+//!   ([`Host::write_commit`], [`Host::commit_edition`],
+//!   [`Host::commit_eager_revocation`], pending tips in
+//!   `collection.local_commits`), local-first reads ([`Host::read_commit`],
+//!   [`Host::read_commit_via_envelope`]), bounded cycle-safe history walking
 //!   (`Host::walk_commit_history`), opt-in blind archival `HistoryIndex`
 //!   rolling-window and paged-chain helpers, and the transitive
 //!   history-withholding reader enrollment guard

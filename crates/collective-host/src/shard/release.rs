@@ -223,9 +223,10 @@ impl Host {
     /// Releasing overlapping shards together in one call reclaims objects
     /// shared exclusively among the released set while preserving every object
     /// still referenced by any surviving retained shard, independent pin,
-    /// `options.retained_roots`, active concurrent admission, or
-    /// [`CacheReservationGuard`]. Always respects `stop_boundaries` and never
-    /// deletes boundary objects belonging to other shards.
+    /// pending local commit tip, history pin, `options.retained_roots`,
+    /// active admission, [`crate::CacheReservation`], or [`CacheReservationGuard`].
+    /// Only manifest members are deletion candidates; following links past
+    /// `stop_boundaries` would include objects the shard does not own.
     ///
     /// # Errors
     ///
