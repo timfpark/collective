@@ -155,8 +155,9 @@ amended 2026-12-26 by [ADR 0016](./0016-cli-sessions-and-hosting-consent.md)
 
 *ADR 0016 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
-Use foreground sessions, separate consent and diagnostics on stderr.
-The ADR 0012 and ADR 0013 amendments remain in force.*
+Commands attach to an explicitly started foreground `collective host` or
+run standalone without starting a service. Keep consent separate and
+diagnostics on stderr. The ADR 0012 and ADR 0013 amendments remain in force.*
 
 ## Problem and constraints
 
