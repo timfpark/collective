@@ -57,12 +57,13 @@ with Stage 1 pull-request scorecard comparison — are implemented and tested in
 CI. The [filesystem contract](./crates/collective-fs/README.md) checks
 namespaced application schemas and child links, but does not yet implement
 files or directories. The [Tokio adapter](./crates/collective-tokio/README.md)
-supplies clocks, randomness, and task scheduling for standalone hosts.
-Frozen durable formats, HTTP, disk storage, Tor, and user-facing CLI/mount
+supplies clocks, randomness, and task scheduling for standalone hosts, and the
+[HTTP/1.1 peer server](./crates/collective-http/README.md) handles bounded
+requests on supplied byte streams. The HTTP client, TCP and Tor connections,
+disk storage, frozen durable stored formats, and user-facing CLI/mount
 workflows are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
-make, the alternatives we consider, and the trade-offs we accept along the
-way.
+make, the alternatives we consider, and the trade-offs we accept along the way.
 
 ## Repository layout
 
