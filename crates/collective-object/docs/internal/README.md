@@ -51,12 +51,18 @@ boundary cases, and errors with fault attribution.
 | [Collections](../../../../spec/vectors/draft-collection-v0/README.md) | [Policy records](../../src/collection/policy.rs), [signing transcripts](../../src/collection/wire.rs), and [chain verification](../../src/collection/verify.rs) | [Collection vectors](../../tests/draft_collection_v0_vectors.rs) |
 | [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
 | [Shards](../../../../spec/vectors/draft-shard-v0/README.md) | [Tree layout](../../src/shard/types.rs) and [bounded traversal](../../src/shard/manifest.rs) | [Shard vectors](../../tests/draft_shard_v0_vectors.rs) |
+| [Recovery](../../../../spec/vectors/draft-recovery-v0/README.md) | [External record](../../src/recovery/record.rs), [framing](../../src/recovery/frame.rs) and [systematic interpolation](../../src/recovery/reed_solomon.rs) | [Recovery vectors](../../tests/recovery/vectors.rs) |
 
 For shards, `CanonicalTreePlan` drives both construction and verification.
 Use its ranges and per-page minima for simulator layouts too: greedy splits
 reserve two children per remaining internal page, and count fields can have
 different widths within a level. Keep the [layout tests](../../src/shard/tests.rs)
 separate from the fixed `0x81` vectors.
+
+[`RecoveryInventory`](../../src/recovery/mod.rs) binds the verified pages
+to their descriptor and shard ID. Keep the coding primitive private:
+fragment verification precedes interpolation, and object verification
+precedes release. A post-recovery hash failure is not a serving-peer fault.
 
 Run `cargo test --locked -p collective-object` for these suites, unit tests,
 and [conflict evidence regressions](../../tests/conflict_evidence_selection.rs).

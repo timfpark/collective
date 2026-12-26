@@ -6,7 +6,8 @@
 
 `collective-object` defines how to encode and verify stored objects, access
 envelopes, commit history, collection policies and signed heads, and shard
-manifests. It uses `core` and `alloc` without I/O or an async runtime.
+manifests. It also provides an opt-in draft shard recovery codec. It uses
+`core` and `alloc` without I/O or an async runtime.
 
 [Blind hosts](../../docs/adrs/0003-storage-objects-and-application-entities.md)
 verify the exact stored bytes against a content identifier (`Cid`) before

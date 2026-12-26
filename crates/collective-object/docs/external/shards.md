@@ -29,3 +29,21 @@ to `build_shard_with_layout`, `verify_manifest_with_layout` and the
 [storage audits](../../../collective-storage/docs/external/README.md#compare-local-partitions).
 The layout is not encoded. A different layout is not another valid `0x81`
 wire format; keep those candidates out of host admission and peer traffic.
+
+## Optional shard recovery
+
+For [draft recovery](../../../../spec/formats/draft-recovery-v0.md), use
+[`RecoveryInventory::verify`](../../src/recovery/mod.rs) with the expected
+`ShardId`, descriptor bytes and manifest pages. `encode` takes explicit
+source and parity counts and looks up opaque object bytes by CID. Keep the
+resulting record CID, record bytes and indexed fragments **outside** the
+shard. Changing redundancy never changes `ShardId`.
+
+Use [`verify_and_decode_recovery_record`](../../src/recovery/record.rs)
+before reading fragments. `read_source_symbol` verifies and borrows one
+source without decoding. To accept objects, pass at least `k` distinct
+indexed fragments to `RecoveryInventory::reconstruct`. It checks every
+object's CID and length, not its links or retention status.
+
+Erasure coding provides durability, not confidentiality. It needs no read
+keys and does not replace encryption or change default full-copy behavior.
