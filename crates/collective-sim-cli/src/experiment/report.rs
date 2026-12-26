@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use collective_host::recovery::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
 use collective_host::{
     OP_GET_MANIFEST_PAGE, OP_GET_SHARD_DESCRIPTOR, SHARD_DESCRIPTORS_NAMESPACE,
     SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_RETENTION_NAMESPACE,
@@ -16,6 +17,7 @@ use collective_transport::OperationId;
 
 use crate::config::{EditMutationSpec, ScenarioManifest, sha256_hex};
 use crate::json::JsonValue as Json;
+use crate::recovery;
 use crate::runner::RunError;
 use crate::scorecard::{SIMULATOR_VERSION, SeedRunResult, nanos_to_ms, nanos_to_secs};
 use crate::stage2::WireByteSplit;
@@ -25,7 +27,7 @@ use super::args::Shape;
 use super::wire::{CUT, GET_CUT, GET_HINT, GET_INDEX, HINT, INDEX, records};
 use super::{Arm, ExperimentArgs, Trial};
 
-pub(super) fn object<const N: usize>(fields: [(&str, Json); N]) -> Json {
+pub(crate) fn object<const N: usize>(fields: [(&str, Json); N]) -> Json {
     Json::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -36,6 +38,7 @@ pub(super) struct Totals {
     retention: u64,
     indexes: u64,
     hints: u64,
+    recovery: recovery::Storage,
     wire: BTreeMap<OperationId, OperationWireTelemetry>,
 }
 
@@ -45,11 +48,16 @@ impl Trial {
         // A page can appear in many shards/editions but costs space only
         // once per surviving host. Include uncollected retired metadata.
         let mut keys = BTreeSet::new();
-        for idx in &catalog.editions {
+        for (n, idx) in catalog.editions.iter().enumerate() {
             for record in records(idx) {
                 keys.insert((record.namespace, record.key));
             }
-            for cut in idx.partition().cuts() {
+            for cut in idx
+                .partition()
+                .cuts()
+                .iter()
+                .chain(catalog.recovery.extras(n))
+            {
                 let key = cut.shard.shard_id().as_cid();
                 if self.arm.implicit {
                     keys.insert((CUT, key));
@@ -63,6 +71,7 @@ impl Trial {
             }
         }
         let mut totals = Totals::default();
+        let layout = recovery::Layout::new(&catalog.recovery, &catalog.editions)?;
         for &id in honest {
             for (op, sample) in sim.host_network_telemetry(id)?.per_operation {
                 let entry = totals.wire.entry(op).or_default();
@@ -72,6 +81,9 @@ impl Trial {
                 continue;
             }
             let store = sim.host_store(id)?;
+            totals
+                .recovery
+                .capture(id.as_u64() as usize, &store, &layout)?;
             for (ns, cid) in &keys {
                 let key = cid.as_canonical_bytes();
                 if let Some(bytes) = store.get_durable_metadata(ns, key) {
@@ -97,7 +109,7 @@ impl Trial {
 }
 
 fn arm(config: Arm) -> Json {
-    object([
+    let mut output = object([
         (
             "representation",
             Json::string(if config.implicit {
@@ -142,13 +154,25 @@ fn arm(config: Arm) -> Json {
                 HintKind::MerklePrefix => "prefix",
             }),
         ),
-    ])
+    ]);
+    if let (Json::Object(fields), Some(recovery)) = (&mut output, config.recovery) {
+        fields.insert("redundancy".to_owned(), recovery.report());
+    }
+    output
 }
 
 pub(super) fn experiment(args: &ExperimentArgs, inputs: &SuiteInputs, pairs: Vec<Json>) -> Json {
+    let paired = args.control.recovery.is_some();
     object([
         ("schema_version", Json::uint(1)),
-        ("kind", Json::string("shard_experiment")),
+        (
+            "kind",
+            Json::string(if paired {
+                "recovery_experiment"
+            } else {
+                "shard_experiment"
+            }),
+        ),
         ("simulator_version", Json::string(SIMULATOR_VERSION)),
         ("suite", Json::string(args.tier.suite_name())),
         (
@@ -184,7 +208,14 @@ pub(super) fn experiment(args: &ExperimentArgs, inputs: &SuiteInputs, pairs: Vec
                     .collect(),
             ),
         ),
-        ("redundancy", Json::string("full_copy")),
+        (
+            "redundancy",
+            Json::string(if paired {
+                "full_copy_vs_hybrid"
+            } else {
+                "full_copy"
+            }),
+        ),
         ("shards_changed_unit", Json::string("shards")),
         ("factor", Json::string(&args.factor)),
         ("duplicate_seed_trace_check", Json::Bool(true)),
@@ -260,7 +291,7 @@ pub(super) fn measurements(
             .flat_map(|id| id.as_canonical_bytes())
             .copied()
             .collect();
-        editions.push(object([
+        let mut row = object([
             ("root_cid", Json::string(edition.root_cid.to_string())),
             (
                 "advertised_root",
@@ -320,7 +351,22 @@ pub(super) fn measurements(
                 "hint_bytes",
                 Json::uint(index.hint_blocks().map(|b| b.bytes().len() as u64).sum()),
             ),
-        ]));
+        ]);
+        if let Json::Object(fields) = &mut row
+            && trial.arm.recovery.is_some()
+        {
+            let labels: Vec<_> = catalog
+                .recovery
+                .extras(edition.edition_index)
+                .flat_map(|cut| cut.shard.shard_id().as_canonical_bytes())
+                .copied()
+                .collect();
+            fields.insert(
+                "boundary_set_sha256".into(),
+                Json::string(sha256_hex(&labels)),
+            );
+        }
+        editions.push(row);
         previous = ids;
         previous_pages = pages;
         previous_blocks = records(index).map(|block| block.key).collect();
@@ -364,7 +410,7 @@ pub(super) fn measurements(
         .departures
         .iter()
         .map(|d| {
-            object([
+            let mut row = object([
                 ("departed_hosts", Json::uint(d.departed_hosts.len() as u64)),
                 ("lost_objects", Json::uint(d.permanently_lost_objects)),
                 (
@@ -376,7 +422,37 @@ pub(super) fn measurements(
                     Json::opt_float(d.recovery_time_ns.map(nanos_to_secs)),
                 ),
                 ("repair_window_wire", wire(d.repair_window_wire)),
-            ])
+            ]);
+            if let Json::Object(fields) = &mut row
+                && trial.arm.recovery.is_some()
+            {
+                fields.insert(
+                    "departure_index".into(),
+                    Json::uint(d.departure_index as u64),
+                );
+                fields.insert(
+                    "departed_original_publisher".into(),
+                    Json::Bool(d.departed_original_publisher),
+                );
+                fields.insert(
+                    "departed_host_ids".into(),
+                    Json::Array(d.departed_hosts.iter().copied().map(Json::uint).collect()),
+                );
+                fields.insert(
+                    "time_below_k2_s".into(),
+                    Json::opt_float(d.time_below_k2_ns.map(nanos_to_secs)),
+                );
+                fields.insert(
+                    "data_loss_fraction".into(),
+                    Json::opt_float(d.data_loss_fraction()),
+                );
+                fields.insert("k_target".into(), Json::uint(d.k_target as u64));
+                fields.insert(
+                    "recovery_completed".into(),
+                    Json::Bool(d.recovery_completed),
+                );
+            }
+            row
         })
         .collect();
     let hosts = &result.safety.honest_host_checks;
@@ -388,7 +464,7 @@ pub(super) fn measurements(
         .map(|h| h.durable_bytes as f64 / h.budget_bytes as f64)
         .reduce(f64::max);
     let timeline = &stage.storage_timeline;
-    Ok(object([
+    let mut output = object([
         ("trace_fingerprint", Json::string(&result.trace_fingerprint)),
         ("eligible_reads", Json::uint(reads.eligible_read_attempts)),
         ("verified_reads", Json::uint(reads.verified_complete_reads)),
@@ -499,5 +575,30 @@ pub(super) fn measurements(
         ("editions", Json::Array(editions)),
         ("edits", Json::Array(edits)),
         ("departures", Json::Array(departures)),
-    ]))
+    ]);
+    if let Json::Object(fields) = &mut output
+        && trial.arm.recovery.is_some()
+    {
+        let wire = |op: &OperationId| {
+            totals
+                .wire
+                .get(op)
+                .map_or(0, OperationWireTelemetry::total_wire_bytes)
+        };
+        fields.insert("recovery".into(), catalog.recovery.audit.report());
+        fields.insert("recovery_storage".into(), totals.recovery.report());
+        fields.insert(
+            "total_fragment_wire_bytes".into(),
+            Json::uint(wire(&OP_GET_RECOVERY_FRAGMENT)),
+        );
+        fields.insert(
+            "total_record_wire_bytes".into(),
+            Json::uint(wire(&OP_GET_RECOVERY_RECORD)),
+        );
+        fields.insert(
+            "sleep_host_ns".into(),
+            Json::uint(stage.sleep_outages.per_host_sleep_ns.values().sum()),
+        );
+    }
+    Ok(output)
 }

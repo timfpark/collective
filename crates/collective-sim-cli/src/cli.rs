@@ -26,7 +26,7 @@ pub enum CliCommand {
     Smoke(SmokeArgs),
     Full(FullArgs),
     Holdout(HoldoutArgs),
-    ShardExperiment(ExperimentArgs),
+    ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
     Record(RecordArgs),
     History(HistoryArgs),
@@ -159,6 +159,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
+     collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
      collective-sim-cli record --id <milestone-id> --title <label> --suite <smoke|full|holdout> --baseline <json> [--previous <json>] --thresholds <json> --out <json> [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] [--definition-override <sel>=<id>]... [--amendment <ref-or-sel=ref>]... [--notes <text>]\n  \
      collective-sim-cli history [--records-dir <dir>] [--thresholds <json>] [--out <md>] [--check]\n\n\
@@ -235,12 +236,12 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
-        "shard-experiment" => ExperimentArgs::parse(&items[1..]),
+        "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'shard-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

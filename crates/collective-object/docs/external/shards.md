@@ -40,8 +40,10 @@ resulting record CID, record bytes and indexed fragments **outside** the
 shard. Changing redundancy never changes `ShardId`.
 
 Use [`verify_and_decode_recovery_record`](../../src/recovery/record.rs)
-before reading fragments. `read_source_symbol` verifies and borrows one
-source without decoding. To accept objects, pass at least `k` distinct
+before reading fragments. `RecoveryInventory::check_record` binds it to
+the inventory. `verify_fragment` checks one source or parity position;
+`read_source_symbol` borrows one verified source without decoding.
+To accept objects, pass at least `k` distinct
 indexed fragments to `RecoveryInventory::reconstruct`. It checks every
 object's CID and length, not its links or retention status.
 

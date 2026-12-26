@@ -615,6 +615,12 @@ pub enum ReadError {
         /// `corrupt_rejections` and prior fetches).
         telemetry: ReadTelemetry,
     },
+    /// An optional archive route failed and no ordinary peer supplied the object.
+    Recovery {
+        cid: Cid,
+        source: Box<crate::recovery::RecoveryFailure>,
+        telemetry: ReadTelemetry,
+    },
     /// A CID-verified object failed ADR 0009/0010 decoding, key-agreement,
     /// decryption, decompression, envelope parsing, or visible-link
     /// cross-checking (or used an unverifiable CID).
@@ -648,6 +654,7 @@ impl ReadError {
     pub const fn telemetry(&self) -> &ReadTelemetry {
         match self {
             Self::UnavailableLocally { telemetry, .. }
+            | Self::Recovery { telemetry, .. }
             | Self::FetchFailed { telemetry, .. }
             | Self::Object { telemetry, .. }
             | Self::LocalStore { telemetry, .. }
@@ -660,6 +667,7 @@ impl ReadError {
     pub const fn cid(&self) -> Option<&Cid> {
         match self {
             Self::UnavailableLocally { cid, .. }
+            | Self::Recovery { cid, .. }
             | Self::FetchFailed { cid, .. }
             | Self::Object { cid, .. }
             | Self::LocalStore { cid, .. } => Some(cid),
@@ -694,6 +702,7 @@ impl fmt::Display for ReadError {
                 "failed to fetch object {cid} from known peers: {last_error}"
             ),
             Self::Object { cid, source, .. } => write!(f, "invalid object {cid}: {source}"),
+            Self::Recovery { cid, source, .. } => write!(f, "failed to recover {cid}: {source}"),
             Self::LocalStore { cid, source, .. } => {
                 write!(f, "local storage error at object {cid}: {source}")
             }
@@ -706,6 +715,7 @@ impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::FetchFailed { last_error, .. } => Some(last_error),
+            Self::Recovery { source, .. } => Some(source),
             Self::Object { source, .. } => Some(source),
             Self::LocalStore { source, .. } => Some(source),
             Self::UnavailableLocally { .. } | Self::Cancelled { .. } => None,

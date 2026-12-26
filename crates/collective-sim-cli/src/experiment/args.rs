@@ -6,6 +6,7 @@ use collective_storage::{CutHeuristic, PartitionConfig, RootPolicy};
 
 use crate::cli::{CliCommand, CliError, parse_jobs_value, parse_seed_list, take_flag_value};
 use crate::config::{DatasetSpec, EditTargetSpec, ScenarioManifest};
+use crate::recovery::{Config, Options};
 use crate::runner::RunError;
 use crate::suite::SuiteTier;
 
@@ -15,6 +16,7 @@ pub(super) struct Arm {
     pub implicit: bool,
     pub index: IndexLayout,
     pub hint: HintKind,
+    pub recovery: Option<Config>,
 }
 
 impl Arm {
@@ -24,6 +26,7 @@ impl Arm {
             implicit: false,
             index: IndexLayout::Flat,
             hint: HintKind::None,
+            recovery: None,
         }
     }
 
@@ -116,7 +119,7 @@ pub(crate) struct ExperimentArgs {
 }
 
 impl ExperimentArgs {
-    pub(crate) fn parse(items: &[String]) -> Result<CliCommand, CliError> {
+    pub(crate) fn parse(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
         if items.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
             return Ok(CliCommand::Help);
         }
@@ -125,9 +128,9 @@ impl ExperimentArgs {
             Some("full") => SuiteTier::Full,
             Some("holdout") => SuiteTier::Holdout,
             _ => {
-                return Err(CliError::new(
-                    "shard-experiment requires smoke, full, or holdout",
-                ));
+                return Err(CliError::new(format!(
+                    "{command} requires smoke, full, or holdout"
+                )));
             }
         };
         let mut scenarios = Vec::new();
@@ -138,6 +141,7 @@ impl ExperimentArgs {
         let mut factor = None;
         let mut output = None;
         let mut seen = BTreeSet::new();
+        let mut recovery = (command == "recovery-experiment").then(Options::default);
         let mut idx = 1;
         while idx < items.len() {
             let token = items[idx].as_str();
@@ -163,16 +167,17 @@ impl ExperimentArgs {
                     seeds = Some(selected);
                 }
                 "--jobs" => jobs = parse_jobs_value(&value)?,
-                "--shape" => {
+                "--shape" if recovery.is_none() => {
                     shape = match value.as_str() {
                         "deep" => Shape::Deep,
                         "wide" => Shape::Wide,
                         _ => return Err(CliError::new("--shape requires deep or wide")),
                     }
                 }
-                "--target-bytes" => target = target_bytes(&value)?,
-                "--vary" => factor = Some(value),
+                "--target-bytes" if recovery.is_none() => target = target_bytes(&value)?,
+                "--vary" if recovery.is_none() => factor = Some(value),
                 "--output" => output = Some(PathBuf::from(value)),
+                _ if let Some(options) = &mut recovery => options.set(flag, &value)?,
                 _ => {
                     return Err(CliError::new(format!(
                         "unknown shard-experiment option '{flag}'"
@@ -184,18 +189,32 @@ impl ExperimentArgs {
         if shape != Shape::Locked && (tier != SuiteTier::Full || scenarios.len() != 1) {
             return Err(CliError::new("--shape requires full with one --scenario"));
         }
-        let factor = factor.ok_or_else(|| CliError::new("missing --vary factor"))?;
-        let control = Arm::control(target);
-        Ok(CliCommand::ShardExperiment(Self {
+        let mut control = Arm::control(target);
+        let (factor, candidate) = if let Some(options) = recovery {
+            let (full, hybrid) = options.pair()?;
+            control.recovery = Some(full);
+            (
+                "full_copy_vs_hybrid".to_owned(),
+                Arm {
+                    recovery: Some(hybrid),
+                    ..control
+                },
+            )
+        } else {
+            let factor = factor.ok_or_else(|| CliError::new("missing --vary factor"))?;
+            let candidate = control.vary(&factor)?;
+            (factor, candidate)
+        };
+        Ok(CliCommand::ShardExperiment(Box::new(Self {
             tier,
             shape,
-            candidate: control.vary(&factor)?,
+            candidate,
             control,
             factor,
             scenarios,
             seeds,
             jobs,
             output: output.ok_or_else(|| CliError::new("missing --output path"))?,
-        }))
+        })))
     }
 }

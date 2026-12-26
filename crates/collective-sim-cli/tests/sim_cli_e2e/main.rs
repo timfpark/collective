@@ -30,6 +30,7 @@ mod json;
 
 mod committed_scenarios;
 mod harness;
+mod recovery;
 mod shard_experiment;
 mod smoke_and_compare;
 mod stage1_library;

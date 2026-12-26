@@ -54,7 +54,7 @@ pub(crate) enum ShardCheckError {
     LocalStore(LocalStoreError),
 }
 
-async fn is_shard_quarantined_in_store<S: LocalStore + ?Sized>(
+pub(crate) async fn is_shard_quarantined_in_store<S: LocalStore + ?Sized>(
     store: &S,
     shard_id: &ShardId,
     shard_state: Option<&ShardHostState>,
@@ -223,7 +223,7 @@ pub(crate) async fn verify_durable_complete_shard<S: LocalStore>(
 }
 
 impl<S: LocalStore + 'static> HostPeerHandler<S> {
-    async fn acquire_read_gate(
+    pub(crate) async fn acquire_read_gate(
         &self,
         cancel: &CancellationToken,
     ) -> Result<Option<collective_runtime::SemaphorePermit<'_>>, TransportError> {

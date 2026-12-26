@@ -62,7 +62,9 @@ separate from the fixed `0x81` vectors.
 [`RecoveryInventory`](../../src/recovery/mod.rs) binds the verified pages
 to their descriptor and shard ID. Keep the coding primitive private:
 fragment verification precedes interpolation, and object verification
-precedes release. A post-recovery hash failure is not a serving-peer fault.
+precedes release. The [host](../../../collective-host/docs/external/recovery.md)
+also checks individual positions before retaining symbols. A post-recovery
+hash failure is not a serving-peer fault.
 
 Run `cargo test --locked -p collective-object` for these suites, unit tests,
 and [conflict evidence regressions](../../tests/conflict_evidence_selection.rs).

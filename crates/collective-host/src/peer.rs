@@ -1086,6 +1086,12 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
                 .map_err(|_| TransportError::Rejected);
             }
 
+            if op == crate::recovery::OP_GET_RECOVERY_RECORD
+                || op == crate::recovery::OP_GET_RECOVERY_FRAGMENT
+            {
+                return self.handle_recovery_request(ctx, &op, &payload).await;
+            }
+
             if let Some(shard_result) = self.handle_shard_request(ctx, &op, payload).await {
                 return shard_result;
             }

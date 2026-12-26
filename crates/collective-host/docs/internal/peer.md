@@ -3,7 +3,8 @@
 - [`wire.rs`](../../src/wire.rs) owns canonical draft framing and size
   limits. Keep `is_control_operation` and `is_payload_operation` aligned
   across whole-DAG, collection and [`shard_wire`](../../src/shard_wire/mod.rs) operations
-  so traffic accounting excludes `OP_GET_OBJECT` and `OP_GET_SHARD_OBJECTS`.
+  so control traffic excludes `OP_GET_OBJECT`, `OP_GET_SHARD_OBJECTS` and
+  [`OP_GET_RECOVERY_FRAGMENT`](../../src/recovery/wire.rs).
 - [`PeerClient`](../../src/peer.rs) rejects unverifiable CIDs and undersized
   response caps before dialing. Hash the exact response before decoding the
   envelope. Only integrity mismatches and malformed responses warrant peer

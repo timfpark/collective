@@ -107,18 +107,20 @@ impl RecoveryRecord {
         Ok(raw)
     }
 
-    pub(super) fn verify_fragment(
+    /// Check a source or parity symbol before retaining it or counting its
+    /// position toward recovery. A commitment alone says nothing about links.
+    pub fn verify_fragment(
         &self,
         index: usize,
         raw: &[u8],
         policy: FormatPolicy,
     ) -> Result<(), RecoveryError> {
-        verify_bytes(
-            &self.fragment_cids[index],
-            raw,
-            MAX_RECOVERY_FRAME_BYTES,
-            policy,
-        )?;
+        require_draft(policy)?;
+        let cid = self
+            .fragment_cids
+            .get(index)
+            .ok_or(RecoveryError::InvalidFragmentIndex(index))?;
+        verify_bytes(cid, raw, MAX_RECOVERY_FRAME_BYTES, policy)?;
         if raw.len() != self.symbol_len() {
             return Err(RecoveryError::malformed("wrong fragment length"));
         }

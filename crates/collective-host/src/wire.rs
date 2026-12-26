@@ -53,6 +53,7 @@ pub fn is_control_operation(op: &OperationId) -> bool {
     op == &OP_HAS_OBJECT
         || op == &OP_LIST_ROOTS
         || op == &OP_ANNOUNCE_ROOT
+        || op == &crate::recovery::OP_GET_RECOVERY_RECORD
         || crate::collection::wire::is_collection_control_operation(op)
         || crate::shard_wire::is_shard_control_operation(op)
 }
@@ -62,7 +63,9 @@ pub fn is_control_operation(op: &OperationId) -> bool {
 /// `control_traffic_fraction`.
 #[must_use]
 pub fn is_payload_operation(op: &OperationId) -> bool {
-    op == &OP_GET_OBJECT || crate::shard_wire::is_shard_payload_operation(op)
+    op == &OP_GET_OBJECT
+        || op == &crate::recovery::OP_GET_RECOVERY_FRAGMENT
+        || crate::shard_wire::is_shard_payload_operation(op)
 }
 
 /// Unstable Stage 1/2 draft peer wire framing version (`0x80..=0xFE` draft

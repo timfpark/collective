@@ -22,6 +22,8 @@ serving peers, replicating objects or shards, repairing replicas, or
 collecting garbage, the host uses bare content identifiers (`Cid`,
 `ShardId`) and visible links, never keys
 ([ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md)).
+Full copies remain the default. [Experimental recovery](./docs/external/recovery.md)
+can rebuild a shard from independently verified archival fragments.
 
 - [Using the host](./docs/external/README.md)
 - [Module layout and implementation invariants](./docs/internal/README.md)
