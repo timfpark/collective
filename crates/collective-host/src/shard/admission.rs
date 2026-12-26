@@ -16,9 +16,14 @@
 //!    only missing/corrupt CIDs with normative `max_raw_object_bytes` intake
 //!    cap, separate wire/retry ceilings, unsolicited/duplicate rejection,
 //!    pre-storage CID and `raw_byte_length` checks, and `LocalStore` writes.
-//! 4. **Structural audit before `flush()`**: `#94` structural link-graph
-//!    verification before persisting `SHARD_RETENTION_NAMESPACE` and calling
-//!    `LocalStore::flush()`.
+//! 4. **Structural audit before `flush()`**: verify the visible link graph
+//!    before writing [`SHARD_RETENTION_NAMESPACE`] and flushing the store.
+//! 5. **Status and fault attribution**: [`ShardAdmissionError::fault_attribution`]
+//!    distinguishes local, peer, policy, and publisher failures. A CID-valid
+//!    length contradiction, whether found locally or during a fetch, implicates
+//!    the publisher. Discard the incoming bytes before storage and quarantine
+//!    the shard, not the serving peer. [`ShardAdmissionError::UnknownChildren`]
+//!    prevents a complete replica claim without quarantining the shard.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;

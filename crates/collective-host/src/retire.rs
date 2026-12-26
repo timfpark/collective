@@ -16,14 +16,19 @@
 //!   when retained reachability is incomplete).
 //! - [`RetireMode::CollectUnreferenced`]: unpins the retired root(s), marks
 //!   every surviving pin, pending local commit tip (`collection.local_commits`),
-//!   opt-in archived history pin (`collection.history_pins`), active
-//!   [`CacheReservation`], surviving in-flight replication write, explicit
-//!   retained root, bounded partial-replica retention (with per-retention stop
-//!   boundaries), and exact verified retained CID set, fails closed if any
-//!   retained traversal cannot be established (including `UnknownChildren`),
-//!   sweeps unreferenced local objects (full-store via
-//!   [`collective_storage::LocalStore::list_object_cids`] by default), and
-//!   flushes atomically with rollback on failure.
+//!   opt-in history pin (`collection.history_pins`), and caller-supplied
+//!   [`GcRetention`] (full root, bounded cut, or exact CID set). It fails
+//!   closed on incomplete required traversals, sweeps unreferenced objects
+//!   (full-store via [`collective_storage::LocalStore::list_object_cids`] by
+//!   default), and flushes with rollback on failure.
+//!
+//! Both modes protect retained shard inventories, active admissions,
+//! [`CacheReservation`] and [`crate::CacheReservationGuard`] CIDs, and
+//! surviving replication writes. For surviving unpinned tracked roots, GC
+//! protects local holdings without requiring a complete copy. This includes
+//! detached subtrees recorded in `replication.partial_holdings` across restarts.
+//! Unknown children still block deletion; missing objects behind a required
+//! pin are not treated as optional replication targets.
 //!
 //! Deliberate local retirement ([`Host::retire_root`] / [`Host::retire_roots`]
 //! with default [`RetireOptions::untrack_roots`] = `true`) is distinct from

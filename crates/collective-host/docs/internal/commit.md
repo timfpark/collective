@@ -1,0 +1,20 @@
+# Commit storage, history, and enrollment
+
+[`write_commit`](../../src/commit/mod.rs) holds the write gate while checking
+the local data root and any locally retained keyed parents. The commit links
+only its data root. `persist_commit_locked` saves the commit, optional access
+envelope, pins, and pending tip changes (`collection.local_commits`) in one
+flush. Only bare CIDs go into tip records. `commit_eager_revocation` accepts
+a re-encrypted data root and carries no parent keys into the new commit.
+
+- [`walk.rs`](../../src/commit/walk.rs) follows payload parents breadth-first
+  through `CommitLoader`. Bound the walk and deduplicate by CID. A missing
+  ancestor is a stop reason; a wrong key or link mismatch is a hard error.
+- [`history_index.rs`](../../src/commit/history_index.rs) builds separate,
+  unencrypted archival pages. Only paged chains link a previous index;
+  rolling windows must not retain earlier windows.
+- [`enrollment.rs`](../../src/commit/enrollment.rs) checks transitive keyed
+  ancestry offline before rewrapping. Under a withholding policy, missing
+  or unchecked ancestors block a direct rewrap. Even an explicit grant of
+  all history must validate retained ancestors and respect the inspection
+  limit.

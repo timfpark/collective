@@ -19,8 +19,18 @@
 //!   (ADR 0001, ADR 0008).
 //! - Calls [`LocalStore::flush`] before reporting replicas as durable
 //!   (ADR 0003, ADR 0005, ADR 0008).
-//! - Runs strictly inside [`Host`]'s structured [`TaskGroup`] and cancels
-//!   cleanly on sleep, crash, or shutdown with zero ghost wakeups (ADR 0005).
+//! - The background loop runs in the host's [`collective_runtime::TaskGroup`]
+//!   and serializes passes with [`crate::Host::reconcile_once`]. Group shutdown
+//!   cancels pending timers and wakeups along with the loop (ADR 0005).
+//!
+//! Each pass shares one peer quarantine across root discovery, presence
+//! probes, and object pulls. A malformed response or CID mismatch excludes
+//! that peer for the rest of the pass, not future passes. The host reuses
+//! intact local objects across editions. When an ancestor meets the copy
+//! target but its subtree does not, the host can fetch the ancestor just to
+//! inspect its links without storing it. Budget exhaustion is reported
+//! separately from other storage failures, which propagate via
+//! [`ReplicationError::LocalStore`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -367,7 +377,7 @@ pub struct ReplicationStats {
     /// remaining headroom) halted further replication pulls without evicting
     /// pinned data.
     pub budget_exhaustions: u64,
-    /// Reachable objects encountered with an unfamiliar [`EnvelopeVersion`]
+    /// Reachable objects encountered with an unfamiliar [`collective_object::EnvelopeVersion`]
     /// (ADR 0003: refused to claim a complete copy).
     pub unknown_envelope_encounters: u64,
 }
