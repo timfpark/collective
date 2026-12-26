@@ -1,8 +1,10 @@
 # Retirement and blind garbage collection
 
-[`retire_roots`](../../src/retire.rs) holds the storage write gate through
-planning, deletion, and flush or rollback. It never contacts peers or
-follows payload-only commit parents.
+In the [retirement module](../../src/retire/mod.rs),
+[`retire_roots`](../../src/retire/sweep.rs) holds the storage write gate
+through planning, deletion, and flush or rollback. The
+[local walks](../../src/retire/walk.rs) never contact peers or follow
+payload-only commit parents.
 
 1. Preflight the bounded retirement table in
    [`HostControlState`](../../src/replication.rs). `RetiredRootsFull` fails
