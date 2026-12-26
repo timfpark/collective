@@ -22,12 +22,12 @@ use crate::wire::{PeerWireError, split_and_validate_wire_version};
 use crate::{CollectionStateError, CollectionVerifier, Host, PeerClient};
 
 /// A policy gap is not evidence of bad behavior. A wire or authentication
-/// violation, including a noncanonical but correctly signed policy, is.
+/// violation, including a noncanonical but correctly signed policy or a head
+/// below the requested policy's `min_head_seq`, is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionPeerError {
     Transport(TransportError),
     UnsupportedFormat(CollectionError),
-    Rollback(CollectionError),
 }
 
 impl CollectionPeerError {
@@ -41,7 +41,6 @@ impl CollectionPeerError {
         match self {
             Self::Transport(err) => err.should_try_another_peer(),
             Self::UnsupportedFormat(_) => false,
-            Self::Rollback(_) => true,
         }
     }
 }
@@ -62,9 +61,6 @@ impl From<CollectionError> for CollectionPeerError {
     fn from(err: CollectionError) -> Self {
         match err {
             CollectionError::UnsupportedFormat { .. } => Self::UnsupportedFormat(err),
-            CollectionError::HeadSeqBelowPolicyMin { .. }
-            | CollectionError::HeadRollback { .. }
-            | CollectionError::PolicyRollback { .. } => Self::Rollback(err),
             _ => Self::Transport(TransportError::MalformedResponse),
         }
     }
@@ -74,7 +70,7 @@ impl fmt::Display for CollectionPeerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport(err) => err.fmt(f),
-            Self::UnsupportedFormat(err) | Self::Rollback(err) => err.fmt(f),
+            Self::UnsupportedFormat(err) => err.fmt(f),
         }
     }
 }
@@ -83,7 +79,7 @@ impl std::error::Error for CollectionPeerError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::UnsupportedFormat(err) | Self::Rollback(err) => Some(err),
+            Self::UnsupportedFormat(err) => Some(err),
         }
     }
 }

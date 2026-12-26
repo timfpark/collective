@@ -208,6 +208,56 @@ fn forged_unauthorized_oversized_skipped_and_noncanonical_replies_are_peer_fault
 }
 
 #[test]
+fn heads_and_proofs_below_policy_min_head_seq_are_peer_faults() {
+    run(async {
+        let mut f = Fixture::new();
+        f.genesis = Epoch::new(None, 5);
+        let p = &f.genesis;
+        let host = f.join().await;
+        let before = host.collection_state(&p.id, &Verify).await.unwrap();
+        let peer = PeerId::new("hostile");
+        let client = client(&f, &p.id);
+
+        let head_frame = |signer| {
+            let head = p.head(4, &p.cid, None, signer);
+            let mut frame = vec![0x81];
+            frame.extend(encode_signed_head(&head, &BOUNDS, DRAFT).unwrap());
+            frame
+        };
+        let mut forged = head_frame(10);
+        *forged.last_mut().unwrap() ^= 1;
+        for frame in [head_frame(10), forged, head_frame(99)] {
+            inject(&f, OP_GET_SIGNED_HEAD, frame);
+            malformed(client.get_signed_head(&peer, &before.policy_chain).await);
+        }
+
+        let bounds = ConflictBounds::DRAFT_DEFAULT;
+        let mut targets = [p.cid.clone(), Cid::from_draft_sha256(b"rival")];
+        targets.sort();
+        let proof = collective_object::EquivocationProof::new(
+            ConflictVersion::DRAFT_V1,
+            p.head(4, &targets[0], None, 99),
+            p.head(4, &targets[1], None, 99),
+            &BOUNDS,
+            &bounds,
+            DRAFT,
+        )
+        .unwrap();
+        let mut proof_frame = vec![0x81];
+        proof_frame.extend(
+            collective_object::encode_equivocation_proof(&proof, &BOUNDS, &bounds, DRAFT).unwrap(),
+        );
+        inject(&f, OP_GET_EQUIVOCATION_PROOF, proof_frame);
+        malformed(
+            client
+                .get_equivocation_proof(&peer, &before.policy_chain, HeadPosition::new(0, 4))
+                .await,
+        );
+        assert_eq!(host.collection_state(&p.id, &Verify).await.unwrap(), before);
+    });
+}
+
+#[test]
 fn unsupported_scheduled_format_stops_before_successor_decode_or_fork_classification() {
     run(async {
         let f = Fixture::new();
