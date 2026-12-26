@@ -16,7 +16,7 @@ governance and publisher signatures. Assign local names explicitly with
    `head_freshness` for the optional `STALE HEAD WARNING`, never to deny access.
 
 [Save commits](./commit.md) offline under a pending tip key. Before signing,
-refresh policies and heads within the collection's peer scope.
+refresh policies and heads [within the collection's peer scope](./peer.md#living-collections).
 [`publish_head`](../../src/collection/publish.rs) rechecks the signed
 successor and ancestry, then flushes locally before calling the supplied
 advertiser. Only matching external flush confirmations count, not delivery

@@ -1,4 +1,4 @@
-//! Local ADR 0013 living collections. The store, not a caller's snapshot, is
+//! ADR 0013 living collections. The store, not a caller's snapshot, is
 //! authoritative. Each decision reads the current state under the same write
 //! permit as its flush. No collection is added to unscoped root discovery.
 
@@ -8,6 +8,7 @@ mod error;
 mod head;
 mod policy;
 mod publish;
+pub mod wire;
 
 use std::collections::BTreeSet;
 

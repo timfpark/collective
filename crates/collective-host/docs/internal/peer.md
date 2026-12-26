@@ -2,7 +2,7 @@
 
 - [`wire.rs`](../../src/wire.rs) owns canonical draft framing and size
   limits. Keep `is_control_operation` and `is_payload_operation` aligned
-  across whole-DAG and [`shard_wire`](../../src/shard_wire/mod.rs) operations
+  across whole-DAG, collection and [`shard_wire`](../../src/shard_wire/mod.rs) operations
   so traffic accounting excludes `OP_GET_OBJECT` and `OP_GET_SHARD_OBJECTS`.
 - [`PeerClient`](../../src/peer.rs) rejects unverifiable CIDs and undersized
   response caps before dialing. Hash the exact response before decoding the
@@ -15,6 +15,21 @@
 - A standalone handler lists no roots and rejects announcements. When
   enabled, announcements update bounded in-memory tracking only. Keep
   [local controls](../../src/host/control.rs) off the wire.
+
+## Living collection dispatch
+
+- [`scope.rs`](../../src/collection/wire/scope.rs) binds an endpoint to one
+  collection before registration. Gate private calls before dialing and use
+  `PeerContext::peer_id` before inbound dispatch, including object probes and
+  streams. Never infer admission from known peers, request bytes or read keys.
+- [All four calls](../../src/collection/wire/mod.rs) are control traffic.
+  The [handler](../../src/collection/wire/handler.rs) holds the write permit
+  only for local reads. Rebuild proof evidence at the requested position,
+  not just the latest floor. Send only the selected signed records and
+  their exact policy bytes, never local conflict rows or pins.
+- The [client](../../src/collection/wire/client.rs) bounds each page and
+  verifies from genesis before handing off to the [local state machine](./collection.md).
+  Check the predecessor's format schedule before parsing the next certificate.
 
 ## Shard wire dispatch
 

@@ -53,6 +53,7 @@ pub fn is_control_operation(op: &OperationId) -> bool {
     op == &OP_HAS_OBJECT
         || op == &OP_LIST_ROOTS
         || op == &OP_ANNOUNCE_ROOT
+        || crate::collection::wire::is_collection_control_operation(op)
         || crate::shard_wire::is_shard_control_operation(op)
 }
 

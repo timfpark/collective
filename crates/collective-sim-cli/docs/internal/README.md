@@ -39,6 +39,11 @@ holdout isolation, and the
 for ADR 0014 multi-host shard pulls, recovery, safe release, and
 control-vs-payload wire splits.
 
+The [living collection tests](../../tests/collection_wire_sim.rs) replay
+explicit peer pulls on direct and Tor links, including rollback, proof relay,
+rotation and private-pool admission. They audit request and reply bytes
+without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
+
 ## Follow a shard experiment
 
 - [`experiment`](../../src/experiment/mod.rs) uses the suite loader and
