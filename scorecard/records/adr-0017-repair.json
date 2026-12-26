@@ -1,5 +1,5 @@
 {
-  "adr": "0016",
+  "adr": "0017",
   "command": "cargo test --locked --release -p collective-host --test shard_admission recovery::",
   "fixture": {
     "coded_positions": 4,

@@ -124,12 +124,12 @@ for distributions, paired differences and event totals. `experiment` pins
 the inputs and SHA-256 of each temporary pair report. `default_scorecard`
 records the independent ordinary-suite check without changing its edit unit.
 
-### ADR 0016: shard redundancy and recovery
+### ADR 0017: shard redundancy and recovery
 
-The [Full ADR](./adr-0016/full.json) and [Holdout](./adr-0016/holdout.json)
-snapshots support [ADR 0016](../../docs/adrs/0016-shard-redundancy-placement-and-repair.md).
+The [Full ADR](./adr-0017/full.json) and [Holdout](./adr-0017/holdout.json)
+snapshots support [ADR 0017](../../docs/adrs/0017-shard-redundancy-placement-and-repair.md).
 Like the partition trials, they are not `compare` inputs or `history`
-milestones. The [local repair companion](./adr-0016-repair.json) records
+milestones. The [local repair companion](./adr-0017-repair.json) records
 capacity, fault attribution and last-reference checks without a network.
 
 For each `experiment.source_sha256` key, use the corresponding

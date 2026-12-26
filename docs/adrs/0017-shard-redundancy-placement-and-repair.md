@@ -280,8 +280,8 @@ not global deletion or retroactive revocation.
 
 ### Paired design
 
-The [Full snapshot](../../scorecard/records/adr-0016/full.json) and
-[Holdout snapshot](../../scorecard/records/adr-0016/holdout.json) record
+The [Full snapshot](../../scorecard/records/adr-0017/full.json) and
+[Holdout snapshot](../../scorecard/records/adr-0017/holdout.json) record
 the [recovery experiments](../../crates/collective-sim-cli/docs/external/recovery-experiments.md)
 at `983e5f4`. Each configuration ran all [six Full scenarios](../../scenarios/full/README.md)
 on seeds `10000..=10019`, then once on the [five protected scenarios](../../scenarios/holdout/README.md)
@@ -459,7 +459,7 @@ grace left 936,813 versus 503,219 durable B in F and 1,076,491 versus
 69,156 to 46,104. Shared holdings survived; collection did **not** make
 all reads succeed (H verified 237/240 direct, 240/240 Tor).
 
-The [local repair companion](../../scorecard/records/adr-0016-repair.json)
+The [local repair companion](../../scorecard/records/adr-0017-repair.json)
 isolates causes a traffic total cannot. At capacity, repairing a corrupt
 3,000 B object or 2,203 B symbol reserved zero additional bytes. Replacing
 a one-byte remnant reserved 2,202 B. One rejected three-byte reply plus
