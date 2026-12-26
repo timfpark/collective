@@ -1,5 +1,5 @@
-//! Non-durable `draft-entity-v0` framing. No file or directory layout is
-//! implied. Keep draft identifiers, field codecs and bounds in this module.
+//! Non-durable `draft-entity-v0` framing and application field codecs.
+//! See [`mod@file`] for the bounded file and data schemas.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +12,8 @@ use collective_object::{
 use zeroize::Zeroizing;
 
 use crate::{EntityError, RequiredRefs, Schema};
+
+pub mod file;
 
 /// Shared by the draft filesystem schemas, not other applications.
 pub const FS_NAMESPACE_UUID: [u8; 16] = 0xe37cce6b_9a64_4e45_b790_f50720473168_u128.to_be_bytes();

@@ -8,6 +8,10 @@
   Enumerate every required `ObjectRef`, including repeats, but not mentions.
   See [ADR 0016](../../../../docs/adrs/0016-application-entity-schemas.md)
   and [ADR 0018](../../../../docs/adrs/0018-read-only-filesystem.md).
-- Keep the [conformance tests](../../tests/draft_entity_v0_vectors.rs) and
-  [vectors](../../../../spec/vectors/draft-entity-v0/README.md) together.
+- [File and data codecs](../../src/draft/file.rs) share construction checks
+  on read and write. Check the declared count before allocating the part
+  list. Check each child's actual length only when opening that part.
+- Keep the [entity tests](../../tests/draft_entity_v0_vectors.rs) and
+  [file tests](../../tests/draft_file_v0_vectors.rs) in sync with the
+  [conformance vectors](../../../../spec/vectors/README.md).
   Run `cargo test --locked -p collective-fs`.

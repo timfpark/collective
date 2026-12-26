@@ -22,6 +22,7 @@ and produce identical bytes
 Unstable Stage 1–2 simulation draft formats
 [`draft-object-v0`](./formats/draft-object-v0.md),
 [`draft-entity-v0`](./formats/draft-entity-v0.md),
+[`draft-file-v0`](./formats/draft-file-v0.md),
 [`draft-commit-v0`](./formats/draft-commit-v0.md),
 [`draft-collection-v0`](./formats/draft-collection-v0.md),
 [`draft-collection-conflict-v0`](./formats/draft-collection-conflict-v0.md),
@@ -30,6 +31,7 @@ and [`draft-recovery-v0`](./formats/draft-recovery-v0.md) along with their
 language-neutral test vectors
 ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md),
 [`vectors/draft-entity-v0/`](./vectors/draft-entity-v0/README.md),
+[`vectors/draft-file-v0/`](./vectors/draft-file-v0/README.md),
 [`vectors/draft-commit-v0/`](./vectors/draft-commit-v0/README.md),
 [`vectors/draft-collection-v0/`](./vectors/draft-collection-v0/README.md),
 [`vectors/draft-collection-conflict-v0/`](./vectors/draft-collection-conflict-v0/README.md),

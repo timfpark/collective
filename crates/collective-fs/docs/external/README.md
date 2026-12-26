@@ -11,6 +11,15 @@ namespace UUID, local type name and version. A child has its own schema.
 - The [draft writer](../../src/draft.rs) derives the links from the same
   references. Only the resulting bare content identifier and stored bytes
   belong at the storage boundary.
+- For [files and data](../../src/draft/file.rs), use `File::inline` through
+  4,096 bytes. For larger files, encode each `Data` leaf and pass its
+  decoded length and reference to `File::from_parts` in file order.
+  The writer does not choose where to split a file.
+- Read the file with `decode_entity` and `&[FILE_V1]`. Use `inline_bytes`
+  if present, including for an empty file. Otherwise walk `parts()` in
+  order, **not** the visible links. Supply the raw bytes for each needed
+  `part.child.cid()` to `part.decode_data` to verify the child and its
+  length. Count every occurrence, even when reusing verified bytes.
 
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
