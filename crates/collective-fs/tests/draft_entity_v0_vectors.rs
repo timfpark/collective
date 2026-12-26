@@ -1,6 +1,7 @@
 //! Conformance for the test-only schemas in spec/vectors/draft-entity-v0.
 
-use std::fmt::Write;
+mod support;
+
 use std::path::Path;
 
 use collective_fs::draft::{Decoder, EncodeEntity, decode_entity, encode_entity};
@@ -13,6 +14,7 @@ use collective_object::{
     verify_and_decode_envelope,
 };
 use serde_json::Value;
+use support::{assert_step_six_error, cids, hex};
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
@@ -126,23 +128,6 @@ const READERS: &[Decoder<Example>] = &[
     },
 ];
 
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(out, "{byte:02x}").unwrap();
-    }
-    out
-}
-
-fn cids(value: &Value) -> Vec<Cid> {
-    value
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|cid| Cid::from_text(cid.as_str().unwrap()).unwrap())
-        .collect()
-}
-
 #[test]
 fn draft_entity_v0_bytes_cids_and_step_six_results() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/draft-entity-v0");
@@ -182,26 +167,7 @@ fn draft_entity_v0_bytes_cids_and_step_six_results() {
 
             let result = decode_entity(&reference, &raw, READERS, DRAFT);
             if group == "malformed" {
-                let error = result.expect_err(id);
-                assert_eq!(row["step"], 6);
-                assert_eq!(
-                    row["fault"],
-                    format!("{:?}", error.fault_attribution()),
-                    "{id}"
-                );
-                let kind = match error {
-                    EntityError::Object(ObjectError::MalformedEncoding { .. }) => {
-                        "MalformedEncoding"
-                    }
-                    EntityError::Object(ObjectError::KeyInPlaintext) => "KeyInPlaintext",
-                    EntityError::Object(ObjectError::LinkMismatch { missing, extra }) => {
-                        assert_eq!(missing, cids(&row["missing"]));
-                        assert_eq!(extra, cids(&row["extra"]));
-                        "LinkMismatch"
-                    }
-                    other => panic!("{id}: unexpected error {other}"),
-                };
-                assert_eq!(row["error"], kind, "{id}");
+                assert_step_six_error(row, result.expect_err(id));
                 continue;
             }
 
