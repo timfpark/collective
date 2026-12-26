@@ -71,8 +71,8 @@ target-specific dependencies with zero allowlists:
     `collective-object`, `collective-storage`, `collective-transport`.
     `collective-storage` and `collective-transport` never depend on each other.
   - `implementation` (`lib` only, depends only on `contract`/`kit`):
-    `collective-host`, `collective-sim`, and future runtime/storage/network/OS
-    adapters. **Zero sibling `implementation` dependencies.**
+    `collective-host`, `collective-sim`, `collective-tokio`, and future
+    storage/network/OS adapters. **Zero sibling `implementation` dependencies.**
   - `binary` (`bin` only, never depended on): composition roots
     (`collective-sim-cli`, future `collective-cli` and `collective-parity`).
 - **Runtime tiers:**
