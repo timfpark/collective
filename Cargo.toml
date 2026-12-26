@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/collective-host",
+    "crates/collective-http",
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
@@ -10,6 +11,7 @@ members = [
 ]
 default-members = [
     "crates/collective-host",
+    "crates/collective-http",
     "crates/collective-object",
     "crates/collective-runtime",
     "crates/collective-sim",
@@ -29,9 +31,14 @@ repository = "https://github.com/timfpark/collective"
 bytes = { version = "1", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 futures-io = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false }
+http = { version = "1", default-features = false }
+httparse = { version = "1", default-features = false }
 rand_core = { version = "0.9", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 subtle = { version = "2.6", default-features = false }
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
