@@ -34,3 +34,4 @@ All current formats are simulation drafts. Use
 | [Follow a living collection](./history.md#signed-heads) | [`collection`](../../src/collection/mod.rs) | [draft-collection-v0](../../../../spec/formats/draft-collection-v0.md) |
 | [Check conflicting records](./history.md#conflicts) | [`collection::conflict`](../../src/collection/conflict/mod.rs) | [draft-collection-conflict-v0](../../../../spec/formats/draft-collection-conflict-v0.md) |
 | [Build or verify a shard inventory](./shards.md) | [`shard`](../../src/shard/mod.rs) | [draft-shard-v0](../../../../spec/formats/draft-shard-v0.md) |
+| [Encode or recover a shard](./shards.md#optional-shard-recovery) | [`recovery`](../../src/recovery/mod.rs) | [draft-recovery-v0](../../../../spec/formats/draft-recovery-v0.md) |

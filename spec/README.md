@@ -24,21 +24,27 @@ Unstable Stage 1–2 simulation draft formats
 [`draft-commit-v0`](./formats/draft-commit-v0.md),
 [`draft-collection-v0`](./formats/draft-collection-v0.md),
 [`draft-collection-conflict-v0`](./formats/draft-collection-conflict-v0.md),
-and [`draft-shard-v0`](./formats/draft-shard-v0.md) along with their
+[`draft-shard-v0`](./formats/draft-shard-v0.md),
+and [`draft-recovery-v0`](./formats/draft-recovery-v0.md) along with their
 language-neutral test vectors
 ([`vectors/draft-object-v0/`](./vectors/draft-object-v0/README.md),
 [`vectors/draft-commit-v0/`](./vectors/draft-commit-v0/README.md),
 [`vectors/draft-collection-v0/`](./vectors/draft-collection-v0/README.md),
 [`vectors/draft-collection-conflict-v0/`](./vectors/draft-collection-conflict-v0/README.md),
-[`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md)) are published
-for in-memory simulation and conformance testing. No **durable** stored-format
-specifications are published yet; a `verifiers/` directory for independent
-second-language verifiers will be added before any format freezes for durable
-retention
+[`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md),
+[`vectors/draft-recovery-v0/`](./vectors/draft-recovery-v0/README.md)) are
+published for in-memory simulation and conformance testing. No **durable**
+stored-format specifications are published yet. Independent second-language
+verifiers will be added under `verifiers/` before any format freezes for
+durable retention
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
 
 ## Shard experiment boundary
+
+[Recovery records](./formats/draft-recovery-v0.md) refer to a bare shard
+ID. They do not alter descriptors, manifests, edition objects or the
+full-copy default. Erasure coding adds redundancy, not confidentiality.
 
 [Local partition experiments](../crates/collective-storage/docs/external/README.md#compare-local-partitions)
 do not extend [draft-shard-v0](./formats/draft-shard-v0.md). Version `0x81`

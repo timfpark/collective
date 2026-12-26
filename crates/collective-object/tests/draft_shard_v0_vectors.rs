@@ -1,6 +1,8 @@
-//! Conformance tests locking `collective-object::shard` against the committed
-//! language-neutral fixtures under `spec/vectors/draft-shard-v0/`
-//! (ADR 0004, ADR 0009, ADR 0014).
+//! Conformance tests for the shard and external recovery fixtures under
+//! `spec/vectors/` (ADR 0004, ADR 0009, ADR 0014).
+
+#[path = "recovery/vectors.rs"]
+mod recovery;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

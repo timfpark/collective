@@ -33,6 +33,8 @@
 //!   replication records outside the edition. [`build_shard`] constructs a
 //!   deterministic paged Merkle manifest; [`verify_manifest`] checks its
 //!   layout, ordering, and totals within [`ShardBounds`] (ADR 0014).
+//! - [`recovery`]: optional draft systematic Reed-Solomon coding over a
+//!   verified shard inventory. [`RecoveryRecord`] is external to shard identity.
 //! - [`ObjectError`]: typed error hierarchy separating Step 1 serving-peer
 //!   faults ([`ObjectError::CidMismatch`], [`ObjectError::RawObjectTooLarge`])
 //!   from unverifiable CIDs and post-CID writer/codec/permission faults.
@@ -48,6 +50,7 @@ pub mod envelope;
 pub mod error;
 pub mod id;
 pub mod pipeline;
+pub mod recovery;
 pub mod shard;
 pub mod wire;
 
@@ -126,6 +129,12 @@ pub use pipeline::{
     decode_access_envelope_object, decode_object, decode_object_for_ref, decompress_draft_v1,
     decrypt_draft_aead_v1, encode_access_envelope_object, encode_object, encrypt_draft_aead_v1,
     verify_and_decode_envelope,
+};
+pub use recovery::{
+    DRAFT_MANIFEST_FRAMING, DRAFT_RECOVERY_VERSION, DRAFT_RS_GF256, EncodedRecovery,
+    MAX_RECOVERY_CODED_BYTES, MAX_RECOVERY_FRAME_BYTES, MAX_RECOVERY_RECORD_BYTES,
+    RECOVERY_DOMAIN_MAGIC, RecoveryError, RecoveryFaultAttribution, RecoveryInventory,
+    RecoveryRecord, encode_recovery_record, verify_and_decode_recovery_record,
 };
 pub use shard::{
     BuiltManifest, BuiltShard, CanonicalTreePlan, DRAFT_MANIFEST_INTERNAL_PAGE_KIND,
