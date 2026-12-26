@@ -37,3 +37,13 @@ second-language verifiers will be added before any format freezes for durable
 retention
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+
+## Shard experiment boundary
+
+[Local partition experiments](../crates/collective-storage/docs/external/README.md#compare-local-partitions)
+do not extend [draft-shard-v0](./formats/draft-shard-v0.md). Version `0x81`
+still uses balanced splits, 32 entries per leaf, fanout 8 and a direct leaf
+through 32 entries. Other layouts are out-of-band simulator inputs. The
+implicit control counts two lists (entry roots, then stop boundaries), each
+prefixed by its minimal unsigned LEB128 count and containing sorted, distinct
+binary CIDs. It has no manifest, record ID or peer encoding.

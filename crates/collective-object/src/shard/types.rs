@@ -6,7 +6,6 @@
 //! `ObjectRef::Keyed`, and application entity schemas.
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
@@ -16,7 +15,8 @@ use crate::cid::{Cid, CidVersion, HashAlgorithm, MIN_CID_WIRE_LEN};
 use crate::error::{LinkOrderViolation, ObjectBounds, ObjectError};
 use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
 use crate::shard::error::{
-    ShardBoundKind, ShardCidListField, ShardError, ShardOverflowField, UnsupportedVersionReason,
+    ShardBoundKind, ShardCidListField, ShardError, ShardLayoutViolation, ShardOverflowField,
+    UnsupportedVersionReason,
 };
 use crate::shard::wire::{
     DRAFT_MANIFEST_INTERNAL_PAGE_KIND, DRAFT_MANIFEST_LEAF_PAGE_KIND, DRAFT_SHARD_DESCRIPTOR_KIND,
@@ -332,13 +332,29 @@ impl ShardRecordKind {
     }
 }
 
-/// Version-fixed canonical paged Merkle manifest layout rules (ADR 0014).
+/// Distribution of sorted entries or child pages across one manifest level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShardSplitRule {
+    /// Give the first groups one extra item each until the remainder is spent.
+    Balanced,
+    /// Fill left to right, reserving one entry or two children per later page.
+    GreedyLeftPacked,
+}
+
+/// Canonical paged Merkle manifest layout rules (ADR 0014).
+///
+/// Only [`Self::DRAFT_V1`] is the `0x81` wire layout. Other choices are local
+/// simulator inputs to `*_with_layout` functions, never negotiated or encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShardLayout {
-    /// Maximum entries per leaf page (`>= 2`).
+    /// Maximum entries per leaf page.
     pub leaf_capacity: usize,
     /// Maximum children per internal page (`>= 3`).
     pub internal_fanout: usize,
+    /// Use a direct leaf exactly through this count (`1..=leaf_capacity`).
+    pub single_leaf_max_entries: usize,
+    /// Split rule at every level, including the leaves.
+    pub split_rule: ShardSplitRule,
 }
 
 impl ShardLayout {
@@ -346,52 +362,128 @@ impl ShardLayout {
     pub const DRAFT_V1: Self = Self {
         leaf_capacity: DRAFT_V1_LEAF_CAPACITY,
         internal_fanout: DRAFT_V1_INTERNAL_FANOUT,
+        single_leaf_max_entries: DRAFT_V1_LEAF_CAPACITY,
+        split_rule: ShardSplitRule::Balanced,
     };
+
+    /// Rejects impossible thresholds and fanouts before computing page counts.
+    pub fn validate(self) -> Result<(), ShardError> {
+        let detail = if !(1..=self.leaf_capacity).contains(&self.single_leaf_max_entries) {
+            "single_leaf_max_entries must be in 1..=leaf_capacity"
+        } else if self.internal_fanout < 3 {
+            "internal_fanout must be at least 3 to avoid unary internal pages"
+        } else {
+            return Ok(());
+        };
+        Err(ShardError::NonCanonicalLayout {
+            violation: ShardLayoutViolation::InvalidParameters { detail },
+        })
+    }
 
     /// Computes the exact deterministic canonical tree plan for `total_objects`
     /// (`>= 1`).
     ///
     /// # Errors
     ///
-    /// Returns [`ShardError::InvalidTotals`] if `total_objects == 0`.
+    /// Rejects invalid layout parameters, zero objects, or page count overflow.
     pub fn plan_for(self, total_objects: u64) -> Result<CanonicalTreePlan, ShardError> {
+        self.validate()?;
         if total_objects == 0 {
             return Err(ShardError::InvalidTotals {
                 detail: "total_objects must be at least 1",
             });
         }
-        let leaf_cap = self.leaf_capacity as u64;
-        let fanout = self.internal_fanout as u64;
-        let p0 = total_objects.div_ceil(leaf_cap);
-        let mut level_counts = vec![p0];
-        let mut cur = p0;
-        while cur > 1 {
-            cur = cur.div_ceil(fanout);
-            level_counts.push(cur);
-        }
+        let mut levels = Vec::new();
         let mut total_pages: u64 = 0;
-        for &count in &level_counts {
+        let mut items = total_objects;
+        loop {
+            let (capacity, minimum) = if levels.is_empty() {
+                (self.leaf_capacity as u64, 1)
+            } else {
+                (self.internal_fanout as u64, 2)
+            };
+            let mut count = items.div_ceil(capacity);
+            if levels.is_empty() && items > self.single_leaf_max_entries as u64 {
+                count = count.max(2);
+            }
+            levels.push(match self.split_rule {
+                ShardSplitRule::Balanced => PageSplit::balanced(items, count),
+                ShardSplitRule::GreedyLeftPacked => PageSplit {
+                    items,
+                    count,
+                    base: minimum,
+                    extra_per_page: capacity - minimum,
+                },
+            });
             total_pages = total_pages
                 .checked_add(count)
                 .ok_or(ShardError::ArithmeticOverflow {
                     field: ShardOverflowField::SubtreeObjectCount,
                 })?;
+            if count == 1 {
+                break;
+            }
+            items = count;
         }
         Ok(CanonicalTreePlan {
-            total_objects,
-            level_counts,
+            levels,
             total_pages,
         })
     }
 }
 
+/// Each page gets `base` items, then the surplus fills pages from the left.
+/// Keep the plan logarithmic even for an untrusted `u64` object count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PageSplit {
+    items: u64,
+    count: u64,
+    base: u64,
+    extra_per_page: u64,
+}
+
+impl PageSplit {
+    const fn balanced(items: u64, count: u64) -> Self {
+        Self {
+            items,
+            count,
+            base: items / count,
+            extra_per_page: 1,
+        }
+    }
+
+    const fn surplus(&self) -> u64 {
+        self.items - self.count * self.base
+    }
+
+    const fn bound(&self, pos: u64) -> u64 {
+        let extra = pos.saturating_mul(self.extra_per_page);
+        let surplus = self.surplus();
+        pos * self.base + if extra < surplus { extra } else { surplus }
+    }
+
+    // Count fields can cross a uvarint width boundary. At most one page
+    // receives a partial surplus; the others are full or have only the base.
+    fn count_field_bytes(&self) -> u128 {
+        let width = |n| uvarint_encoded_len(n) as u128;
+        let base_bytes = width(self.base);
+        let mut total = u128::from(self.count) * base_bytes;
+        let surplus = self.surplus();
+        if surplus != 0 {
+            let full = surplus / self.extra_per_page;
+            let tail = surplus % self.extra_per_page;
+            total += u128::from(full) * (width(self.base + self.extra_per_page) - base_bytes);
+            total += width(self.base + tail) - base_bytes;
+        }
+        total
+    }
+}
+
 /// Exact deterministic canonical tree shape derived purely from
-/// `(descriptor_version, total_objects)` before fetching any manifest page.
+/// the layout and `total_objects` before fetching any manifest page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanonicalTreePlan {
-    total_objects: u64,
-    /// Page count at each level from leaves (`level 0`) up to root (`level depth`).
-    level_counts: Vec<u64>,
+    levels: Vec<PageSplit>,
     total_pages: u64,
 }
 
@@ -400,8 +492,8 @@ impl CanonicalTreePlan {
     /// multi-page internal-rooted trees).
     #[must_use]
     pub fn depth(&self) -> u8 {
-        // `level_counts.len() <= 42` for any u64 total_objects when fanout >= 3.
-        (self.level_counts.len() - 1) as u8
+        // `levels.len() <= 42` for any u64 total_objects when fanout >= 3.
+        (self.levels.len() - 1) as u8
     }
 
     /// Exact canonical total page count across all levels (`>= 1`).
@@ -413,15 +505,15 @@ impl CanonicalTreePlan {
     /// Exact page count at tree level `level` (`0` = leaves, `depth()` = root).
     #[must_use]
     pub fn level_count(&self, level: u8) -> u64 {
-        self.level_counts[usize::from(level)]
+        self.levels[usize::from(level)].count
     }
 
     /// Exact half-open child index range `[start, end)` at `level - 1` owned by
     /// internal node `node_idx` at `level` (`1 <= level <= depth()`).
     #[must_use]
     pub fn child_range(&self, level: u8, node_idx: u64) -> (u64, u64) {
-        let h = usize::from(level);
-        split_range(self.level_counts[h - 1], self.level_counts[h], node_idx)
+        let split = &self.levels[usize::from(level)];
+        (split.bound(node_idx), split.bound(node_idx + 1))
     }
 
     /// Exact half-open sorted entry index range `[start, end)` covered by node
@@ -430,19 +522,11 @@ impl CanonicalTreePlan {
     pub fn object_range(&self, level: u8, node_idx: u64) -> (u64, u64) {
         let mut start = node_idx;
         let mut end = node_idx + 1;
-        let mut cur = usize::from(level);
-        while cur > 0 {
-            let child_total = self.level_counts[cur - 1];
-            let parent_total = self.level_counts[cur];
-            start = split_bound(child_total, parent_total, start);
-            end = split_bound(child_total, parent_total, end);
-            cur -= 1;
+        for split in self.levels[..=usize::from(level)].iter().rev() {
+            start = split.bound(start);
+            end = split.bound(end);
         }
-        let leaf_total = self.level_counts[0];
-        (
-            split_bound(self.total_objects, leaf_total, start),
-            split_bound(self.total_objects, leaf_total, end),
-        )
+        (start, end)
     }
 
     /// Exact canonical `subtree_object_count` for node `node_idx` at `level`.
@@ -476,37 +560,20 @@ impl CanonicalTreePlan {
     /// descending into child pages.
     #[must_use]
     pub fn min_metadata_bytes_up_to_level(&self, max_level: u8) -> u128 {
-        // Leaf level (level 0):
-        // Each leaf has 11-byte header + uvarint_len(leaf_entries), and each
-        // entry has >= MIN_CID_WIRE_LEN + 1 = 5 bytes.
-        let p0 = self.level_counts[0];
-        let base = self.total_objects / p0;
-        let rem = self.total_objects % p0;
-        let hi_header = (SHARD_RECORD_HEADER_LEN + uvarint_encoded_len(base + 1)) as u128;
-        let lo_header = (SHARD_RECORD_HEADER_LEN + uvarint_encoded_len(base)) as u128;
-        let min_entry_bytes = (MIN_CID_WIRE_LEN + 1) as u128;
-        let mut total = u128::from(rem) * hi_header
-            + u128::from(p0 - rem) * lo_header
-            + u128::from(self.total_objects) * min_entry_bytes;
-
-        // Internal levels 1..=max_level:
-        // Each internal page has 12-byte header (11 + tree_level) +
-        // uvarint_len(fanout), and each child ref has >= 3 * MIN_CID_WIRE_LEN + 2 bytes.
-        let min_child_bytes = (3 * MIN_CID_WIRE_LEN + 2) as u128;
-        for h in 1..=usize::from(max_level) {
-            let ph = self.level_counts[h];
-            let children_total = self.level_counts[h - 1];
-            let fanout_base = children_total / ph;
-            let fanout_rem = children_total % ph;
-            let hi_int_header =
-                (SHARD_RECORD_HEADER_LEN + 1 + uvarint_encoded_len(fanout_base + 1)) as u128;
-            let lo_int_header =
-                (SHARD_RECORD_HEADER_LEN + 1 + uvarint_encoded_len(fanout_base)) as u128;
-            total += u128::from(fanout_rem) * hi_int_header
-                + u128::from(ph - fanout_rem) * lo_int_header
-                + u128::from(children_total) * min_child_bytes;
-        }
-        total
+        self.levels[..=usize::from(max_level)]
+            .iter()
+            .enumerate()
+            .map(|(level, split)| {
+                let (header, item) = if level == 0 {
+                    (SHARD_RECORD_HEADER_LEN, MIN_CID_WIRE_LEN + 1)
+                } else {
+                    (SHARD_RECORD_HEADER_LEN + 1, 3 * MIN_CID_WIRE_LEN + 2)
+                };
+                u128::from(split.count) * header as u128
+                    + split.count_field_bytes()
+                    + u128::from(split.items) * item as u128
+            })
+            .sum()
     }
 
     /// Mathematical lower bound on total manifest metadata bytes across the
@@ -521,9 +588,7 @@ impl CanonicalTreePlan {
 /// items across `groups` (`1 <= groups <= total`, `0 <= pos <= groups`).
 #[must_use]
 pub const fn split_bound(total: u64, groups: u64, pos: u64) -> u64 {
-    let base = total / groups;
-    let rem = total % groups;
-    pos * base + if pos < rem { pos } else { rem }
+    PageSplit::balanced(total, groups).bound(pos)
 }
 
 /// Deterministic front-loaded balanced half-open slice `[start, end)` for
@@ -669,6 +734,29 @@ impl ShardDescriptor {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
+        Self::new_with_layout(
+            descriptor_version,
+            manifest_root,
+            entry_roots,
+            stop_boundaries,
+            totals,
+            bounds,
+            policy,
+            ShardLayout::DRAFT_V1,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_layout(
+        descriptor_version: ShardDescriptorVersion,
+        manifest_root: Cid,
+        entry_roots: Vec<Cid>,
+        stop_boundaries: Vec<Cid>,
+        totals: ShardTotals,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+        layout: ShardLayout,
+    ) -> Result<Self, ShardError> {
         let descriptor = Self {
             descriptor_version,
             manifest_root,
@@ -677,7 +765,7 @@ impl ShardDescriptor {
             total_objects: totals.total_objects,
             total_bytes: totals.total_bytes,
         };
-        descriptor.validate_with_policy(bounds, policy)?;
+        descriptor.validate_with_layout(bounds, policy, layout)?;
         Ok(descriptor)
     }
 
@@ -692,7 +780,18 @@ impl ShardDescriptor {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<CanonicalTreePlan, ShardError> {
-        let layout = self.descriptor_version.validate(policy)?;
+        self.validate_with_layout(bounds, policy, ShardLayout::DRAFT_V1)
+    }
+
+    /// Simulator-only descriptor validation. Derives all traversal caps from
+    /// the caller's layout, without changing the descriptor's version or policy.
+    pub fn validate_with_layout(
+        &self,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+        layout: ShardLayout,
+    ) -> Result<CanonicalTreePlan, ShardError> {
+        self.descriptor_version.validate(policy)?;
 
         if self.entry_roots.is_empty() {
             return Err(ShardError::EmptyEntryRoots);

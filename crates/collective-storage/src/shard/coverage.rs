@@ -22,7 +22,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use collective_object::{Cid, FormatPolicy, ShardBounds, ShardDescriptor, ShardDescriptorVersion};
+use collective_object::{
+    Cid, FormatPolicy, ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardLayout,
+};
 
 use crate::shard::error::{EditionCoverageError, check_cid_verifiable};
 
@@ -116,18 +118,33 @@ pub fn verify_edition_coverage_with_policy<'a, I>(
 where
     I: IntoIterator<Item = &'a ShardDescriptor>,
 {
-    check_cid_verifiable(edition_root, policy).map_err(|error| {
-        EditionCoverageError::UnverifiableEditionRoot {
-            edition_root: edition_root.clone(),
-            error,
-        }
-    })?;
+    verify_edition_coverage_with_layout(
+        edition_root,
+        descriptors,
+        bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
 
+/// Simulator-only coverage audit. Each header must pass traversal bounds for
+/// the supplied layout before any handoff is trusted.
+pub fn verify_edition_coverage_with_layout<'a, I>(
+    edition_root: &Cid,
+    descriptors: I,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<EditionCoverageReport, EditionCoverageError>
+where
+    I: IntoIterator<Item = &'a ShardDescriptor>,
+{
+    check_edition_root(edition_root, policy)?;
     let mut seen: BTreeSet<DescriptorKey<'a>> = BTreeSet::new();
-    let mut unique: Vec<&'a ShardDescriptor> = Vec::new();
+    let mut unique = Vec::new();
     for (index, descriptor) in descriptors.into_iter().enumerate() {
         descriptor
-            .validate_with_policy(bounds, policy)
+            .validate_with_layout(bounds, policy, layout)
             .map_err(|error| EditionCoverageError::InvalidDescriptor {
                 index,
                 manifest_root: descriptor.manifest_root().clone(),
@@ -142,24 +159,53 @@ where
             descriptor.total_bytes(),
         );
         if seen.insert(key) {
-            unique.push(descriptor);
+            unique.push(BoundaryHeader {
+                entry_roots: descriptor.entry_roots(),
+                stop_boundaries: descriptor.stop_boundaries(),
+                manifest_root: Some(descriptor.manifest_root()),
+            });
         }
     }
+    verify_handoffs(edition_root, &unique)
+}
 
+pub(crate) fn check_edition_root(
+    edition_root: &Cid,
+    policy: FormatPolicy,
+) -> Result<(), EditionCoverageError> {
+    check_cid_verifiable(edition_root, policy).map_err(|error| {
+        EditionCoverageError::UnverifiableEditionRoot {
+            edition_root: edition_root.clone(),
+            error,
+        }
+    })
+}
+
+pub(crate) struct BoundaryHeader<'a> {
+    pub entry_roots: &'a [Cid],
+    pub stop_boundaries: &'a [Cid],
+    // Only for diagnostics; implicit comparison cuts have no manifest.
+    pub manifest_root: Option<&'a Cid>,
+}
+
+pub(crate) fn verify_handoffs(
+    edition_root: &Cid,
+    unique: &[BoundaryHeader<'_>],
+) -> Result<EditionCoverageReport, EditionCoverageError> {
     let mut root_shard_indices = Vec::new();
     let mut all_entry_roots = BTreeSet::new();
     let mut all_stop_boundaries = BTreeSet::new();
     let mut entry_to_shards: BTreeMap<&Cid, Vec<usize>> = BTreeMap::new();
 
     for (idx, descriptor) in unique.iter().enumerate() {
-        if descriptor.entry_roots().binary_search(edition_root).is_ok() {
+        if descriptor.entry_roots.binary_search(edition_root).is_ok() {
             root_shard_indices.push(idx);
         }
-        for root in descriptor.entry_roots() {
+        for root in descriptor.entry_roots {
             all_entry_roots.insert(root.clone());
             entry_to_shards.entry(root).or_default().push(idx);
         }
-        for boundary in descriptor.stop_boundaries() {
+        for boundary in descriptor.stop_boundaries {
             all_stop_boundaries.insert(boundary.clone());
         }
     }
@@ -192,7 +238,7 @@ where
     // stop_boundaries disjoint, so i != j holds for every handoff edge.
     let mut handoff_edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for (idx, descriptor) in unique.iter().enumerate() {
-        for boundary in descriptor.stop_boundaries() {
+        for boundary in descriptor.stop_boundaries {
             if let Some(targets) = entry_to_shards.get(boundary) {
                 let adj = handoff_edges.entry(idx).or_default();
                 for &target in targets {
@@ -223,7 +269,7 @@ where
     if reachable.len() < unique.len() {
         let manifest_roots: BTreeSet<Cid> = (0..unique.len())
             .filter(|idx| !reachable.contains(idx))
-            .map(|idx| unique[idx].manifest_root().clone())
+            .filter_map(|idx| unique[idx].manifest_root.cloned())
             .collect();
         return Err(EditionCoverageError::UnreachableShards {
             manifest_roots: manifest_roots.into_iter().collect(),
@@ -258,7 +304,7 @@ where
     if topological_order.len() < unique.len() {
         let manifest_roots: BTreeSet<Cid> = (0..unique.len())
             .filter(|&idx| in_degree[idx] > 0)
-            .map(|idx| unique[idx].manifest_root().clone())
+            .filter_map(|idx| unique[idx].manifest_root.cloned())
             .collect();
         return Err(EditionCoverageError::CyclicHandoff {
             manifest_roots: manifest_roots.into_iter().collect(),

@@ -16,8 +16,8 @@ use crate::shard::page::{
     ManifestChildRef, ManifestEntry, ManifestInternalPage, ManifestLeafPage, ManifestPage,
 };
 use crate::shard::types::{
-    ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardId, ShardRecordKind, ShardTotals,
-    map_cid_err, verify_cid_raw_bytes_within_limit,
+    ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardId, ShardLayout, ShardRecordKind,
+    ShardTotals, map_cid_err, verify_cid_raw_bytes_within_limit,
 };
 use crate::wire::{decode_uvarint, encode_uvarint, uvarint_encoded_len};
 
@@ -116,7 +116,17 @@ pub fn encode_shard_descriptor(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<Vec<u8>, ShardError> {
-    descriptor.validate_with_policy(bounds, policy)?;
+    encode_shard_descriptor_with_layout(descriptor, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Encode a simulator descriptor after checking the selected traversal caps.
+pub fn encode_shard_descriptor_with_layout(
+    descriptor: &ShardDescriptor,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<Vec<u8>, ShardError> {
+    descriptor.validate_with_layout(bounds, policy, layout)?;
     let cap = descriptor_encoded_len(descriptor).unwrap_or(0);
     let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(SHARD_DOMAIN_MAGIC);
@@ -158,6 +168,16 @@ pub fn decode_shard_descriptor(
     raw_bytes: &[u8],
     bounds: &ShardBounds,
     policy: FormatPolicy,
+) -> Result<ShardDescriptor, ShardError> {
+    decode_shard_descriptor_with_layout(raw_bytes, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Simulator-only post-CID decoding with explicit manifest traversal rules.
+pub fn decode_shard_descriptor_with_layout(
+    raw_bytes: &[u8],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
 ) -> Result<ShardDescriptor, ShardError> {
     if raw_bytes.len() > bounds.max_descriptor_bytes {
         return Err(ShardError::BoundsExceeded {
@@ -222,7 +242,7 @@ pub fn decode_shard_descriptor(
         });
     }
 
-    ShardDescriptor::new_with_policy(
+    ShardDescriptor::new_with_layout(
         version,
         manifest_root,
         entry_roots,
@@ -233,6 +253,7 @@ pub fn decode_shard_descriptor(
         },
         bounds,
         policy,
+        layout,
     )
 }
 
@@ -253,8 +274,25 @@ pub fn verify_and_decode_shard_descriptor(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<ShardDescriptor, ShardError> {
+    verify_and_decode_shard_descriptor_with_layout(
+        expected_shard_id,
+        raw_bytes,
+        bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Verifies exact descriptor bytes before applying a simulator-only layout.
+pub fn verify_and_decode_shard_descriptor_with_layout(
+    expected_shard_id: &ShardId,
+    raw_bytes: &[u8],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ShardDescriptor, ShardError> {
     expected_shard_id.verify_raw_bytes_within_bounds(raw_bytes, bounds, policy)?;
-    decode_shard_descriptor(raw_bytes, bounds, policy)
+    decode_shard_descriptor_with_layout(raw_bytes, bounds, policy, layout)
 }
 
 /// Encodes a validated [`ManifestPage`] into its canonical `draft-shard-v0`
@@ -270,7 +308,17 @@ pub fn encode_manifest_page(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<Vec<u8>, ShardError> {
-    page.validate_with_policy(bounds, policy)?;
+    encode_manifest_page_with_layout(page, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Encode a simulator page after checking its explicit layout and byte caps.
+pub fn encode_manifest_page_with_layout(
+    page: &ManifestPage,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<Vec<u8>, ShardError> {
+    page.validate_with_layout(bounds, policy, layout)?;
     let encoded_len = manifest_page_encoded_len(page).ok_or(ShardError::BoundsExceeded {
         kind: ShardBoundKind::ManifestPageBytes,
         actual: u64::MAX,
@@ -320,6 +368,16 @@ pub fn decode_manifest_page(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<ManifestPage, ShardError> {
+    decode_manifest_page_with_layout(raw_bytes, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Simulator-only post-CID decoding with explicit leaf and internal capacities.
+pub fn decode_manifest_page_with_layout(
+    raw_bytes: &[u8],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ManifestPage, ShardError> {
     if raw_bytes.len() > bounds.max_manifest_page_bytes {
         return Err(ShardError::BoundsExceeded {
             kind: ShardBoundKind::ManifestPageBytes,
@@ -329,7 +387,7 @@ pub fn decode_manifest_page(
     }
 
     let (version, kind, rest) = decode_record_header(raw_bytes, policy)?;
-    let layout = version.validate(policy)?;
+    layout.validate()?;
 
     match kind {
         ShardRecordKind::ShardDescriptor => Err(ShardError::UnexpectedRecordKind {
@@ -365,7 +423,8 @@ pub fn decode_manifest_page(
                     detail: "trailing bytes after ManifestLeafPage encoding",
                 });
             }
-            ManifestLeafPage::new(version, entries, bounds, policy).map(ManifestPage::Leaf)
+            ManifestLeafPage::new_with_layout(version, entries, bounds, policy, layout)
+                .map(ManifestPage::Leaf)
         }
         ShardRecordKind::ManifestInternalPage => {
             let (&tree_level, after_level) =
@@ -439,8 +498,10 @@ pub fn decode_manifest_page(
                     detail: "trailing bytes after ManifestInternalPage encoding",
                 });
             }
-            ManifestInternalPage::new(version, tree_level, children, bounds, policy)
-                .map(ManifestPage::Internal)
+            ManifestInternalPage::new_with_layout(
+                version, tree_level, children, bounds, policy, layout,
+            )
+            .map(ManifestPage::Internal)
         }
     }
 }
@@ -462,6 +523,23 @@ pub fn verify_and_decode_manifest_page(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<ManifestPage, ShardError> {
+    verify_and_decode_manifest_page_with_layout(
+        expected_page_cid,
+        raw_bytes,
+        bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Verifies exact page bytes before applying simulator-only page capacities.
+pub fn verify_and_decode_manifest_page_with_layout(
+    expected_page_cid: &Cid,
+    raw_bytes: &[u8],
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ManifestPage, ShardError> {
     verify_cid_raw_bytes_within_limit(
         expected_page_cid,
         raw_bytes,
@@ -469,7 +547,7 @@ pub fn verify_and_decode_manifest_page(
         ShardBoundKind::ManifestPageBytes,
         policy,
     )?;
-    decode_manifest_page(raw_bytes, bounds, policy)
+    decode_manifest_page_with_layout(raw_bytes, bounds, policy, layout)
 }
 
 /// Parses the 11-byte domain-separated shard header without validating

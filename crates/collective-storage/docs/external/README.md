@@ -52,3 +52,19 @@ For inventory and structure, supply a `RawObjectLookup` or use the `_in_store`
 variants. [Shard errors](../../src/shard/error.rs) distinguish local, peer,
 policy, and publisher faults. None of these checks proves durable retention;
 the host must confirm it separately after `flush`.
+
+## Compare local partitions
+
+Use [`partition_dag`](../../src/partition/mod.rs) with a `RawObjectLookup`
+and explicit byte limits. `PartitionConfig` selects subtree weight or
+content-defined cuts, single roots or sibling packs, shared-subtree overlap
+limits and a [manifest layout](../../../collective-object/docs/external/shards.md#local-layout-comparisons).
+Pass that layout to the `*_with_layout` inventory, structural and coverage
+checks. Ordinary host checks still use the draft layout.
+
+`Partition::repartition` needs bytes only for new CIDs. Start with the data
+root, then add each wrapper as a new root to keep its cut separate. The
+result identifies reused shards and pairs each manifest with a local
+[`ImplicitCut`](../../src/partition/implicit.rs) over the same members.
+`implicit_descriptor_bytes` counts just the two framed CID lists per cut.
+Neither representation changes default whole-DAG replication.

@@ -17,10 +17,12 @@ use crate::shard::{
     ManifestEntry, ManifestInternalPage, ManifestLeafPage, ManifestPage, ManifestVerification,
     SHARD_DOMAIN_MAGIC, ShardBoundKind, ShardBounds, ShardCidListField, ShardDescriptor,
     ShardDescriptorVersion, ShardError, ShardFaultAttribution, ShardFormat, ShardId, ShardLayout,
-    ShardLayoutViolation, ShardOverflowField, ShardRecordKind, UnsupportedVersionReason,
-    build_manifest, build_shard, decode_manifest_page, decode_shard_descriptor,
-    encode_manifest_page, encode_shard_descriptor, verify_and_decode_manifest_page,
-    verify_and_decode_shard_descriptor, verify_manifest, verify_manifest_entry_bytes,
+    ShardLayoutViolation, ShardOverflowField, ShardRecordKind, ShardSplitRule,
+    UnsupportedVersionReason, build_manifest, build_shard, build_shard_with_layout,
+    decode_manifest_page, decode_shard_descriptor, encode_manifest_page, encode_shard_descriptor,
+    verify_and_decode_manifest_page, verify_and_decode_manifest_page_with_layout,
+    verify_and_decode_shard_descriptor, verify_and_decode_shard_descriptor_with_layout,
+    verify_manifest, verify_manifest_entry_bytes, verify_manifest_with_layout,
 };
 use crate::wire::{decode_envelope, encode_uvarint};
 
@@ -696,6 +698,201 @@ fn verifies_incomplete_manifest_frontier_reporting() {
     )
     .expect("incomplete leaves");
     assert_eq!(res.missing_pages().len(), 2);
+}
+
+#[test]
+fn explicit_layout_round_trips_only_under_the_selected_tree_rules() {
+    let bounds = &ShardBounds::DRAFT_DEFAULT;
+    let policy = FormatPolicy::AllowDraft;
+    for (split_rule, first_leaf, first_fanout) in [
+        (ShardSplitRule::Balanced, 2, 5),
+        (ShardSplitRule::GreedyLeftPacked, 3, 7),
+    ] {
+        let layout = ShardLayout {
+            leaf_capacity: 4,
+            single_leaf_max_entries: 3,
+            split_rule,
+            ..ShardLayout::DRAFT_V1
+        };
+        for (n, depth) in [(3, 0), (4, 1), (33, 2)] {
+            let entries = make_entries(n);
+            let built = build_shard_with_layout(
+                ShardFormat::DRAFT_V1,
+                entries.iter().rev().cloned(),
+                [entries[0].object_cid().clone()],
+                [],
+                bounds,
+                policy,
+                layout,
+            )
+            .unwrap();
+            let descriptor = verify_and_decode_shard_descriptor_with_layout(
+                built.shard_id(),
+                built.descriptor_bytes(),
+                bounds,
+                policy,
+                layout,
+            )
+            .unwrap();
+            let pages = built.manifest().pages();
+            let verified =
+                verify_manifest_with_layout(&descriptor, pages, bounds, policy, layout).unwrap();
+            assert_eq!(verified.as_complete().unwrap().depth(), depth);
+            if n == 4 {
+                assert_eq!(
+                    built.manifest().ordered_pages()[0].page().total_objects(),
+                    first_leaf
+                );
+                assert!(matches!(
+                    verify_manifest(&descriptor, pages, bounds, policy),
+                    Err(ShardError::NonCanonicalLayout {
+                        violation: ShardLayoutViolation::WrappedSingleLeaf
+                    })
+                ));
+            }
+            if n == 33 {
+                let fanouts: Vec<_> = built
+                    .manifest()
+                    .ordered_pages()
+                    .iter()
+                    .filter_map(|p| match p.page() {
+                        ManifestPage::Internal(i) => Some(i.children().len()),
+                        ManifestPage::Leaf(_) => None,
+                    })
+                    .collect();
+                assert_eq!(fanouts, [first_fanout, 9 - first_fanout, 2]);
+                let other = ShardLayout {
+                    split_rule: match split_rule {
+                        ShardSplitRule::Balanced => ShardSplitRule::GreedyLeftPacked,
+                        ShardSplitRule::GreedyLeftPacked => ShardSplitRule::Balanced,
+                    },
+                    ..layout
+                };
+                assert!(
+                    verify_manifest_with_layout(&descriptor, pages, bounds, policy, other).is_err()
+                );
+                let shallow = ShardBounds {
+                    max_manifest_depth: 1,
+                    ..*bounds
+                };
+                let no_lookup =
+                    FnManifestPageLookup(|_: &Cid| panic!("must reject before page intake"));
+                assert!(matches!(
+                    verify_manifest_with_layout(&descriptor, &no_lookup, &shallow, policy, layout),
+                    Err(ShardError::BoundsExceeded {
+                        kind: ShardBoundKind::ManifestDepth,
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn larger_simulator_pages_do_not_relax_wire_caps_or_miscount_varints() {
+    let layout = ShardLayout {
+        leaf_capacity: 128,
+        internal_fanout: 128,
+        single_leaf_max_entries: 128,
+        split_rule: ShardSplitRule::GreedyLeftPacked,
+    };
+    let bounds = ShardBounds {
+        max_manifest_depth: 1,
+        ..ShardBounds::DRAFT_DEFAULT
+    };
+    let policy = FormatPolicy::AllowDraft;
+    let entries = make_entries(1025);
+    let root = entries[0].object_cid().clone();
+    let built = build_shard_with_layout(
+        ShardFormat::DRAFT_V1,
+        entries,
+        [root],
+        [],
+        &bounds,
+        policy,
+        layout,
+    )
+    .unwrap();
+    let pages = built.manifest();
+    assert!(
+        verify_manifest_with_layout(built.descriptor(), pages.pages(), &bounds, policy, layout)
+            .unwrap()
+            .as_complete()
+            .is_some()
+    );
+    for page in [
+        &pages.ordered_pages()[0],
+        pages.ordered_pages().last().unwrap(),
+    ] {
+        assert_eq!(
+            &verify_and_decode_manifest_page_with_layout(
+                page.cid(),
+                page.raw_bytes(),
+                &bounds,
+                policy,
+                layout,
+            )
+            .unwrap(),
+            page.page()
+        );
+        assert!(
+            verify_and_decode_manifest_page(page.cid(), page.raw_bytes(), &bounds, policy).is_err()
+        );
+        assert!(encode_manifest_page(page.page(), &bounds, policy).is_err());
+    }
+    assert!(encode_shard_descriptor(built.descriptor(), &bounds, policy).is_err());
+    assert!(
+        verify_and_decode_shard_descriptor(
+            built.shard_id(),
+            built.descriptor_bytes(),
+            &bounds,
+            policy
+        )
+        .is_err()
+    );
+    assert!(
+        verify_manifest_with_layout(
+            built.descriptor(),
+            pages.pages(),
+            &bounds,
+            FormatPolicy::DurableOnly,
+            layout
+        )
+        .unwrap_err()
+        .is_policy_gap()
+    );
+
+    for n in [1025, 128 * 129, 128 * 256 + 1] {
+        let plan = layout.plan_for(n).unwrap();
+        let mut sum = 0;
+        for level in 0..=plan.depth() {
+            for i in 0..plan.level_count(level) {
+                sum += plan.min_page_bytes(level, i);
+            }
+        }
+        assert_eq!(plan.min_total_metadata_bytes(), sum);
+    }
+    for invalid in [
+        ShardLayout {
+            single_leaf_max_entries: 0,
+            ..layout
+        },
+        ShardLayout {
+            single_leaf_max_entries: 129,
+            ..layout
+        },
+        ShardLayout {
+            internal_fanout: 2,
+            ..layout
+        },
+        ShardLayout {
+            leaf_capacity: 0,
+            ..layout
+        },
+    ] {
+        assert!(invalid.plan_for(10).is_err());
+    }
 }
 
 #[test]

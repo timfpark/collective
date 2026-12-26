@@ -115,8 +115,8 @@ pub enum ShardVerificationError {
     /// Local storage I/O (or unexpected store-contract) error (`Local`).
     LocalStore(LocalStoreError),
     /// Local caller/state mismatch: the supplied [`crate::ShardInventoryReport`]
-    /// was verified against a different [`ShardDescriptor`] than the one being
-    /// audited (`Local`; never blames serving peers or quarantines `ShardId`).
+    /// was verified against a different [`ShardDescriptor`] or simulator layout
+    /// (`Local`; never blames serving peers or quarantines `ShardId`).
     InventoryDescriptorMismatch {
         /// Audited descriptor passed to link-graph verification.
         expected: Box<ShardDescriptor>,
@@ -243,7 +243,9 @@ impl fmt::Display for ShardVerificationError {
             Self::Shard(err) => write!(f, "shard verification error: {err}"),
             Self::LocalStore(err) => write!(f, "local storage error during shard check: {err}"),
             Self::InventoryDescriptorMismatch { expected, actual } => {
-                if expected.manifest_root() != actual.manifest_root() {
+                if expected == actual {
+                    f.write_str("inventory report was verified under a different manifest layout")
+                } else if expected.manifest_root() != actual.manifest_root() {
                     write!(
                         f,
                         "inventory report manifest_root {} does not match audited descriptor manifest_root {}",
@@ -423,7 +425,7 @@ pub enum EditionCoverageError {
     /// in the directed shard-handoff graph (for example, a detached component).
     /// Does **not** implicate or quarantine any valid constituent shard.
     UnreachableShards {
-        /// Canonically sorted `manifest_root` CIDs of unreachable shards.
+        /// Sorted unreachable `manifest_root` CIDs (empty for implicit cuts).
         manifest_roots: Vec<Cid>,
     },
     /// Covering-level rejection (`CoveringRejected`): the directed
@@ -431,8 +433,8 @@ pub enum EditionCoverageError {
     /// handoff cycles even over an acyclic object DAG). Does **not** implicate
     /// or quarantine any valid constituent shard.
     CyclicHandoff {
-        /// Canonically sorted `manifest_root` CIDs of shards remaining after
-        /// Kahn's topological pruning.
+        /// Sorted `manifest_root` CIDs remaining after Kahn's topological
+        /// pruning (empty for implicit cuts).
         manifest_roots: Vec<Cid>,
     },
 }
@@ -517,6 +519,12 @@ impl fmt::Display for EditionCoverageError {
                 "edition covering contains {} extraneous entry_root CID(s) outside {{R}} union stop_boundaries",
                 extra.len()
             ),
+            Self::UnreachableShards { manifest_roots } if manifest_roots.is_empty() => {
+                f.write_str("implicit covering contains unreachable cuts")
+            }
+            Self::CyclicHandoff { manifest_roots } if manifest_roots.is_empty() => {
+                f.write_str("implicit covering contains a handoff cycle")
+            }
             Self::UnreachableShards { manifest_roots } => write!(
                 f,
                 "edition covering contains {} shard(s) unreachable from edition_root",

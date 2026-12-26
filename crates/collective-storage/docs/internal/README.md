@@ -12,12 +12,24 @@ and report [local failures](../../src/error.rs) without inferring peer state.
   breadth-first, skipping declared boundaries before lookup. An unfamiliar
   envelope means `UnknownChildren`, not a leaf.
 - [`shard`](../../src/shard/mod.rs): Bind `ShardInventoryReport` to the exact
-  descriptor before checking the graph. Rejecting a combination of headers
+  descriptor and layout before checking the graph. Rejecting a combination of headers
   does not justify quarantining its valid shards.
 - [`gc`](../../src/gc.rs): `GcSweepPlanner` caches envelopes across passes
   but gives each bounded retention its own visited set. A boundary in one
   traversal may be a root in another. Blocked or unfinished traversals leave
   `sweep_cids` empty and put candidates in `uncertain_cids`.
+
+## Compare shard cuts
+
+- [Graph](../../src/partition/graph.rs): Cache only verified lengths and links.
+  Recompute incoming links for each edition because edits can create diamonds.
+- [Plan](../../src/partition/plan.rs): Skip reusable cuts at their entries,
+  fold remaining subtrees bottom-up and pack only exclusive siblings. Large
+  shared subtrees get a separate handoff from each parent.
+- [Implicit control](../../src/partition/implicit.rs): Walk from entries to
+  stops independently of each manifest. Both representations use the same
+  [handoff checks](../../src/shard/coverage.rs). See the
+  [partition tests](../../tests/partition.rs) for edits and wrapper changes.
 
 ## Account for capacity and pins
 
