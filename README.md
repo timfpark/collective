@@ -72,7 +72,7 @@ disposable public data in memory on one machine (loopback only).
 
 ## Repository layout
 
-- [`crates/`](./crates/AGENTS.md) — Rust workspace crates defined in
+- [`crates/`](./crates/README.md) — Rust workspace crates defined in
   [`Cargo.toml`](./Cargo.toml), each documenting its own responsibility in
   `crates/<crate>/README.md`.
 - [`spec/`](./spec/README.md) — language-neutral stored-format byte
