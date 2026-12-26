@@ -12,7 +12,7 @@ use zeroize::Zeroize;
 
 use crate::access::{ObjectKey, ObjectRef};
 use crate::cid::{Cid, CidVersion, MIN_CID_WIRE_LEN};
-use crate::codec::CompressionCodec;
+use crate::codec::{CompressionCodec, SerializationCodec};
 use crate::commit::{
     Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryIndex, verify_commit_codec,
     verify_commit_links, verify_history_index_codec, verify_history_index_links,
@@ -817,7 +817,7 @@ pub fn decode_history_index_object(
 
     // Step 3: PayloadCodecHeader parse and policy/support validation.
     let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate(policy)?;
+    codec_header.validate_for_serialization(SerializationCodec::DRAFT_CANONICAL_V1, policy)?;
 
     // ADR 0013 outer-codec invariant: HistoryIndex must declare encryption = none.
     verify_history_index_codec(&codec_header)?;

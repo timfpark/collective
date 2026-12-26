@@ -1,0 +1,22 @@
+[package]
+name = "collective-fs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic filesystem application contract over Collective stored objects."
+
+[package.metadata.collective]
+kind = "contract"
+runtime = "deterministic"
+
+[dependencies]
+collective-object = { path = "../collective-object" }
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

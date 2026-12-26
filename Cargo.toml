@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/collective-fs",
     "crates/collective-host",
     "crates/collective-http",
     "crates/collective-object",
@@ -11,6 +12,7 @@ members = [
     "crates/collective-transport",
 ]
 default-members = [
+    "crates/collective-fs",
     "crates/collective-host",
     "crates/collective-http",
     "crates/collective-object",
@@ -38,6 +40,7 @@ getrandom = { version = "0.4", default-features = false }
 http = { version = "1", default-features = false }
 httparse = { version = "1", default-features = false }
 rand_core = { version = "0.9", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }
 subtle = { version = "2.6", default-features = false }
 tokio = { version = "1", default-features = false }
