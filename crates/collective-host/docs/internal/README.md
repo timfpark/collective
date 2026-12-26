@@ -8,9 +8,9 @@ exercise it.
 | Implementation guide | Contract tests |
 | --- | --- |
 | [Write transactions and read caching](./host.md) | [Host orchestration](../../tests/host_orchestration.rs) |
-| [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire.rs) |
-| [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history.rs) |
-| [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs) |
+| [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire/dag_edits.rs) |
+| [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history.rs), [DAG and commit codecs](../../tests/dag_edits_commits_retire/codecs_and_security.rs) |
+| [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs), [Commit chaining and retirement](../../tests/dag_edits_commits_retire/commits_and_retire.rs) |
 | [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
 | [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication.rs) |
 | [Shard admission, replication, and release](./shard.md) | [Shard admission](../../tests/shard_admission.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
