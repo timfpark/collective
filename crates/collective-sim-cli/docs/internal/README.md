@@ -34,4 +34,7 @@ Suites compare fingerprints, measurements, safety, and Stage 2 telemetry
 between passes. The [cross-process tests](../../tests/sim_cli_e2e/main.rs)
 also exercise byte-identical JSON. See the
 [suite tests](../../tests/stage2_suites_e2e.rs) for parallel execution and
-holdout isolation.
+holdout isolation, and the
+[shard replication simulation tests](../../tests/shard_replication_sim.rs)
+for ADR 0014 multi-host shard pulls, recovery, safe release, and
+control-vs-payload wire splits.

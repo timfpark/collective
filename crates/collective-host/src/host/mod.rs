@@ -33,7 +33,8 @@ use collective_transport::{PeerHandler, PeerId, PeerTransport};
 
 use crate::peer::{HostPeerHandler, PeerClient};
 use crate::replication::{HostControlState, ReplicationEngine};
-use crate::shard::state::ShardHostState;
+use crate::shard::state::{ShardHostState, ShardRuntime};
+use crate::shard_replication::{ShardControlState, ShardReplicationEngine};
 
 pub use self::access::{
     AccessGrantBuilder, AccessGrantResolver, DraftAccessGrantBuilder, DraftAccessGrantResolver,
@@ -59,6 +60,7 @@ const RNG_TAG_PEER_ORDER: &str = "collective-host:peer-order";
 const RNG_TAG_RETRY_BACKOFF: &str = "collective-host:retry-backoff";
 const RNG_TAG_PUBLISH_CRYPTO: &str = "collective-host:publish";
 const RNG_TAG_REPLICATION: &str = "collective-host:replication";
+const RNG_TAG_SHARD_REPLICATION: &str = "collective-host:shard-replication";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LifecycleState {
@@ -88,6 +90,7 @@ pub struct Host {
     pub(crate) store: Arc<dyn LocalStore>,
     pub(crate) storage_write_gate: Arc<Semaphore>,
     reconcile_gate: Arc<Semaphore>,
+    shard_reconcile_gate: Arc<Semaphore>,
     pub(crate) reachability: Mutex<ReachabilityIndex>,
     pub(crate) transport: Arc<dyn PeerTransport>,
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
@@ -95,8 +98,11 @@ pub struct Host {
     pub(crate) known_peers: Arc<Mutex<Vec<PeerId>>>,
     pub(crate) control_state: Arc<HostControlState>,
     pub(crate) shard_state: Arc<ShardHostState>,
+    pub(crate) shard_control: Arc<ShardControlState>,
     replication_engine: Arc<ReplicationEngine>,
     replication_wake_rx: Mutex<Option<Receiver<()>>>,
+    pub(crate) shard_replication_engine: Arc<ShardReplicationEngine>,
+    shard_replication_wake_rx: Mutex<Option<Receiver<()>>>,
     lifecycle: Mutex<LifecycleState>,
 }
 
@@ -106,9 +112,14 @@ impl fmt::Debug for Host {
             .field("local_peer_id", &self.config.local_peer_id)
             .field("known_peers", &self.known_peers().len())
             .field("tracked_roots", &self.tracked_roots().len())
+            .field("tracked_shards", &self.tracked_shards().len())
             .field("cache_policy", &self.config.cache_policy)
             .field("peer_order", &self.config.peer_order)
             .field("replication_enabled", &self.config.replication.is_some())
+            .field(
+                "shard_replication_enabled",
+                &self.config.shard_replication.is_some(),
+            )
             .field("active_tasks", &self.tasks.active_tasks())
             .field("shut_down", &self.is_shut_down())
             .finish_non_exhaustive()
@@ -126,19 +137,42 @@ impl Host {
         if let Some(ref mut rep) = config.replication {
             rep.max_tracked_roots = rep.effective_max_tracked_roots();
         }
+        if let Some(ref mut srep) = config.shard_replication {
+            srep.max_tracked_shards = srep.effective_max_tracked_shards();
+        }
 
         let peer_order_rng = capabilities.rng.substream(RNG_TAG_PEER_ORDER);
         let retry_backoff_rng = capabilities.rng.substream(RNG_TAG_RETRY_BACKOFF);
         let publish_crypto_rng = capabilities.rng.crypto_stream(RNG_TAG_PUBLISH_CRYPTO);
         let replication_rng = capabilities.rng.substream(RNG_TAG_REPLICATION);
+        let shard_replication_rng = capabilities.rng.substream(RNG_TAG_SHARD_REPLICATION);
+
+        let shard_bounds = config.shard_replication.as_ref().map_or(
+            collective_object::ShardBounds {
+                max_raw_object_bytes: config.bounds.max_raw_object_bytes,
+                ..collective_object::ShardBounds::DRAFT_DEFAULT
+            },
+            |cfg| {
+                cfg.admission_options
+                    .effective_shard_bounds(config.bounds.max_raw_object_bytes)
+            },
+        );
 
         let transport = capabilities.transport;
         let peer_client = PeerClient::new(Arc::clone(&transport))
             .with_bounds(config.bounds)
+            .with_shard_bounds(shard_bounds)
             .with_policy(config.policy)
             .with_default_timeout(config.request_timeout);
 
         let (wake_tx, wake_rx) = if config.replication.is_some() {
+            let (tx, rx) = bounded_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+
+        let (shard_wake_tx, shard_wake_rx) = if config.shard_replication.is_some() {
             let (tx, rx) = bounded_channel(1);
             (Some(tx), Some(rx))
         } else {
@@ -150,13 +184,12 @@ impl Host {
             config.replication.as_ref(),
             wake_tx,
         ));
-
-        let peer_handler = Arc::new(
-            HostPeerHandler::new(Arc::clone(&capabilities.store))
-                .with_bounds(config.bounds)
-                .with_policy(config.policy)
-                .with_control_state(Arc::clone(&control_state)),
-        );
+        let shard_state = Arc::new(ShardHostState::new());
+        let shard_control = Arc::new(ShardControlState::new(
+            config.policy,
+            config.shard_replication.as_ref(),
+            shard_wake_tx,
+        ));
 
         let initial_lifecycle = if capabilities.tasks.is_closed() {
             LifecycleState::ShutDown
@@ -165,10 +198,23 @@ impl Host {
         };
         let storage_write_gate = Arc::new(Semaphore::new(1));
         let reconcile_gate = Arc::new(Semaphore::new(1));
+        let shard_reconcile_gate = Arc::new(Semaphore::new(1));
         if capabilities.tasks.is_closed() {
             storage_write_gate.close();
             reconcile_gate.close();
+            shard_reconcile_gate.close();
         }
+
+        let peer_handler = Arc::new(
+            HostPeerHandler::new(Arc::clone(&capabilities.store))
+                .with_bounds(config.bounds)
+                .with_shard_bounds(shard_bounds)
+                .with_policy(config.policy)
+                .with_control_state(Arc::clone(&control_state))
+                .with_shard_state(Arc::clone(&shard_state))
+                .with_shard_control(Arc::clone(&shard_control))
+                .with_storage_write_gate(Arc::clone(&storage_write_gate)),
+        );
 
         let known_peers = Arc::new(Mutex::new(normalized_peers));
         let replication_cfg = config.replication.clone().unwrap_or_default();
@@ -191,6 +237,32 @@ impl Host {
             Arc::clone(&control_state),
         ));
 
+        let shard_runtime = ShardRuntime {
+            store: Arc::clone(&capabilities.store),
+            storage_write_gate: Arc::clone(&storage_write_gate),
+            shard_state: Arc::clone(&shard_state),
+            control_state: Arc::clone(&control_state),
+            shard_control: Arc::clone(&shard_control),
+            bounds: config.bounds,
+            policy: config.policy,
+            tasks: capabilities.tasks.handle(),
+        };
+        let shard_replication_cfg = config.shard_replication.clone().unwrap_or_default();
+        let shard_replication_engine = Arc::new(ShardReplicationEngine::new(
+            shard_replication_cfg,
+            config.request_timeout,
+            config.peer_order,
+            config.policy,
+            Arc::clone(&capabilities.clock),
+            shard_replication_rng,
+            Arc::clone(&transport),
+            peer_client.clone(),
+            Arc::clone(&known_peers),
+            Arc::clone(&shard_reconcile_gate),
+            Arc::clone(&shard_control),
+            shard_runtime,
+        ));
+
         Self {
             config,
             clock: capabilities.clock,
@@ -202,16 +274,33 @@ impl Host {
             store: capabilities.store,
             storage_write_gate,
             reconcile_gate,
+            shard_reconcile_gate,
             reachability: Mutex::new(ReachabilityIndex::default()),
             transport,
             peer_client,
             peer_handler,
             known_peers,
             control_state,
-            shard_state: Arc::new(ShardHostState::new()),
+            shard_state,
+            shard_control,
             replication_engine,
             replication_wake_rx: Mutex::new(wake_rx),
+            shard_replication_engine,
+            shard_replication_wake_rx: Mutex::new(shard_wake_rx),
             lifecycle: Mutex::new(initial_lifecycle),
+        }
+    }
+
+    pub(crate) fn shard_runtime(&self) -> ShardRuntime {
+        ShardRuntime {
+            store: Arc::clone(&self.store),
+            storage_write_gate: Arc::clone(&self.storage_write_gate),
+            shard_state: Arc::clone(&self.shard_state),
+            control_state: Arc::clone(&self.control_state),
+            shard_control: Arc::clone(&self.shard_control),
+            bounds: self.config.bounds,
+            policy: self.config.policy,
+            tasks: self.tasks.handle(),
         }
     }
 
@@ -323,30 +412,65 @@ impl Host {
             .lock()
             .expect("host replication_wake_rx lock poisoned")
             .take();
+        let shard_wake_rx = self
+            .shard_replication_wake_rx
+            .lock()
+            .expect("host shard_replication_wake_rx lock poisoned")
+            .take();
 
-        let spawn_result = if let Some(rx) = wake_rx {
+        let mut spawned_handles = Vec::new();
+        if let Some(rx) = wake_rx {
             let engine = Arc::clone(&self.replication_engine);
-            self.tasks
+            match self
+                .tasks
                 .spawn_with_token(move |token| async move { engine.run_loop(token, rx).await })
-        } else {
-            self.tasks
-                .spawn_with_token(|token| async move { token.cancelled().await })
-        };
-
-        let handle = match spawn_result {
-            Ok(handle) => handle,
-            Err(err) => {
-                let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
-                *state = LifecycleState::ShutDown;
-                return Err(err);
+            {
+                Ok(handle) => spawned_handles.push(handle),
+                Err(err) => {
+                    let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
+                    *state = LifecycleState::ShutDown;
+                    return Err(err);
+                }
             }
-        };
+        }
+        if let Some(rx) = shard_wake_rx {
+            let engine = Arc::clone(&self.shard_replication_engine);
+            match self
+                .tasks
+                .spawn_with_token(move |token| async move { engine.run_loop(token, rx).await })
+            {
+                Ok(handle) => spawned_handles.push(handle),
+                Err(err) => {
+                    for handle in spawned_handles {
+                        handle.abort();
+                    }
+                    let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
+                    *state = LifecycleState::ShutDown;
+                    return Err(err);
+                }
+            }
+        }
+        if spawned_handles.is_empty() {
+            match self
+                .tasks
+                .spawn_with_token(|token| async move { token.cancelled().await })
+            {
+                Ok(handle) => spawned_handles.push(handle),
+                Err(err) => {
+                    let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
+                    *state = LifecycleState::ShutDown;
+                    return Err(err);
+                }
+            }
+        }
 
         let mut state = self.lifecycle.lock().expect("host lifecycle lock poisoned");
         if self.tasks.is_closed() || *state == LifecycleState::ShutDown {
             *state = LifecycleState::ShutDown;
             drop(state);
-            handle.abort();
+            for handle in spawned_handles {
+                handle.abort();
+            }
             return Err(SpawnError::Closed);
         }
         *state = LifecycleState::Running;
@@ -421,6 +545,7 @@ impl Host {
         }
         self.storage_write_gate.close();
         self.reconcile_gate.close();
+        self.shard_reconcile_gate.close();
         self.tasks.shutdown();
     }
 

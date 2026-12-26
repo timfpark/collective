@@ -383,3 +383,28 @@ paired simulation runs.
 | `max_manifest_depth` | `4` (up to `131,072` objects) | Step 2 & Step 4 / encode before descent |
 | `max_manifest_pages` | `4,681` | Step 2 & Step 4 before descent |
 | `max_manifest_metadata_bytes` | `8,388,608` (8 MiB) | Step 2 & Step 4 per-page before further lookups |
+
+## 9. Stage 2 draft bare-`ShardId` peer wire transport (informative)
+
+`collective-host` (`shard_wire`) transports `draft-shard-v0` records and
+missing edition objects over bounded draft peer wire operations
+(`wire_version = 0x81`, rejected under `FormatPolicy::DurableOnly`, carrying
+strictly bare `ShardId` and bare `Cid` identifiers):
+
+| Operation ID | Transport primitive | ADR 0008 plane | Purpose |
+| --- | --- | --- | --- |
+| `v1.shard.has` | Request-response | Control | Reports `0x01` only when structurally complete and durably flushed (`0x00` otherwise) |
+| `v1.shards.list` | Request-response | Control | Returns sorted, duplicate-free `ShardId` list (`<= 256`) of durable complete replicas |
+| `v1.shards.announce` | Request-response | Control | Advisory in-memory bare-`ShardId` hint (never mutates `LocalStore`) |
+| `v1.shard.descriptor.get` | Request-response | Control | Serves exact raw canonical `ShardDescriptor` bytes (zero outer framing) |
+| `v1.shard.manifest_page.get` | Request-response | Control | Serves exact raw canonical `ManifestPage` bytes (zero outer framing) |
+| `v1.shard.objects.get` | Chunked stream | Payload | Streams requested missing `M(S)` objects as `0x81 \|\| cid \|\| uvarint(len) \|\| raw_bytes` chunks |
+
+Peer receivers enforce Section 7's fault-attribution order: unsolicited objects
+absent from `M(S)`, duplicate objects, malformed frames, oversized payloads,
+and raw-byte CID mismatches implicate the serving peer (`MalformedResponse` /
+`IntegrityMismatch`), while post-CID `raw_byte_length`, manifest layout, and
+structural-link violations quarantine `ShardId` without penalizing honest
+serving peers. See
+[`crates/collective-host/README.md`](../../crates/collective-host/README.md) for
+the Rust API boundary.

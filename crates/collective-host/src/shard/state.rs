@@ -10,10 +10,13 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use collective_object::{Cid, ShardId};
-use collective_storage::{LocalStoreError, StorageUsage};
+use collective_object::{Cid, FormatPolicy, ObjectBounds, ShardId};
+use collective_runtime::{CancellationToken, Semaphore, TaskGroupHandle};
+use collective_storage::{LocalStore, LocalStoreError, StorageUsage};
 
+use crate::replication::HostControlState;
 use crate::shard::metadata::ShardQuarantineRecord;
+use crate::shard_replication::ShardControlState;
 
 #[derive(Clone, Debug)]
 struct ActiveShardReservation {
@@ -536,5 +539,31 @@ impl Drop for CacheReservationGuard {
                 }
             }
         }
+    }
+}
+
+/// Cloneable internal shard execution context shared between [`crate::Host`]
+/// and background [`crate::shard_replication::ShardReplicationEngine`] tasks
+/// so both execute the exact same five-stage `#87` admission, rollback,
+/// quarantine, and durable-retention verification code with zero duplication.
+#[derive(Clone)]
+pub(crate) struct ShardRuntime {
+    pub(crate) store: Arc<dyn LocalStore>,
+    pub(crate) storage_write_gate: Arc<Semaphore>,
+    pub(crate) shard_state: Arc<ShardHostState>,
+    pub(crate) control_state: Arc<HostControlState>,
+    pub(crate) shard_control: Arc<ShardControlState>,
+    pub(crate) bounds: ObjectBounds,
+    pub(crate) policy: FormatPolicy,
+    pub(crate) tasks: TaskGroupHandle,
+}
+
+impl ShardRuntime {
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.tasks.is_closed()
+    }
+
+    pub(crate) fn host_cancel(&self) -> CancellationToken {
+        self.tasks.cancellation_token()
     }
 }

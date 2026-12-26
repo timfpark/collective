@@ -26,7 +26,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use collective_host::{
-    HostProtocolStateDiagnostics, OP_GET_OBJECT, ReplicationStats, RetireMode, is_control_operation,
+    HostProtocolStateDiagnostics, ReplicationStats, RetireMode, is_control_operation,
+    is_payload_operation,
 };
 use collective_object::Cid;
 use collective_sim::OperationWireTelemetry;
@@ -45,13 +46,14 @@ pub use self::survival::fold_outstanding_orphaned_objects;
 pub(crate) use self::survival::verified_durable_object;
 
 /// Classify `op` as object-payload (`false`) vs. control-plane (`true`) per
-/// ADR 0008 and Issue #60 (`OP_GET_OBJECT` is object-payload; Stage 2
-/// control-plane operations `OP_HAS_OBJECT`, `OP_LIST_ROOTS`,
-/// `OP_ANNOUNCE_ROOT` via `collective_host::is_control_operation`, and any
-/// other non-object-data RPCs are control-plane).
+/// ADR 0008, Issue #60, and Issue #96 (`OP_GET_OBJECT` and
+/// `OP_GET_SHARD_OBJECTS` via `collective_host::is_payload_operation` are
+/// payload transfers; control-plane operations via
+/// `collective_host::is_control_operation` and any other non-payload RPCs are
+/// control-plane).
 #[must_use]
 pub fn is_control_plane_op(op: &OperationId) -> bool {
-    is_control_operation(op) || op != &OP_GET_OBJECT
+    is_control_operation(op) || !is_payload_operation(op)
 }
 
 /// Exact integer wire-byte split between control-plane and object-payload
