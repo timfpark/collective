@@ -23,6 +23,10 @@ transport. `start` runs configured background work; `shutdown` cancels it.
   then tries known peers. It verifies the bytes against the CID before
   parsing the envelope. `ReadError::UnavailableLocally` does not mean the
   object is missing from the DAG.
+- `Host::with_read_peer_hints` optionally prioritizes known providers on a
+  local miss. A lookup can use the traversal's first CID, previous provider
+  and per-read routing cache. It cannot add peers, exclude fallback peers
+  or bypass verification.
 - `read_object` also decodes the payload using a public or keyed `ObjectRef`.
   `read_object_via_envelope` first resolves the grant. In both cases the
   caller must [check the entity's required links](../../../collective-object/docs/external/README.md).

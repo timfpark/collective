@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::experiment::ExperimentArgs;
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
@@ -25,6 +26,7 @@ pub enum CliCommand {
     Smoke(SmokeArgs),
     Full(FullArgs),
     Holdout(HoldoutArgs),
+    ShardExperiment(ExperimentArgs),
     Compare(CompareArgs),
     Record(RecordArgs),
     History(HistoryArgs),
@@ -156,6 +158,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli smoke [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
+     collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
      collective-sim-cli record --id <milestone-id> --title <label> --suite <smoke|full|holdout> --baseline <json> [--previous <json>] --thresholds <json> --out <json> [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] [--definition-override <sel>=<id>]... [--amendment <ref-or-sel=ref>]... [--notes <text>]\n  \
      collective-sim-cli history [--records-dir <dir>] [--thresholds <json>] [--out <md>] [--check]\n\n\
@@ -175,6 +178,11 @@ pub fn usage_text() -> &'static str {
        --seed-set-id <id>         Optional provenance seed set identifier override\n  \
        --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
+     Shard experiments (paired direct and tor, outside the scorecard):\n  \
+       --vary <factor>            implicit, multi-root, content-defined, target=N, overlap=N, paged, bloom, or prefix\n  \
+       --target-bytes <n>         Control target (default 32768); sizes in bytes\n  \
+       --shape <deep|wide>        Supplemental paired shape probe on one unshared Full workload\n  \
+       --scenario / --seeds       Locked subsets for smoke and full only; holdout is a separate complete gate\n\n\
      Compare options:\n  \
        --baseline <path>          Path to authoritative baseline canonical JSON (required)\n  \
        --candidate <path>         Path to candidate canonical JSON (required)\n  \
@@ -227,17 +235,18 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
+        "shard-experiment" => ExperimentArgs::parse(&items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'shard-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
 }
 
-fn parse_jobs_value(raw: &str) -> Result<usize, CliError> {
+pub(crate) fn parse_jobs_value(raw: &str) -> Result<usize, CliError> {
     let jobs = raw.parse::<usize>().map_err(|_| {
         CliError::new(format!(
             "invalid --jobs value '{raw}' (expected integer 1..={MAX_JOBS})"
@@ -251,7 +260,7 @@ fn parse_jobs_value(raw: &str) -> Result<usize, CliError> {
     Ok(jobs)
 }
 
-fn take_flag_value(
+pub(crate) fn take_flag_value(
     items: &[String],
     idx: &mut usize,
     inline_val: Option<&str>,

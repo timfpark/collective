@@ -30,6 +30,7 @@ use crate::config::{
     FixturePublishMode, HostilePeerPlacement, LinkProfileConfig, LoadedLinkProfile, LoadedScenario,
     ReaderInitialCache, ScenarioManifest,
 };
+use crate::experiment::Trial;
 use crate::scorecard::{
     HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance, ScorecardReport,
     SeedDurability, SeedEditCost, SeedHostingCost, SeedOpeningSpeed, SeedRunResult,
@@ -160,6 +161,7 @@ pub fn run_single_seed(
         profile,
         seed,
         None,
+        None,
         #[cfg(test)]
         false,
     )
@@ -177,6 +179,7 @@ pub(super) fn run_single_seed_inner(
     profile: &LinkProfileConfig,
     seed: u64,
     observer_weak_out: Option<&mut Option<WeakStage2Observer>>,
+    trial: Option<&Trial>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
     let mut sim_cfg = SimConfig::new(seed)
@@ -292,7 +295,7 @@ pub(super) fn run_single_seed_inner(
     let replication_participating: BTreeSet<usize> = manifest
         .replication
         .as_ref()
-        .filter(|r| r.enabled)
+        .filter(|r| r.enabled && trial.is_none())
         .map(|r| r.participating_hosts.iter().copied().collect())
         .unwrap_or_default();
     let effective_k_target = manifest.effective_k_target();
@@ -367,11 +370,18 @@ pub(super) fn run_single_seed_inner(
             ctx.clock_arc(),
             ctx.rng_source_arc(),
             ctx.tasks().child_group(),
-            scoped_transport,
+            Arc::clone(&scoped_transport),
             sampled_store,
         );
-        let host = Arc::new(Host::new(host_cfg, caps));
-        if !ctx.register_handler(host.peer_handler()) {
+        let host = Host::new(host_cfg, caps);
+        let (host, handler) = if let Some(trial) = trial {
+            trial.wire_host(host, ctx.store(), scoped_transport)
+        } else {
+            let handler = host.peer_handler();
+            (host, handler)
+        };
+        let host = Arc::new(host);
+        if !ctx.register_handler(handler) {
             return Err(RunError::new(format!(
                 "failed to register PeerHandler for honest host {}",
                 ctx.host_id()
@@ -493,6 +503,18 @@ pub(super) fn run_single_seed_inner(
     }
 
     let fatal_error: Arc<Mutex<Option<RunError>>> = Arc::new(Mutex::new(None));
+    let placement = trial
+        .map(|trial| {
+            trial.start(
+                manifest,
+                &root_cids_to_pin,
+                &honest_hosts,
+                &observer,
+                &fatal_error,
+                &mut sim,
+            )
+        })
+        .transpose()?;
 
     // Optionally announce the initial root at t = 0 when replication is active.
     if let Some(rep) = &manifest.replication
@@ -556,6 +578,7 @@ pub(super) fn run_single_seed_inner(
         &observer,
         &departed_tokens,
         &fatal_error,
+        placement.as_ref(),
         &mut sim,
     )?;
 
@@ -566,6 +589,7 @@ pub(super) fn run_single_seed_inner(
             honest_hosts: &honest_hosts,
             honest_task_groups: &honest_task_groups,
             replication_participating: &replication_participating,
+            placement: placement.clone(),
             effective_k_target,
             envelope_recipient_keys: envelope_recipient_keys.as_ref(),
             observer: &observer,
@@ -585,6 +609,7 @@ pub(super) fn run_single_seed_inner(
         t_end_ns,
         &observer,
         &fatal_error,
+        placement.as_ref(),
         &mut sim,
     )?;
 
@@ -704,6 +729,9 @@ pub(super) fn run_single_seed_inner(
 
     // Aggregate total honest network telemetry across all honest hosts
     // (including traffic incurred before any host departed).
+    if let Some(trial) = trial {
+        trial.capture(&sim, &honest_ids)?;
+    }
     let mut total_honest_tx_bytes = 0u64;
     let mut total_honest_rx_bytes = 0u64;
     let mut total_honest_requests_sent = 0u64;
@@ -775,7 +803,7 @@ pub(super) fn run_single_seed_inner(
         None
     };
 
-    let edit_cost = if manifest.has_stage2_edit_cost() {
+    let edit_cost = if trial.is_none() && manifest.has_stage2_edit_cost() {
         Some(
             SeedEditCost::from_edits(&stage2.edits)
                 .map_err(|err| RunError::new(err.to_string()))?,
@@ -994,7 +1022,7 @@ fn verify_safety_invariants(
     })
 }
 
-pub(super) fn record_fatal(slot: &Arc<Mutex<Option<RunError>>>, err: RunError) {
+pub(crate) fn record_fatal(slot: &Arc<Mutex<Option<RunError>>>, err: RunError) {
     let mut guard = slot.lock().expect("fatal error lock poisoned");
     if guard.is_none() {
         *guard = Some(err);

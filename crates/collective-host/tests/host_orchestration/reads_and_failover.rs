@@ -1,19 +1,19 @@
 //! Local-first reads, peer selection and failover, access envelopes, and cache policy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collective_host::{
     AccessGrantResolver, CachePolicy, DagTraversalError, DraftAccessGrantResolver, Host,
     HostConfig, OP_GET_OBJECT, ObjectEncryption, PeerClientError, PeerOrder, PublishAccessEnvelope,
-    PublishOptions, ReadError, ReadTelemetry,
+    PublishOptions, ReadError, ReadPeerHints, ReadTelemetry,
 };
 use collective_object::{
     AccessEnvelope, AccessSlot, Cid, CompressionCodec, FormatPolicy, ObjectBounds, ObjectError,
     ObjectKey, ObjectRef, WriteEncryption, canonical_links_from_refs,
     decode_access_envelope_object, encode_object,
 };
-use collective_runtime::{Clock, DurationNs};
+use collective_runtime::{BoxFuture, Clock, DurationNs};
 use collective_storage::{LocalStore, MemoryLocalStore};
 use collective_transport::{Bytes, FaultAction, PeerHandler, PeerId, TransportError};
 
@@ -24,6 +24,55 @@ use crate::harness::{
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn a_wrong_hint_cannot_add_peers_or_override_local_first_and_verified_failover() {
+    struct Advice;
+    impl ReadPeerHints for Advice {
+        fn preferred_peers<'a>(
+            &'a self,
+            _: &'a Cid,
+            _: collective_host::ReadHintContext<'a>,
+        ) -> BoxFuture<'a, BTreeSet<PeerId>> {
+            Box::pin(async {
+                BTreeSet::from([
+                    PeerId::from_static(b"empty"),
+                    PeerId::from_static(b"unknown"),
+                ])
+            })
+        }
+    }
+    let net = TestNet::new();
+    let oak = PeerId::from_static(b"oak");
+    let empty = PeerId::from_static(b"empty");
+    let (_oak, _, dag) = net.publish_sample_public(oak.clone(), 1, true);
+    let _empty = net.register_host(
+        HostConfig::new(empty.clone()),
+        2,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let host = net
+        .host(
+            HostConfig::new(PeerId::from_static(b"reader"))
+                .with_known_peers([oak.clone(), empty.clone()])
+                .with_peer_order(PeerOrder::Configured),
+            3,
+            Arc::new(MemoryLocalStore::unlimited()),
+        )
+        .with_read_peer_hints(Arc::new(Advice));
+    let root = dag.published.root_ref.cid();
+    for _ in 0..2 {
+        assert_eq!(
+            &block_on_ready(host.fetch_object_bytes(root)).unwrap().cid,
+            root
+        );
+    }
+    let calls = net.transport.recorded_calls();
+    assert_eq!(
+        calls.iter().map(|c| &c.peer).collect::<Vec<_>>(),
+        [&empty, &oak]
+    );
+}
 
 #[test]
 fn host_is_send_sync_normalizes_peers_and_exposes_peer_handler() {

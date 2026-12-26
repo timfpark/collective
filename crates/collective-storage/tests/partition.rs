@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use collective_object::{
     AccessEnvelope, AccessSlot, Cid, Commit, CommitBounds, CommitParentRef, CompressionCodec,
-    EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef,
-    ShardBoundKind, ShardBounds, ShardError, ShardLayout, ShardSplitRule, WriteEncryption,
-    canonicalize_links, decode_envelope, encode_access_envelope_object, encode_commit_object,
-    encode_envelope,
+    EnvelopeVersion, FormatPolicy, HistoryIndex, ObjectBounds, ObjectEnvelope, ObjectError,
+    ObjectKey, ObjectRef, ShardBoundKind, ShardBounds, ShardError, ShardLayout, ShardSplitRule,
+    WriteEncryption, canonicalize_links, decode_envelope, encode_access_envelope_object,
+    encode_commit_object, encode_envelope, encode_history_index_object,
 };
+use collective_storage::shard_index::{HintKind, IndexLayout, ShardIndex};
 use collective_storage::{
     CompletenessError, CutHeuristic, EditionCoverageError, FnRawObjectLookup, LocalStoreError,
     Partition, PartitionConfig, PartitionError, RootPolicy, partition_dag, verify_edition_coverage,
@@ -499,6 +500,7 @@ fn new_sharing_reopens_an_old_cut_when_its_interior_must_become_dedicated() {
 fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
     let (root, objects) = tree(64, 4, 256);
     let data = partition_dag(&root, &objects, PartitionConfig::new(512, 2048, 4096)).unwrap();
+    let index = ShardIndex::new(data, IndexLayout::Paged, HintKind::MerklePrefix);
     let commit = |parents, seed| {
         let commit = Commit::new(
             ObjectRef::public(root.clone()),
@@ -509,13 +511,19 @@ fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
             &CommitBounds::DRAFT_DEFAULT,
         )
         .unwrap();
+        let key = ObjectKey::from_array([seed; 32]);
+        let encryption = if seed == 0 {
+            WriteEncryption::None
+        } else {
+            WriteEncryption::DraftAeadV1 {
+                key: &key,
+                nonce: [seed; 16],
+            }
+        };
         encode_commit_object(
             &commit,
             CompressionCodec::NONE,
-            WriteEncryption::DraftAeadV1 {
-                key: &ObjectKey::from_array([seed; 32]),
-                nonce: [seed; 16],
-            },
+            encryption,
             &ObjectBounds::DRAFT_DEFAULT,
             &CommitBounds::DRAFT_DEFAULT,
             DRAFT,
@@ -523,11 +531,18 @@ fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
         .unwrap()
         .into_parts()
     };
-    let (c1, raw) = commit(vec![], 1);
-    let first = data
-        .repartition(&c1, &Objects::from([(c1.clone(), raw)]))
+    let (public, raw) = commit(vec![], 0);
+    let public_tip = index
+        .advance(&public, &Objects::from([(public.clone(), raw)]))
         .unwrap();
-    assert_reused(&data, &first, &[]);
+    assert_eq!(public_tip.edition_root(), &public);
+    assert_reused(index.partition(), public_tip.partition(), &[]);
+
+    let (c1, first_raw) = commit(vec![], 1);
+    let first = index
+        .advance(&c1, &Objects::from([(c1.clone(), first_raw.clone())]))
+        .unwrap();
+    assert_reused(index.partition(), first.partition(), &[]);
     let wrap = |slots: Vec<u8>| {
         let slots = slots
             .into_iter()
@@ -545,28 +560,117 @@ fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
     };
     let (e1, raw) = wrap(vec![1]);
     let wrapped = first
-        .repartition(&e1, &Objects::from([(e1.clone(), raw)]))
+        .advance(&e1, &Objects::from([(e1.clone(), raw)]))
         .unwrap();
-    assert_reused(&first, &wrapped, &[]);
+    assert_reused(first.partition(), wrapped.partition(), &[]);
     let (rewrapped, raw) = wrap(vec![1, 2]);
     let next = wrapped
-        .repartition(&rewrapped, &Objects::from([(rewrapped.clone(), raw)]))
+        .advance(&rewrapped, &Objects::from([(rewrapped.clone(), raw)]))
         .unwrap();
-    assert_reused(&wrapped, &next, &[e1]);
+    assert_reused(
+        wrapped.partition(),
+        next.partition(),
+        std::slice::from_ref(&e1),
+    );
+    assert_eq!(next.added().len(), 1);
+    assert_eq!(next.removed(), wrapped.added());
+    assert_eq!(
+        next.query(&rewrapped).candidates,
+        next.added().iter().collect::<Vec<_>>()
+    );
+    assert_eq!(wrapped.edition_root(), &e1);
 
     let (c2, raw) = commit(vec![CommitParentRef::bare(c1.clone())], 2);
-    let second = next
-        .repartition(&c2, &Objects::from([(c2.clone(), raw)]))
+    let tip = next
+        .advance(&c2, &Objects::from([(c2.clone(), raw)]))
         .unwrap();
-    assert_reused(&next, &second, &[rewrapped, c1.clone()]);
+    assert_eq!(tip.added().len(), 1);
+    assert_eq!(tip.removed().len(), 2);
+    assert_eq!(tip.query(&root).candidates, index.query(&root).candidates);
+    let second = tip.partition();
+    assert_reused(next.partition(), second, &[rewrapped, c1.clone()]);
     assert!(!second.cuts().iter().any(|cut| cut.owned.contains(&c1)));
-    assert_eq!(second.cuts().len(), data.cuts().len() + 1);
+    assert_eq!(second.cuts().len(), index.partition().cuts().len() + 1);
     assert_eq!(
         second.cuts()[second.coverage().root_shard_indices[0]]
             .implicit
             .stop_boundaries(),
         &[root]
     );
+
+    // A separate opt-in archival root, never an implicit link to history.
+    let bounds = CommitBounds::DRAFT_DEFAULT;
+    let history = HistoryIndex::rolling_window(vec![c2, c1.clone()], &bounds).unwrap();
+    let (archive, raw) = encode_history_index_object(
+        &history,
+        CompressionCodec::NONE,
+        &ObjectBounds::DRAFT_DEFAULT,
+        &bounds,
+        DRAFT,
+    )
+    .unwrap()
+    .into_parts();
+    let archived = tip
+        .advance(
+            &archive,
+            &Objects::from([(archive.clone(), raw), (c1.clone(), first_raw)]),
+        )
+        .unwrap();
+    assert_eq!(archived.edition_root(), &archive);
+    assert!(!archived.query(&c1).candidates.is_empty());
+    assert!(tip.query(&c1).candidates.is_empty());
+    assert!(tip.query(&archive).candidates.is_empty());
+}
+
+#[test]
+fn external_index_edits_reuse_untouched_pages_and_hints_never_change_ownership() {
+    let (root, objects) = tree(64, 4, 256);
+    let data = partition_dag(&root, &objects, PartitionConfig::new(512, 1024, 2048)).unwrap();
+    let (left, right) = {
+        let children =
+            decode_envelope(&objects[&root], &ObjectBounds::DRAFT_DEFAULT, DRAFT).unwrap();
+        (children.links()[0].clone(), children.links()[1].clone())
+    };
+    let mut changes = Objects::new();
+    let new_root = node(&mut changes, [left, right], 256);
+    for layout in [IndexLayout::Flat, IndexLayout::Paged] {
+        let baseline = ShardIndex::new(data.clone(), layout, HintKind::None);
+        for hints in [HintKind::None, HintKind::Bloom, HintKind::MerklePrefix] {
+            let old = ShardIndex::new(data.clone(), layout, hints);
+            assert!(old.index_blocks().eq(baseline.index_blocks()));
+            let new = old.advance(&new_root, &changes).unwrap();
+            assert!(!new.added().is_empty() && !new.removed().is_empty());
+            let rebuilt = ShardIndex::new(new.partition().clone(), layout, hints);
+            assert!(new.index_blocks().eq(rebuilt.index_blocks()));
+            assert!(new.hint_blocks().eq(rebuilt.hint_blocks()));
+            if layout == IndexLayout::Paged {
+                assert!(new.index_blocks().skip(1).any(|page| {
+                    old.index_blocks()
+                        .any(|p| Arc::ptr_eq(p.bytes(), page.bytes()))
+                }));
+            }
+            for cut in data.cuts() {
+                for cid in &cut.owned {
+                    let route = old.query(cid);
+                    let is_entry = cut.implicit.entry_roots().contains(cid);
+                    assert_eq!(
+                        route.candidates.contains(&cut.shard.shard_id()),
+                        is_entry || hints != HintKind::None
+                    );
+                    for block in route.index_blocks.iter().chain(&route.hint_blocks) {
+                        block.cid().verify_raw_bytes(block.bytes()).unwrap();
+                    }
+                    if !is_entry && hints == HintKind::MerklePrefix {
+                        let [parent, child] = route.hint_blocks.as_slice() else {
+                            panic!("missing prefix proof")
+                        };
+                        let key = child.cid().as_canonical_bytes();
+                        assert!(parent.bytes().windows(key.len()).any(|w| w == key));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

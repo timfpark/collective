@@ -27,3 +27,8 @@ cache guards across a [traversal](../../src/host/traversal.rs). Run the
 reader callback before caching: `StepError::InvalidObject` blocks insertion.
 Cache writes and the final durable flush take the gate separately. Respect
 outstanding shard reservations when checking available space.
+
+Optional `ReadPeerHints` run only after a local miss. Keep their block cache
+scoped to one traversal, and sort eligible peers stably after normal peer
+ordering and taint exclusion. Cancellation ends the lookup; an advice
+timeout leaves the original order intact.

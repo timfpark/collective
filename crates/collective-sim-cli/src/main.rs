@@ -9,8 +9,8 @@
 //!
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
-//!   output for the `run`, `smoke`, `full`, `holdout`, `compare`, `record`, and
-//!   `history` subcommands.
+//!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`,
+//!   `compare`, `record`, and `history`.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
@@ -34,6 +34,7 @@
 //!   generator supporting unshared trees and acyclic intra-edition shared-leaf
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
+//! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
@@ -68,6 +69,7 @@ mod cli;
 mod compare;
 mod config;
 mod dag_workload;
+mod experiment;
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
@@ -107,6 +109,13 @@ fn main() -> ExitCode {
         Ok(CliCommand::Smoke(args)) => execute_smoke(&args),
         Ok(CliCommand::Full(args)) => execute_full(&args),
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
+        Ok(CliCommand::ShardExperiment(args)) => match experiment::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::Record(args)) => execute_record(&args),
         Ok(CliCommand::History(args)) => execute_history(&args),

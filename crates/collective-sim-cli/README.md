@@ -17,7 +17,9 @@ Neither implementation depends on the other
 It runs library and Merkle DAG workloads, compares opening speed, durability,
 hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
-baselines, and records scorecard milestones.
+baselines, and records scorecard milestones. Opt-in
+[paired shard experiments](./docs/external/shard-experiments.md) use the
+same simulator but produce separate, non-scorecard reports.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

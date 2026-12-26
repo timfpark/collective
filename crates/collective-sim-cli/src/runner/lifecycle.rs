@@ -25,6 +25,7 @@ use crate::config::{
     DagSpec, EditEventSpec, EditTargetSpec, HostSelectionSpec, ScenarioManifest, SleepOutageSpec,
 };
 use crate::dag_workload::{dag_leaves_under_prefix, mutate_dag_leaf_payload};
+use crate::experiment::Placement;
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, Stage2Observer,
     verified_durable_object,
@@ -101,6 +102,7 @@ pub(super) fn schedule_departures(
     observer: &Stage2Observer,
     departed_tokens: &BTreeMap<HostId, CancellationToken>,
     fatal_error: &Arc<Mutex<Option<RunError>>>,
+    placement: Option<&Arc<Placement>>,
     sim: &mut Simulator,
 ) -> Result<BTreeMap<u64, Vec<usize>>, RunError> {
     let mut departure_deadlines: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -133,6 +135,7 @@ pub(super) fn schedule_departures(
 
         let obs_start = observer.clone();
         let fatal_dep = Arc::clone(fatal_error);
+        let placement = placement.cloned();
         let dep_ids_start = departed_host_ids.clone();
         let dep_tokens_start: Vec<(HostId, CancellationToken)> = departed_host_ids
             .iter()
@@ -170,6 +173,10 @@ pub(super) fn schedule_departures(
                         "departure wave {dep_idx} at {t_depart_ns} ns: {err}"
                     )),
                 );
+            } else if let Some(placement) = placement
+                && let Err(err) = placement.departed(&actually_departed, k_target_dep)
+            {
+                record_fatal(&fatal_dep, err);
             }
         })?;
 
@@ -192,6 +199,7 @@ pub(super) struct EditScheduleContext<'a> {
     pub(super) honest_hosts: &'a [Arc<Host>],
     pub(super) honest_task_groups: &'a [Arc<TaskGroup>],
     pub(super) replication_participating: &'a BTreeSet<usize>,
+    pub(super) placement: Option<Arc<Placement>>,
     pub(super) effective_k_target: usize,
     pub(super) envelope_recipient_keys: Option<&'a Vec<ObjectKey>>,
     pub(super) observer: &'a Stage2Observer,
@@ -270,6 +278,7 @@ pub(super) fn schedule_edits(
     let obs_edits = ctx.observer.clone();
     let fatal_edits = Arc::clone(ctx.fatal_error);
     let active_reads_edits = Arc::clone(ctx.active_reads);
+    let placement = ctx.placement;
     #[cfg(test)]
     let force_noop_edit = ctx.force_noop_edit;
 
@@ -496,6 +505,16 @@ pub(super) fn schedule_edits(
                 in_u_corpus: true,
             };
 
+            let shard_index = match &placement {
+                Some(plan) => match plan.prepare(editor_idx, &new_edition.all_root_cids(), Some(edit_idx)) {
+                    Ok(index) => Some((plan, index)),
+                    Err(err) => {
+                        record_fatal(&fatal_edits, err);
+                        return;
+                    }
+                },
+                None => None,
+            };
             let converged_token = CancellationToken::new();
             obs_edits.commit_edit_edition(
                 edit_idx,
@@ -509,7 +528,12 @@ pub(super) fn schedule_edits(
                 converged_token.clone(),
             );
 
-            if prepared.editor_participating {
+            if let Some((placement, index)) = shard_index {
+                if let Err(err) = placement.committed(editor_idx, index).await {
+                    record_fatal(&fatal_edits, err);
+                    return;
+                }
+            } else if prepared.editor_participating {
                 if !prepared.editor_host.track_root(advertised_root.clone()) {
                     record_fatal(
                         &fatal_edits,
@@ -564,6 +588,7 @@ pub(super) fn schedule_edits(
 }
 
 /// Schedule Stage 2 edition retirements and `U_corpus` grace-period drops on `sim`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn schedule_edition_retirements(
     manifest: &ScenarioManifest,
     honest_ids: &[HostId],
@@ -571,6 +596,7 @@ pub(super) fn schedule_edition_retirements(
     t_end_ns: u64,
     observer: &Stage2Observer,
     fatal_error: &Arc<Mutex<Option<RunError>>>,
+    placement: Option<&Arc<Placement>>,
     sim: &mut Simulator,
 ) -> Result<(), RunError> {
     if manifest.edition_retirements.is_empty() {
@@ -597,6 +623,7 @@ pub(super) fn schedule_edition_retirements(
             .collect();
         let obs_ret = observer.clone();
         let fatal_ret = Arc::clone(fatal_error);
+        let placement = placement.cloned();
 
         sim.schedule_action_at(InstantNs::from_nanos(t_retire_ns), move |sim| {
             obs_ret.mark_edition_retired(edition_idx);
@@ -611,6 +638,9 @@ pub(super) fn schedule_edition_retirements(
             };
             let retired_roots = retired_ed.all_root_cids();
             let surviving_other_editions = obs_ret.active_editions_except(edition_idx);
+            if let Some(plan) = &placement {
+                plan.retire(edition_idx);
+            }
 
             let mut running_targets = Vec::new();
             let mut skipped_offline = 0u64;
@@ -645,10 +675,13 @@ pub(super) fn schedule_edition_retirements(
                             }
                         }
                     }
-                    let retire_opts = RetireOptions::new()
-                        .with_mode(mode)
-                        .with_untrack_roots(untrack_root)
-                        .with_retained_roots(retained_roots);
+                    let retire_opts = RetireOptions::new().with_mode(mode).with_untrack_roots(untrack_root);
+                    let retire_opts = if let Some(plan) = &placement {
+                        // A shard holder need not have a complete surviving root.
+                        retire_opts.with_retained_cids(plan.retained_cids(host_id.as_u64() as usize))
+                    } else {
+                        retire_opts.with_retained_roots(retained_roots)
+                    };
 
                     match host.retire_roots(&retired_roots, &retire_opts).await {
                         Ok(outcome) => {
@@ -674,6 +707,13 @@ pub(super) fn schedule_edition_retirements(
                                     .insert((host_u64, cid.clone()), raw_bytes);
                             }
                             obs_ret.remove_expected_pins(host_id, &outcome.unpinned_roots);
+                            if mode == collective_host::RetireMode::CollectUnreferenced
+                                && let Some(plan) = &placement
+                                && let Err(err) = plan.collect(host_id.as_u64() as usize, edition_idx).await
+                            {
+                                record_fatal(&fatal_ret, err);
+                                return;
+                            }
                         }
                         Err(RetireError::UnavailableRetainedObject { .. }) => {
                             hosts_deferred_incomplete = hosts_deferred_incomplete.saturating_add(1);

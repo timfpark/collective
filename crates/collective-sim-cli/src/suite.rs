@@ -275,10 +275,13 @@ pub fn run_holdout_suite(options: &SuiteRunOptions<'_>) -> Result<SuiteScorecard
     run_suite(SuiteTier::Holdout, options)
 }
 
-/// Execute an ADR 0008 suite tier (`smoke`, `full`, or `holdout`) with full
-/// per-seed duplicate-seed trace repeatability checks and deterministic
-/// canonical result assembly across `--jobs 1` and `--jobs > 1`.
-///
+pub(crate) struct SuiteInputs {
+    pub scenarios: BTreeMap<String, LoadedScenario>,
+    pub profiles: Vec<LoadedLinkProfile>,
+    pub seeds: Vec<u64>,
+    pub seed_set_id: String,
+}
+
 /// `smoke` and `full` reject paths into holdout directories, including
 /// symlinked directories and files, before opening manifests. They also
 /// reject manifests declaring `suite: "holdout"`. Discovery validates all
@@ -290,13 +293,11 @@ pub fn run_holdout_suite(options: &SuiteRunOptions<'_>) -> Result<SuiteScorecard
 /// overrides any declared labels, which otherwise must agree. Holdout appends
 /// unseen `--extra-seeds` in order, then validates the combined list against
 /// both reserved tuning ranges.
-///
-/// Only the first pass contributes samples. The replay must match its trace
-/// fingerprint, dimension results, safety checks, and Stage 2 telemetry.
-pub fn run_suite(
+pub(crate) fn load_suite_inputs(
     tier: SuiteTier,
     options: &SuiteRunOptions<'_>,
-) -> Result<SuiteScorecardReport, RunError> {
+    profile_names: &[&str],
+) -> Result<SuiteInputs, RunError> {
     if options.jobs == 0 {
         return Err(RunError::new("--jobs must be >= 1"));
     }
@@ -378,8 +379,8 @@ pub fn run_suite(
         loaded_scenarios.retain(|name, _| requested.contains(name));
     }
 
-    let mut profiles: Vec<LoadedLinkProfile> = Vec::with_capacity(tier.required_profiles().len());
-    for &expected_name in tier.required_profiles() {
+    let mut profiles: Vec<LoadedLinkProfile> = Vec::with_capacity(profile_names.len());
+    for &expected_name in profile_names {
         let profile_path = options.profiles_dir.join(format!("{expected_name}.json"));
         let loaded = LoadedLinkProfile::from_path(&profile_path)
             .map_err(|err| RunError::new(err.message))?;
@@ -417,6 +418,31 @@ pub fn run_suite(
     }
     let seed_set_id =
         resolve_suite_seed_set_id(tier, &loaded_scenarios, options.seed_set_id_override)?;
+
+    Ok(SuiteInputs {
+        scenarios: loaded_scenarios,
+        profiles,
+        seeds,
+        seed_set_id,
+    })
+}
+
+/// Execute an ADR 0008 suite tier (`smoke`, `full`, or `holdout`) with full
+/// per-seed duplicate-seed trace repeatability checks and deterministic
+/// canonical result assembly across `--jobs 1` and `--jobs > 1`.
+///
+/// Only the first pass contributes samples. The replay must match its trace
+/// fingerprint, dimension results, safety checks, and Stage 2 telemetry.
+pub fn run_suite(
+    tier: SuiteTier,
+    options: &SuiteRunOptions<'_>,
+) -> Result<SuiteScorecardReport, RunError> {
+    let SuiteInputs {
+        scenarios: loaded_scenarios,
+        profiles,
+        seeds,
+        seed_set_id,
+    } = load_suite_inputs(tier, options, tier.required_profiles())?;
 
     let mut scenario_manifests_sha256 = BTreeMap::new();
     for (name, loaded) in &loaded_scenarios {
