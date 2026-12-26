@@ -1,6 +1,6 @@
 //! Core runtime-neutral host orchestration, peer protocol facade, mandatory
 //! raw-byte CID verification, schema-agnostic Merkle DAG operations,
-//! immutable commit history, and local shard management for Collective
+//! immutable commit history, living collections, and local shard management for Collective
 //! (ADRs 0001, 0002, 0003, 0005, 0006, 0007, 0008, 0009, 0010, 0012, 0013,
 //! and 0014).
 //!
@@ -12,7 +12,8 @@
 //! Per ADR 0003, `collective-host` contains zero application entity schemas:
 //! all public APIs operate strictly on generic Merkle DAG objects, bare
 //! `Cid`s, opaque payloads, `ObjectRef` capabilities, `AccessEnvelope`s,
-//! immutable `Commit` records, and opt-in blind archival `HistoryIndex` pages.
+//! immutable `Commit` records, opt-in blind archival `HistoryIndex` pages,
+//! and keyless collection policies and heads.
 //!
 //! Core components:
 //! - [`host`]: runtime-neutral [`Host`] orchestration constructed from
@@ -40,6 +41,8 @@
 //!   history-withholding reader enrollment guard
 //!   (`Host::enroll_commit_readers`,
 //!   `Host::enroll_commit_readers_via_envelope`).
+//! - [`collection`]: durable ADR 0013 policy and head verification, separate
+//!   readable-head promotion, local petnames, and explicit [`Host::publish_head`].
 //! - [`retire`]: local-first edition unpinning, opt-in history pins, active
 //!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
@@ -84,6 +87,7 @@
 //!   [`Host::reconcile_shards_once`], [`Host::announce_shard`]) keeping
 //!   whole-DAG Stage 2 replication as the untouched default.
 
+pub mod collection;
 pub mod commit;
 pub mod dag;
 pub mod edit;
@@ -96,6 +100,10 @@ pub mod shard_replication;
 pub mod shard_wire;
 pub mod wire;
 
+pub use collection::{
+    CollectionState, CollectionStateError, CollectionVerifier, HeadDurability,
+    HeadFlushConfirmation, HeadRejection,
+};
 pub use commit::{
     AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitHistoryEntry,
     CommitHistoryWalk, CommitLoader, CommitOptions, CommitParentRef, CommitReadOutcome,

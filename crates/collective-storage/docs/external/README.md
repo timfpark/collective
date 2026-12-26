@@ -15,6 +15,10 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
 - [`metadata`](../../src/metadata.rs): Use `MetadataNamespace` to isolate
   mutable records such as drafts, collection heads, and history pins from
   immutable edition objects. `list_metadata_keys` lists one namespace at a time.
+  The six `COLLECTION_*` constants separate policies, heads, conflict evidence,
+  pending commits, local names, and history pins. The
+  [host](../../../collective-host/docs/internal/collection.md) owns their
+  record layouts and flush ordering.
 - [`budget`](../../src/budget.rs): Read `StorageUsage` via `storage_usage`.
   Use `CapacityBudget` to check net growth and plan eviction of unpinned
   objects in caller-supplied priority order.

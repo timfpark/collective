@@ -430,13 +430,30 @@ impl Host {
         metadata_ops: &[MetadataMutation],
         staged_remote_cache: &[(Cid, Arc<[u8]>)],
     ) -> Result<(), PublishError> {
+        self.write_verified_and_flush_locked(
+            objects.iter().map(|obj| (obj.cid(), obj.raw_bytes())),
+            pins,
+            metadata_ops,
+            staged_remote_cache,
+        )
+        .await
+    }
+
+    /// The caller holds the write permit and has verified each CID against
+    /// these exact bytes, including policy objects using an epoch-specific hash.
+    pub(crate) async fn write_verified_and_flush_locked<'a>(
+        &self,
+        objects: impl ExactSizeIterator<Item = (&'a Cid, &'a [u8])> + Clone,
+        pins: &[Cid],
+        metadata_ops: &[MetadataMutation],
+        staged_remote_cache: &[(Cid, Arc<[u8]>)],
+    ) -> Result<(), PublishError> {
         let mut newly_inserted_objects: Vec<Cid> = Vec::new();
         let mut newly_added_pins: Vec<Cid> = Vec::new();
         let mut applied_metadata: Vec<AppliedMetadataMutation> = Vec::new();
         let mut written_cids: BTreeSet<Cid> = BTreeSet::new();
 
-        for obj in objects {
-            let cid = obj.cid();
+        for (cid, raw_bytes) in objects.clone() {
             let existed_before = match self.store.contains_object(cid).await {
                 Ok(present) => present,
                 Err(err) => {
@@ -453,7 +470,7 @@ impl Host {
             if !existed_before {
                 self.control_state.mark_unflushed(cid.clone());
             }
-            if let Err(err) = self.store.put_object(cid, Arc::from(obj.raw_bytes())).await {
+            if let Err(err) = self.store.put_object(cid, Arc::from(raw_bytes)).await {
                 if !existed_before {
                     self.control_state.unmark_unflushed(cid);
                 }
@@ -646,11 +663,9 @@ impl Host {
         // Update verified reachability index strictly after durable flush.
         let mut link_entries: Vec<(Cid, Arc<[Cid]>)> =
             Vec::with_capacity(objects.len() + staged_remote_cache.len());
-        for obj in objects {
-            if let Ok(env) =
-                decode_envelope(obj.raw_bytes(), &self.config.bounds, self.config.policy)
-            {
-                link_entries.push((obj.cid().clone(), Arc::from(env.links())));
+        for (cid, raw_bytes) in objects {
+            if let Ok(env) = decode_envelope(raw_bytes, &self.config.bounds, self.config.policy) {
+                link_entries.push((cid.clone(), Arc::from(env.links())));
             }
         }
         if self.config.cache_policy != CachePolicy::Disabled {

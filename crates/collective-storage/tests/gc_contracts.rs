@@ -146,19 +146,38 @@ fn list_object_cids_is_deterministic_across_orders_volatile_crash_corruption_and
         block_on_ready(store_fwd.list_object_cids()).unwrap_err(),
         LocalStoreError::Io("list dir I/O fault".into())
     );
+}
 
-    // Standardized ADR 0013 MetadataNamespace constants exist and are distinct.
-    let adr13_namespaces: BTreeSet<MetadataNamespace> = [
+#[test]
+fn collection_namespaces_isolate_the_same_key_across_flush_and_crash() {
+    let store = MemoryLocalStore::unlimited();
+    let namespaces = [
         MetadataNamespace::COLLECTION_POLICIES,
         MetadataNamespace::COLLECTION_HEADS,
         MetadataNamespace::COLLECTION_EQUIVOCATIONS,
         MetadataNamespace::COLLECTION_LOCAL_COMMITS,
         MetadataNamespace::COLLECTION_PETNAMES,
         MetadataNamespace::COLLECTION_HISTORY_PINS,
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(adr13_namespaces.len(), 6);
+    ];
+    let key = b"collection";
+    for (index, namespace) in namespaces.iter().enumerate() {
+        let value = Arc::from(index.to_be_bytes());
+        block_on_ready(store.put_metadata(namespace, key, value)).unwrap();
+    }
+    block_on_ready(store.flush()).unwrap();
+    for namespace in &namespaces {
+        block_on_ready(store.delete_metadata(namespace, key)).unwrap();
+    }
+    store.simulate_crash();
+    for (index, namespace) in namespaces.iter().enumerate() {
+        assert!(block_on_ready(store.is_metadata_durable(namespace, key)).unwrap());
+        assert_eq!(
+            block_on_ready(store.get_metadata(namespace, key))
+                .unwrap()
+                .as_deref(),
+            Some(index.to_be_bytes().as_slice())
+        );
+    }
 }
 
 #[test]

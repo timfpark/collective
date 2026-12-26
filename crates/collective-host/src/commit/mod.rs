@@ -476,9 +476,10 @@ impl Host {
     /// Per ADR 0013, saving a commit locally is strictly distinct from online
     /// publication: this method never reserves tracked-root slots, never adds
     /// `C_i` or `E_i` to `tracked_roots` / `OP_LIST_ROOTS`, and never advances
-    /// a mutable head. Explicitly publish via [`Self::publish_dag`],
-    /// [`Self::publish_access_envelope`], or [`Self::track_root`] /
-    /// [`Self::announce_root`] when ready.
+    /// a mutable head. Use [`Self::publish_head`] for a living collection.
+    /// [`Self::publish_dag`], [`Self::publish_access_envelope`], and
+    /// [`Self::track_root`] / [`Self::announce_root`] publish or track bare
+    /// roots independently of signed heads.
     ///
     /// # Errors
     ///
