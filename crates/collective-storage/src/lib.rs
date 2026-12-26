@@ -1,7 +1,8 @@
-//! Runtime-neutral local storage contract, capacity-budget accounting,
-//! link-graph completeness evaluator, blind shard verification claims, and
-//! deterministic in-memory test double for Collective (ADRs 0001, 0003, 0005,
-//! 0006, 0007, 0008, 0010, and 0014).
+//! Runtime-neutral [`LocalStore`] contract and deterministic
+//! [`MemoryLocalStore`] test double for Collective. Helpers cover capacity
+//! budgets, link-graph completeness, blind shard verification, and
+//! mark-and-sweep garbage collection planning (ADRs 0001, 0003, 0005, 0006,
+//! 0007, 0008, 0010, 0013, and 0014).
 //!
 //! `collective-storage` (`kind = "contract"`, `runtime = "deterministic"`)
 //! depends strictly on `collective-object` and `collective-runtime` — never on

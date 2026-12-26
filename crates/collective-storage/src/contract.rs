@@ -22,9 +22,13 @@ use crate::budget::StorageUsage;
 use crate::error::LocalStoreError;
 use crate::metadata::MetadataNamespace;
 
-/// Object-safe runtime-neutral local storage contract implemented by
-/// [`crate::MemoryLocalStore`], the deterministic simulator's crash-consistent
-/// store (`collective-sim`), and on-disk storage (`collective-storage-fs`).
+/// Object-safe local storage contract for [`crate::MemoryLocalStore`], the
+/// simulator's crash-consistent store (`collective-sim`), and future on-disk
+/// adapters (`collective-storage-fs`).
+///
+/// Stores are `Send + Sync`. Methods return boxed `Send` futures
+/// ([`BoxFuture`]) so callers can use `dyn LocalStore` without depending on
+/// a particular async runtime.
 pub trait LocalStore: Send + Sync {
     /// Retrieve the raw stored bytes for bare `cid`.
     ///
