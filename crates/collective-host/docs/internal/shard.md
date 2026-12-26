@@ -23,9 +23,12 @@ memory immediately. [`quarantine.rs`](../../src/shard/quarantine.rs) rolls
 back uncommitted writes and defers quarantine persistence when space is
 reserved. Retry with `flush_pending_quarantines`.
 
-[`release.rs`](../../src/shard/release.rs) preserves shared pages and
-objects. Hold the pending deletion guard through flush or rollback so
-`reserve_cached_objects` cannot reserve an object being deleted.
+[`release.rs`](../../src/shard/release.rs) checks surviving shard inventories
+and shared manifest pages. Both release and admission rollback use the
+[host-wide mark phase](../../src/retire/mark.rs) under the write gate.
+Recheck ownership at rollback, since other operations can retain an object
+between fetches. Hold the pending deletion guard through flush or rollback
+so `reserve_cached_objects` cannot reserve an object being deleted.
 
 ## Shard replication and release suppression
 

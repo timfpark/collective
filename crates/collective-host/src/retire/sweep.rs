@@ -1,25 +1,23 @@
 //! Unpinning, mark-and-sweep collection, and rollback under one storage write permit.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 use std::sync::Arc;
 
-use collective_object::{Cid, ObjectError, verify_and_decode_envelope};
+use collective_object::Cid;
 use collective_runtime::{Either, select_biased};
-use collective_storage::{
-    GcPlanError, GcReachabilityBlocker, GcRetention, GcSweepPlanner, LocalStoreError,
-};
+use collective_storage::LocalStoreError;
 
 use crate::host::{Host, dedup_cids};
 
 #[cfg(doc)]
 use super::CacheReservation;
+use super::mark::RetentionMark;
+use super::retention::{PARTIAL_HOLDINGS_NAMESPACE, PartialHoldingEntry, decode_partial_holdings};
 use super::types::{
     RetireError, RetireMode, RetireOptions, RetireRollbackFailure, RetireRollbackOperation,
-    RetiredEdition, SweepScope, retire_error_from_blocker,
+    RetiredEdition, SweepScope,
 };
-use super::{PARTIAL_HOLDINGS_NAMESPACE, PartialHoldingEntry, decode_partial_holdings};
 
 impl Host {
     /// Local-first mere unpinning: removes pin protection from `root_cid` and
@@ -173,112 +171,28 @@ impl Host {
             self.control_state.preflight_retire_roots(&retired_roots)?;
         }
 
-        let current_pins = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.pinned_cids()),
-        )
-        .await
-        {
-            Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(res) => res?,
-        };
-
-        let retired_set: BTreeSet<Cid> = retired_roots.iter().cloned().collect();
-        let roots_to_unpin: Vec<Cid> = retired_roots
-            .iter()
-            .filter(|cid| current_pins.contains(*cid))
-            .cloned()
-            .collect();
-
-        let surviving_pins: BTreeSet<Cid> = current_pins
-            .iter()
-            .filter(|cid| !retired_set.contains(*cid))
-            .cloned()
-            .collect();
-
-        // 1. Gather every automatic and caller-supplied retention source:
-        //    - pending offline local commit tips (`collection.local_commits`)
-        //    - opt-in archived history / HistoryIndex pins (`collection.history_pins`)
-        //    - active in-memory read-cache reservations (`CacheReservation`)
-        //    - active in-flight replication pass writes for surviving roots
-        //    - caller-supplied `options.retained_roots` and `options.retentions`
-        //      (including per-retention stop boundaries and exact verified sets).
-        let pending_tips = self
-            .load_pending_local_commit_tips_locked(&host_cancel)
-            .await?;
-        let history_pins = self.load_history_pins_locked(&host_cancel).await?;
-
-        let mut retentions = Vec::with_capacity(
-            pending_tips.len().saturating_mul(2)
-                + history_pins.len()
-                + options.retained_roots.len()
-                + options.retentions.len()
-                + 2,
-        );
-        for tip in pending_tips {
-            retentions.push(GcRetention::root(tip.commit_cid));
-            if let Some(env_cid) = tip.envelope_cid {
-                retentions.push(GcRetention::root(env_cid));
-            }
-        }
-        for (_, hist_cid) in history_pins {
-            retentions.push(GcRetention::root(hist_cid));
-        }
-
+        // 1. Mark the host-wide retention set before planning any mutation.
         let fail_closed = options.mode == RetireMode::CollectUnreferenced;
-        let shard_protected = self
-            .collect_retained_shard_protected_refs(
-                &BTreeSet::new(),
-                None,
-                fail_closed,
-                &host_cancel,
-            )
+        let runtime = self.shard_runtime();
+        let retention = runtime.retention_context(&host_cancel);
+        let shard_protected = retention
+            .collect_retained_shard_protected_refs(None, fail_closed)
             .await?;
-        if !shard_protected.object_cids.is_empty() {
-            retentions.push(GcRetention::ExactCids(shard_protected.object_cids));
-        }
+        let RetentionMark {
+            planner,
+            roots_to_unpin,
+            unclaimed_holdings,
+            tracked_complete,
+        } = retention
+            .mark_host_retention_locked(shard_protected.object_cids, &retired_roots, options)
+            .await?;
 
-        let excluded_in_flight: &[Cid] = if options.untrack_roots {
-            &retired_roots
-        } else {
-            &[]
-        };
-        let surviving_in_flight = self
-            .control_state
-            .in_flight_pass_writes_outside_roots(excluded_in_flight);
-        if !surviving_in_flight.is_empty() {
-            retentions.push(GcRetention::ExactCids(surviving_in_flight));
-        }
-
-        // Protect locally present objects belonging to surviving (non-retired)
-        // actively tracked replication roots — including verified partial
-        // holdings stored when an ancestor was absent (`InspectLinksOnly` or
-        // tight-budget replication), both in-memory and durably persisted in
-        // `replication.partial_holdings` so partial replicas survive host
-        // reconstruction and offline GC before reconciliation runs.
-        // Unlike pins or explicit retained roots, a tracked root not yet pulled
-        // from peers does not block GC; however, an unfamiliar envelope version
-        // or corrupt local object/metadata on a surviving tracked root or
-        // holding still fails closed under CollectUnreferenced.
-        let all_tracked_roots: BTreeSet<Cid> = self.tracked_roots().into_iter().collect();
-        let surviving_tracked_roots: Vec<Cid> = all_tracked_roots
-            .iter()
-            .filter(|cid| !retired_set.contains(*cid))
-            .cloned()
-            .collect();
-        let surviving_tracked_set: BTreeSet<Cid> =
-            surviving_tracked_roots.iter().cloned().collect();
-        let mut surviving_tracked_holdings = self
-            .control_state
-            .tracked_root_holdings_for_roots(&surviving_tracked_roots);
+        // 2. Only retirement/GC can reclaim unowned partial-replica metadata.
+        let retired_set: BTreeSet<Cid> = retired_roots.iter().cloned().collect();
         let mut retired_persisted_holdings: BTreeSet<Cid> = BTreeSet::new();
         let mut partial_holdings_to_delete: Vec<PartialHoldingEntry> = Vec::new();
-        let persisted_partial_entries = self.load_partial_holdings_locked(&host_cancel).await?;
-        for entry in persisted_partial_entries {
-            if surviving_tracked_set.contains(&entry.root_cid) {
-                let decoded = decode_partial_holdings(&entry.raw_value)?;
-                surviving_tracked_holdings.extend(decoded);
-            } else if retired_set.contains(&entry.root_cid) {
+        for entry in unclaimed_holdings {
+            if retired_set.contains(&entry.root_cid) {
                 let decoded = decode_partial_holdings(&entry.raw_value)?;
                 retired_persisted_holdings.extend(decoded);
                 if options.untrack_roots || options.mode == RetireMode::CollectUnreferenced {
@@ -290,88 +204,6 @@ impl Host {
                 // after restart: reclaim alongside its orphaned objects.
                 partial_holdings_to_delete.push(entry);
             }
-        }
-        let unpinned_surviving_tracked_roots: Vec<Cid> = surviving_tracked_roots
-            .into_iter()
-            .filter(|cid| !surviving_pins.contains(cid))
-            .collect();
-        let mut tracked_reachability_blocker: Option<GcReachabilityBlocker> = None;
-        if !unpinned_surviving_tracked_roots.is_empty() || !surviving_tracked_holdings.is_empty() {
-            let (tracked_present, tracked_blocker) = self
-                .collect_local_surviving_tracked_cids(
-                    &unpinned_surviving_tracked_roots,
-                    &surviving_tracked_holdings,
-                    options.mode == RetireMode::CollectUnreferenced,
-                    &host_cancel,
-                )
-                .await?;
-            if !tracked_present.is_empty() {
-                retentions.push(GcRetention::ExactCids(tracked_present));
-            }
-            tracked_reachability_blocker = tracked_blocker;
-        }
-
-        for extra in &options.retained_roots {
-            retentions.push(GcRetention::root(extra.clone()));
-        }
-        retentions.extend(options.retentions.iter().cloned());
-
-        // 2. Execute the pure deterministic mark phase via `GcSweepPlanner`
-        //    strictly over bare CIDs and host-visible `ObjectEnvelope::links`
-        //    (zero keys, zero peer I/O, zero payload-only commit parent walks).
-        //    Fail closed under CollectUnreferenced on any blocker (unavailable
-        //    retained object, unverifiable CID, or UnknownChildren).
-        let mut planner = GcSweepPlanner::new(
-            &surviving_pins,
-            &retentions,
-            self.config.bounds,
-            self.config.policy,
-        );
-
-        while let Some(cid) = planner.next_lookup() {
-            if fail_closed && let Some(blocker) = planner.first_blocker() {
-                return Err(retire_error_from_blocker(blocker.clone()));
-            }
-            let outcome = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(self.store.get_object(&cid)),
-            )
-            .await
-            {
-                Either::First(()) => return Err(RetireError::ShutDown),
-                Either::Second(Ok(raw_bytes)) => match verify_and_decode_envelope(
-                    &cid,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                ) {
-                    Ok(envelope) => Ok(Some(Cow::Owned(envelope))),
-                    Err(ObjectError::CidMismatch { expected, actual }) => {
-                        return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
-                            format!(
-                                "local object CID mismatch: expected {expected}, actual {actual}"
-                            ),
-                        )));
-                    }
-                    Err(err) => Err(err),
-                },
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => Ok(None),
-                Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
-            };
-
-            planner
-                .record_envelope(&cid, outcome)
-                .map_err(|GcPlanError { at, error }| RetireError::Object {
-                    cid: at,
-                    source: error,
-                })?;
-
-            if fail_closed && let Some(blocker) = planner.first_blocker() {
-                return Err(retire_error_from_blocker(blocker.clone()));
-            }
-        }
-        if fail_closed && let Some(blocker) = planner.first_blocker() {
-            return Err(retire_error_from_blocker(blocker.clone()));
         }
 
         // 3. Collect locally stored objects reachable from `retired_roots`
@@ -431,19 +263,8 @@ impl Host {
         };
 
         let plan = planner.finish(&candidate_cids);
-        if let Some(GcPlanError { at, error }) = plan.hard_error {
-            return Err(RetireError::Object {
-                cid: at,
-                source: error,
-            });
-        }
         let plan_can_sweep = plan.can_sweep();
-        let effective_blocker = plan.first_blocker.or(tracked_reachability_blocker);
-        if fail_closed && let Some(blocker) = effective_blocker {
-            return Err(retire_error_from_blocker(blocker));
-        }
-        let reachability_complete =
-            plan_can_sweep && effective_blocker.is_none() && shard_protected.complete;
+        let reachability_complete = plan_can_sweep && tracked_complete && shard_protected.complete;
 
         // 4.5 Under CollectUnreferenced, pre-read and verify restorable raw
         //     backups for every planned deletion before unpinning or deleting
@@ -459,10 +280,7 @@ impl Host {
             );
             let mut prepared = Vec::with_capacity(plan.sweep_cids.len());
             for cid in &plan.sweep_cids {
-                debug_assert!(
-                    !surviving_pins.contains(cid),
-                    "GC sweep plan must never select a surviving pinned CID"
-                );
+                debug_assert!(!plan.live_cids.contains(cid));
                 let raw = if let Some(cached) = retired_local_objects.get(cid) {
                     Arc::clone(cached)
                 } else {

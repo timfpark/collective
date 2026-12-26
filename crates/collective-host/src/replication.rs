@@ -51,8 +51,10 @@ use collective_transport::{Bytes, CallOptions, PeerId, PeerTransport, TransportE
 use crate::host::PeerOrder;
 use crate::peer::{PeerClient, PeerClientError, validate_cid_verifiable};
 use crate::retire::{
-    PARTIAL_HOLDINGS_NAMESPACE, RetireError, decode_partial_holdings, encode_partial_holdings,
+    PARTIAL_HOLDINGS_NAMESPACE, RetentionContext, RetireError, decode_partial_holdings,
+    encode_partial_holdings,
 };
+use crate::shard::state::ShardHostState;
 use crate::wire::{
     ANNOUNCE_ROOT_RESPONSE_BYTES, HAS_OBJECT_RESPONSE_BYTES, HasObjectResponse,
     MAX_LIST_ROOTS_ENTRIES, MAX_LIST_ROOTS_RESPONSE_BYTES,
@@ -1647,6 +1649,7 @@ pub(crate) struct ReplicationEngine {
     peer_client: PeerClient<Arc<dyn PeerTransport>>,
     known_peers: Arc<Mutex<Vec<PeerId>>>,
     control_state: Arc<HostControlState>,
+    shard_state: Arc<ShardHostState>,
 }
 
 impl ReplicationEngine {
@@ -1668,6 +1671,7 @@ impl ReplicationEngine {
         peer_client: PeerClient<Arc<dyn PeerTransport>>,
         known_peers: Arc<Mutex<Vec<PeerId>>>,
         control_state: Arc<HostControlState>,
+        shard_state: Arc<ShardHostState>,
     ) -> Self {
         Self {
             config,
@@ -1686,6 +1690,7 @@ impl ReplicationEngine {
             peer_client,
             known_peers,
             control_state,
+            shard_state,
         }
     }
 
@@ -3572,53 +3577,26 @@ impl ReplicationEngine {
             return Ok(());
         }
 
-        if let Some(prev_meta) = pass_partial_holdings_prev.take() {
-            let root_key = root_cid.as_canonical_bytes();
-            match prev_meta {
-                Some(prev_bytes) => {
-                    match select_biased(
-                        pin!(cancel.cancelled()),
-                        pin!(self.store.put_metadata(
-                            &PARTIAL_HOLDINGS_NAMESPACE,
-                            root_key,
-                            prev_bytes,
-                        )),
-                    )
-                    .await
-                    {
-                        Either::First(()) => return Err(ReplicationError::Cancelled),
-                        Either::Second(Ok(())) => {}
-                        Either::Second(Err(err)) => {
-                            return Err(ReplicationError::LocalStore(err));
-                        }
-                    }
-                }
-                None => {
-                    match select_biased(
-                        pin!(cancel.cancelled()),
-                        pin!(
-                            self.store
-                                .delete_metadata(&PARTIAL_HOLDINGS_NAMESPACE, root_key)
-                        ),
-                    )
-                    .await
-                    {
-                        Either::First(()) => return Err(ReplicationError::Cancelled),
-                        Either::Second(Ok(()) | Err(LocalStoreError::UnavailableLocally)) => {}
-                        Either::Second(Err(err)) => {
-                            return Err(ReplicationError::LocalStore(err));
-                        }
-                    }
-                }
+        // A re-tracked root owns its detached subtrees even though the pass
+        // that discovered them is stale.
+        if let Some(prev_meta) = pass_partial_holdings_prev.take()
+            && !self
+                .control_state
+                .tracked_roots_snapshot()
+                .contains(root_cid)
+        {
+            match select_biased(
+                pin!(cancel.cancelled()),
+                pin!(self.restore_partial_holdings_metadata_locked(root_cid, prev_meta)),
+            )
+            .await
+            {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(result) => result?,
             }
         }
 
-        // Lazy reachability set from all surviving pinned roots so volatile
-        // objects indirectly reachable from a pinned root are never deleted
-        // when a pass is invalidated outside Host::retire_roots (e.g. via
-        // plain untrack_root).
-        let mut pinned_reachable_cache: Option<Option<BTreeSet<Cid>>> = None;
-
+        let mut candidates = Vec::new();
         for cid in cids.iter().rev() {
             if cancel.is_cancelled() {
                 return Err(ReplicationError::Cancelled);
@@ -3650,29 +3628,52 @@ impl ReplicationEngine {
                 Either::Second(Ok(pinned)) => pinned,
                 Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
             };
-            if is_pinned {
-                continue;
+            if !is_pinned {
+                candidates.push(cid);
             }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
 
-            let pinned_reachable = match &pinned_reachable_cache {
-                Some(cached) => cached,
-                None => {
-                    let computed = self.collect_pinned_reachable_cids(cancel).await?;
-                    pinned_reachable_cache.insert(computed)
-                }
-            };
-            match pinned_reachable {
-                None => {
-                    // Surviving pinned-root reachability could not be proven
-                    // complete; fail closed and preserve volatile writes.
-                    continue;
-                }
-                Some(reachable) if reachable.contains(cid) => {
-                    continue;
-                }
-                Some(_) => {}
+        // Under the write gate, retire only this generation's claim so the
+        // pass cannot keep its own orphaned writes alive.
+        self.control_state
+            .clear_in_flight_pass_writes(root_cid, track_gen);
+        let retention = RetentionContext {
+            store: self.store.as_ref(),
+            control_state: &self.control_state,
+            shard_state: &self.shard_state,
+            bounds: self.bounds,
+            policy: self.policy,
+            cancel: &cancel.host,
+        };
+        let inspect = async {
+            let refs = retention
+                .collect_retained_shard_protected_refs(None, true)
+                .await?;
+            retention
+                .protected_objects_locked(refs.object_cids, &[])
+                .await
+        };
+        let protected = match select_biased(pin!(cancel.cancelled()), pin!(inspect)).await {
+            Either::First(()) | Either::Second(Err(RetireError::ShutDown)) => {
+                return Err(ReplicationError::Cancelled);
             }
+            Either::Second(Ok(protected)) => protected,
+            Either::Second(Err(err)) => {
+                return match err.cleanup_store_error() {
+                    Some(error) => Err(ReplicationError::LocalStore(error)),
+                    None => Ok(()),
+                };
+            }
+        };
 
+        candidates.retain(|cid| !protected.contains(*cid));
+        let (committed, _, _deletion_guard) =
+            self.shard_state
+                .begin_object_deletions(candidates, |cid| cid, None);
+        for cid in committed {
             match select_biased(
                 pin!(cancel.cancelled()),
                 pin!(self.store.delete_object(cid)),
@@ -3687,64 +3688,6 @@ impl ReplicationEngine {
             }
         }
         Ok(())
-    }
-
-    async fn collect_pinned_reachable_cids(
-        &self,
-        cancel: &ReplicationCancel,
-    ) -> Result<Option<BTreeSet<Cid>>, ReplicationError> {
-        let pins =
-            match select_biased(pin!(cancel.cancelled()), pin!(self.store.pinned_cids())).await {
-                Either::First(()) => return Err(ReplicationError::Cancelled),
-                Either::Second(Ok(pins)) => pins,
-                Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
-            };
-
-        let mut reachable = BTreeSet::new();
-        let mut queue = VecDeque::new();
-        for pin_cid in pins {
-            if reachable.insert(pin_cid.clone()) {
-                queue.push_back(pin_cid);
-            }
-        }
-
-        while let Some(cid) = queue.pop_front() {
-            if cancel.is_cancelled() {
-                return Err(ReplicationError::Cancelled);
-            }
-            if validate_cid_verifiable(&cid, self.policy).is_err() {
-                return Ok(None);
-            }
-            let raw_bytes =
-                match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(&cid)))
-                    .await
-                {
-                    Either::First(()) => return Err(ReplicationError::Cancelled),
-                    Either::Second(Ok(bytes)) => bytes,
-                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => return Ok(None),
-                    Either::Second(Err(err)) => return Err(ReplicationError::LocalStore(err)),
-                };
-            match verify_and_decode_envelope(&cid, &raw_bytes, &self.bounds, self.policy) {
-                Ok(envelope) => {
-                    for child in envelope.links() {
-                        if reachable.insert(child.clone()) {
-                            queue.push_back(child.clone());
-                        }
-                    }
-                }
-                Err(ObjectError::UnknownEnvelopeVersion { .. }) => return Ok(None),
-                Err(ObjectError::CidMismatch { expected, actual }) => {
-                    return Err(ReplicationError::LocalStore(
-                        LocalStoreError::CorruptLocalData(format!(
-                            "local object CID mismatch: expected {expected}, actual {actual}"
-                        )),
-                    ));
-                }
-                Err(_) => return Ok(None),
-            }
-        }
-
-        Ok(Some(reachable))
     }
 
     async fn eval_local_completeness(

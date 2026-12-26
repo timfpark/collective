@@ -9,13 +9,14 @@ payload-only commit parents.
 1. Preflight the bounded retirement table in
    [`HostControlState`](../../src/replication.rs). `RetiredRootsFull` fails
    before storage changes, without evicting earlier suppressions.
-2. Feed surviving pins, [pending tips and history pins](../../src/retire/retention.rs),
-   [shard and cache protections](../../src/shard/release.rs), replication
-   holdings, and explicit retentions to the
-   [sweep planner](../../../collective-storage/src/gc.rs). Missing required
-   objects, unverifiable CIDs, or unknown children block collection. An
-   unpinned replication target need not have arrived yet. History pins live
-   in `collection.history_pins`, separate from pending commit tips.
+2. Use the [host-wide mark phase](../../src/retire/mark.rs) shared with
+   shard release, admission rollback, and stale replication cleanup.
+   The [sweep planner](../../../collective-storage/src/gc.rs) follows pins,
+   [pending tips and history pins](../../src/retire/retention.rs), and
+   explicit retentions. Missing required objects or unknown children block
+   deletion. Unpinned tracked roots may be partial: protect local descendants
+   and detached holdings. [Shard inventories, admissions, cache guards](../../src/shard/release.rs),
+   and in-flight writes protect exact CIDs, not their descendants.
 3. Verify backups before unpinning. Recheck active admissions and cache
    guards in [`begin_object_deletions`](../../src/shard/state.rs). Restore
    deleted objects, metadata, and pins on failure.

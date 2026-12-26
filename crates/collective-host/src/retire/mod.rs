@@ -41,6 +41,7 @@
 //! resurrect them until an explicit local opt-in (`Host::track_root`,
 //! `Host::volunteer_root`, `Host::announce_root`, or auto-tracked publication).
 
+mod mark;
 mod retention;
 mod sweep;
 mod types;
@@ -52,13 +53,12 @@ use crate::host::Host;
 use collective_object::Cid;
 
 pub use collective_storage::GcRetention;
+pub(crate) use mark::RetentionContext;
 pub use retention::{CacheReservation, HISTORY_PINS_NAMESPACE};
 pub(crate) use retention::{
-    PARTIAL_HOLDINGS_NAMESPACE, PartialHoldingEntry, decode_partial_holdings,
-    encode_partial_holdings,
+    PARTIAL_HOLDINGS_NAMESPACE, decode_partial_holdings, encode_partial_holdings,
 };
 pub use types::{
     RetireError, RetireMode, RetireOptions, RetireRollbackFailure, RetireRollbackOperation,
     RetiredEdition, SweepScope,
 };
-pub(crate) use walk::collect_local_retained_cids_in_store;
