@@ -25,7 +25,8 @@ transport. `start` runs configured background work; `shutdown` cancels it.
   object is missing from the DAG.
 - `Host::with_read_peer_hints` optionally prioritizes known providers on a
   local miss. A lookup can use the traversal's first CID, previous provider
-  and per-read routing cache. It cannot add peers, exclude fallback peers
+  and per-read routing cache. It can also supply an [archive route](./recovery.md)
+  after preferred copies fail. It cannot add peers, exclude fallback peers
   or bypass verification.
 - `read_object` also decodes the payload using a public or keyed `ObjectRef`.
   `read_object_via_envelope` first resolves the grant. In both cases the

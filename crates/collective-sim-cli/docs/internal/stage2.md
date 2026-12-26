@@ -29,7 +29,8 @@ and drains events **through** each repair deadline before scoring that wave.
 [`AttemptScopedTransport`](../../src/runner/wire.rs) wraps `SimPeerTransport`
 and uses the counter active while polling a read. Hosting cost counts all
 honest traffic, separating payload transfers (`OP_GET_OBJECT` and
-`OP_GET_SHARD_OBJECTS` via [`is_control_plane_op`](../../src/stage2/mod.rs))
+`OP_GET_SHARD_OBJECTS`, plus the experimental `OP_GET_RECOVERY_FRAGMENT`
+via [`is_control_plane_op`](../../src/stage2/mod.rs))
 from control traffic and counting overlapping repair intervals only once.
 Edit windows use unscoped traffic so normal replication and control bytes
 count, but unrelated reader requests and replies do not.

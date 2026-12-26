@@ -42,6 +42,7 @@ pub(super) struct ScheduledSleepEvent {
 }
 
 /// Schedule Stage 2 sleep/wake temporary outage actions on `sim`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn schedule_sleep_outages(
     manifest: &ScenarioManifest,
     honest_ids: &[HostId],
@@ -49,6 +50,7 @@ pub(super) fn schedule_sleep_outages(
     t_end_ns: u64,
     observer: &Stage2Observer,
     sleep_tokens: &Arc<Mutex<BTreeMap<HostId, CancellationToken>>>,
+    placement: Option<&Arc<Placement>>,
     sim: &mut Simulator,
 ) -> Result<(), RunError> {
     if manifest.sleep_outages.is_empty() {
@@ -67,12 +69,16 @@ pub(super) fn schedule_sleep_outages(
         let host_id = honest_ids[ev.host_index];
         let obs = observer.clone();
         let sleep_toks = Arc::clone(sleep_tokens);
+        let placement = placement.cloned();
         sim.schedule_action_at(InstantNs::from_nanos(ev.at_ns), move |sim| {
             if ev.is_sleep {
                 if sim.host_state(host_id) == Ok(HostState::Running)
                     && sim.sleep_host(host_id).is_ok()
                 {
                     obs.on_host_slept(host_id, ev.at_ns);
+                    if let Some(plan) = &placement {
+                        plan.sleep_changed(ev.host_index, true);
+                    }
                     let old_tok = {
                         let mut guard = sleep_toks.lock().expect("sleep tokens lock poisoned");
                         guard.insert(host_id, CancellationToken::new())
@@ -85,6 +91,9 @@ pub(super) fn schedule_sleep_outages(
                 && sim.wake_host(host_id).is_ok()
             {
                 obs.on_host_woke(host_id, ev.at_ns);
+                if let Some(plan) = &placement {
+                    plan.sleep_changed(ev.host_index, false);
+                }
             }
         })?;
     }
@@ -174,7 +183,7 @@ pub(super) fn schedule_departures(
                     )),
                 );
             } else if let Some(placement) = placement
-                && let Err(err) = placement.departed(&actually_departed, k_target_dep)
+                && let Err(err) = placement.departed(dep_idx, &actually_departed, k_target_dep)
             {
                 record_fatal(&fatal_dep, err);
             }

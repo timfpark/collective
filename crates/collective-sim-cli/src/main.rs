@@ -9,7 +9,7 @@
 //!
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
-//!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`,
+//!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `compare`, `record`, and `history`.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
@@ -35,6 +35,7 @@
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
+//! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
@@ -75,6 +76,7 @@ mod fixture;
 mod fixture_tests;
 mod json;
 mod milestone;
+mod recovery;
 mod runner;
 mod scorecard;
 mod stage2;

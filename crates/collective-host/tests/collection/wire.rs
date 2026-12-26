@@ -434,6 +434,20 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
             host.peer_client().get_object(&outsider, &p.cid).await,
             Err(PeerClientError::Transport(TransportError::Rejected))
         );
+        let route = collective_host::recovery::RecoverySources {
+            shard_id: collective_object::ShardId::from_cid(p.cid.clone()),
+            record_cid: p.cid.clone(),
+            metadata_peers: vec![outsider.clone()],
+            fragment_peers: Default::default(),
+        };
+        assert_eq!(
+            host.recovery(&route, Default::default())
+                .read_source(0)
+                .await,
+            Err(collective_host::recovery::RecoveryFailure::Transport(
+                TransportError::Rejected
+            ))
+        );
         let unscoped = PeerClient::new(f.network.clone());
         assert_eq!(
             unscoped.get_policy_chain(&peer).await.unwrap_err(),
@@ -457,6 +471,22 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
 
         // No authenticated caller ID. Claiming the correct ID and scope in
         // the calling application cannot confer membership.
+        for op in [
+            collective_host::recovery::OP_GET_RECOVERY_RECORD,
+            collective_host::recovery::OP_GET_RECOVERY_FRAGMENT,
+        ] {
+            let mut body = vec![PEER_WIRE_VERSION_DRAFT_V1];
+            body.extend_from_slice(p.cid.as_canonical_bytes());
+            if op == collective_host::recovery::OP_GET_RECOVERY_FRAGMENT {
+                body.push(0);
+            }
+            assert_eq!(
+                f.network
+                    .request(&peer, op, body.into(), CallOptions::default())
+                    .await,
+                Err(TransportError::Rejected)
+            );
+        }
         assert_eq!(
             unscoped
                 .with_collection_scope(scope, Arc::new(Verify))

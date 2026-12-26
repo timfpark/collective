@@ -46,7 +46,9 @@ Stdout is a human summary; use `--output <path>` for a
 ledger, see [`record` and `history`](./milestones.md).
 
 Use [`shard-experiment`](./shard-experiments.md) for paired partition,
-index and routing trials. These reports are not `compare` inputs.
+index and routing trials. Use [`recovery-experiment`](./recovery-experiments.md)
+for full-copy versus hybrid storage on fixed cuts. Neither report is a
+`compare` input.
 
 ## Exit codes
 

@@ -63,3 +63,15 @@ without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
   samples to verified partitions. The [observer](./stage2.md) waits for
   durable index blocks and new retention markers as well as objects for
   experimental edit convergence.
+
+## Follow a recovery experiment
+
+[`recovery`](../../src/recovery/mod.rs) fixes both arms to the partition
+control. The optional [policy and commit fixture](../../src/recovery/boundary.rs)
+uses its own random stream. [Placement](../../src/experiment/placement.rs)
+schedules [symbol pulls](../../src/recovery/stripe.rs) alongside full copies.
+The catalog holds commitments and locations, not free reconstruction bytes.
+Use [flushed snapshots and window counters](../../src/recovery/measure.rs)
+and [per-disk charges](../../src/recovery/storage.rs) for diagnostics, never
+as inputs to Stage 2 floors. See the [multi-host tests](../../tests/shard_replication_sim/recovery.rs)
+and [paired CLI tests](../../tests/sim_cli_e2e/recovery.rs).

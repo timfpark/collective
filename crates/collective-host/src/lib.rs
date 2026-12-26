@@ -88,6 +88,7 @@
 //!   [`Host::admit_built_shard`], [`Host::pull_shard_from_peers`],
 //!   [`Host::reconcile_shards_once`], [`Host::announce_shard`]) keeping
 //!   whole-DAG Stage 2 replication as the untouched default.
+//! - [`recovery`]: opt-in archival symbols, bounded repair and local release.
 
 pub mod collection;
 pub mod commit;
@@ -95,6 +96,7 @@ pub mod dag;
 pub mod edit;
 pub mod host;
 pub mod peer;
+pub mod recovery;
 pub mod replication;
 pub mod retire;
 pub mod shard;

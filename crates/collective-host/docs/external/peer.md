@@ -60,3 +60,7 @@ chunked bulk transfer (`OP_GET_SHARD_OBJECTS`).
   advertises a shard only when all four ADR 0014 claims hold (structurally
   complete and durably flushed) and rejects `OP_GET_SHARD_OBJECTS` requests
   for CIDs outside the shard manifest.
+- The [archive calls](../../src/recovery/wire.rs) fetch one external
+  `OP_GET_RECOVERY_RECORD` (control) or indexed `OP_GET_RECOVERY_FRAGMENT`
+  (payload). They use the same local admission gate and never write to the
+  serving host. Neither response is a replica announcement.

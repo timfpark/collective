@@ -2,7 +2,7 @@
 title: Self-describing content identifiers and composable codecs
 description: How readers select decoding rules years later without contacting the original host, while hosts verify and traverse objects they cannot decode.
 author: Collective contributors
-ms.date: 2026-12-22
+ms.date: 2026-12-26
 ms.topic: reference
 keywords:
   - adr
@@ -63,7 +63,8 @@ host-versus-reader boundary:
    three slots in one fixed canonical write order:
    - **Serialization** (required): one registered canonical wire format
      ([ADR 0004](./0004-implementation-language-and-stored-formats.md))
-     encoding the entity together with its entity type and schema version.
+     encoding the entity together with its namespace UUID, local type name
+     and schema version ([ADR 0016](./0016-application-entity-schemas.md)).
    - **Compression** (optional: `none` or one registered lossless,
      self-describing compression algorithm).
    - **Encryption** (optional: `none` or one registered **key-committing
@@ -79,7 +80,7 @@ host-versus-reader boundary:
    legacy aliases, no arbitrary stage reordering, no nested compression or
    encryption, and no unauthenticated or non-key-committing encryption). Keep
    **writer-only choices** (key generation or derivation policy, compression
-   level, encoder heuristics, and current writer defaults), **application
+   level, encoder heuristics, and current writer defaults), **namespaced
    entity types and schema versions** (inside the decoded entity per
    [ADR 0003](./0003-storage-objects-and-application-entities.md)), and
    **access credentials** (decryption keys supplied outside the CID and object
@@ -121,21 +122,26 @@ serialization, compression, and key-committing AEAD algorithms, and application
 schema migration are separate decisions; read access control, key distribution,
 and revocation are governed by
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md).
-Canonical identifier registries live under `spec/formats/`
+Registries for CID, envelope and codec identifiers live under `spec/formats/`
 ([ADR 0007](./0007-workspace-layout-and-dependency-rules.md)) and reserve a
 distinct **unstable/draft identifier namespace** (rejected by durable readers
 and never promoted in place) for in-memory simulation milestones; durable
 identifiers freeze only after passing
 [ADR 0004](./0004-implementation-language-and-stored-formats.md)'s
-specification, test-vector, and independent-implementation gates. No runtime
-implementation is added by this record.
+specification, test-vector, and independent-implementation gates. The
+serialization identifies the layout, not the application. These registries
+do not allocate namespaced entity types. Existing draft serializations
+retain their original layouts. No runtime implementation is added by this
+record.
 
 Status: Accepted; amended 2026-12-26 by
-[ADR 0016](./0016-cli-sessions-and-hosting-consent.md)
+[ADR 0016](./0016-application-entity-schemas.md); amended 2026-12-26 by
+[ADR 0017](./0017-cli-sessions-and-hosting-consent.md)
 
-*The sole additional use of draft objects is the disposable public CLI
-preview in memory on same-machine loopback. Durable readers still reject
-draft identifiers; the publication gates and byte formats are unchanged.*
+*Under ADR 0017, the sole additional use of draft objects is the disposable
+public CLI preview in memory on same-machine loopback. Durable readers
+still reject draft identifiers; the publication gates and byte formats are
+unchanged.*
 
 ## The long-lived mixed-format problem
 
@@ -298,7 +304,7 @@ raw_object_bytes (verified first against CID; bounded by spec max size)
               │  [encryption stage owns cipher framing: nonce, auth tag,
               │   and key-commitment tag; none when encryption == none]
               └── [after decrypt -> decompress -> deserialize]
-                  entity_type + schema_version + entity_fields
+                  namespace_uuid + entity_type + schema_version + entity_fields
 ```
 
 **Trade-off accepted:** A reader cannot tell from a CID alone whether it
@@ -326,7 +332,7 @@ belong in the stored payload codec header.
 | **Key generation / derivation policy** (random, convergent, hierarchical, epoch-rotated) | **No** | **No** | Write-side only. Readers receive decryption keys through access credentials, never by running key generation in reverse. |
 | **Compression level & encoder settings** (e.g., fast vs. archival effort, library version) | **No** | **No** | Write-side only. Any conforming decoder reads frames written at any compression level. |
 | **Writer defaults & adaptive selection** (e.g., skipping compression on JPEG scans or key-bearing metadata nodes) | **No** | **No** | Write-side only. Each object carries its own `payload_codec`; changing writer defaults never affects reading older objects. |
-| **Entity type & schema version** (e.g., `book` v1 vs. v2) | **No** | Yes (after codec) | Lives inside the serialized entity ([ADR 0003](./0003-storage-objects-and-application-entities.md)), independent of codec selection. |
+| **Namespace UUID, type name & schema version** (e.g., `book` v1 vs. v2) | **No** | Yes (after codec) | Inside the serialized entity ([ADR 0016](./0016-application-entity-schemas.md)), independent of codec selection. |
 | **Access credentials** (decryption keys, wrapped keys, or capability data) | **No** | Yes (if encrypted) | Never stored in CIDs or object envelopes; supplied to the decryption stage by the access-control layer ([ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)). |
 
 ### Separating key generation from reversible codecs
@@ -633,9 +639,10 @@ Every reader runs six checks in strict order:
    enforcing the format specification's normative maximum decompressed byte
    bound (constrained devices may enforce a stricter local limit reported as a
    local resource cap, never as corrupt data).
-6. **Entity decode & link check:** Deserialize with `serialization`, inspect
-   `entity_type` and `schema_version`, and confirm required child references
-   match `links` with neither omitted nor extra links
+6. **Entity decode & link check:** Use `serialization` to parse the entity.
+   Match `(namespace_uuid, entity_type, schema_version)` exactly per
+   [ADR 0016](./0016-application-entity-schemas.md), then confirm required
+   child references match `links` with neither omitted nor extra links
    ([ADR 0003](./0003-storage-objects-and-application-entities.md)). Readers
    must report any link mismatch, and may still open verified reachable
    children per [ADR 0003](./0003-storage-objects-and-application-entities.md).

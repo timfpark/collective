@@ -307,6 +307,9 @@ pub struct ShardAdmissionTelemetry {
     pub manifest_wire_bytes: u64,
     /// Cumulative raw wire bytes received for edition object fetch attempts.
     pub object_wire_bytes: u64,
+    /// External recovery metadata and symbols never count as edition objects.
+    pub recovery_record_wire_bytes: u64,
+    pub fragment_wire_bytes: u64,
     /// Total retry attempts performed across transient or peer-fault failures.
     pub total_retries: u32,
     /// Total provable peer faults observed across this admission.

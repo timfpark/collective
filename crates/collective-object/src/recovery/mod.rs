@@ -106,6 +106,19 @@ impl RecoveryInventory {
         })
     }
 
+    /// Reject an unrelated record or impossible frame before fetching symbols.
+    pub fn check_record(&self, record: &RecoveryRecord) -> Result<(), RecoveryError> {
+        if record.shard_id() != &self.shard_id {
+            return Err(RecoveryError::WrongShard);
+        }
+        if record.frame_len() as u64 != self.frame_len {
+            return Err(RecoveryError::malformed(
+                "frame length disagrees with manifest",
+            ));
+        }
+        Ok(())
+    }
+
     /// Accept distinct `(index, raw symbol)` pairs in any order. Verify every
     /// supplied commitment (including surplus symbols) before interpolation.
     /// Only missing sources are reconstructed. Return no objects unless *all*
@@ -117,14 +130,7 @@ impl RecoveryInventory {
         policy: FormatPolicy,
     ) -> Result<BTreeMap<Cid, Vec<u8>>, RecoveryError> {
         require_draft(policy)?;
-        if record.shard_id() != &self.shard_id {
-            return Err(RecoveryError::WrongShard);
-        }
-        if record.frame_len() as u64 != self.frame_len {
-            return Err(RecoveryError::malformed(
-                "frame length disagrees with manifest",
-            ));
-        }
+        self.check_record(record)?;
         let mut received = vec![None; record.fragment_cids().len()];
         for &(index, raw) in fragments {
             let slot = received

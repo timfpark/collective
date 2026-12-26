@@ -5,18 +5,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use collective_host::recovery::ShardRole;
 use collective_host::{Host, SHARD_RETENTION_NAMESPACE, ShardReleaseOptions};
-use collective_object::{Cid, ShardId};
+use collective_object::Cid;
 use collective_runtime::{Clock, DeterministicRng, DurationNs, Semaphore};
 use collective_sim::{HostId, Simulator};
 use collective_storage::shard_index::ShardIndex;
 use collective_storage::{FnRawObjectLookup, PartitionCut, partition_dag};
 use collective_transport::PeerId;
 
-use super::Trial;
 use super::transfer::{Node, PullError};
 use super::wire::{CUT, peer, records};
+use super::{Catalog, Trial};
 use crate::config::{ReplicationScheduleSpec, ScenarioManifest};
+use crate::recovery::{Boundary, Delivered, Snapshot, Stripe, Target};
 use crate::runner::{RunError, record_fatal};
 use crate::stage2::Stage2Observer;
 
@@ -33,6 +35,7 @@ pub(crate) struct Placement {
 struct Job {
     edition: usize,
     cut: Arc<PartitionCut>,
+    target: Target,
 }
 
 fn host(i: usize) -> HostId {
@@ -84,7 +87,7 @@ impl Trial {
         let holders = manifest.dataset.initial_holder_hosts();
         let publisher = manifest.dataset.publisher_hosts()[0];
         let index = placement.prepare(publisher, roots, None)?;
-        sim.block_on(async move { initial.publish(index, &holders).await })??;
+        sim.block_on(async move { initial.publish(index, &holders, publisher).await })??;
         placement.reconcile(schedule.k_target, true)?;
 
         let periodic = Arc::clone(&placement);
@@ -159,7 +162,24 @@ impl Placement {
         Ok(index)
     }
 
-    async fn publish(&self, index: ShardIndex, holders: &BTreeSet<usize>) -> Result<(), RunError> {
+    async fn publish(
+        &self,
+        index: ShardIndex,
+        holders: &BTreeSet<usize>,
+        editor: usize,
+    ) -> Result<(), RunError> {
+        let config = self.trial.arm.recovery;
+        let edition = config.map(|_| self.observer.latest_edition());
+        let boundary = if config.is_some_and(|c| c.boundaries) {
+            Boundary::build(
+                &self.nodes[editor].host,
+                edition.as_ref().expect("recovery edition"),
+                &index,
+                self.trial.arm.cuts,
+            )?
+        } else {
+            Boundary::default()
+        };
         for &i in holders {
             let node = &self.nodes[i];
             let _guard = node
@@ -169,7 +189,8 @@ impl Placement {
                 .map_err(|e| RunError::new(e.to_string()))?;
             let seed_error = |e: PullError| RunError::new(format!("seeding host-{i}: {e:?}"));
             node.copy_index(&index, None).await.map_err(seed_error)?;
-            for cut in index.partition().cuts() {
+            boundary.seed(&node.host).await?;
+            for cut in index.partition().cuts().iter().chain(&boundary.cuts) {
                 let id = cut.shard.shard_id();
                 if !self
                     .trial
@@ -184,10 +205,41 @@ impl Placement {
                         .await
                         .map_err(seed_error)?;
                 }
+                if let (Some(config), Some(edition)) = (config, &edition) {
+                    let role = if boundary.cuts.iter().any(|c| c.shard.shard_id() == id) {
+                        ShardRole::PolicyOrCommitBoundary
+                    } else if cut.owned.contains(edition.root_ref.cid())
+                        || !cut.shard.descriptor().stop_boundaries().is_empty()
+                    {
+                        ShardRole::RootOrSpine
+                    } else {
+                        ShardRole::Archive
+                    };
+                    if let Some((k, m)) = config.policy.tier(role, self.schedule.k_target).coding {
+                        let (cid, record) = node
+                            .host
+                            .archive_shard(index.edition_root(), id, k, m)
+                            .await
+                            .map_err(|e| seed_error(e.into()))?;
+                        let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
+                        let stripe = catalog
+                            .recovery
+                            .stripes
+                            .entry(id.clone())
+                            .or_insert_with(|| Stripe::new(cid.clone(), record));
+                        if stripe.cid != cid {
+                            return Err(RunError::new("reused shard changed recovery record"));
+                        }
+                        stripe.metadata.insert(i);
+                    }
+                }
             }
         }
         let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
-        for id in index.shard_ids() {
+        for id in index
+            .shard_ids()
+            .chain(boundary.cuts.iter().map(|c| c.shard.shard_id()))
+        {
             catalog
                 .holders
                 .entry(id.clone())
@@ -197,6 +249,10 @@ impl Placement {
         catalog
             .indexes
             .insert(index.edition_root().clone(), holders.clone());
+        if !boundary.cuts.is_empty() {
+            let number = catalog.editions.len();
+            catalog.recovery.boundaries.insert(number, boundary.cuts);
+        }
         catalog.editions.push(Arc::new(index));
         Ok(())
     }
@@ -206,11 +262,17 @@ impl Placement {
         editor: usize,
         index: ShardIndex,
     ) -> Result<(), RunError> {
-        self.publish(index, &BTreeSet::from([editor])).await?;
+        self.publish(index, &BTreeSet::from([editor]), editor)
+            .await?;
         self.reconcile(self.schedule.k_target, false)
     }
 
-    pub(crate) fn departed(self: &Arc<Self>, ids: &[HostId], k: usize) -> Result<(), RunError> {
+    pub(crate) fn departed(
+        self: &Arc<Self>,
+        wave: usize,
+        ids: &[HostId],
+        k: usize,
+    ) -> Result<(), RunError> {
         {
             let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
             for id in ids {
@@ -224,9 +286,55 @@ impl Placement {
                 for hosts in catalog.pending.values_mut() {
                     hosts.remove(&i);
                 }
+                catalog.recovery.departed(i);
+            }
+            if self.trial.arm.recovery.is_some() {
+                let snapshot = self.snapshot(&catalog)?;
+                catalog.recovery.audit.begin(wave, snapshot, &self.nodes);
             }
         }
         self.reconcile(k, false)
+    }
+
+    fn snapshot(&self, catalog: &Catalog) -> Result<Snapshot, RunError> {
+        let cuts = catalog
+            .editions
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !catalog.retired.contains(n))
+            .flat_map(|(n, idx)| {
+                idx.partition()
+                    .cuts()
+                    .iter()
+                    .chain(catalog.recovery.extras(n))
+            });
+        Snapshot::take(&self.nodes, cuts, &catalog.holders, &catalog.recovery)
+    }
+
+    pub(crate) fn checkpoint(&self, wave: Option<usize>) -> Result<(), RunError> {
+        if self.trial.arm.recovery.is_some() {
+            let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
+            let snapshot = self.snapshot(&catalog)?;
+            catalog.recovery.audit.finish(wave, snapshot, &self.nodes)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sleep_changed(&self, i: usize, asleep: bool) {
+        if self.trial.arm.recovery.is_some() {
+            let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
+            if asleep {
+                catalog.recovery.sleeping.insert(i);
+            } else {
+                catalog.recovery.sleeping.remove(&i);
+            }
+            let Catalog {
+                holders, recovery, ..
+            } = &mut *catalog;
+            recovery
+                .audit
+                .sleep_sample(&recovery.sleeping, holders, &recovery.stripes);
+        }
     }
 
     fn plan(&self, k: usize) -> BTreeMap<usize, Vec<Job>> {
@@ -246,14 +354,26 @@ impl Placement {
             if catalog.retired.contains(&edition) {
                 continue;
             }
-            for cut in index.partition().cuts() {
+            let extras = catalog
+                .recovery
+                .extras(edition)
+                .cloned()
+                .collect::<Vec<_>>();
+            for cut in index.partition().cuts().iter().chain(&extras) {
                 let id = cut.shard.shard_id();
                 let mut assigned = catalog.holders[id].clone();
-                if assigned.is_empty() || assigned.len() >= k {
+                let stripe = catalog.recovery.stripes.get(id);
+                if stripe.is_none() && (assigned.is_empty() || assigned.len() >= k) {
                     continue;
                 }
-                let pending = catalog.pending.entry(id.clone()).or_default();
-                assigned.extend(pending.iter().copied());
+                let full_target = self
+                    .trial
+                    .arm
+                    .recovery
+                    .map_or(k, |c| catalog.recovery.full_target(id, c.policy, k));
+                if let Some(pending) = catalog.pending.get(id) {
+                    assigned.extend(pending);
+                }
                 let offset = usize::from(cut.implicit.entry_roots()[0].digest()[0]);
                 participants.sort_by_key(|&i| {
                     (
@@ -261,16 +381,29 @@ impl Placement {
                         (i + offset) % self.nodes.len(),
                     )
                 });
-                for &i in participants
+                let copies: Vec<_> = participants
                     .iter()
-                    .filter(|i| !assigned.contains(i))
-                    .take(k.saturating_sub(assigned.len()))
-                {
-                    pending.insert(i);
+                    .copied()
+                    .filter(|i| !assigned.contains(i) && !stripe.is_some_and(|s| s.assigned(*i)))
+                    .take(full_target.saturating_sub(assigned.len()))
+                    .collect();
+                for i in copies {
+                    catalog.pending.entry(id.clone()).or_default().insert(i);
+                    assigned.insert(i);
                     work.entry(i).or_default().push(Job {
                         edition,
                         cut: Arc::clone(cut),
+                        target: Target::Full,
                     });
+                }
+                if let Some(stripe) = catalog.recovery.stripes.get_mut(id) {
+                    for (i, target) in stripe.plan(&participants, &assigned, k) {
+                        work.entry(i).or_default().push(Job {
+                            edition,
+                            cut: Arc::clone(cut),
+                            target,
+                        });
+                    }
                 }
             }
         }
@@ -295,9 +428,19 @@ impl Placement {
                         let result = plan.pull(i, &job).await;
                         let id = job.cut.shard.shard_id();
                         let mut catalog = plan.trial.catalog.lock().expect("catalog poisoned");
-                        catalog.pending.get_mut(id).expect("planned job").remove(&i);
+                        if job.target == Target::Full {
+                            catalog.pending.get_mut(id).expect("planned job").remove(&i);
+                        } else {
+                            catalog
+                                .recovery
+                                .stripes
+                                .get_mut(id)
+                                .expect("planned stripe")
+                                .finish(i, job.target, matches!(result, Ok(Some(_))));
+                        }
                         match result {
-                            Ok(()) => {}
+                            Ok(Some(delivered)) => catalog.recovery.audit.delivered(delivered),
+                            Ok(None) => {}
                             Err(PullError::Capacity | PullError::Unavailable) => {
                                 catalog.failed_pulls += 1
                             }
@@ -313,7 +456,7 @@ impl Placement {
         Ok(())
     }
 
-    async fn pull(&self, i: usize, job: &Job) -> Result<(), PullError> {
+    async fn pull(&self, i: usize, job: &Job) -> Result<Option<Delivered>, PullError> {
         let node = &self.nodes[i];
         let _guard = node
             .gate
@@ -329,16 +472,26 @@ impl Placement {
                 .map(peer)
                 .collect()
         };
-        let (index, index_sources, cut_sources) = {
+        let (index, index_sources, cut_sources, transfer) = {
             let catalog = self.trial.catalog.lock().expect("catalog poisoned");
-            if catalog.retired.contains(&job.edition) || catalog.holders[id].contains(&i) {
-                return Ok(());
+            if catalog.retired.contains(&job.edition)
+                || (job.target == Target::Full && catalog.holders[id].contains(&i))
+            {
+                return Ok(None);
             }
             let index = &catalog.editions[job.edition];
+            let providers = sources(&catalog.holders[id]);
+            let transfer = catalog
+                .recovery
+                .stripes
+                .get(id)
+                .filter(|_| job.target != Target::Full || providers.is_empty())
+                .map(|s| s.transfer(job.target, &catalog.holders[id], &catalog.recovery.sleeping));
             (
                 Arc::clone(index),
                 sources(&catalog.indexes[index.edition_root()]),
-                sources(&catalog.holders[id]),
+                providers,
+                transfer,
             )
         };
         node.copy_index(&index, Some(&index_sources)).await?;
@@ -350,17 +503,27 @@ impl Placement {
             .get_mut(index.edition_root())
             .expect("published index")
             .insert(i);
-        node.copy_cut(&job.cut, self.trial.arm.implicit, Some(&cut_sources))
-            .await?;
-        self.trial
-            .catalog
-            .lock()
-            .expect("catalog poisoned")
-            .holders
-            .get_mut(id)
-            .expect("published cut")
-            .insert(i);
-        Ok(())
+        let delivered = if let Some(transfer) = transfer {
+            transfer.execute(node, index.edition_root()).await?
+        } else {
+            Delivered {
+                object_bytes: node
+                    .copy_cut(&job.cut, self.trial.arm.implicit, Some(&cut_sources))
+                    .await?,
+                ..Delivered::default()
+            }
+        };
+        if job.target == Target::Full {
+            self.trial
+                .catalog
+                .lock()
+                .expect("catalog poisoned")
+                .holders
+                .get_mut(id)
+                .expect("published cut")
+                .insert(i);
+        }
+        Ok(Some(delivered))
     }
 
     pub(crate) fn retire(&self, edition: usize) {
@@ -379,7 +542,12 @@ impl Placement {
             .iter()
             .enumerate()
             .filter(|(n, _)| !catalog.retired.contains(n))
-            .flat_map(|(_, idx)| idx.partition().cuts())
+            .flat_map(|(n, idx)| {
+                idx.partition()
+                    .cuts()
+                    .iter()
+                    .chain(catalog.recovery.extras(n))
+            })
             .filter(|cut| catalog.holders[cut.shard.shard_id()].contains(&i))
             .flat_map(|cut| cut.owned.iter().cloned())
             .collect()
@@ -394,8 +562,19 @@ impl Placement {
             .acquire()
             .await
             .map_err(|e| RunError::new(e.to_string()))?;
-        let (old, active) = {
+        let (old, active, kept, release) = {
             let catalog = self.trial.catalog.lock().expect("catalog poisoned");
+            let ids = |n: usize| {
+                catalog.editions[n]
+                    .shard_ids()
+                    .chain(catalog.recovery.extras(n).map(|cut| cut.shard.shard_id()))
+                    .cloned()
+            };
+            let kept: BTreeSet<_> = (0..catalog.editions.len())
+                .filter(|n| !catalog.retired.contains(n))
+                .flat_map(ids)
+                .collect();
+            let release: Vec<_> = ids(edition).filter(|id| !kept.contains(id)).collect();
             let active: Vec<_> = catalog
                 .editions
                 .iter()
@@ -403,14 +582,13 @@ impl Placement {
                 .filter(|(n, _)| !catalog.retired.contains(n))
                 .map(|(_, idx)| Arc::clone(idx))
                 .collect();
-            (Arc::clone(&catalog.editions[edition]), active)
+            (
+                Arc::clone(&catalog.editions[edition]),
+                active,
+                kept,
+                release,
+            )
         };
-        let kept: BTreeSet<&ShardId> = active.iter().flat_map(|idx| idx.shard_ids()).collect();
-        let release: Vec<_> = old
-            .shard_ids()
-            .filter(|id| !kept.contains(id))
-            .cloned()
-            .collect();
         let store = node.host.store();
         if self.trial.arm.implicit {
             for id in &release {
@@ -424,6 +602,12 @@ impl Placement {
                 .release_shards(&release, &ShardReleaseOptions::new())
                 .await
                 .map_err(|e| RunError::new(e.to_string()))?;
+            if self.trial.arm.recovery.is_some() {
+                node.host
+                    .release_recovery(std::slice::from_ref(old.edition_root()), &kept)
+                    .await
+                    .map_err(|e| RunError::new(e.to_string()))?;
+            }
         }
         let kept_blocks: BTreeSet<_> = active
             .iter()
@@ -444,6 +628,9 @@ impl Placement {
             .map_err(|e| RunError::new(e.to_string()))?;
         let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
         for id in release {
+            if let Some(stripe) = catalog.recovery.stripes.get_mut(&id) {
+                stripe.remove_host(i);
+            }
             catalog
                 .holders
                 .get_mut(&id)

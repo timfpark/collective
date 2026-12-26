@@ -1,6 +1,6 @@
 //! Local-first verified reads, deterministic peer failover, and opportunistic caching.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use collective_storage::LocalStoreError;
 use collective_transport::{Bytes, CallOptions, PeerId, TransportError};
 
 use crate::peer::{PeerClientError, validate_cid_verifiable};
+use crate::recovery::RecoverySources;
 
 use super::{
     AccessGrantResolver, CachePolicy, DagTraversalError, FetchedObjectBytes, Host,
@@ -31,6 +32,18 @@ pub trait ReadPeerHints: Send + Sync {
         cid: &'a Cid,
         context: ReadHintContext<'a>,
     ) -> BoxFuture<'a, BTreeSet<PeerId>>;
+
+    /// Optional archive route after exhausting preferred full providers. The host
+    /// restricts every hint to eligible peers and still tries ordinary peers
+    /// if the archive is incomplete.
+    fn recovery_sources(
+        &self,
+        _root: &Cid,
+        _cid: &Cid,
+        _cached_blocks: &BTreeSet<Cid>,
+    ) -> Option<RecoverySources> {
+        None
+    }
 }
 
 /// Advice stays scoped to one traversal, including concurrent reads of
@@ -50,6 +63,7 @@ pub struct ReadHintContext<'a> {
 pub(crate) struct ReadState {
     hint_root: Option<Cid>,
     hint_blocks: BTreeSet<Cid>,
+    recovered: BTreeMap<Cid, Vec<u8>>,
     previous_provider: Option<PeerId>,
     pub(crate) tainted_peers: BTreeSet<PeerId>,
     pub(crate) last_taint_error: Option<PeerClientError>,
@@ -697,6 +711,10 @@ impl Host {
             });
         }
 
+        if let Some(bytes) = self.take_recovered(cid, state)? {
+            return Ok(bytes);
+        }
+
         // 2. Build ordered list of eligible untainted known peers.
         let known = self.known_peers();
         if known.is_empty() {
@@ -718,6 +736,7 @@ impl Host {
             });
         }
 
+        let mut archive_at = None;
         if let (Some(hints), Some(root)) = (&self.read_hints, &state.hint_root) {
             let result = {
                 let advice = hints.preferred_peers(
@@ -743,6 +762,7 @@ impl Host {
                 }
                 Either::Second(Ok(preferred)) => {
                     candidates.sort_by_key(|peer| !preferred.contains(peer));
+                    archive_at = Some(candidates.partition_point(|p| preferred.contains(p)));
                 }
                 Either::Second(Err(_)) => {} // Discovery timed out; try the original peers.
             }
@@ -751,8 +771,49 @@ impl Host {
         // 3. Fetch missing object one peer at a time.
         let mut last_error: Option<PeerClientError> = None;
         let mut all_unreachable = true;
+        let mut recovery_error = None;
 
-        for peer in candidates {
+        for i in 0..=candidates.len() {
+            if archive_at == Some(i)
+                && let (Some(hints), Some(root)) = (&self.read_hints, &state.hint_root)
+                && let Some(mut route) = hints.recovery_sources(root, cid, &state.hint_blocks)
+            {
+                let eligible =
+                    |p: &PeerId| candidates.contains(p) && !state.tainted_peers.contains(p);
+                route.metadata_peers.retain(eligible);
+                for peers in route.fragment_peers.values_mut() {
+                    peers.retain(eligible);
+                }
+                let mut session = self.recovery(&route, crate::ShardIntakeCaps::new());
+                let recovered =
+                    select_biased(pin!(cancel.cancelled()), pin!(session.read_objects())).await;
+                let intake = session.telemetry();
+                state.telemetry.corrupt_rejections = state
+                    .telemetry
+                    .corrupt_rejections
+                    .saturating_add(u64::from(intake.cid_integrity_failures));
+                state
+                    .tainted_peers
+                    .extend(intake.penalized_peers.iter().cloned());
+                match recovered {
+                    Either::First(()) => {
+                        return Err(ReadError::Cancelled {
+                            telemetry: state.telemetry,
+                        });
+                    }
+                    Either::Second(Ok(objects)) => {
+                        state.recovered = objects;
+                        if let Some(bytes) = self.take_recovered(cid, state)? {
+                            return Ok(bytes);
+                        }
+                    }
+                    Either::Second(Err(e)) => recovery_error = Some(e),
+                }
+            }
+            let Some(peer) = candidates.get(i) else { break };
+            if state.tainted_peers.contains(peer) {
+                continue;
+            }
             for attempt in 0..=self.config.max_retries_per_peer {
                 if cancel.is_cancelled() {
                     return Err(ReadError::Cancelled {
@@ -769,7 +830,7 @@ impl Host {
                 .with_idempotent(true)
                 .with_cancel(call_token);
 
-                let call_fut = self.peer_client.get_object_with_options(&peer, cid, opts);
+                let call_fut = self.peer_client.get_object_with_options(peer, cid, opts);
                 let call_result = match select_biased(
                     pin!(cancel.cancelled()),
                     pin!(timeout(&*self.clock, self.config.request_timeout, call_fut)),
@@ -786,7 +847,7 @@ impl Host {
                 match call_result {
                     Ok(raw_bytes) => {
                         if self.read_hints.is_some() {
-                            state.previous_provider = Some(peer);
+                            state.previous_provider = Some(peer.clone());
                         }
                         state.telemetry.remote_fetches =
                             state.telemetry.remote_fetches.saturating_add(1);
@@ -889,7 +950,13 @@ impl Host {
             }
         }
 
-        if all_unreachable && state.tainted_peers.is_empty() {
+        if let Some(source) = recovery_error {
+            Err(ReadError::Recovery {
+                cid: cid.clone(),
+                source: Box::new(source),
+                telemetry: state.telemetry,
+            })
+        } else if all_unreachable && state.tainted_peers.is_empty() {
             Err(ReadError::UnavailableLocally {
                 cid: cid.clone(),
                 telemetry: state.telemetry,
@@ -903,6 +970,32 @@ impl Host {
                 telemetry: state.telemetry,
             })
         }
+    }
+
+    // Keep at most one frame per traversal. Only requested objects enter the
+    // normal reader validation and cache path.
+    fn take_recovered(
+        &self,
+        cid: &Cid,
+        state: &mut ReadState,
+    ) -> Result<Option<RawSource>, ReadError> {
+        let Some(bytes) = state.recovered.remove(cid) else {
+            return Ok(None);
+        };
+        verify_and_decode_envelope(cid, &bytes, &self.config.bounds, self.config.policy).map_err(
+            |source| ReadError::Object {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            },
+        )?;
+        state.previous_provider = None;
+        state.telemetry.remote_fetches = state.telemetry.remote_fetches.saturating_add(1);
+        state.telemetry.bytes_fetched = state
+            .telemetry
+            .bytes_fetched
+            .saturating_add(bytes.len() as u64);
+        Ok(Some(RawSource::Remote(Bytes::from(bytes))))
     }
 
     fn order_candidate_peers(
