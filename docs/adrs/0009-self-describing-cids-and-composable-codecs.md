@@ -130,7 +130,12 @@ identifiers freeze only after passing
 specification, test-vector, and independent-implementation gates. No runtime
 implementation is added by this record.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-26 by
+[ADR 0016](./0016-cli-sessions-and-hosting-consent.md)
+
+*The sole additional use of draft objects is the disposable public CLI
+preview in memory on same-machine loopback. Durable readers still reject
+draft identifiers; the publication gates and byte formats are unchanged.*
 
 ## The long-lived mixed-format problem
 

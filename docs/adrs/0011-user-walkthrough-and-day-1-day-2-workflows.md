@@ -150,7 +150,13 @@ threat-model proofs are separate decisions.
 
 Status: Accepted; amended 2026-12-23 by
 [ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
-[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)
+[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
+amended 2026-12-26 by [ADR 0016](./0016-cli-sessions-and-hosting-consent.md)
+
+*ADR 0016 supersedes the managed host default, automatic donation of spare
+capacity and examples mixing verification messages with file output.
+Use foreground sessions, separate consent and diagnostics on stderr.
+The ADR 0012 and ADR 0013 amendments remain in force.*
 
 ## Problem and constraints
 
