@@ -7,7 +7,7 @@ exercise it.
 
 | Implementation guide | Contract tests |
 | --- | --- |
-| [Write transactions and read caching](./host.md) | [Host orchestration](../../tests/host_orchestration.rs) |
+| [Write transactions and read caching](./host.md) | [Host orchestration](../../tests/host_orchestration/main.rs) |
 | [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire/dag_edits.rs) |
 | [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history/main.rs), [DAG and commit codecs](../../tests/dag_edits_commits_retire/codecs_and_security.rs) |
 | [Living collection state and publication](./collection.md) | [Collection restarts and transitions](../../tests/collection.rs) |
