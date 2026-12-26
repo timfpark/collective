@@ -300,13 +300,64 @@ identically inside the deterministic simulator and production binaries.
   control-plane peer `OperationId` constants (`OP_GET_OBJECT` for raw
   unverified object-payload retrieval with zero outer framing; distinct
   control-plane operations `OP_HAS_OBJECT`, `OP_LIST_ROOTS`, and
-  `OP_ANNOUNCE_ROOT` classified by `is_control_operation` so
-  `collective-sim-cli` can compute ADR 0008 `control_traffic_fraction`), draft
-  wire version (`PEER_WIRE_VERSION_DRAFT_V1`), explicit request/response types
-  (`GetObjectRequest`, `HasObjectRequest`, `HasObjectResponse`,
+  `OP_ANNOUNCE_ROOT`), unified control-vs-payload classifiers
+  (`is_control_operation`, `is_payload_operation`) covering both whole-DAG and
+  shard wire operations for ADR 0008 `control_traffic_fraction` accounting,
+  draft wire version (`PEER_WIRE_VERSION_DRAFT_V1`), explicit request/response
+  types (`GetObjectRequest`, `HasObjectRequest`, `HasObjectResponse`,
   `ListRootsRequest`, `ListRootsResponse`, `AnnounceRootRequest`,
   `AnnounceRootResponse`), explicit canonical encoders/decoders, and
   `PeerWireError`.
+- **Bare-`ShardId` peer wire operations (`shard_wire`):**
+  - Canonical draft (`0x81`, `0x80..=0xFE` namespace, rejected under
+    `FormatPolicy::DurableOnly`) bare-`ShardId` `OperationId`s split cleanly
+    between control-plane discovery/inventory (`is_shard_control_operation`:
+    `OP_HAS_SHARD`, `OP_LIST_SHARDS`, `OP_ANNOUNCE_SHARD`,
+    `OP_GET_SHARD_DESCRIPTOR`, `OP_GET_MANIFEST_PAGE`) and data-plane bulk
+    missing-object shard transfer (`is_shard_payload_operation`:
+    `OP_GET_SHARD_OBJECTS` over pull-based chunked `BoxChunkStream`), with
+    bounded canonical codecs (`GetShardDescriptorRequest`,
+    `GetManifestPageRequest`, `HasShardRequest`, `HasShardResponse`,
+    `ListShardsRequest`, `ListShardsResponse`, `AnnounceShardRequest`,
+    `AnnounceShardResponse`, `GetShardObjectsRequest`,
+    `ShardObjectStreamFrame`).
+  - Typed `PeerClient` shard methods (`has_shard`, `list_shards`,
+    `announce_shard`, `get_shard_descriptor`, `get_manifest_page`,
+    `stream_shard_objects`, and `_with_options` variants), `ShardObjectStream`,
+    `VerifiedShardDescriptor`, `ShardPeerClientError`, and pull-based streaming
+    `PeerShardFetchSource`: enforce normative record/chunk caps before dialing
+    (`IncompatibleResponseCap`), verify raw `ShardId`/page/object CID hashes
+    first (`IntegrityMismatch`), reject unsolicited out-of-manifest CIDs and
+    duplicate CIDs as serving-peer `MalformedResponse`, and keep post-CID
+    publisher faults distinct so honest serving peers are never penalized.
+  - Read-only `HostPeerHandler` shard dispatch (`shard_wire::handler`): never
+    mutates `LocalStore`, advertises a `ShardId` on `OP_HAS_SHARD` and
+    `OP_LIST_SHARDS` **only** after verifying all four ADR 0014 claims
+    (not quarantined, not unflushed, durable metadata, structurally complete
+    with zero `UnknownChildren`/bit-rot, and every owned object durably
+    flushed), rejects `OP_GET_SHARD_OBJECTS` requests naming CIDs outside
+    `M(S)` with `TransportError::Rejected`, and serves missing objects lazily
+    one durably stored object per pulled stream chunk.
+- **Opt-in full-copy shard replication & repair (`shard_replication`):**
+  - `ShardReplicationConfig` (opt-in via `HostConfig::with_shard_replication`,
+    defaulting to `None` so whole-DAG Stage 2 replication remains untouched),
+    `BuiltShardFetchSource`, `ShardProtocolStateDiagnostics`,
+    `ShardReplicationStats`, `ShardReconciliationAction`,
+    `SingleShardReconciliationReport`, `ShardReconciliationReport`,
+    `AnnounceShardOutcome`, `ShardReplicationError`, and `Host` methods
+    (`admit_built_shard`, `peer_shard_fetch_source`, `pull_shard_from_peers`,
+    `track_shard`, `untrack_shard`, `tracked_shards`, `max_tracked_shards`,
+    `released_shards`, `max_released_shards`, `volunteer_shard`,
+    `unvolunteer_shard`, `volunteered_shards`, `announce_shard`,
+    `announce_shard_with_cancel`, `reconcile_shards_once`,
+    `reconcile_shards_once_with_cancel`, `shard_replication_stats`,
+    `last_shard_replication_error`, `shard_protocol_state_diagnostics`): runs
+    periodic/event-driven full-copy shard discovery, replication to `k_target`,
+    in-place `CorruptLocalData` repair, and post-departure repair over
+    explicitly supplied bare-`ShardId` cuts using `#87`'s deduplicating
+    five-stage admission, permanent publisher-fault quarantine (without framing
+    honest serving peers), budget/pin protection, and deliberate release
+    suppression (`ShardReleaseOptions::untrack_shards`).
 - **Typed peer facade (`peer`):**
   - `PeerClient`: wraps `PeerTransport`, enforces `CallOptions` (`timeout`,
     normative response byte caps, `idempotent = true`, `cancel`), rejects

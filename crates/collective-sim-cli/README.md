@@ -212,6 +212,14 @@ Full ADR Wilcoxon/practical-effect checks, and emits canonical sorted-key JSON.
 - `tests/stage2_suites_e2e.rs` — Synthetic end-to-end integration tests for
   Stage 2 suite subcommands, `--jobs` parallelism, per-cohort link overrides,
   and matched tight-budget edition-retirement diagnostics.
+- `tests/shard_replication_sim.rs` — Multi-host deterministic simulation tests
+  (direct and Tor profiles) verifying ADR 0014 cross-host multi-page shard
+  pulls, control-vs-payload wire telemetry splits (`is_control_operation` /
+  `is_payload_operation`), bit-identical trace replay, zero duplicate wire
+  transfer of shared DAG-diamond objects across overlapping shards,
+  post-departure full-copy shard recovery, crash-restart durable advertisement
+  safety, safe release keeping overlapping replicas intact, and unchanged
+  whole-DAG Stage 2 defaults.
 
 ## Usage
 
