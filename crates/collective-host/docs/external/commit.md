@@ -3,6 +3,7 @@
 [`Host::commit_edition`](../../src/commit/mod.rs) saves an immutable commit
 offline. Use `write_commit` for explicit author or timestamp metadata.
 By default the host records a pending local tip, not a published head.
+Use [explicit publication](./collection.md) to advance a living collection.
 `read_commit` reads a commit directly; `read_commit_via_envelope` opens a
 wrapped commit.
 

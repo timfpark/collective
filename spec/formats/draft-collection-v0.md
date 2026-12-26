@@ -574,6 +574,13 @@ Evaluated separately using an explicitly injected `now_unix_secs: u64`:
   `HeadFreshness::Stale { valid_until: u, overdue_secs: now_unix_secs - u }`
   (surfaces soft `STALE HEAD WARNING` without invalidating verification)
 
+**Host integration (non-normative).** The
+[local collection state machine](../../crates/collective-host/docs/internal/collection.md)
+retains the exact policy objects and canonical certificates and heads. Its
+`collection.*` keys, rollback floor, readable pointer, and flush boundaries
+are local storage details, not new fields in the signed bodies. Crash recovery
+in simulation does not promote these draft formats to durable identifiers.
+
 ## 10. Normative `draft-collection-v0` bounds and fault attribution
 
 | Bound | `draft-collection-v0` default | Minimum invariant | Error on violation |

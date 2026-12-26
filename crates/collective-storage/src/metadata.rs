@@ -1,5 +1,5 @@
 //! Validated namespace identifiers for mutable host-local metadata (ADR 0002,
-//! ADR 0005, ADR 0006).
+//! ADR 0005, ADR 0006, ADR 0013).
 //!
 //! Mutable local host records (pin records, shard stop-sets, placement state,
 //! peer routing records, working drafts) live in namespaced key-value storage
@@ -105,8 +105,8 @@ impl MetadataNamespace {
     /// (`collection.policies`).
     pub const COLLECTION_POLICIES: Self = Self::from_static("collection.policies");
 
-    /// Standardized ADR 0013 namespace storing verified mutable collection
-    /// heads and rollback floors (`collection.heads`).
+    /// Standardized ADR 0013 namespace storing the latest verified head
+    /// (rollback floor) and separate active readable head (`collection.heads`).
     pub const COLLECTION_HEADS: Self = Self::from_static("collection.heads");
 
     /// Standardized ADR 0013 namespace storing persisted head/policy
@@ -119,8 +119,8 @@ impl MetadataNamespace {
     /// decryption keys).
     pub const COLLECTION_LOCAL_COMMITS: Self = Self::from_static("collection.local_commits");
 
-    /// Standardized ADR 0013 namespace mapping self-certifying collection
-    /// identifiers to local human-friendly petnames (`collection.petnames`).
+    /// Standardized ADR 0013 namespace mapping local human-friendly petnames
+    /// to self-certifying collection identifiers (`collection.petnames`).
     pub const COLLECTION_PETNAMES: Self = Self::from_static("collection.petnames");
 
     /// Standardized ADR 0013 namespace storing opt-in archived history and
