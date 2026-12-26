@@ -1,15 +1,16 @@
 ---
-title: Application entity types, versions, and reader compatibility
-description: How readers reopen cited editions and read mixed schemas without requiring storage hosts to understand them.
+title: Namespaced entity types, versions, and reader compatibility
+description: How applications define schemas independently and readers reopen cited editions without requiring storage hosts to understand them.
 author: Collective contributors
 ms.date: 2026-12-26
 ms.topic: reference
 keywords:
   - adr
   - entities
+  - namespaces
   - schema-evolution
   - compatibility
-estimated_reading_time: 6
+estimated_reading_time: 8
 subsystems:
   - Filesystem
   - Versioning
@@ -17,26 +18,75 @@ subsystems:
 
 ## Decision summary
 
-**Read each object using its own `(entity_type, schema_version)`.** An
-entity is the application's data in that object. Its schema defines the
-fields, their meaning, and which children the entity requires. Allocate
-types across Collective, but version each type independently. Put both
-tags inside the serialized entity, never in the content identifier (CID),
-object envelope, visible links, or payload codec header.
+**Read each object using its own `(namespace_uuid, entity_type, schema_version)`.**
+An entity is the application's data in that object. Its schema defines the
+fields, their meaning, and which children it requires. Anyone can create a
+namespace, name types within it and version each type independently, without
+registering with Collective. Collective's own entities follow the same rule.
+
+Only the namespace's 16-byte universally unique identifier (UUID) travels
+with the type name and version, not the namespace's human-readable name.
+All three fields belong inside the serialized entity, never in the content
+identifier (CID), object envelope, visible links or payload codec header.
 
 Readers select an exact decoder built into the application, check the
 required children against the visible links, and keep old decoders for
-cited editions. Report an unfamiliar pair as **unsupported schema**,
+cited editions. Report an unfamiliar combination as **unsupported schema**,
 not damaged bytes or an empty list of children. A storage volunteer can
 still keep and relay the exact objects without installing the application.
 
 **Scope.** This specifies the application part of
 [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s last
-decoding step for immutable editions. It does not define a filesystem
-model, change existing formats or assign durable identifiers. Local
-working drafts and host records are outside this contract.
+decoding step for immutable editions. It defines the namespace-qualified
+type in [ADR 0003](./0003-storage-objects-and-application-entities.md),
+not a filesystem model. It assigns no durable identifiers and changes no
+existing draft bytes. Local working drafts, host records and detached
+protocol messages are outside this contract.
 
-Status: Accepted
+Status: Accepted; amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)
+and [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)
+
+## Naming a type without a registry
+
+A contacts application and a networking tool can both define `address`
+version 1. With different namespace UUIDs `A` and `B`, `(A, address, 1)`
+means a postal address and `(B, address, 1)` a network address. A reader
+that knows only `A` must not interpret `B` as a postal address. Another
+application can deliberately adopt `A` and its contract to exchange contacts,
+or choose a fresh UUID to evolve its own incompatible fork.
+
+Generate a random UUIDv4 **once per namespace**, not per installation,
+release or object. Publish it with the schemas. Keep a display name such as
+`Example Contacts` in the specification or application metadata. Names can
+coincide or change without affecting stored bytes, CIDs or decoder selection.
+No domain ownership, network lookup or namespace object is needed. A UUID
+avoids accidental collisions in practice; it does not authenticate a writer.
+Reject conflicting decoder definitions for the same triple.
+
+### What goes in each object
+
+Before compression and encryption, serialize the following in order:
+
+```text
+namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
+                   || uvarint(schema_version) || entity_fields
+```
+
+- `namespace_uuid` is the binary UUID in network byte order, not UUID text.
+- `entity_type` is a local name of 1 to 64 ASCII bytes matching
+  `[a-z][a-z0-9-]*`, for example `address` or `book-chapter`. Compare the
+  exact bytes. Reject invalid names rather than folding case or normalizing.
+- `schema_version` is a positive integer scoped to `(namespace_uuid, entity_type)`.
+  Both the byte length and version use
+  [minimal unsigned LEB128 (`uvarint`)](../../spec/formats/draft-object-v0.md#3-primitive-canonical-encodings)
+  up to `2^64 - 1`. Check lengths against the bound and remaining bytes
+  before allocating.
+
+The namespace's maintainers choose unused names and versions. Never reuse a
+retired name for a different kind of entity or change a published triple's
+meaning. Changing field layout, meaning, validation rules or required
+references needs a new version, even for an added optional field. A
+refactor that preserves the contract does not.
 
 ## Reopening a citation
 
@@ -52,8 +102,8 @@ readers understand Directory v1 and have the bytes, keys and codecs
 | Later `D2` (Directory v1): same `S`, new `N2` (File v2) | Opens `S`; reports unsupported File v2 at `N2` | Uses v1 for `S` and v2 for `N2` |
 | An Exhibit v1 root, a type neither knows | Reports unsupported type at the root | Same; neither guesses names or child roles from links |
 
-The child does not inherit a version from its parent or edition. Its
-schema is independent of the application release, CID version, hash
+The child inherits neither a namespace nor a version from its parent or
+edition. Its schema is independent of the application release, CID version, hash
 algorithm, envelope version, and payload codec version or stages.
 Changing compression alone does not change the schema, and File v2
 needs no new codec.
@@ -68,36 +118,25 @@ verifiable offline ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md
 An editor that cannot interpret a child may preserve its reference
 unchanged where allowed, but must refuse edits that require decoding it.
 
-## Allocating the two tags
+## Distinguishing drafts from durable data
 
-The serialization must let a reader recover both tags before interpreting
-the type-specific fields. In the current drafts these are the first two
-bytes of the serialized entity, in order, **before** compression and
-encryption on write. They are not a second, unencrypted header.
+The declared **serialization format** selects the layout. Use a new
+serialization for namespaced entities, shared across applications. Adding
+a namespace, type or schema version does not require a new codec ID.
+Never guess the layout from the first byte of a UUID or retry a failed
+decode as another format.
 
-Treat the assignment tables under [spec/formats](../../spec/formats/README.md)
-as one allocation record for stored entities, not a service readers query.
+Keep the [identifier split](../../spec/formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry)
+on serialization IDs: `0x80..=0xFE` for drafts, `0x01..=0x7F` for durable
+formats, `0x00` and `0xFF` reserved. Draft schemas must use a draft format.
+Durable readers reject draft IDs; never promote one in place. Only write
+durable schemas after the publication checks below. The split does **not**
+apply to UUID bytes, names or version integers: version 128 encodes as
+`80 01` and does not imply a draft.
 
-1. For a new kind of entity, record one unused `entity_type` across all
-   applications, built-in entities and experiments. A collection, crate or
-   serialization cannot give an occupied type another meaning.
-2. For the same kind, allocate an unused `schema_version` **within that
-   type**. A durable pair is immutable. Changing field layout, meaning,
-   validation rules, or which references are required needs a new version,
-   even for an added optional field. A refactor that preserves the
-   contract does not.
-3. Record the name, tags, status and defining specification together in
-   the format review. Check for collisions against the merged assignments
-   before accepting a proposal. If two proposals conflict, renumber the
-   unmerged one. Never recycle retired tags or alias one pair to another.
-
-Apply the [identifier split](../../spec/formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry)
-to **both** tags. `0x00` and `0xFF` are reserved. `0x80..=0xFE` is for
-unstable experiments. Durable readers reject a draft in either position.
-Only `0x01..=0x7F` is available for frozen durable assignments after the
-publication checks below. Never promote a draft ID in place.
-
-These draft type slots are already taken:
+The existing simulation formats still start each entity with a one-byte
+type and a one-byte version. Their draft assignments remain reserved for
+those formats, not aliases for namespaced types:
 
 | Type | Existing use |
 | --- | --- |
@@ -108,14 +147,10 @@ These draft type slots are already taken:
 | `0x87`, `0x88` | [`Commit`, `HistoryIndex`](../../spec/formats/draft-commit-v0.md), respectively |
 | `0x89` | [`PolicyRecord`](../../spec/formats/draft-collection-v0.md), whose version field is `policy_version` |
 
-`Page` and `Book` can both use version `0x81` because their types differ.
-Hash algorithms and detached protocol record kinds have separate tables;
-their numbers do not reserve entity types.
-
 ## Reading and checking one object
 
 Use the [six checks in order](./0009-self-describing-cids-and-composable-codecs.md#4-distinguishing-unsupported-codecs-corruption-and-missing-permission).
-Do not inspect a type tag to decide whether to verify the bytes.
+Do not inspect the entity to decide whether to verify the bytes.
 
 1. An unsupported CID version or hash algorithm means unverifiable bytes.
    Otherwise, enforce the size limit and hash the exact received bytes
@@ -132,15 +167,14 @@ Do not inspect a type tag to decide whether to verify the bytes.
    wrong key or faulty encrypted payload. Reject a keyed reference to
    plaintext rather than silently downgrading.
 5. Decompress within the specified output bound.
-6. Read the pair using the declared serialization. Reject truncated or
-   reserved tags and enforce draft policy. For a well-formed pair with an
-   unknown type or version, report **unsupported schema** with the CID and
-   both tags. Stop that path: the envelope is valid but the reader cannot
-   check the entity's required links. Never try the nearest version.
-   For a supported pair, enforce that schema's bounds, canonical fields,
-   and exact end of input. A malformed body is a writer error, not a reason
-   to try another decoder. Check required links before converting to the
-   application's current view.
+6. Parse the schema identity using the declared serialization. Reject a
+   malformed or truncated prefix. For a well-formed but unknown namespace,
+   type or version, report **unsupported schema** with the CID, UUID, type
+   and version. Stop that path: the envelope is valid but the reader cannot
+   check the entity's required links. Never match on the name alone or try
+   the nearest version. For an exact match, enforce the schema's bounds,
+   canonical fields and exact end of input. A malformed body is a writer
+   error. Check required links before converting to the current view.
 
 These are application diagnostics. The draft library fixture currently
 rejects unexpected tags as `MalformedEncoding`; this decision does not
@@ -186,12 +220,19 @@ without that layer depending on application types. Keep schemas out of
 `collective-host`, `collective-storage` and `collective-transport`. Their
 storage and relay interfaces need only bare CIDs, links and opaque bytes.
 
+**Why UUIDs and strings?** A global one-byte type registry offers only
+127 durable slots and makes unrelated publishers wait for approval. One-byte
+tags per namespace merely move that ceiling. Domain names can expire or
+change hands. We accept more bytes per object (`address` v1 takes 25 bytes
+before its fields, versus two draft bytes) for independent, readable type
+names. This adds nothing to CIDs or visible links.
+
 **Why explicit selection?** A runtime registry could add decoders without
 a reader release, but would need rules for missing plugins, conflicting
-registrations, and which code to trust. A fixed match on the pair works
+registrations, and which code to trust. A fixed match on the triple works
 offline and makes the supported versions clear for each reader build.
-The cost is a reader release for new support, space and tests for old
-decoders, and coordination over a finite ID range.
+The cost is a reader release for new support and space and tests for old
+decoders.
 
 One version per edition would simplify dispatch but force unchanged
 children to migrate too. Silently skipping new fields could hide required
@@ -199,10 +240,17 @@ references. Neither is an acceptable substitute for an exact match.
 
 ## Compatibility checks before durable use
 
-For each pair, publish a language-neutral byte specification and
+For each triple, publish a language-neutral byte specification and
 [test vectors](../../spec/vectors/README.md): logical fields, exact entity
 and stored bytes, CIDs, required references, visible links and expected
-results or failure step. Include minimal and maximum values, public and
+results or failure step. Namespace maintainers can publish and run these
+checks in their own repository without Collective approval.
+
+Test both `address` schemas above, including a reader that knows only one.
+Renaming the namespace must leave bytes and CIDs identical for fixed inputs.
+Cover truncated UUIDs, 1- and 64-byte names, invalid characters and lengths,
+versions 1, 127, 128 and `2^64 - 1`, and rejection of zero, overflow and
+overlong integers. Include public and
 encrypted cases with fixed test inputs, repeated references, truncation,
 non-canonical fields, trailing bytes, exceeded bounds and both link
 differences. Use CID-valid objects for failures after hashing.
@@ -212,6 +260,25 @@ Check exact bytes and CIDs after offline reads, unknown types and versions,
 draft rejection, missing keys, damaged bytes and absent children separately.
 Round-trip canonical vectors with the matching encoder and show that a host
 without either decoder can retain and relay the same bytes. Require passing
-Rust tests and an independent verifier written from the specification alone
-in another language before freezing a durable pair
+conformance tests against the Rust implementation and an independent verifier
+written from the specification alone in another language before freezing
+a durable schema
 ([ADR 0004](./0004-implementation-language-and-stored-formats.md)).
+
+## Implementation follow-up
+
+Specify and test the new serialization separately from the existing
+[draft formats](../../spec/formats/README.md). Replace one-byte assumptions
+in the following writers and readers when adding support:
+
+- `collective-object`: [access envelopes](../../crates/collective-object/src/wire.rs),
+  [commits, author signing transcripts and history indexes](../../crates/collective-object/src/commit/wire.rs),
+  [policy records and format pins](../../crates/collective-object/src/collection/wire.rs),
+  and [policy verification](../../crates/collective-object/src/collection/verify.rs).
+- `collective-host`: [DAG nodes](../../crates/collective-host/src/dag.rs)
+  and the [first-byte check for access envelopes](../../crates/collective-host/src/collection/conflict/inputs.rs).
+- `collective-sim-cli`: [library fixture encoding and dispatch](../../crates/collective-sim-cli/src/fixture.rs).
+
+Add separate vectors and conformance tests for the new bytes, CIDs and
+signing transcripts. Keep the old draft vectors intact. Changing the
+prefix changes an object's CID; it is not an in-place upgrade.
