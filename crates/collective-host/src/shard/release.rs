@@ -434,6 +434,23 @@ impl Host {
         for extra in &options.retained_roots {
             pin_and_retained_roots.insert(extra.clone());
         }
+        let pending_tips = self
+            .load_pending_local_commit_tips_locked(&host_cancel)
+            .await
+            .map_err(map_retire_error_to_release)?;
+        for tip in pending_tips {
+            pin_and_retained_roots.insert(tip.commit_cid);
+            if let Some(env_cid) = tip.envelope_cid {
+                pin_and_retained_roots.insert(env_cid);
+            }
+        }
+        let history_pins = self
+            .load_history_pins_locked(&host_cancel)
+            .await
+            .map_err(map_retire_error_to_release)?;
+        for (_, hist_cid) in history_pins {
+            pin_and_retained_roots.insert(hist_cid);
+        }
         if !pin_and_retained_roots.is_empty() {
             let (pin_reachable, _) = self
                 .collect_local_retained_cids(&pin_and_retained_roots, true, &host_cancel)
