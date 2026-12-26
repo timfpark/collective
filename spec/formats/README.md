@@ -23,7 +23,7 @@ definitions or serialization library defaults
 `draft-object-v0`, `draft-commit-v0`, `draft-collection-v0`,
 `draft-collection-conflict-v0`, `draft-shard-v0`, and `draft-recovery-v0` are
 published for unstable Stage 1–2 simulation only, with one exception:
-[ADR 0017](../../docs/adrs/0017-cli-sessions-and-hosting-consent.md)
+[ADR 0018](../../docs/adrs/0018-cli-sessions-and-hosting-consent.md)
 permits `draft-object-v0` in the disposable public CLI preview, in memory
 on same-machine loopback. Durable readers reject all draft identifiers.
 No frozen durable specifications are published yet.

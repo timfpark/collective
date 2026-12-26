@@ -151,9 +151,9 @@ threat-model proofs are separate decisions.
 Status: Accepted; amended 2026-12-23 by
 [ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
 [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
-amended 2026-12-26 by [ADR 0017](./0017-cli-sessions-and-hosting-consent.md)
+amended 2026-12-26 by [ADR 0018](./0018-cli-sessions-and-hosting-consent.md)
 
-*ADR 0017 supersedes the managed host default, automatic donation of spare
+*ADR 0018 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
 Commands attach to an explicitly started foreground `collective host` or
 run standalone without starting a service. Keep consent separate and

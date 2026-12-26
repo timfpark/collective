@@ -74,4 +74,7 @@ The catalog holds commitments and locations, not free reconstruction bytes.
 Use [flushed snapshots and window counters](../../src/recovery/measure.rs)
 and [per-disk charges](../../src/recovery/storage.rs) for diagnostics, never
 as inputs to Stage 2 floors. See the [multi-host tests](../../tests/shard_replication_sim/recovery.rs)
-and [paired CLI tests](../../tests/sim_cli_e2e/recovery.rs).
+and [paired CLI tests](../../tests/sim_cli_e2e/recovery.rs). The separate
+[boundary probe](../../src/recovery/measure/tests.rs) measures a cold read
+of the policy chain and envelope/commit before and after losing the hot
+copy and two source disks. It adds no reads to locked workloads.
