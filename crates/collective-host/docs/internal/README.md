@@ -12,7 +12,7 @@ exercise it.
 | [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history.rs), [DAG and commit codecs](../../tests/dag_edits_commits_retire/codecs_and_security.rs) |
 | [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs), [Commit chaining and retirement](../../tests/dag_edits_commits_retire/commits_and_retire.rs) |
 | [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
-| [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication.rs) |
+| [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication/main.rs) |
 | [Shard admission, replication, and release](./shard.md) | [Shard admission](../../tests/shard_admission.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
 
 Keep single-crate tests on contract doubles. See the
