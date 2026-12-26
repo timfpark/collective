@@ -501,6 +501,29 @@ fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
     let (root, objects) = tree(64, 4, 256);
     let data = partition_dag(&root, &objects, PartitionConfig::new(512, 2048, 4096)).unwrap();
     let index = ShardIndex::new(data, IndexLayout::Paged, HintKind::MerklePrefix);
+    let (archived, c1) = assert_wrapper_reuse(index);
+    assert!(!archived.query(&c1).candidates.is_empty());
+}
+
+#[test]
+fn flat_handoffs_preserve_the_adr0015_content_cuts_across_wrapper_changes() {
+    let (root, objects) = tree(64, 4, 4096);
+    let config = PartitionConfig::new(1024, 32 * 1024, 4 * 1024 * 1024);
+    let data = partition_dag(&root, &objects, config).unwrap();
+    assert!(data.cuts().len() > 1);
+    let index = ShardIndex::new(data, IndexLayout::Flat, HintKind::None);
+    let (archived, c1) = assert_wrapper_reuse(index);
+    // C1 is inside the archive's root cut, not a boundary handoff.
+    assert!(archived.query(&c1).candidates.is_empty());
+    let archive = archived.edition_root();
+    let routes = archived.query(archive);
+    assert!(archived.partition().cuts().iter().any(|cut| {
+        cut.owned.contains(&c1) && routes.candidates.contains(&cut.shard.shard_id())
+    }));
+}
+
+fn assert_wrapper_reuse(index: ShardIndex) -> (ShardIndex, Cid) {
+    let root = index.edition_root().clone();
     let commit = |parents, seed| {
         let commit = Commit::new(
             ObjectRef::public(root.clone()),
@@ -617,9 +640,9 @@ fn membership_rewraps_and_bare_parent_commits_reuse_all_data_shards() {
         )
         .unwrap();
     assert_eq!(archived.edition_root(), &archive);
-    assert!(!archived.query(&c1).candidates.is_empty());
     assert!(tip.query(&c1).candidates.is_empty());
     assert!(tip.query(&archive).candidates.is_empty());
+    (archived, c1)
 }
 
 #[test]
