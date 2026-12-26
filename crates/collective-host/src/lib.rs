@@ -43,7 +43,8 @@
 //!   `Host::enroll_commit_readers_via_envelope`).
 //! - [`collection`]: durable ADR 0013 policy and head verification, separate
 //!   readable-head promotion, local petnames, explicit [`Host::publish_head`],
-//!   quarantine, [`Host::prepare_head_resolution`] and [`Host::audit_conflict_resolution`].
+//!   quarantine, [`Host::prepare_head_resolution`], [`Host::audit_conflict_resolution`]
+//!   and scoped read-only [`collection::wire`] exchange.
 //! - [`retire`]: local-first edition unpinning, opt-in history pins, active
 //!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
@@ -101,6 +102,13 @@ pub mod shard_replication;
 pub mod shard_wire;
 pub mod wire;
 
+pub use collection::wire::{
+    CollectionPeerError, CollectionRequest, CollectionScope, FetchedGovernanceConflict,
+    FetchedPolicyChain, MAX_COLLECTION_REQUEST_BYTES, MAX_EQUIVOCATION_RESPONSE_BYTES,
+    MAX_GOVERNANCE_CONFLICT_RESPONSE_BYTES, MAX_POLICY_PAGE_BYTES, MAX_POLICY_RECORD_BYTES,
+    MAX_SIGNED_HEAD_RESPONSE_BYTES, OP_GET_EQUIVOCATION_PROOF, OP_GET_GOVERNANCE_CONFLICT,
+    OP_GET_POLICY_CHAIN, OP_GET_SIGNED_HEAD, POLICIES_PER_PAGE, is_collection_control_operation,
+};
 pub use collection::{
     CollectionState, CollectionStateError, CollectionVerifier, ConflictAccess, ConflictAudit,
     HeadDurability, HeadFlushConfirmation, HeadRejection, HeadResolution, ReaderRoster,

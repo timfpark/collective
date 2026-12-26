@@ -580,6 +580,12 @@ retains the exact policy objects and canonical certificates and heads. Its
 `collection.*` keys, rollback floor, readable pointer, and flush boundaries
 are local storage details, not new fields in the signed bodies. Crash recovery
 in simulation does not promote these draft formats to durable identifiers.
+The [scoped peer exchange](../../crates/collective-host/src/collection/wire/mod.rs)
+pages the original policy objects and detached endorsements from genesis
+and returns a head for a specific policy CID. Its draft transport framing
+is outside the object hashes and signing transcripts. Bad signatures,
+skipped epochs and noncanonical formats are malformed peer replies; an
+unsupported scheduled migration remains a `PolicyGap`.
 
 ## 10. Normative `draft-collection-v0` bounds and fault attribution
 
