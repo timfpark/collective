@@ -14,8 +14,9 @@ protocol runs in simulation without depending on the simulator
 ([ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).
 
 The host is schema-agnostic. Readers interpret application payloads. When
-serving peers, replicating objects, repairing shards, or collecting garbage,
-the host uses bare content identifiers (`Cid`) and visible links, never keys
+serving peers, replicating objects or shards, repairing replicas, or
+collecting garbage, the host uses bare content identifiers (`Cid`,
+`ShardId`) and visible links, never keys
 ([ADR 0003](../../docs/adrs/0003-storage-objects-and-application-entities.md)).
 
 - [Using the host](./docs/external/README.md)

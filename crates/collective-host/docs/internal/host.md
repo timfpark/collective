@@ -1,9 +1,12 @@
 # Serializing writes and caching reads
 
 [`Host::new`](../../src/host/mod.rs) wires the shared store, peer handler,
-and replication engine from [injected capabilities](../../src/host/types.rs).
-The single permit on `storage_write_gate` prevents a concurrent flush from
-making a half-finished publish durable.
+replication engine, and shard replication engine from
+[injected capabilities](../../src/host/types.rs). `Host::start` spawns
+configured background loops; `reconcile_gate` and `shard_reconcile_gate`
+serialize their passes separately, while the single permit on
+`storage_write_gate` prevents a concurrent flush from making a half-finished
+publish durable.
 
 ## Write transaction
 

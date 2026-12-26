@@ -45,12 +45,23 @@ pub const OP_LIST_ROOTS: OperationId = OperationId::from_static("v1.roots.list")
 /// mutates or deletes `LocalStore` directly (ADR 0006).
 pub const OP_ANNOUNCE_ROOT: OperationId = OperationId::from_static("v1.roots.announce");
 
-/// Return `true` if `op` is a Stage 2 control-plane peer operation distinct
-/// from [`OP_GET_OBJECT`] object-payload transfers (for ADR 0008
-/// `control_traffic_fraction` telemetry).
+/// Return `true` if `op` is a control-plane peer operation distinct from bulk
+/// object/shard data transfers (`OP_GET_OBJECT`, `OP_GET_SHARD_OBJECTS`), for
+/// ADR 0008 `control_traffic_fraction` telemetry.
 #[must_use]
 pub fn is_control_operation(op: &OperationId) -> bool {
-    op == &OP_HAS_OBJECT || op == &OP_LIST_ROOTS || op == &OP_ANNOUNCE_ROOT
+    op == &OP_HAS_OBJECT
+        || op == &OP_LIST_ROOTS
+        || op == &OP_ANNOUNCE_ROOT
+        || crate::shard_wire::is_shard_control_operation(op)
+}
+
+/// Return `true` if `op` is a bulk object or shard data-plane transfer
+/// operation (`OP_GET_OBJECT`, `OP_GET_SHARD_OBJECTS`) excluded from ADR 0008
+/// `control_traffic_fraction`.
+#[must_use]
+pub fn is_payload_operation(op: &OperationId) -> bool {
+    op == &OP_GET_OBJECT || crate::shard_wire::is_shard_payload_operation(op)
 }
 
 /// Unstable Stage 1/2 draft peer wire framing version (`0x80..=0xFE` draft
@@ -338,7 +349,7 @@ pub fn encode_get_object_response_from_arc(raw_object_bytes: Arc<[u8]>) -> Bytes
     Bytes::from_owner(raw_object_bytes)
 }
 
-fn check_wire_version_for_encode(policy: FormatPolicy) -> Result<(), PeerWireError> {
+pub(crate) fn check_wire_version_for_encode(policy: FormatPolicy) -> Result<(), PeerWireError> {
     if !policy.allows_draft() {
         return Err(PeerWireError::DraftNotAllowed {
             version: PEER_WIRE_VERSION_DRAFT_V1,
@@ -347,7 +358,7 @@ fn check_wire_version_for_encode(policy: FormatPolicy) -> Result<(), PeerWireErr
     Ok(())
 }
 
-fn split_and_validate_wire_version<'a>(
+pub(crate) fn split_and_validate_wire_version<'a>(
     bytes: &'a [u8],
     max_len: usize,
     empty_detail: &'static str,
@@ -379,7 +390,7 @@ fn split_and_validate_wire_version<'a>(
     }
 }
 
-fn encode_single_cid_frame(cid: &Cid) -> Bytes {
+pub(crate) fn encode_single_cid_frame(cid: &Cid) -> Bytes {
     let cid_bytes = cid.as_canonical_bytes();
     let mut buf = Vec::with_capacity(1 + cid_bytes.len());
     buf.push(PEER_WIRE_VERSION_DRAFT_V1);
@@ -387,7 +398,7 @@ fn encode_single_cid_frame(cid: &Cid) -> Bytes {
     Bytes::from(buf)
 }
 
-fn decode_single_cid_frame(
+pub(crate) fn decode_single_cid_frame(
     bytes: &[u8],
     max_len: usize,
     empty_detail: &'static str,

@@ -1215,70 +1215,15 @@ impl Host {
         fail_closed_on_incomplete: bool,
         host_cancel: &collective_runtime::CancellationToken,
     ) -> Result<(BTreeSet<Cid>, bool), RetireError> {
-        let mut retained: BTreeSet<Cid> = BTreeSet::new();
-        let mut queue: VecDeque<Cid> = VecDeque::new();
-        let mut complete = true;
-        for root in roots {
-            if retained.insert(root.clone()) {
-                queue.push_back(root.clone());
-            }
-        }
-
-        while let Some(cid) = queue.pop_front() {
-            if let Err(source) = validate_cid_verifiable(&cid, self.config.policy) {
-                if fail_closed_on_incomplete {
-                    return Err(RetireError::UnverifiableRetainedCid { at: cid, source });
-                }
-                complete = false;
-                continue;
-            }
-            let raw_bytes = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(self.store.get_object(&cid)),
-            )
-            .await
-            {
-                Either::First(()) => return Err(RetireError::ShutDown),
-                Either::Second(Ok(bytes)) => bytes,
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnavailableRetainedObject { at: cid.clone() });
-                    }
-                    complete = false;
-                    continue;
-                }
-                Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
-            };
-
-            match verify_and_decode_envelope(
-                &cid,
-                &raw_bytes,
-                &self.config.bounds,
-                self.config.policy,
-            ) {
-                Ok(envelope) => {
-                    for link in envelope.links() {
-                        if retained.insert(link.clone()) {
-                            queue.push_back(link.clone());
-                        }
-                    }
-                }
-                Err(ObjectError::UnknownEnvelopeVersion { version }) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnknownRetainedChildren { at: cid, version });
-                    }
-                    complete = false;
-                }
-                Err(ObjectError::CidMismatch { expected, actual }) => {
-                    return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
-                        format!("local object CID mismatch: expected {expected}, actual {actual}"),
-                    )));
-                }
-                Err(source) => return Err(RetireError::Object { cid, source }),
-            }
-        }
-
-        Ok((retained, complete))
+        collect_local_retained_cids_in_store(
+            self.store.as_ref(),
+            &self.config.bounds,
+            self.config.policy,
+            roots,
+            fail_closed_on_incomplete,
+            host_cancel,
+        )
+        .await
     }
 
     async fn lookup_candidate_size(
@@ -1491,4 +1436,73 @@ impl Host {
             }
         }
     }
+}
+
+pub(crate) async fn collect_local_retained_cids_in_store(
+    store: &dyn collective_storage::LocalStore,
+    bounds: &collective_object::ObjectBounds,
+    policy: collective_object::FormatPolicy,
+    roots: &BTreeSet<Cid>,
+    fail_closed_on_incomplete: bool,
+    host_cancel: &collective_runtime::CancellationToken,
+) -> Result<(BTreeSet<Cid>, bool), RetireError> {
+    let mut retained: BTreeSet<Cid> = BTreeSet::new();
+    let mut queue: VecDeque<Cid> = VecDeque::new();
+    let mut complete = true;
+    for root in roots {
+        if retained.insert(root.clone()) {
+            queue.push_back(root.clone());
+        }
+    }
+
+    while let Some(cid) = queue.pop_front() {
+        if let Err(source) = validate_cid_verifiable(&cid, policy) {
+            if fail_closed_on_incomplete {
+                return Err(RetireError::UnverifiableRetainedCid { at: cid, source });
+            }
+            complete = false;
+            continue;
+        }
+        let raw_bytes = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(store.get_object(&cid)),
+        )
+        .await
+        {
+            Either::First(()) => return Err(RetireError::ShutDown),
+            Either::Second(Ok(bytes)) => bytes,
+            Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                if fail_closed_on_incomplete {
+                    return Err(RetireError::UnavailableRetainedObject { at: cid.clone() });
+                }
+                complete = false;
+                continue;
+            }
+            Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+        };
+
+        match verify_and_decode_envelope(&cid, &raw_bytes, bounds, policy) {
+            Ok(envelope) => {
+                for link in envelope.links() {
+                    if retained.insert(link.clone()) {
+                        queue.push_back(link.clone());
+                    }
+                }
+            }
+            Err(ObjectError::UnknownEnvelopeVersion { version }) => {
+                if fail_closed_on_incomplete {
+                    return Err(RetireError::UnknownRetainedChildren { at: cid, version });
+                }
+                complete = false;
+            }
+            Err(ObjectError::CidMismatch { expected, actual }) => {
+                return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                    format!("local object CID mismatch: expected {expected}, actual {actual}"),
+                )));
+            }
+            Err(source) => return Err(RetireError::Object { cid, source }),
+        }
+    }
+
+    Ok((retained, complete))
 }

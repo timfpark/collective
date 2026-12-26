@@ -11,11 +11,10 @@ use collective_object::{
     ShardDescriptor, ShardError, ShardId, ShardOverflowField, VerifiedManifest,
     verify_and_decode_shard_descriptor, verify_manifest,
 };
-use collective_runtime::{CancellationToken, Either, select_biased};
+use collective_runtime::{CancellationToken, Either, select_biased, select_biased_3};
 use collective_storage::{LocalStoreError, ShardVerificationError};
 use collective_transport::{PeerId, TransportError};
 
-use crate::host::Host;
 use crate::peer::validate_cid_verifiable;
 use crate::shard::config::{
     ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionTelemetry, ShardIntakeCaps,
@@ -24,16 +23,36 @@ use crate::shard::error::{ShardAdmissionError, ShardFetchError};
 use crate::shard::fetch::{ShardFetchRequest, ShardFetchSource};
 use crate::shard::metadata::{SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE};
 use crate::shard::release::ArcPageLookup;
+use crate::shard::state::ShardRuntime;
+
+/// Per-shard tracking generation and cancellation token propagated from
+/// reconciliation into `admit_shard_inner` so concurrent `release_shard` or
+/// `untrack_shard` aborts stale admissions cleanly before `flush()` or
+/// `record_admitted_shard`.
+#[derive(Clone)]
+pub(crate) struct ShardTrackGuard {
+    pub(crate) track_gen: u64,
+    pub(crate) cancel: CancellationToken,
+}
 
 #[derive(Clone)]
 pub(crate) struct AdmissionCancel {
     host: CancellationToken,
     caller: Option<CancellationToken>,
+    shard: Option<CancellationToken>,
 }
 
 impl AdmissionCancel {
-    pub(crate) const fn new(host: CancellationToken, caller: Option<CancellationToken>) -> Self {
-        Self { host, caller }
+    pub(crate) const fn new(
+        host: CancellationToken,
+        caller: Option<CancellationToken>,
+        shard: Option<CancellationToken>,
+    ) -> Self {
+        Self {
+            host,
+            caller,
+            shard,
+        }
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -42,21 +61,39 @@ impl AdmissionCancel {
                 .caller
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
+            || self
+                .shard
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
     }
 
     pub(crate) fn fetch_token(&self) -> CancellationToken {
-        self.caller
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| self.host.clone())
+        if let Some(shard) = &self.shard {
+            shard.child_token()
+        } else if let Some(caller) = &self.caller {
+            caller.child_token()
+        } else {
+            self.host.child_token()
+        }
     }
 
     pub(crate) async fn cancelled(&self) {
-        match &self.caller {
-            Some(caller) => {
+        match (&self.caller, &self.shard) {
+            (Some(caller), Some(shard)) => {
+                let _ = select_biased_3(
+                    pin!(self.host.cancelled()),
+                    pin!(caller.cancelled()),
+                    pin!(shard.cancelled()),
+                )
+                .await;
+            }
+            (Some(caller), None) => {
                 let _ = select_biased(pin!(self.host.cancelled()), pin!(caller.cancelled())).await;
             }
-            None => {
+            (None, Some(shard)) => {
+                let _ = select_biased(pin!(self.host.cancelled()), pin!(shard.cancelled())).await;
+            }
+            (None, None) => {
                 self.host.cancelled().await;
             }
         }
@@ -302,7 +339,7 @@ pub(crate) fn overflow_admission_err(
     )
 }
 
-impl Host {
+impl ShardRuntime {
     pub(crate) async fn fetch_and_verify_descriptor(
         &self,
         shard_id: &ShardId,
@@ -330,7 +367,7 @@ impl Host {
                     shard_id,
                     &local_bytes,
                     shard_bounds,
-                    self.config.policy,
+                    self.policy,
                 ) {
                     Ok(desc) => return Ok((desc, local_bytes)),
                     Err(err) if err.is_peer_fault() => {
@@ -369,12 +406,14 @@ impl Host {
             }
             let mut excluded = telemetry.penalized_peers.clone();
             excluded.extend(item_excluded.iter().cloned());
+            let fetch_cancel = cancel.fetch_token();
+            let _fetch_guard = fetch_cancel.drop_guard();
             let request = ShardFetchRequest {
                 shard_id: shard_id.clone(),
                 max_item_bytes: shard_bounds.max_descriptor_bytes,
                 attempt: retries,
                 excluded_peers: excluded,
-                cancel: cancel.fetch_token(),
+                cancel: fetch_cancel,
             };
             let fetched = match select_biased(
                 pin!(cancel.cancelled()),
@@ -429,7 +468,7 @@ impl Host {
                 shard_id,
                 &fetched.raw_bytes,
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(desc) => {
                     return Ok((desc, Arc::from(fetched.raw_bytes.as_ref())));
@@ -493,7 +532,7 @@ impl Host {
                 descriptor,
                 &ArcPageLookup(&pages),
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(ManifestVerification::Complete(verified)) => return Ok((verified, pages)),
                 Ok(ManifestVerification::Incomplete { missing_pages }) => {
@@ -551,13 +590,8 @@ impl Host {
                 return Err(ShardAdmissionError::cancelled(telemetry.clone()));
             }
             Either::Second(Ok(Some(local_bytes))) => {
-                if verify_page_cid_within_bounds(
-                    page_cid,
-                    &local_bytes,
-                    shard_bounds,
-                    self.config.policy,
-                )
-                .is_ok()
+                if verify_page_cid_within_bounds(page_cid, &local_bytes, shard_bounds, self.policy)
+                    .is_ok()
                 {
                     return Ok(local_bytes);
                 }
@@ -572,7 +606,7 @@ impl Host {
             }
         }
 
-        if let Err(err) = map_verifiability_to_shard_error(page_cid, self.config.policy) {
+        if let Err(err) = map_verifiability_to_shard_error(page_cid, self.policy) {
             return Err(ShardAdmissionError::unquarantined_verification(
                 shard_id,
                 ShardVerificationError::Shard(err),
@@ -589,12 +623,14 @@ impl Host {
             }
             let mut excluded = telemetry.penalized_peers.clone();
             excluded.extend(item_excluded.iter().cloned());
+            let fetch_cancel = cancel.fetch_token();
+            let _fetch_guard = fetch_cancel.drop_guard();
             let request = ShardFetchRequest {
                 shard_id: shard_id.clone(),
                 max_item_bytes: shard_bounds.max_manifest_page_bytes,
                 attempt: retries,
                 excluded_peers: excluded,
-                cancel: cancel.fetch_token(),
+                cancel: fetch_cancel,
             };
             let fetched = match select_biased(
                 pin!(cancel.cancelled()),
@@ -649,7 +685,7 @@ impl Host {
                 page_cid,
                 &fetched.raw_bytes,
                 shard_bounds,
-                self.config.policy,
+                self.policy,
             ) {
                 Ok(()) => return Ok(Arc::from(fetched.raw_bytes.as_ref())),
                 Err(err) if err.is_peer_fault() => {

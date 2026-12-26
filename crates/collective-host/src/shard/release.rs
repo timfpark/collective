@@ -22,7 +22,7 @@ use crate::shard::metadata::{
     RetainedShardRecord, SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE,
     SHARD_RETENTION_NAMESPACE, decode_shard_id_key,
 };
-use crate::shard::state::CacheReservationGuard;
+use crate::shard::state::{CacheReservationGuard, ShardRuntime};
 
 type DeletedMetadataBackup = (MetadataNamespace, Vec<u8>, Arc<[u8]>);
 type ReleaseObjectDelete = (Cid, Option<Arc<[u8]>>, u64);
@@ -287,7 +287,16 @@ impl Host {
             .cloned()
             .collect();
         if retained_to_release.is_empty() {
-            return Ok(ShardReleaseOutcome::default());
+            let untracked_shards = if options.untrack_shards {
+                let targets: Vec<ShardId> = target_shards.into_iter().collect();
+                self.shard_control.record_released_shards(&targets)
+            } else {
+                Vec::new()
+            };
+            return Ok(ShardReleaseOutcome {
+                untracked_shards,
+                ..ShardReleaseOutcome::default()
+            });
         }
         let releasing_set: BTreeSet<ShardId> = retained_to_release.iter().cloned().collect();
 
@@ -631,8 +640,16 @@ impl Host {
             self.remove_reachability_cids(&deleted_objects);
         }
 
+        let untracked_shards = if options.untrack_shards {
+            let targets: Vec<ShardId> = target_shards.into_iter().collect();
+            self.shard_control.record_released_shards(&targets)
+        } else {
+            Vec::new()
+        };
+
         Ok(ShardReleaseOutcome {
             released_shards: retained_to_release,
+            untracked_shards,
             deleted_descriptor_shards,
             deleted_manifest_pages,
             preserved_manifest_pages,
@@ -644,13 +661,6 @@ impl Host {
         })
     }
 
-    /// Collect all object and manifest-page CIDs owned by retained shards
-    /// (excluding `exclude_shards`), active concurrent shard admissions
-    /// (excluding `exclude_active`), and active cache reservations.
-    ///
-    /// Shared by [`Host::retire_roots`] and admission rollback cleanup so
-    /// edition retirement and rollback never delete objects still referenced by
-    /// retained shards, active admissions, or cache reservations.
     pub(crate) async fn collect_retained_shard_protected_refs(
         &self,
         exclude_retained: &BTreeSet<ShardId>,
@@ -658,93 +668,14 @@ impl Host {
         fail_closed_on_incomplete: bool,
         host_cancel: &CancellationToken,
     ) -> Result<ProtectedShardRefs, RetireError> {
-        let mut object_cids = self.shard_state.protected_object_cids(exclude_active);
-        let mut manifest_page_cids = self
-            .shard_state
-            .protected_manifest_page_cids(exclude_active);
-        let mut complete = true;
-
-        let retention_keys = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.list_metadata_keys(&SHARD_RETENTION_NAMESPACE)),
-        )
-        .await
-        {
-            Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(Ok(keys)) => keys,
-            Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
-        };
-
-        if retention_keys.is_empty() {
-            return Ok(ProtectedShardRefs {
-                object_cids,
-                manifest_page_cids,
-                complete,
-            });
-        }
-
-        let shard_bounds = ShardBounds {
-            max_raw_object_bytes: self.config.bounds.max_raw_object_bytes,
-            ..ShardBounds::DRAFT_DEFAULT
-        };
-
-        for key in retention_keys {
-            let shard_id = match decode_shard_id_key(&key) {
-                Ok(id) => id,
-                Err(err) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::LocalStore(err));
-                    }
-                    complete = false;
-                    continue;
-                }
-            };
-            if exclude_retained.contains(&shard_id) {
-                continue;
-            }
-            match load_local_shard_metadata(
-                self.store.as_ref(),
-                &shard_id,
-                &shard_bounds,
-                self.config.policy,
+        self.shard_runtime()
+            .collect_retained_shard_protected_refs(
+                exclude_retained,
+                exclude_active,
+                fail_closed_on_incomplete,
                 host_cancel,
             )
             .await
-            {
-                Ok(loaded) => {
-                    for page_cid in loaded.manifest_pages.keys() {
-                        manifest_page_cids.insert(page_cid.clone());
-                    }
-                    for entry in loaded.verified_manifest.entries() {
-                        object_cids.insert(entry.object_cid().clone());
-                    }
-                }
-                Err(LoadShardMetadataError::ShutDown) => return Err(RetireError::ShutDown),
-                Err(LoadShardMetadataError::Missing { missing_cid }) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnavailableRetainedObject { at: missing_cid });
-                    }
-                    complete = false;
-                }
-                Err(LoadShardMetadataError::Corrupt(detail)) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
-                            format!("corrupt retained shard {shard_id} metadata: {detail}"),
-                        )));
-                    }
-                    complete = false;
-                }
-                Err(LoadShardMetadataError::LocalStore(err)) => {
-                    return Err(RetireError::LocalStore(err));
-                }
-            }
-        }
-
-        Ok(ProtectedShardRefs {
-            object_cids,
-            manifest_page_cids,
-            complete,
-        })
     }
 
     async fn fail_shard_release_with_rollback(
@@ -789,6 +720,111 @@ impl Host {
                 cleanup_errors,
             }
         }
+    }
+}
+
+impl ShardRuntime {
+    /// Collect all object and manifest-page CIDs owned by retained shards
+    /// (excluding `exclude_shards`), active concurrent shard admissions
+    /// (excluding `exclude_active`), and active cache reservations.
+    ///
+    /// Shared by [`Host::retire_roots`] and admission rollback cleanup so
+    /// edition retirement and rollback never delete objects still referenced by
+    /// retained shards, active admissions, or cache reservations.
+    pub(crate) async fn collect_retained_shard_protected_refs(
+        &self,
+        exclude_retained: &BTreeSet<ShardId>,
+        exclude_active: Option<&ShardId>,
+        fail_closed_on_incomplete: bool,
+        host_cancel: &CancellationToken,
+    ) -> Result<ProtectedShardRefs, RetireError> {
+        let mut object_cids = self.shard_state.protected_object_cids(exclude_active);
+        let mut manifest_page_cids = self
+            .shard_state
+            .protected_manifest_page_cids(exclude_active);
+        let mut complete = true;
+
+        let retention_keys = match select_biased(
+            pin!(host_cancel.cancelled()),
+            pin!(self.store.list_metadata_keys(&SHARD_RETENTION_NAMESPACE)),
+        )
+        .await
+        {
+            Either::First(()) => return Err(RetireError::ShutDown),
+            Either::Second(Ok(keys)) => keys,
+            Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+        };
+
+        if retention_keys.is_empty() {
+            return Ok(ProtectedShardRefs {
+                object_cids,
+                manifest_page_cids,
+                complete,
+            });
+        }
+
+        let shard_bounds = ShardBounds {
+            max_raw_object_bytes: self.bounds.max_raw_object_bytes,
+            ..ShardBounds::DRAFT_DEFAULT
+        };
+
+        for key in retention_keys {
+            let shard_id = match decode_shard_id_key(&key) {
+                Ok(id) => id,
+                Err(err) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::LocalStore(err));
+                    }
+                    complete = false;
+                    continue;
+                }
+            };
+            if exclude_retained.contains(&shard_id) {
+                continue;
+            }
+            match load_local_shard_metadata(
+                self.store.as_ref(),
+                &shard_id,
+                &shard_bounds,
+                self.policy,
+                host_cancel,
+            )
+            .await
+            {
+                Ok(loaded) => {
+                    for page_cid in loaded.manifest_pages.keys() {
+                        manifest_page_cids.insert(page_cid.clone());
+                    }
+                    for entry in loaded.verified_manifest.entries() {
+                        object_cids.insert(entry.object_cid().clone());
+                    }
+                }
+                Err(LoadShardMetadataError::ShutDown) => return Err(RetireError::ShutDown),
+                Err(LoadShardMetadataError::Missing { missing_cid }) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::UnavailableRetainedObject { at: missing_cid });
+                    }
+                    complete = false;
+                }
+                Err(LoadShardMetadataError::Corrupt(detail)) => {
+                    if fail_closed_on_incomplete {
+                        return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
+                            format!("corrupt retained shard {shard_id} metadata: {detail}"),
+                        )));
+                    }
+                    complete = false;
+                }
+                Err(LoadShardMetadataError::LocalStore(err)) => {
+                    return Err(RetireError::LocalStore(err));
+                }
+            }
+        }
+
+        Ok(ProtectedShardRefs {
+            object_cids,
+            manifest_page_cids,
+            complete,
+        })
     }
 }
 

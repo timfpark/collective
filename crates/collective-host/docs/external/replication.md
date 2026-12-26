@@ -16,3 +16,6 @@ durable copies (`k_target`, default 3), discovery, and scheduling.
   `last_replication_error` exposes failures. `protocol_state_diagnostics`
   reports canonical state bytes and index entries for
   [hosting cost](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md).
+
+Whole-DAG replication remains the Stage 2 default. For opt-in full-copy shard
+replication, see [shard admission and replication](./shard.md).

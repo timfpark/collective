@@ -6,9 +6,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectError, verify_and_decode_envelope,
+    Cid, EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectError, ShardBounds,
+    verify_and_decode_envelope,
 };
-use collective_runtime::{BoxFuture, DurationNs};
+use collective_runtime::{BoxFuture, DurationNs, Semaphore};
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, OperationId, PeerContext,
@@ -16,6 +17,8 @@ use collective_transport::{
 };
 
 use crate::replication::{CompletenessCheckError, HostControlState, evaluate_has_object_durable};
+use crate::shard::state::ShardHostState;
+use crate::shard_replication::ShardControlState;
 use crate::wire::{
     ANNOUNCE_ROOT_RESPONSE_BYTES, AnnounceRootRequest, AnnounceRootResponse, GetObjectRequest,
     HAS_OBJECT_RESPONSE_BYTES, HasObjectRequest, HasObjectResponse, ListRootsResponse,
@@ -357,16 +360,18 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 ///   peer.
 #[derive(Clone)]
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
-    transport: T,
-    bounds: ObjectBounds,
-    policy: FormatPolicy,
-    default_timeout: DurationNs,
+    pub(crate) transport: T,
+    pub(crate) bounds: ObjectBounds,
+    pub(crate) shard_bounds: ShardBounds,
+    pub(crate) policy: FormatPolicy,
+    pub(crate) default_timeout: DurationNs,
 }
 
 impl<T> fmt::Debug for PeerClient<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PeerClient")
             .field("bounds", &self.bounds)
+            .field("shard_bounds", &self.shard_bounds)
             .field("policy", &self.policy)
             .field("default_timeout", &self.default_timeout)
             .finish_non_exhaustive()
@@ -375,23 +380,34 @@ impl<T> fmt::Debug for PeerClient<T> {
 
 impl<T: PeerTransport> PeerClient<T> {
     /// Construct a [`PeerClient`] wrapping `transport` with Stage 1 draft
-    /// defaults ([`ObjectBounds::DRAFT_DEFAULT`], [`FormatPolicy::AllowDraft`],
-    /// and [`DEFAULT_CALL_TIMEOUT`]).
+    /// defaults ([`ObjectBounds::DRAFT_DEFAULT`], [`ShardBounds::DRAFT_DEFAULT`],
+    /// [`FormatPolicy::AllowDraft`], and [`DEFAULT_CALL_TIMEOUT`]).
     #[must_use]
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
             bounds: ObjectBounds::DRAFT_DEFAULT,
+            shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
             default_timeout: DEFAULT_CALL_TIMEOUT,
         }
     }
 
     /// Override the normative [`ObjectBounds`] enforced on inbound responses
-    /// (including `max_raw_object_bytes`).
+    /// (including `max_raw_object_bytes`, also aligning
+    /// `shard_bounds.max_raw_object_bytes`).
     #[must_use]
     pub const fn with_bounds(mut self, bounds: ObjectBounds) -> Self {
         self.bounds = bounds;
+        self.shard_bounds.max_raw_object_bytes = bounds.max_raw_object_bytes;
+        self
+    }
+
+    /// Override the normative [`ShardBounds`] enforced on inbound shard
+    /// descriptor and manifest page fetches.
+    #[must_use]
+    pub const fn with_shard_bounds(mut self, shard_bounds: ShardBounds) -> Self {
+        self.shard_bounds = shard_bounds;
         self
     }
 
@@ -414,6 +430,12 @@ impl<T: PeerTransport> PeerClient<T> {
     #[must_use]
     pub const fn bounds(&self) -> &ObjectBounds {
         &self.bounds
+    }
+
+    /// Return the configured normative [`ShardBounds`].
+    #[must_use]
+    pub const fn shard_bounds(&self) -> &ShardBounds {
+        &self.shard_bounds
     }
 
     /// Return the active [`FormatPolicy`].
@@ -823,40 +845,62 @@ impl<T: PeerTransport> PeerClient<T> {
 ///   (none on a standalone handler), not confirmed durable copies.
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
-    store: S,
-    bounds: ObjectBounds,
-    policy: FormatPolicy,
+    pub(crate) store: Arc<S>,
+    pub(crate) bounds: ObjectBounds,
+    pub(crate) shard_bounds: ShardBounds,
+    pub(crate) policy: FormatPolicy,
     control: Option<Arc<HostControlState>>,
+    pub(crate) shard_state: Option<Arc<ShardHostState>>,
+    pub(crate) shard_control: Option<Arc<ShardControlState>>,
+    pub(crate) storage_write_gate: Option<Arc<Semaphore>>,
 }
 
 impl<S> fmt::Debug for HostPeerHandler<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostPeerHandler")
             .field("bounds", &self.bounds)
+            .field("shard_bounds", &self.shard_bounds)
             .field("policy", &self.policy)
             .field("has_control_state", &self.control.is_some())
+            .field("has_shard_state", &self.shard_state.is_some())
+            .field("has_shard_control", &self.shard_control.is_some())
             .finish_non_exhaustive()
     }
 }
 
-impl<S: LocalStore> HostPeerHandler<S> {
+impl<S: LocalStore + 'static> HostPeerHandler<S> {
     /// Construct a read-only [`HostPeerHandler`] backed by `store` using
-    /// [`ObjectBounds::DRAFT_DEFAULT`] and [`FormatPolicy::AllowDraft`].
+    /// [`ObjectBounds::DRAFT_DEFAULT`], [`ShardBounds::DRAFT_DEFAULT`], and
+    /// [`FormatPolicy::AllowDraft`].
     #[must_use]
-    pub const fn new(store: S) -> Self {
+    pub fn new(store: S) -> Self {
         Self {
-            store,
+            store: Arc::new(store),
             bounds: ObjectBounds::DRAFT_DEFAULT,
+            shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
             control: None,
+            shard_state: None,
+            shard_control: None,
+            storage_write_gate: None,
         }
     }
 
     /// Override the normative [`ObjectBounds`] used when inspecting local
-    /// envelopes for `OP_HAS_OBJECT` completeness checks.
+    /// envelopes for `OP_HAS_OBJECT` and shard structural completeness checks
+    /// (also aligning `shard_bounds.max_raw_object_bytes`).
     #[must_use]
     pub const fn with_bounds(mut self, bounds: ObjectBounds) -> Self {
         self.bounds = bounds;
+        self.shard_bounds.max_raw_object_bytes = bounds.max_raw_object_bytes;
+        self
+    }
+
+    /// Override the normative [`ShardBounds`] enforced on inbound shard
+    /// metadata and replica-advertisement checks.
+    #[must_use]
+    pub const fn with_shard_bounds(mut self, shard_bounds: ShardBounds) -> Self {
+        self.shard_bounds = shard_bounds;
         self
     }
 
@@ -872,10 +916,31 @@ impl<S: LocalStore> HostPeerHandler<S> {
         self
     }
 
+    pub(crate) fn with_shard_state(mut self, shard_state: Arc<ShardHostState>) -> Self {
+        self.shard_state = Some(shard_state);
+        self
+    }
+
+    pub(crate) fn with_shard_control(mut self, shard_control: Arc<ShardControlState>) -> Self {
+        self.shard_control = Some(shard_control);
+        self
+    }
+
+    pub(crate) fn with_storage_write_gate(mut self, gate: Arc<Semaphore>) -> Self {
+        self.storage_write_gate = Some(gate);
+        self
+    }
+
     /// Return the configured normative [`ObjectBounds`].
     #[must_use]
     pub const fn bounds(&self) -> &ObjectBounds {
         &self.bounds
+    }
+
+    /// Return the configured normative [`ShardBounds`].
+    #[must_use]
+    pub const fn shard_bounds(&self) -> &ShardBounds {
+        &self.shard_bounds
     }
 
     /// Return the active [`FormatPolicy`].
@@ -886,12 +951,12 @@ impl<S: LocalStore> HostPeerHandler<S> {
 
     /// Borrow the backing [`LocalStore`].
     #[must_use]
-    pub const fn store(&self) -> &S {
-        &self.store
+    pub fn store(&self) -> &S {
+        self.store.as_ref()
     }
 }
 
-fn map_local_store_read_error(err: LocalStoreError) -> TransportError {
+pub(crate) fn map_local_store_read_error(err: LocalStoreError) -> TransportError {
     match err {
         LocalStoreError::UnavailableLocally | LocalStoreError::CorruptLocalData(_) => {
             TransportError::NotFound
@@ -902,7 +967,7 @@ fn map_local_store_read_error(err: LocalStoreError) -> TransportError {
     }
 }
 
-impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
+impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
     fn handle_request<'a>(
         &'a self,
         ctx: &'a PeerContext,
@@ -936,7 +1001,7 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
                     .map_err(|_| TransportError::Rejected)?;
 
                 let response = evaluate_has_object_durable(
-                    &self.store,
+                    self.store.as_ref(),
                     request.cid(),
                     &self.bounds,
                     self.policy,
@@ -1001,6 +1066,10 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
                 .map_err(|_| TransportError::Rejected);
             }
 
+            if let Some(shard_result) = self.handle_shard_request(ctx, &op, payload).await {
+                return shard_result;
+            }
+
             Err(TransportError::Rejected)
         })
     }
@@ -1008,16 +1077,14 @@ impl<S: LocalStore> PeerHandler for HostPeerHandler<S> {
     fn handle_stream<'a>(
         &'a self,
         ctx: &'a PeerContext,
-        _op: OperationId,
-        _payload: Bytes,
+        op: OperationId,
+        payload: Bytes,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async move {
             if ctx.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
-            // Stage 1/2 exposes only bounded request-response operations;
-            // remote stream opens are explicitly rejected.
-            Err(TransportError::Rejected)
+            self.handle_shard_stream(ctx, &op, payload).await
         })
     }
 }

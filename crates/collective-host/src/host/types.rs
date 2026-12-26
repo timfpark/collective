@@ -13,6 +13,7 @@ use collective_transport::{DEFAULT_CALL_TIMEOUT, PeerId, PeerTransport};
 
 use crate::peer::PeerClientError;
 use crate::replication::ReplicationConfig;
+use crate::shard_replication::ShardReplicationConfig;
 
 use super::{PublishAccessEnvelope, normalize_known_peers};
 
@@ -96,6 +97,10 @@ pub struct HostConfig {
     /// configuration. `None` disables the periodic background replication loop
     /// (preserving Stage 1 behavior with zero background network traffic).
     pub replication: Option<ReplicationConfig>,
+    /// Optional ADR 0014 full-copy bare-`ShardId` replication and
+    /// post-departure repair configuration. Defaults to `None` so whole-DAG
+    /// Stage 2 replication remains untouched unless explicitly enabled.
+    pub shard_replication: Option<ShardReplicationConfig>,
 }
 
 impl HostConfig {
@@ -117,6 +122,7 @@ impl HostConfig {
             commit_bounds: CommitBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
             replication: None,
+            shard_replication: None,
         }
     }
 
@@ -198,6 +204,16 @@ impl HostConfig {
     pub fn with_replication(mut self, mut replication: ReplicationConfig) -> Self {
         replication.max_tracked_roots = replication.effective_max_tracked_roots();
         self.replication = Some(replication);
+        self
+    }
+
+    /// Enable and configure ADR 0014 opt-in full-copy shard replication and
+    /// post-departure repair over explicitly supplied or peer-discovered
+    /// bare-`ShardId` cuts.
+    #[must_use]
+    pub fn with_shard_replication(mut self, mut shard_replication: ShardReplicationConfig) -> Self {
+        shard_replication.max_tracked_shards = shard_replication.effective_max_tracked_shards();
+        self.shard_replication = Some(shard_replication);
         self
     }
 }

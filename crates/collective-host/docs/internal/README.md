@@ -11,9 +11,9 @@ exercise it.
 | [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire.rs) |
 | [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history.rs) |
 | [Retirement and garbage collection](./retire.md) | [Edition GC](../../tests/edition_gc.rs) |
-| [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs) |
+| [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
 | [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication.rs) |
-| [Shard admission, quarantine, and release](./shard.md) | [Shard admission](../../tests/shard_admission.rs) |
+| [Shard admission, replication, and release](./shard.md) | [Shard admission](../../tests/shard_admission.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
 
 Keep single-crate tests on contract doubles. See the
 [public guide](../external/README.md) for caller-facing behavior.

@@ -1,8 +1,9 @@
-# Shard admission, quarantine, and release
+# Shard admission, replication, and release
 
 The [shard module](../../src/shard/mod.rs) keeps its inventory outside the
-edition. Follow [`admission.rs`](../../src/shard/admission.rs) for both
-initial admission and repair.
+edition. [`ShardRuntime`](../../src/shard/state.rs) lets `Host` and
+`ShardReplicationEngine` run the exact same [`admission.rs`](../../src/shard/admission.rs)
+pipeline for initial admission, seeding, and repair.
 
 1. Check quarantine and acquire a per-shard slot in
    [`ShardHostState`](../../src/shard/state.rs). Never hold its mutex across
@@ -25,3 +26,22 @@ reserved. Retry with `flush_pending_quarantines`.
 [`release.rs`](../../src/shard/release.rs) preserves shared pages and
 objects. Hold the pending deletion guard through flush or rollback so
 `reserve_cached_objects` cannot reserve an object being deleted.
+
+## Shard replication and release suppression
+
+- [`shard_replication/engine.rs`](../../src/shard_replication/engine.rs)
+  drives periodic and wakeup-triggered reconciliation behind
+  `shard_reconcile_gate`, sharing a per-pass `tainted_peers` set so corrupt
+  or malformed peers are excluded for that pass while honest peers serving
+  publisher-faulty shards are never penalized. `BuiltShardFetchSource` seeds
+  local `BuiltShard` cuts with zero network traffic.
+- [`ShardControlState`](../../src/shard_replication/state.rs) (configured by
+  [`config.rs`](../../src/shard_replication/config.rs)) never holds its mutex
+  across awaits. `ShardTrackGuard` checks tracking generation and
+  cancellation before storage writes and flushes so stale work stops after
+  deliberate release.
+- When `ShardReleaseOptions::untrack_shards` is `true`, `release.rs` records
+  released IDs in `ShardControlState`'s bounded `released_shards` set to
+  suppress `OP_LIST_SHARDS` and `OP_ANNOUNCE_SHARD` re-admission until
+  explicit local opt-in (`track_shard`, `volunteer_shard`, `announce_shard`,
+  or `admit_shard`).

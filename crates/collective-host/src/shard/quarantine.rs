@@ -14,7 +14,7 @@ use collective_storage::{
 };
 
 use crate::host::Host;
-use crate::retire::RetireError;
+use crate::retire::{RetireError, collect_local_retained_cids_in_store};
 use crate::shard::config::{ShardAdmissionOptions, ShardAdmissionTelemetry, ShardRetentionStatus};
 use crate::shard::error::{ShardAdmissionError, ShardRollbackFailure, ShardRollbackOperation};
 use crate::shard::metadata::{
@@ -23,7 +23,7 @@ use crate::shard::metadata::{
     ShardQuarantineRecord, decode_shard_id_key, plan_metadata_write,
 };
 use crate::shard::release::{ArcPageLookup, LoadShardMetadataError, load_local_shard_metadata};
-use crate::shard::state::ShardReservationGuard;
+use crate::shard::state::{ShardReservationGuard, ShardRuntime};
 
 /// Saved metadata rollback entry `(namespace, key, prior_value)`.
 pub(crate) type MetadataBackupEntry = (MetadataNamespace, Vec<u8>, Option<Arc<[u8]>>);
@@ -60,7 +60,7 @@ impl Host {
     /// Returns [`LocalStoreError`] on local storage I/O or corrupt metadata
     /// failure.
     pub async fn is_shard_quarantined(&self, shard_id: &ShardId) -> Result<bool, LocalStoreError> {
-        Ok(self.shard_quarantine_record(shard_id).await?.is_some())
+        self.shard_runtime().is_shard_quarantined(shard_id).await
     }
 
     /// Look up the permanent [`ShardQuarantineRecord`] for `shard_id`, if
@@ -71,6 +71,111 @@ impl Host {
     /// Returns [`LocalStoreError`] on local storage I/O or corrupt quarantine
     /// metadata failure.
     pub async fn shard_quarantine_record(
+        &self,
+        shard_id: &ShardId,
+    ) -> Result<Option<ShardQuarantineRecord>, LocalStoreError> {
+        self.shard_runtime().shard_quarantine_record(shard_id).await
+    }
+
+    /// Persist any in-memory quarantined `ShardId` records whose durable
+    /// `SHARD_QUARANTINE_NAMESPACE` writes were previously deferred due to
+    /// storage capacity limits or active concurrent shard reservations
+    /// (ADR 0014).
+    ///
+    /// Respects all currently active shard `delta_bytes` reservations and
+    /// flushes `LocalStore` atomically (rolling back metadata writes if
+    /// `flush()` fails). Returns the canonically sorted `ShardId`s durably
+    /// persisted by this call; any records that still exceed unreserved
+    /// headroom remain enforced in memory and pending for a future call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on storage I/O or flush failure.
+    pub async fn flush_pending_quarantines(&self) -> Result<Vec<ShardId>, LocalStoreError> {
+        self.shard_runtime().flush_pending_quarantines().await
+    }
+
+    /// Return all permanently quarantined shards known to this host (merging
+    /// in-memory state and durable `SHARD_QUARANTINE_NAMESPACE` records) in
+    /// canonical sorted order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on local storage I/O or corrupt metadata.
+    pub async fn quarantined_shards(
+        &self,
+    ) -> Result<BTreeMap<ShardId, ShardQuarantineRecord>, LocalStoreError> {
+        self.shard_runtime().quarantined_shards().await
+    }
+
+    /// Return canonically sorted `ShardId`s currently recorded durably in
+    /// `SHARD_RETENTION_NAMESPACE` excluding any unflushed volatile admissions.
+    ///
+    /// Call [`Self::is_shard_durably_retained`] or
+    /// [`Self::verify_retained_shard`] to audit per-object crash durability
+    /// and structural completeness before advertising a complete replica.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on local storage I/O or corrupt metadata.
+    pub async fn retained_shards(&self) -> Result<BTreeSet<ShardId>, LocalStoreError> {
+        self.shard_runtime().retained_shards().await
+    }
+
+    /// Return `true` iff `shard_id` satisfies **both** structural completeness
+    /// (ADR 0014 claim 2) **and** crash-durable retention across
+    /// `LocalStore::flush()` (ADR 0014 claim 4), with zero unflushed writes,
+    /// all shard metadata durably committed (`LocalStore::is_metadata_durable`),
+    /// and every owned object durably intact (`LocalStore::is_object_durable`).
+    ///
+    /// Never makes false durable retention claims across crashes, unflushed
+    /// volatile writes, or post-flush local bit-rot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LocalStoreError`] on underlying storage I/O failure.
+    pub async fn is_shard_durably_retained(
+        &self,
+        shard_id: &ShardId,
+    ) -> Result<bool, LocalStoreError> {
+        self.shard_runtime()
+            .is_shard_durably_retained(shard_id)
+            .await
+    }
+
+    /// Audit `shard_id` against all four ADR 0014 claims, separating
+    /// `NotRetained`, `Quarantined`, `Unflushed`, and `Retained` (with live
+    /// structural completeness report and per-object plus metadata crash
+    /// durability).
+    ///
+    /// Serializes against concurrent local storage mutations via
+    /// `storage_write_gate` so inspection never races in-flight admission or
+    /// release writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShardVerificationError`] on underlying storage I/O failure or
+    /// structural/manifest verification failure of local metadata.
+    pub async fn verify_retained_shard(
+        &self,
+        shard_id: &ShardId,
+        options: &ShardAdmissionOptions,
+    ) -> Result<ShardRetentionStatus, ShardVerificationError> {
+        self.shard_runtime()
+            .verify_retained_shard(shard_id, options)
+            .await
+    }
+}
+
+impl ShardRuntime {
+    pub(crate) async fn is_shard_quarantined(
+        &self,
+        shard_id: &ShardId,
+    ) -> Result<bool, LocalStoreError> {
+        Ok(self.shard_quarantine_record(shard_id).await?.is_some())
+    }
+
+    pub(crate) async fn shard_quarantine_record(
         &self,
         shard_id: &ShardId,
     ) -> Result<Option<ShardQuarantineRecord>, LocalStoreError> {
@@ -96,25 +201,11 @@ impl Host {
         }
     }
 
-    /// Persist any in-memory quarantined `ShardId` records whose durable
-    /// `SHARD_QUARANTINE_NAMESPACE` writes were previously deferred due to
-    /// storage capacity limits or active concurrent shard reservations
-    /// (ADR 0014).
-    ///
-    /// Respects all currently active shard `delta_bytes` reservations and
-    /// flushes `LocalStore` atomically (rolling back metadata writes if
-    /// `flush()` fails). Returns the canonically sorted `ShardId`s durably
-    /// persisted by this call; any records that still exceed unreserved
-    /// headroom remain enforced in memory and pending for a future call.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LocalStoreError`] on storage I/O or flush failure.
-    pub async fn flush_pending_quarantines(&self) -> Result<Vec<ShardId>, LocalStoreError> {
+    pub(crate) async fn flush_pending_quarantines(&self) -> Result<Vec<ShardId>, LocalStoreError> {
         if self.is_shut_down() || self.shard_state.pending_quarantines_snapshot().is_empty() {
             return Ok(Vec::new());
         }
-        let host_cancel = self.tasks.cancellation_token();
+        let host_cancel = self.host_cancel();
         let _write_permit = match select_biased(
             pin!(host_cancel.cancelled()),
             pin!(self.storage_write_gate.acquire()),
@@ -226,14 +317,7 @@ impl Host {
         }
     }
 
-    /// Return all permanently quarantined shards known to this host (merging
-    /// in-memory state and durable `SHARD_QUARANTINE_NAMESPACE` records) in
-    /// canonical sorted order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LocalStoreError`] on local storage I/O or corrupt metadata.
-    pub async fn quarantined_shards(
+    pub(crate) async fn quarantined_shards(
         &self,
     ) -> Result<BTreeMap<ShardId, ShardQuarantineRecord>, LocalStoreError> {
         let mut merged = self.shard_state.quarantined_snapshot();
@@ -255,18 +339,8 @@ impl Host {
         Ok(merged)
     }
 
-    /// Return canonically sorted `ShardId`s currently recorded durably in
-    /// `SHARD_RETENTION_NAMESPACE` excluding any unflushed volatile admissions.
-    ///
-    /// Call [`Self::is_shard_durably_retained`] or
-    /// [`Self::verify_retained_shard`] to audit per-object crash durability
-    /// and structural completeness before advertising a complete replica.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LocalStoreError`] on local storage I/O or corrupt metadata.
-    pub async fn retained_shards(&self) -> Result<BTreeSet<ShardId>, LocalStoreError> {
-        let host_cancel = self.tasks.cancellation_token();
+    pub(crate) async fn retained_shards(&self) -> Result<BTreeSet<ShardId>, LocalStoreError> {
+        let host_cancel = self.host_cancel();
         let _write_permit = if self.is_shut_down() {
             None
         } else {
@@ -308,19 +382,7 @@ impl Host {
         Ok(out)
     }
 
-    /// Return `true` iff `shard_id` satisfies **both** structural completeness
-    /// (ADR 0014 claim 2) **and** crash-durable retention across
-    /// `LocalStore::flush()` (ADR 0014 claim 4), with zero unflushed writes,
-    /// all shard metadata durably committed (`LocalStore::is_metadata_durable`),
-    /// and every owned object durably intact (`LocalStore::is_object_durable`).
-    ///
-    /// Never makes false durable retention claims across crashes, unflushed
-    /// volatile writes, or post-flush local bit-rot.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LocalStoreError`] on underlying storage I/O failure.
-    pub async fn is_shard_durably_retained(
+    pub(crate) async fn is_shard_durably_retained(
         &self,
         shard_id: &ShardId,
     ) -> Result<bool, LocalStoreError> {
@@ -334,25 +396,12 @@ impl Host {
         }
     }
 
-    /// Audit `shard_id` against all four ADR 0014 claims, separating
-    /// `NotRetained`, `Quarantined`, `Unflushed`, and `Retained` (with live
-    /// structural completeness report and per-object plus metadata crash
-    /// durability).
-    ///
-    /// Serializes against concurrent local storage mutations via
-    /// `storage_write_gate` so inspection never races in-flight admission or
-    /// release writes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ShardVerificationError`] on underlying storage I/O failure or
-    /// structural/manifest verification failure of local metadata.
-    pub async fn verify_retained_shard(
+    pub(crate) async fn verify_retained_shard(
         &self,
         shard_id: &ShardId,
         options: &ShardAdmissionOptions,
     ) -> Result<ShardRetentionStatus, ShardVerificationError> {
-        let host_cancel = self.tasks.cancellation_token();
+        let host_cancel = self.host_cancel();
         let _write_permit = match select_biased(
             pin!(host_cancel.cancelled()),
             pin!(self.storage_write_gate.acquire()),
@@ -380,12 +429,12 @@ impl Host {
         };
         let _ = RetainedShardRecord::decode(&ret_bytes)?;
 
-        let shard_bounds = options.effective_shard_bounds(self.config.bounds.max_raw_object_bytes);
+        let shard_bounds = options.effective_shard_bounds(self.bounds.max_raw_object_bytes);
         let loaded = match load_local_shard_metadata(
             self.store.as_ref(),
             shard_id,
             &shard_bounds,
-            self.config.policy,
+            self.policy,
             &host_cancel,
         )
         .await
@@ -437,8 +486,8 @@ impl Host {
             &ArcPageLookup(&loaded.manifest_pages),
             self.store.as_ref(),
             &shard_bounds,
-            &self.config.bounds,
-            self.config.policy,
+            &self.bounds,
+            self.policy,
         )
         .await?;
 
@@ -614,7 +663,7 @@ impl Host {
             return cleanup_errors;
         }
 
-        let host_cancel = self.tasks.cancellation_token();
+        let host_cancel = self.host_cancel();
         let has_objects_to_delete = !uncommitted.newly_written_objects.is_empty();
         let has_manifest_pages_to_rollback = uncommitted
             .metadata_backups
@@ -667,9 +716,15 @@ impl Host {
             match self.store.pinned_cids().await {
                 Ok(pins) => {
                     if !pins.is_empty() {
-                        match self
-                            .collect_local_retained_cids(&pins, false, &host_cancel)
-                            .await
+                        match collect_local_retained_cids_in_store(
+                            self.store.as_ref(),
+                            &self.bounds,
+                            self.policy,
+                            &pins,
+                            false,
+                            &host_cancel,
+                        )
+                        .await
                         {
                             Ok((pin_cids, complete)) => {
                                 protected_objects.extend(pin_cids);
