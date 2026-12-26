@@ -2,7 +2,7 @@
 title: Commit history, edition chaining, and mutable collection heads
 description: How Collective chains immutable schema-agnostic editions into commit history and advances living collection heads without a central server or unbounded history retention.
 author: Collective contributors
-ms.date: 2026-12-24
+ms.date: 2026-12-26
 ms.topic: reference
 keywords:
   - adr
@@ -260,6 +260,13 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
    [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) until
    frozen durable specs and cross-language test vectors land.
 
+**Entity identity (amended by [ADR 0016](./0016-application-entity-schemas.md)).**
+`Commit`, `HistoryIndex` and `PolicyRecord` each carry a namespace UUID,
+a local type name and a schema version like any other stored entity. The
+one-byte type and version tags belong only to the existing simulation
+drafts. The names below illustrate the new layout, not durable assignments.
+Detached endorsements and heads are not stored entities.
+
 **Scope and exceptions.** This record governs immutable commit objects,
 edition chaining, visible-link vs. parent-mention garbage-collection rules,
 optional blind history indexes, `AccessEnvelope` composition, self-certifying
@@ -277,7 +284,8 @@ decisions that must satisfy the invariants set here. No runtime implementation
 changes are added by this record.
 
 Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amended 2026-12-26 by [ADR 0016](./0016-application-entity-schemas.md)
 
 *(Amendment note:
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md) — as amended
@@ -391,8 +399,9 @@ Stored Commit object C_i (CID = H(raw_object_bytes))
     ├── payload_codec: (serialization, compression, encryption)
     │     // Encrypted commits default to compression = none (ADR 0010)
     └── Commit entity payload (AEAD-bound to envelope + links + codec)
+        ├── namespace_uuid
         ├── entity_type: commit
-        ├── schema_version: v1
+        ├── schema_version: 1
         ├── data_root: ObjectRef          // Public { cid } | Keyed { cid, key }
         ├── parents: Vec<CommitParentRef> // 0..=max_commit_parents, distinct
         │     // CommitParentRef::Bare  { cid }
@@ -467,10 +476,10 @@ Stored Commit object C_i (CID = H(raw_object_bytes))
    ([ADR 0012](./0012-threat-model-and-privacy-goals.md)).
 7. **Self-contained optional author signature:** When `author` is `Signed`,
    `signature` signs a canonical domain-separated transcript covering
-   `(entity_type, schema_version, data_root, parents, committed_at, message,
-   author.public_key)` — binding every field of the commit payload so an
-   authenticated author assertion remains verifiable offline even if the commit
-   is cited outside any living collection head.
+   `(namespace_uuid, entity_type, schema_version, data_root, parents,
+   committed_at, message, author.public_key)` — binding every field of the
+   commit payload so an authenticated author assertion remains verifiable
+   offline even if the commit is cited outside any living collection head.
 
 ## Parent pointers, visible links, garbage collection, and history retention
 
@@ -538,8 +547,9 @@ Optional HistoryIndex object H_k (encryption = none; ordinary collective-object)
 ├── ObjectEnvelope (host-visible)
 │   └── links: canonical_sort(entries ∪ prev_index)
 └── Payload (encryption = none, bounded)
-    ├── entity_type: history_index
-    ├── schema_version: v1
+    ├── namespace_uuid
+    ├── entity_type: history-index
+    ├── schema_version: 1
     ├── entries: Vec<Cid>          // 1..=max_history_index_entries distinct
     │                              //   bare CIDs (C_i public; E_i private)
     └── prev_index: Option<Cid>    // None for rolling N-edition window;
@@ -707,7 +717,9 @@ day-to-day signed head:
 Tier 1a: PolicyRecord (immutable, signature-free object;
          encryption = none, compression = none; canonical identity = Cid)
 ├── ObjectEnvelope.links: [] at seq 0; [prev_policy_cid] for seq > 0
-├── policy_version (draft 0x80..=0xFE Stage 2; durable 0x01..=0x7F frozen)
+├── namespace_uuid
+├── entity_type: policy-record
+├── policy_version                    // The entity's schema_version
 ├── collection_id: CollectionId       // Implicit H_col(GenesisPolicy) at 0
 ├── policy_seq: u64                   // 0 (GenesisPolicy), then prev + 1
 ├── genesis_salt: [u8; 32]            // Present at policy_seq == 0 only
@@ -764,7 +776,10 @@ Tier 2: SignedHead (mutable protocol record in LocalStore metadata)
   stored bytes can still carry different CIDs under `H1` and `H2` (or
   different writer format defaults) during a migration. Collective closes
   that gap with an explicit, authenticated format-selection rule per policy
-  position:
+  position. The namespaced policy format fixes the namespace UUID and
+  type name; validators must check both. `policy_version` in the record
+  and in `PolicyFormatSpec` is the full variable-length schema version,
+  not a separate one-byte tag:
   - *Genesis (`policy_seq = 0`):* `CollectionId = H_col(raw_bytes(P_0))`
     uniquely commits to `GenesisPolicy`'s exact raw bytes (fixing its own
     envelope, payload codec, and `policy_version`), and
@@ -1483,10 +1498,11 @@ formats ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0003](./0003-storage-objects-and-application-entities.md),
 [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md),
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
-`Commit`, `HistoryIndex`, and `PolicyRecord` are ordinary stored objects using
-registered entity types (`0x80..=0xFE` draft during Stage 2 simulation;
-`0x01..=0x7F` once frozen with cross-language test vectors under
-[ADR 0004](./0004-implementation-language-and-stored-formats.md)), while
+`Commit`, `HistoryIndex`, and `PolicyRecord` are ordinary stored objects.
+[ADR 0016](./0016-application-entity-schemas.md) replaces the planned
+registered one-byte entity types with namespace-qualified names. New
+serializations need new CIDs and matching signing transcripts; existing
+draft bytes and signatures keep their original interpretation.
 `PolicyEndorsement` and `SignedHead` are bounded protocol records stored in
 `LocalStore` metadata (`collection.policies` and `collection.heads`). The
 amendment to [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)
