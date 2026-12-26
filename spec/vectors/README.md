@@ -12,6 +12,7 @@ crates and independent decoders verify against these vectors
 | --- | --- | --- |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for CIDs, envelopes, codecs, `ObjectRef`, and `AccessEnvelope` |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
+| [`draft-directory-v0/`](./draft-directory-v0/README.md) | [`draft-directory-v0.md`](../formats/draft-directory-v0.md) | Canonical directory listings, shared children, name and count limits, invalid fields, link differences and unsupported schemas |
 | [`draft-commit-v0/`](./draft-commit-v0/README.md) | [`draft-commit-v0.md`](../formats/draft-commit-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` transcripts, and `HistoryIndex` |
 | [`draft-collection-v0/`](./draft-collection-v0/README.md) | [`draft-collection-v0.md`](../formats/draft-collection-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `CollectionId`, `PolicyFormatSpec`, `PolicyRecord`, `PolicyEndorsement`, `SignedHead`, two-epoch migrations, and rollback/recovery |
 | [`draft-collection-conflict-v0/`](./draft-collection-conflict-v0/README.md) | [`draft-collection-conflict-v0.md`](../formats/draft-collection-conflict-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, pre-classification `PolicyFormatSpec`, and order-independent escalation |
@@ -20,7 +21,7 @@ crates and independent decoders verify against these vectors
 
 ## Status
 
-`draft-object-v0`, `draft-entity-v0`, `draft-commit-v0`, `draft-collection-v0`,
-`draft-collection-conflict-v0`, `draft-shard-v0`, and `draft-recovery-v0`
-simulation test vectors are committed and verified in CI. No frozen durable
-format vectors are committed yet.
+`draft-object-v0`, `draft-entity-v0`, `draft-directory-v0`, `draft-commit-v0`,
+`draft-collection-v0`, `draft-collection-conflict-v0`, `draft-shard-v0`, and
+`draft-recovery-v0` simulation test vectors are committed and verified in CI.
+No frozen durable format vectors are committed yet.

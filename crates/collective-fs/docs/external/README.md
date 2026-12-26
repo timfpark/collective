@@ -12,5 +12,18 @@ namespace UUID, local type name and version. A child has its own schema.
   references. Only the resulting bare content identifier and stored bytes
   belong at the storage boundary.
 
+## One directory
+
+Build a [directory](../../src/draft/directory.rs) with `Directory::new`
+and pass it to `encode_entity`. The writer accepts any enumeration order,
+not duplicate or case-colliding names. `Directory::decode` checks the
+entire stored directory before `entries` or `lookup` can expose a result.
+Neither operation needs the children.
+
+Use `validate_name` for a single component, not a path. `lookup` matches
+case exactly. Only `Ok(None)` means the name is absent. A hit gives the
+declared kind and child reference, not a guarantee that the child is
+available or has that kind.
+
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.

@@ -1,21 +1,17 @@
 //! Conformance for the test-only schemas in spec/vectors/draft-entity-v0.
 
-use std::fmt::Write;
-use std::path::Path;
+mod common;
 
 use collective_fs::draft::{Decoder, EncodeEntity, decode_entity, encode_entity};
 use collective_fs::{EntityError, RequiredRefs, Schema};
 use collective_object::{
-    Cid, CodecStage, CompressionCodec, EncodedObject, FaultAttribution, FormatPolicy, ObjectBounds,
-    ObjectError, ObjectKey, ObjectRef, SerializationCodec, WriteEncryption,
-    decode_object_ref_prefix, decode_object_with_serialization, decode_uvarint, encode_envelope,
-    encode_object, encode_object_ref_into, encode_object_with_serialization, encode_uvarint,
-    verify_and_decode_envelope,
+    Cid, CodecStage, CompressionCodec, EncodedObject, FaultAttribution, FormatPolicy, ObjectError,
+    ObjectKey, ObjectRef, SerializationCodec, WriteEncryption, decode_object_ref_prefix,
+    decode_uvarint, encode_envelope, encode_object, encode_object_ref_into,
+    encode_object_with_serialization, encode_uvarint, verify_and_decode_envelope,
 };
-use serde_json::Value;
+use common::{BOUNDS, DRAFT, check_step_six_error, hex, read_vector, vectors};
 
-const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
-const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const V1: Schema<'static> = Schema {
     namespace_uuid: 0x5e6b60ed_ed0c_434d_bce7_8e81add6932d_u128.to_be_bytes(),
     entity_type: "address",
@@ -126,82 +122,19 @@ const READERS: &[Decoder<Example>] = &[
     },
 ];
 
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(out, "{byte:02x}").unwrap();
-    }
-    out
-}
-
-fn cids(value: &Value) -> Vec<Cid> {
-    value
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|cid| Cid::from_text(cid.as_str().unwrap()).unwrap())
-        .collect()
-}
-
 #[test]
 fn draft_entity_v0_bytes_cids_and_step_six_results() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/draft-entity-v0");
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["format"], "draft-entity-v0");
+    let (dir, manifest) = vectors("draft-entity-v0");
     let key = ObjectKey::from_array([0; 32]);
     for group in ["valid", "boundary", "malformed"] {
         let rows = manifest[group].as_array().unwrap();
         assert!(!rows.is_empty());
         for row in rows {
             let id = row["id"].as_str().unwrap();
-            let raw = std::fs::read(dir.join(row["file"].as_str().unwrap())).unwrap();
-            assert_eq!(row["raw_hex"], hex(&raw), "{id}");
-            let cid = Cid::from_text(row["cid"].as_str().unwrap()).unwrap();
-            let (reference, encryption) = match row["nonce_byte"].as_u64() {
-                Some(byte) => (
-                    ObjectRef::keyed(cid.clone(), key.clone()),
-                    WriteEncryption::DraftAeadV1 {
-                        key: &key,
-                        nonce: [byte.try_into().unwrap(); 16],
-                    },
-                ),
-                None => (ObjectRef::public(cid.clone()), WriteEncryption::None),
-            };
-            let object = decode_object_with_serialization(
-                &cid,
-                &raw,
-                reference.key(),
-                SerializationCodec::DRAFT_NAMESPACED_V1,
-                &BOUNDS,
-                DRAFT,
-            )
-            .expect(id);
-            assert_eq!(object.links(), cids(&row["links"]), "{id}");
-            assert_eq!(row["entity_hex"], hex(object.entity_bytes()), "{id}");
-
+            let (reference, raw, encryption) = read_vector(&dir, row, &key);
             let result = decode_entity(&reference, &raw, READERS, DRAFT);
             if group == "malformed" {
-                let error = result.expect_err(id);
-                assert_eq!(row["step"], 6);
-                assert_eq!(
-                    row["fault"],
-                    format!("{:?}", error.fault_attribution()),
-                    "{id}"
-                );
-                let kind = match error {
-                    EntityError::Object(ObjectError::MalformedEncoding { .. }) => {
-                        "MalformedEncoding"
-                    }
-                    EntityError::Object(ObjectError::KeyInPlaintext) => "KeyInPlaintext",
-                    EntityError::Object(ObjectError::LinkMismatch { missing, extra }) => {
-                        assert_eq!(missing, cids(&row["missing"]));
-                        assert_eq!(extra, cids(&row["extra"]));
-                        "LinkMismatch"
-                    }
-                    other => panic!("{id}: unexpected error {other}"),
-                };
-                assert_eq!(row["error"], kind, "{id}");
+                check_step_six_error(row, result.expect_err(id));
                 continue;
             }
 
@@ -217,7 +150,7 @@ fn draft_entity_v0_bytes_cids_and_step_six_results() {
             }
             let encoded =
                 encode_entity(&entity, CompressionCodec::NONE, encryption, DRAFT).expect(id);
-            assert_eq!(encoded.cid(), &cid, "{id}");
+            assert_eq!(encoded.cid(), reference.cid(), "{id}");
             assert_eq!(encoded.raw_bytes(), raw, "{id}");
         }
     }
