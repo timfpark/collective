@@ -1,0 +1,44 @@
+[workspace]
+members = [
+    "crates/collective-host",
+    "crates/collective-object",
+    "crates/collective-runtime",
+    "crates/collective-sim",
+    "crates/collective-sim-cli",
+    "crates/collective-storage",
+    "crates/collective-transport",
+]
+default-members = [
+    "crates/collective-host",
+    "crates/collective-object",
+    "crates/collective-runtime",
+    "crates/collective-sim",
+    "crates/collective-sim-cli",
+    "crates/collective-storage",
+    "crates/collective-transport",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/timfpark/collective"
+
+[workspace.dependencies]
+bytes = { version = "1", default-features = false }
+futures-core = { version = "0.3", default-features = false }
+futures-io = { version = "0.3", default-features = false, features = ["std"] }
+rand_core = { version = "0.9", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+subtle = { version = "2.6", default-features = false }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+disallowed_methods = "deny"
+disallowed_macros = "deny"

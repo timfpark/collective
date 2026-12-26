@@ -1,0 +1,1041 @@
+{
+  "format": "draft-object-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-object-v0.md",
+  "valid": [
+    {
+      "id": "cid-draft-sha256-empty",
+      "kind": "cid",
+      "file": "valid/cid-draft-sha256-empty.bin",
+      "raw_hex": "818120e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "cid_text": "818120e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "version": 129,
+      "hash_algorithm": 129,
+      "input_hex": "",
+      "description": "Self-delimiting draft SHA-256 CID over empty byte slice (NIST FIPS 180-4 empty vector)."
+    },
+    {
+      "id": "cid-draft-sha512-empty",
+      "kind": "cid",
+      "file": "valid/cid-draft-sha512-empty.bin",
+      "raw_hex": "818440cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      "cid_text": "818440cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      "version": 129,
+      "hash_algorithm": 132,
+      "input_hex": "",
+      "description": "Self-delimiting draft SHA-512 (0x84) CID over empty byte slice (NIST FIPS 180-4 empty vector)."
+    },
+    {
+      "id": "object-p1-leaf",
+      "kind": "object",
+      "file": "valid/object-p1-leaf.bin",
+      "raw_hex": "81008181000031383930",
+      "cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "31383930",
+      "entity_utf8": "1890",
+      "description": "Minimal leaf page object P1 ('1890') with zero visible links and unencrypted/uncompressed codec."
+    },
+    {
+      "id": "object-q-leaf",
+      "kind": "object",
+      "file": "valid/object-q-leaf.bin",
+      "raw_hex": "8100818100007061676520382074657874",
+      "cid": "8181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "7061676520382074657874",
+      "entity_utf8": "page 8 text",
+      "description": "Leaf page object Q ('page 8 text') shared across editions."
+    },
+    {
+      "id": "object-a-atlas",
+      "kind": "object",
+      "file": "valid/object-a-atlas.bin",
+      "raw_hex": "810081810000746f776e2061746c6173207631",
+      "cid": "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "746f776e2061746c6173207631",
+      "entity_utf8": "town atlas v1",
+      "description": "Atlas leaf object A ('town atlas v1') linked from collection root R1."
+    },
+    {
+      "id": "object-b1-book",
+      "kind": "object",
+      "file": "valid/object-b1-book.bin",
+      "raw_hex": "81028181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf181810000020081812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1008181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+      "cid": "8181207e0580a0babf9c6ddae283ee569e97856b8dfdfa4f40d61282f86b571306b08d",
+      "envelope_version": 129,
+      "links": [
+        "8181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+        "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1"
+      ],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "020081812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1008181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+      "entity_refs_convention": true,
+      "description": "Multi-link book object B1 linking canonically sorted [P1, Q] with tagged ObjectRef::Public payload entries."
+    },
+    {
+      "id": "object-r1-collection",
+      "kind": "object",
+      "file": "valid/object-r1-collection.bin",
+      "raw_hex": "81028181207e0580a0babf9c6ddae283ee569e97856b8dfdfa4f40d61282f86b571306b08d8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a8181000002008181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a008181207e0580a0babf9c6ddae283ee569e97856b8dfdfa4f40d61282f86b571306b08d",
+      "cid": "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68",
+      "envelope_version": 129,
+      "links": [
+        "8181207e0580a0babf9c6ddae283ee569e97856b8dfdfa4f40d61282f86b571306b08d",
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "02008181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a008181207e0580a0babf9c6ddae283ee569e97856b8dfdfa4f40d61282f86b571306b08d",
+      "entity_refs_convention": true,
+      "description": "Collection root R1 linking canonically sorted [A, B1] for end-to-end DAG verification."
+    },
+    {
+      "id": "object-p1-encrypted",
+      "kind": "object",
+      "file": "valid/object-p1-encrypted.bin",
+      "raw_hex": "8100818100810102030405060708090a0b0c0d0e0f104e6a76e4384b1a972c32af7c0628d4974bf990a30680380fb20218b6590cb4de6043f2ae827c3990d6aff3373438455cded639ec5afcf8fdbe8e81f2df3ebb1e2c2efebc",
+      "cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 129
+      },
+      "entity_hex": "31383930",
+      "entity_utf8": "1890",
+      "key_hex": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "nonce_hex": "0102030405060708090a0b0c0d0e0f10",
+      "description": "Encrypted leaf object P1 using draft-aead-v1 (0x81) with fixed 32-byte key and 16-byte nonce."
+    },
+    {
+      "id": "object-b1-encrypted",
+      "kind": "object",
+      "file": "valid/object-b1-encrypted.bin",
+      "raw_hex": "81028181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b4592281810081a1a2a3a4a5a6a7a8a9aaabacadaeafb06856e127b1cccddae11eaf30d39220b669d11c61ea516a66d444da2572b06b8f63af7f80fc4e33096af886aecad03c945a1687d7bc21f6777f65c7a2a3cc8d22fcec2528f724dc53d047a349f5135566213ea8e870ca7b354e5328139fc726445b27d20e4b6619f82d3a6759f6c759d4f12f81583bfa3d38af7a4655897b62fe3d0ac3e5dcde37f7043a8f04bcb4a91fd2750e181d1dd47b426c92771ca016d36493bbc9418a809d55a6",
+      "cid": "8181204e41cfbfaa43b4d8a73fbab20017c483d6cb91f3af488a223d58ad0f953be16b",
+      "envelope_version": 129,
+      "links": [
+        "8181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+        "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922"
+      ],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 129
+      },
+      "entity_hex": "02018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922201112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30008181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+      "key_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "nonce_hex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0",
+      "entity_refs_convention": true,
+      "description": "Encrypted multi-link book B1_enc binding non-empty visible links in AEAD associated data and mixing Keyed + Public ObjectRefs."
+    },
+    {
+      "id": "object-foreign-child-link",
+      "kind": "object",
+      "file": "valid/object-foreign-child-link.bin",
+      "raw_hex": "810381812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1818230abababababababababababababababababababababababababababababababababababababababababababababababab828314cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd818100006d697865642d686173682d706172656e74",
+      "cid": "818120f9cb7aa1ca53e5a6bd0a1f30dbe1dc98137aec6c3ad5d5988d241cdc7fa026da",
+      "envelope_version": 129,
+      "links": [
+        "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+        "818230abababababababababababababababababababababababababababababababababababababababababababababababab",
+        "828314cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      ],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "6d697865642d686173682d706172656e74",
+      "entity_utf8": "mixed-hash-parent",
+      "foreign_links": true,
+      "description": "Parent envelope containing self-delimiting child CIDs with unfamiliar hash algorithm (0x82, 48B) and unfamiliar CID version (0x82, 20B) per ADR 0009."
+    },
+    {
+      "id": "object-compressed-rle",
+      "kind": "object",
+      "file": "valid/object-compressed-rle.bin",
+      "raw_hex": "8100818181002d02313839a7300021",
+      "cid": "8181201da202cc21d8103f8ab237d256f4cf05fc8ce642292441e1595ff66594bdcb1a",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 129,
+        "encryption": 0
+      },
+      "entity_hex": "313839303030303030303030303030303030303030303030303030303030303030303030303030303030303021",
+      "entity_utf8": "18900000000000000000000000000000000000000000!",
+      "description": "Compressed object using unstable Stage 1 draft-rle-v1 (0x81) compression."
+    },
+    {
+      "id": "object-ref-public",
+      "kind": "object_ref",
+      "file": "valid/object-ref-public.bin",
+      "raw_hex": "0081812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "variant": "public",
+      "cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "description": "Tagged canonical ObjectRef::Public (tag 0x00 + CID, zero key bytes)."
+    },
+    {
+      "id": "object-ref-keyed",
+      "kind": "object_ref",
+      "file": "valid/object-ref-keyed.bin",
+      "raw_hex": "018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922201112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "variant": "keyed",
+      "cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "key_hex": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "description": "Tagged canonical ObjectRef::Keyed (tag 0x01 + CID + uvarint(32) + 32-byte key)."
+    },
+    {
+      "id": "access-envelope-payload",
+      "kind": "access_envelope_payload",
+      "file": "valid/access-envelope-payload.bin",
+      "raw_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "target_cid": "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68",
+      "slots_hex": [
+        "01aabbccddeeff001122334455667788",
+        "88ffeeddccbbaa009988776655443322"
+      ],
+      "subgroup_links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8"
+      ],
+      "roster_hex": "cafebabe01020304",
+      "depth": 1,
+      "description": "Canonical AccessEnvelope entity payload with 2 sorted anonymous slots, 1 subgroup link, and encrypted roster."
+    },
+    {
+      "id": "access-envelope-object",
+      "kind": "access_envelope_object",
+      "file": "valid/access-envelope-object.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881810000818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "cid": "8181204266b746f49b7ca6252bdf0a9d728a3e7d689dcefecc4b2b7659681f0f719fe1",
+      "links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "target_cid": "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68",
+      "slots_hex": [
+        "01aabbccddeeff001122334455667788",
+        "88ffeeddccbbaa009988776655443322"
+      ],
+      "subgroup_links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8"
+      ],
+      "roster_hex": "cafebabe01020304",
+      "depth": 1,
+      "description": "Full stored AccessEnvelope object E1 (encryption = none, visible links = sort([G1, R1]), depth 1)."
+    }
+  ],
+  "boundary": [
+    {
+      "id": "cid-draft-sha512-canonical-64b",
+      "kind": "cid",
+      "file": "boundary/cid-draft-sha512-canonical-64b.bin",
+      "raw_hex": "818440ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+      "cid_text": "818440ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+      "version": 129,
+      "hash_algorithm": 132,
+      "input_hex": "616263",
+      "description": "Exact canonical 64-byte digest boundary (67 binary bytes / 134 lowercase hex chars) for draft-sha512 (0x84) over NIST FIPS 180-4 'abc' vector."
+    },
+    {
+      "id": "object-empty-entity",
+      "kind": "object",
+      "file": "boundary/object-empty-entity.bin",
+      "raw_hex": "810081810000",
+      "cid": "818120a614e210265f2a9234ed0f9445490281eb9b9d5f57162a93745077546b127e2d",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "",
+      "entity_utf8": "",
+      "description": "Minimum valid draft-object-v0 stored object: 0 links and 0-byte entity (6 bytes total)."
+    },
+    {
+      "id": "object-128-links",
+      "kind": "object",
+      "file": "boundary/object-128-links.bin",
+      "raw_hex": "8180018181200179a9b8be9c016e595f44c65e3c814f8575487d290a58f3fffc4f47f8e149a7818120024d2f6ff874d665e8c1d461a468f80f6d6eb7a9bbb5cbe9da5cf9bfa4278bb181812003c4bf457770e1d58d53b81835faa4c5c7913aef9fc0189afa4eacae79306f7d8181200ac19f9da1d52b1843048da08e8cfe86e18268c8d7702305c26dc22d0833b47a8181200ae4dd7e579ae5778b73349ab3a9b24b804f4d3bdbdb25e5dc403cf458517bd68181200afa103366620760f3873f17979cc80e013c84777923881f0aa3c74f314e82ce8181200b463893eb68eec39c2075d6dc603443a9061fdd9a901daf0e3fcf49584f52058181200d957eafa28247abdaac11fa1b2263ffa1e7298a87c2c059fb65a1d99da9d3df8181200de7e7c8de2238a1c51cff62e75a64d85f9a0ff3d676677bfd6f2f847785f8c48181200eb33a6628d97d96fa57fc40ff3c9ffed46e1e32454de82b6accfb6e6b1fc99b8181200fa2e82aa6dc20de4225fda0bc26a398b70b818ee95241d52f10d31f8f570b1c8181201797b348b1850c7f8a46f42b959ba9c79b5f66a7a99525255d56fde7f82d6cff8181201a22f6ff133936fb3c723e950b4dba5baca23a48d7b3b1034e651506e29e15e38181201b31cebe5f80b44027b9efc4de156d4e240452a4b47ccd8429833c4e67e089308181201bb6b5387b19c6752a0123db7f137dafcd598a6b9465a492b01c0eafa6f8f503818120220ab7225c5f2e1f7f84ce80ad6a636e9fb01de16fbca31fdacc7c37791182dc818120231fa046c4eeaced874c3cd42ae164c11f54f5722854537416a0018c24fcf9688181202323e4f583c35edf5a93d3dfb6e1a2338fd7b37e3cb6f3cb2c8c308ffad84ca781812025ad9b65133c1a102d024033194210b55aafcc3bc7215eecf6fe8e85dcb724dc8181202a47e791707d4b65f03ec30afe9101c704d026cb0a073fbdbd59b8863291540e8181202a7a02fe96b2beb1d81c8276a19700d7b509cce3638c3b905970de049c0bad5d8181202a9f8a7faeb9c70b5c501a033e68d0a21c4698ecc30951db5b7845464267a18d8181202b3034d1bee9a43cef8ed3ab406bfd15c46069bf5d47aae3d303eff40c3cc0ac8181202db95cdd928c2f2d8d36f5bf1750d24032c0bbc058e5a9d96627b8b8f5d3d8c88181202ea1ddc3e977e3670d6e002c1de26f4a74cd597c06dad3a779098ecf5f7e272c8181202f71d4bf52eedcea98c1768779360aabc940041ae29a316e5cc82549f47b8ad7818120320e6fc84056e52186e688ec012c66d66c3545f5888f58f9f07abad5ebcc3b7b81812033b365200e3fd3fcfd4681cf8659fe16e611a4c59be5427f2e8bf9c18dc9210481812036f56219e35476ea48b835539bafa75181a9ca211b8401c9b20170a09287a12881812038c3667766e8ba0a97a1074a5bf30a4cf5e3117807d6fee759f5f35ad84caf468181203c077d7bc1972afe44ba454982dac4aee22256e502b191d31ec860c4624463428181203c151f95ea2142272d2bca02952f5e568394e63e07b77168da932f4208282214818120409c22566d4102df575acb6e9028a908d88f8ce278342f7aa976396f8bc088f08181204255fbecba086e907344d7f0e66e624690ad10b2e8d14a13660754b792cadd70818120448fb7e491c2faf489b16f14ec27841d7b084b157a8e3d7b3b2dbcb9e705a0cc8181204542401243aa34d0b68229828e5d55f1090a760d9a3590ecb1d37a522ffe109481812048e5a00d0e010bf9b521e9a8057b35600d55efe2d046cb43b19123a8e01b3d558181204b2776a8282b8f4655a24ed970988f1e7bbee582d8f8c87e834399eaa1dcca458181204d11e47d93f18c38e12c1dd262b672ef58777182e0dd21c5a14be5516ac36c928181204f091c8cb242b3bf5ea0bcdde6a9768f614bb0b29f6c5093cae55d47945483b98181205025f2a8cd0ac7d89ab9702f149c3b74b7329cbcd54149668b8136272ceed1c6818120535a67a62a6f60d8b10f8eda66dc342f176f8f18ecd9c3e263f7261c8276b979818120544cd8915cea9239be5c9332fc4814d630d3c6818dc2f7916713d329329ddb0f8181205814be189abc4f7ec84f9f0990dc7aee5dcd5d5b236f8949dd6a9e679e83d4b7818120594c3e4197ff9187a2bd3e5730c7e7287f1314c9156109a13c738554e503acfc8181205964941bdd037c86740f9c86613a97eee6846f14b5d02afad35384b189b7fff98181205a77fb59a46efbfe65b4869d329259e3f6cbec1dd66112bdfee386ff73df6ae28181205e221798337749e7d7cd5f36c85a5dc8877b7fbfaea7edd74466946dca8931a68181205fc3944159a19e988c83d814e32807d66ac7ff4841a77e4bdfe0d44aa1b7a0c281812061ce077d82732cdd3bbb79727b9bb08372894489a43cab70a516ab2cced72abb818120655ef756b69d916c8b06c086bc51e7bb9eac49fbe68fa38e22090ebf77387339818120685cf8b11f684dd2452325292d14b88451976b87cee9c2ae6f84dd61965c620e8181206acab4dfb76ee8ce778ad353f3b6d06ab96c6add9556bd538da83f78216f1cbc8181206b58de4f019526ed2e8406d9797482bf4e5c8af51d5147f9fa34ada2e673f9e28181207012a6ed14e3ced687443c8532be4278f1c3e164d3a4a48088ac770279d0712881812072924b711e48a02cc3b96e27fb9a187091970909edb0bb7ca8ec5caa38b36ce681812072e5071b3e19089371b3e8b17fb975ba9bf1a09d0149fb0436d65a14d4ec4fe48181207747587eb226cee50feb3f5519066ddc064ca10a50d5384b61bdc7bbf77626198181207804561706da844cb7a9f71ad3dd97e4cd1cfeeb9b49c8d504d3ecef3d472a8e8181207bdcfb6988e5e99edac306e3f266b4b1ced64be899bc100326d5564f9da9524681812082ab8c0f286583e564633032b665fa2c3c0d5a12a733c4bf29fb19b89585b9d58181208a0e044c8c9470e9ff71e120ee08eb54592f61840de792c4858b8fde8881e3dd8181208a6a6f3bf5008eefff3e0dab9ce60d0501e0acbb3234d328428f5d2edf82ee038181208aff627eed25643ca5043e34424fd38df4ad4893a8fed43670dc73ac9e05e47c8181208bd314bfce554d832e6bfcb039d65caa75c709a8825fa2ea8544929dc5c0ba7b8181208bec11fcd8329e71ff5170d00387bcc1fbed42035a08faceb3940e8473a8c01a8181208db51346d4333f0ea17ae9c78093099aea63012652b98238bdca78ba67456cbe8181209105c6bd20da22f4e0e19460e7546c75e1f81474ee47af847ea20645495fa5938181209318243cfd863a6447b034d8a73b48378b448084ba3194500f04368c5dc79bfb818120942f8bb91b562850048b6057d0500c558196239fa539251a7e4b2c84d30b59738181209439b97eff3b5c1b9e31ca216664498c45007115357068a8c1631586c770e31381812097dd7a47add9b7a2208fa87e186e224c4bde79200533a6e3f18a3281f0306cca8181209828e556766d569c0175d202d4647d675fb96bec85ea5b5e7b0a1f450c19910c818120983637790bc4e3ceaf0e800a7cca8b5ce86f855f6ab1e5506c125d621726e9eb81812098444f90fd5d9d8313180fb88432a92ac535fd7d52331959120d700a308d0f7081812099f83edd966ba90fa2cc5e5458f5f98058bf16d9a1177bd3c131975e2ebd13968181209ace8ff33085b42bad0c1625f46c7addb1909b33d37009039e6eb0252ec53f228181209c099600229ed26894e517e2fc0febd961eefe2704d12e84748e0f09e9f680d9818120a03222a08989c1ecca78ec4be7d945b1cfdde447eb07c4c7deca9db2b35d6056818120a18918d9a6ebe52f8ade3f385e2f798cec516f3ca16e3e596d157a7fbc908714818120a2f6d0754af37ede044c6465285e0f2c215604075fc07aba0c4bd29c09958ec9818120a39443cdcd4f98b3069c176f67d651fbb0a13ad6bea024aefc4fa9e22c5ab348818120a772d8490981bc770bc588cc789c24cf7e4a8b814fc82443106a757a56c621a8818120a91fa9f67851751879bbfac5d302dfaa317c7ac62d491ca6f6049d6b7a12b43f818120abe022c635834ec1dcbc1b64ddea02025d44388a949f1a352656da60955ec1c3818120af1fb52c75ec4e617118442195ea71beffc62cb732c0d231dfaeacfa74f97ed5818120af73595b9ee0d340258635b5a2c3ca4361d3ba9e27c2927e727970e3628a741d818120afa806ec1d515163fa27fb33060fd2c08961b04c368e17777876adbef9ef6d96818120b8079e718ef861a18e7ede4a0ef6bbfd05260f39311f754837310963ba5dbdc6818120b84c88118470777cee71a72a479cf2ae8ecc60caeb3b049bc0dcf3185526b46c818120bd1f8221aded09b8efb3d4d4a6b3e13689be9191c19a345535e2b0fc060ca301818120be3f44e7c950610491f5a6ff5551c35f1b4bcb04f219e44fc07570544fdc6670818120be43a41e07b0474963c6d4df3aefe04bbf1b164cd76422facac79968da083032818120bf7a5b3aeeba983a4c53b72eb84b23ea449aa446c8da1ec3e40381636846e543818120c0f8ce9edbdd200e16405086049b35eaa45e2ab5b2e57157989402c41a6df151818120c19ba37ddade5cb1747a7a4276d2d570db80f2a2536d7e441b1e2e6f7ff70d8c818120c5ba600ce2d799d2ae331cfd99adf657b4712b5fb00508631f46101313918b68818120c7fb26ea1907f848ac69d0924e242cbc99aedc38d2a9e52bda5b10fdb470d2ec818120c95fec40467995b34c4161dbd977211dad3c1eb6dc62498a3b7ad34d3edeeae7818120cac8ff5ee7370ae441815b3de120c4441e5ff3e1f0b2a9be36d24d299bd8b956818120cedd5ec677f21e3f16f484b16aed0ccf83472dcf9398aba6f254d8a32008384a818120d2c9d6f27f89a183b7c00e34ca89cf8c021decd077a76d2ce7a91a269e01f906818120d3c645ccbb84b11567ed3cbc901442e52814c0da7825262b94e8ba8b6aa25eb8818120d519e634229ad54ff968edabc2bc929f2d93570848264e1ee4611458ba5fb19b818120d67bd3e9f61f3966de21103eaf6c0682f5861f36a9128c2b3cb77a696a9c59c3818120d8291a9e944349d0bad8490125514ba841c8ed2dc447e0da69ef21ef928c08fb818120d8f8e436eb36af4f75fda91651bf51e75092258915e10c2532d0d3245377ed77818120de204d990407a7785cdcf6782df0fe5e85e5d8ef84f0896924193e14f8a4438f818120de2724c94c8c504068bc7aeaf2d1406f7da5ce72c43d11c47dd79b67c4076a0f818120dee4c189a44a1a34d14becbe0ce1777fb30a742beefc05d572e3f930d79b8239818120e03eea3e479f76c58891949841f3edfecf9ce341f16406fa9fb8e8df31a5470a818120e08b9acac305aa9187a99d676d76b519c1cfc01e1825391f00e0d0962a3f0c77818120e141401f0bbd843611179777737a9257e7a9b45f6eb6c69a34f7380aaf117662818120e3daa7ad88b53a30b1b84e2605961a9b54286e74e44afc8ec45f54635ee404f3818120e5773a0ef1b7cf24605e62e60b42a01c7132ab33437a9f205e856cf342885550818120e906adc4e9ecad8ce0490d9b7fcc844a002ca17debaef6a8462122560d03a320818120f130db0daade367fd6d7a3e464bc59e8e4197018964f505b68d7cf58ea9e6a1d818120f14041ed29fe1914d7212354da334aeb69180486a2c49fe966ae8bbb02d690ec818120f1488735a3eb3f564bc880934941dfed3406401e9f3d708fca9bde241881a5f9818120f404673ebe7c5e54fd66e8a9b012f905b8ebd95db68db5aeef4dda0920904f2f818120f4bb2f5240e41bdb4c8985b9eea2ea51ac82a54f00b65d041a98bb5ef6e71ea7818120f507ce16e4cc83074c4e27e8f7f8a1cec0d34b1c3633430b72322385ffc854b5818120f65ee7e1645a5036f230b02ada8dcff5872a1736ea3fe32968d9f4f0e98432cc818120f8a6fe8d1f9fab1e196759022c7361fb442ff476cc8a8e6e6250e538c3c30d08818120fc84179c0a9b36c9f1ff5d3bd7ea745722de07d2486f8c5e1d0b79dd86c718d2818120ff5444153caf6b7e9dd0b0221aad938f37fc738b15ee2f837d19b89566bb1a04818120ff81b9d2d987afecbf1a17f8202974a1da0d1c9394bc2396a3b19fbab810a893818120ffbf341eca212e0578d41af496c3e3e8dfb3785201104f5a5c60240359f26cb6818100003132382d6c696e6b73",
+      "cid": "818120ce5a342261ceb2153126b7668fec78898ec9ba08063bca81eced5fa50615168b",
+      "envelope_version": 129,
+      "links": [
+        "8181200179a9b8be9c016e595f44c65e3c814f8575487d290a58f3fffc4f47f8e149a7",
+        "818120024d2f6ff874d665e8c1d461a468f80f6d6eb7a9bbb5cbe9da5cf9bfa4278bb1",
+        "81812003c4bf457770e1d58d53b81835faa4c5c7913aef9fc0189afa4eacae79306f7d",
+        "8181200ac19f9da1d52b1843048da08e8cfe86e18268c8d7702305c26dc22d0833b47a",
+        "8181200ae4dd7e579ae5778b73349ab3a9b24b804f4d3bdbdb25e5dc403cf458517bd6",
+        "8181200afa103366620760f3873f17979cc80e013c84777923881f0aa3c74f314e82ce",
+        "8181200b463893eb68eec39c2075d6dc603443a9061fdd9a901daf0e3fcf49584f5205",
+        "8181200d957eafa28247abdaac11fa1b2263ffa1e7298a87c2c059fb65a1d99da9d3df",
+        "8181200de7e7c8de2238a1c51cff62e75a64d85f9a0ff3d676677bfd6f2f847785f8c4",
+        "8181200eb33a6628d97d96fa57fc40ff3c9ffed46e1e32454de82b6accfb6e6b1fc99b",
+        "8181200fa2e82aa6dc20de4225fda0bc26a398b70b818ee95241d52f10d31f8f570b1c",
+        "8181201797b348b1850c7f8a46f42b959ba9c79b5f66a7a99525255d56fde7f82d6cff",
+        "8181201a22f6ff133936fb3c723e950b4dba5baca23a48d7b3b1034e651506e29e15e3",
+        "8181201b31cebe5f80b44027b9efc4de156d4e240452a4b47ccd8429833c4e67e08930",
+        "8181201bb6b5387b19c6752a0123db7f137dafcd598a6b9465a492b01c0eafa6f8f503",
+        "818120220ab7225c5f2e1f7f84ce80ad6a636e9fb01de16fbca31fdacc7c37791182dc",
+        "818120231fa046c4eeaced874c3cd42ae164c11f54f5722854537416a0018c24fcf968",
+        "8181202323e4f583c35edf5a93d3dfb6e1a2338fd7b37e3cb6f3cb2c8c308ffad84ca7",
+        "81812025ad9b65133c1a102d024033194210b55aafcc3bc7215eecf6fe8e85dcb724dc",
+        "8181202a47e791707d4b65f03ec30afe9101c704d026cb0a073fbdbd59b8863291540e",
+        "8181202a7a02fe96b2beb1d81c8276a19700d7b509cce3638c3b905970de049c0bad5d",
+        "8181202a9f8a7faeb9c70b5c501a033e68d0a21c4698ecc30951db5b7845464267a18d",
+        "8181202b3034d1bee9a43cef8ed3ab406bfd15c46069bf5d47aae3d303eff40c3cc0ac",
+        "8181202db95cdd928c2f2d8d36f5bf1750d24032c0bbc058e5a9d96627b8b8f5d3d8c8",
+        "8181202ea1ddc3e977e3670d6e002c1de26f4a74cd597c06dad3a779098ecf5f7e272c",
+        "8181202f71d4bf52eedcea98c1768779360aabc940041ae29a316e5cc82549f47b8ad7",
+        "818120320e6fc84056e52186e688ec012c66d66c3545f5888f58f9f07abad5ebcc3b7b",
+        "81812033b365200e3fd3fcfd4681cf8659fe16e611a4c59be5427f2e8bf9c18dc92104",
+        "81812036f56219e35476ea48b835539bafa75181a9ca211b8401c9b20170a09287a128",
+        "81812038c3667766e8ba0a97a1074a5bf30a4cf5e3117807d6fee759f5f35ad84caf46",
+        "8181203c077d7bc1972afe44ba454982dac4aee22256e502b191d31ec860c462446342",
+        "8181203c151f95ea2142272d2bca02952f5e568394e63e07b77168da932f4208282214",
+        "818120409c22566d4102df575acb6e9028a908d88f8ce278342f7aa976396f8bc088f0",
+        "8181204255fbecba086e907344d7f0e66e624690ad10b2e8d14a13660754b792cadd70",
+        "818120448fb7e491c2faf489b16f14ec27841d7b084b157a8e3d7b3b2dbcb9e705a0cc",
+        "8181204542401243aa34d0b68229828e5d55f1090a760d9a3590ecb1d37a522ffe1094",
+        "81812048e5a00d0e010bf9b521e9a8057b35600d55efe2d046cb43b19123a8e01b3d55",
+        "8181204b2776a8282b8f4655a24ed970988f1e7bbee582d8f8c87e834399eaa1dcca45",
+        "8181204d11e47d93f18c38e12c1dd262b672ef58777182e0dd21c5a14be5516ac36c92",
+        "8181204f091c8cb242b3bf5ea0bcdde6a9768f614bb0b29f6c5093cae55d47945483b9",
+        "8181205025f2a8cd0ac7d89ab9702f149c3b74b7329cbcd54149668b8136272ceed1c6",
+        "818120535a67a62a6f60d8b10f8eda66dc342f176f8f18ecd9c3e263f7261c8276b979",
+        "818120544cd8915cea9239be5c9332fc4814d630d3c6818dc2f7916713d329329ddb0f",
+        "8181205814be189abc4f7ec84f9f0990dc7aee5dcd5d5b236f8949dd6a9e679e83d4b7",
+        "818120594c3e4197ff9187a2bd3e5730c7e7287f1314c9156109a13c738554e503acfc",
+        "8181205964941bdd037c86740f9c86613a97eee6846f14b5d02afad35384b189b7fff9",
+        "8181205a77fb59a46efbfe65b4869d329259e3f6cbec1dd66112bdfee386ff73df6ae2",
+        "8181205e221798337749e7d7cd5f36c85a5dc8877b7fbfaea7edd74466946dca8931a6",
+        "8181205fc3944159a19e988c83d814e32807d66ac7ff4841a77e4bdfe0d44aa1b7a0c2",
+        "81812061ce077d82732cdd3bbb79727b9bb08372894489a43cab70a516ab2cced72abb",
+        "818120655ef756b69d916c8b06c086bc51e7bb9eac49fbe68fa38e22090ebf77387339",
+        "818120685cf8b11f684dd2452325292d14b88451976b87cee9c2ae6f84dd61965c620e",
+        "8181206acab4dfb76ee8ce778ad353f3b6d06ab96c6add9556bd538da83f78216f1cbc",
+        "8181206b58de4f019526ed2e8406d9797482bf4e5c8af51d5147f9fa34ada2e673f9e2",
+        "8181207012a6ed14e3ced687443c8532be4278f1c3e164d3a4a48088ac770279d07128",
+        "81812072924b711e48a02cc3b96e27fb9a187091970909edb0bb7ca8ec5caa38b36ce6",
+        "81812072e5071b3e19089371b3e8b17fb975ba9bf1a09d0149fb0436d65a14d4ec4fe4",
+        "8181207747587eb226cee50feb3f5519066ddc064ca10a50d5384b61bdc7bbf7762619",
+        "8181207804561706da844cb7a9f71ad3dd97e4cd1cfeeb9b49c8d504d3ecef3d472a8e",
+        "8181207bdcfb6988e5e99edac306e3f266b4b1ced64be899bc100326d5564f9da95246",
+        "81812082ab8c0f286583e564633032b665fa2c3c0d5a12a733c4bf29fb19b89585b9d5",
+        "8181208a0e044c8c9470e9ff71e120ee08eb54592f61840de792c4858b8fde8881e3dd",
+        "8181208a6a6f3bf5008eefff3e0dab9ce60d0501e0acbb3234d328428f5d2edf82ee03",
+        "8181208aff627eed25643ca5043e34424fd38df4ad4893a8fed43670dc73ac9e05e47c",
+        "8181208bd314bfce554d832e6bfcb039d65caa75c709a8825fa2ea8544929dc5c0ba7b",
+        "8181208bec11fcd8329e71ff5170d00387bcc1fbed42035a08faceb3940e8473a8c01a",
+        "8181208db51346d4333f0ea17ae9c78093099aea63012652b98238bdca78ba67456cbe",
+        "8181209105c6bd20da22f4e0e19460e7546c75e1f81474ee47af847ea20645495fa593",
+        "8181209318243cfd863a6447b034d8a73b48378b448084ba3194500f04368c5dc79bfb",
+        "818120942f8bb91b562850048b6057d0500c558196239fa539251a7e4b2c84d30b5973",
+        "8181209439b97eff3b5c1b9e31ca216664498c45007115357068a8c1631586c770e313",
+        "81812097dd7a47add9b7a2208fa87e186e224c4bde79200533a6e3f18a3281f0306cca",
+        "8181209828e556766d569c0175d202d4647d675fb96bec85ea5b5e7b0a1f450c19910c",
+        "818120983637790bc4e3ceaf0e800a7cca8b5ce86f855f6ab1e5506c125d621726e9eb",
+        "81812098444f90fd5d9d8313180fb88432a92ac535fd7d52331959120d700a308d0f70",
+        "81812099f83edd966ba90fa2cc5e5458f5f98058bf16d9a1177bd3c131975e2ebd1396",
+        "8181209ace8ff33085b42bad0c1625f46c7addb1909b33d37009039e6eb0252ec53f22",
+        "8181209c099600229ed26894e517e2fc0febd961eefe2704d12e84748e0f09e9f680d9",
+        "818120a03222a08989c1ecca78ec4be7d945b1cfdde447eb07c4c7deca9db2b35d6056",
+        "818120a18918d9a6ebe52f8ade3f385e2f798cec516f3ca16e3e596d157a7fbc908714",
+        "818120a2f6d0754af37ede044c6465285e0f2c215604075fc07aba0c4bd29c09958ec9",
+        "818120a39443cdcd4f98b3069c176f67d651fbb0a13ad6bea024aefc4fa9e22c5ab348",
+        "818120a772d8490981bc770bc588cc789c24cf7e4a8b814fc82443106a757a56c621a8",
+        "818120a91fa9f67851751879bbfac5d302dfaa317c7ac62d491ca6f6049d6b7a12b43f",
+        "818120abe022c635834ec1dcbc1b64ddea02025d44388a949f1a352656da60955ec1c3",
+        "818120af1fb52c75ec4e617118442195ea71beffc62cb732c0d231dfaeacfa74f97ed5",
+        "818120af73595b9ee0d340258635b5a2c3ca4361d3ba9e27c2927e727970e3628a741d",
+        "818120afa806ec1d515163fa27fb33060fd2c08961b04c368e17777876adbef9ef6d96",
+        "818120b8079e718ef861a18e7ede4a0ef6bbfd05260f39311f754837310963ba5dbdc6",
+        "818120b84c88118470777cee71a72a479cf2ae8ecc60caeb3b049bc0dcf3185526b46c",
+        "818120bd1f8221aded09b8efb3d4d4a6b3e13689be9191c19a345535e2b0fc060ca301",
+        "818120be3f44e7c950610491f5a6ff5551c35f1b4bcb04f219e44fc07570544fdc6670",
+        "818120be43a41e07b0474963c6d4df3aefe04bbf1b164cd76422facac79968da083032",
+        "818120bf7a5b3aeeba983a4c53b72eb84b23ea449aa446c8da1ec3e40381636846e543",
+        "818120c0f8ce9edbdd200e16405086049b35eaa45e2ab5b2e57157989402c41a6df151",
+        "818120c19ba37ddade5cb1747a7a4276d2d570db80f2a2536d7e441b1e2e6f7ff70d8c",
+        "818120c5ba600ce2d799d2ae331cfd99adf657b4712b5fb00508631f46101313918b68",
+        "818120c7fb26ea1907f848ac69d0924e242cbc99aedc38d2a9e52bda5b10fdb470d2ec",
+        "818120c95fec40467995b34c4161dbd977211dad3c1eb6dc62498a3b7ad34d3edeeae7",
+        "818120cac8ff5ee7370ae441815b3de120c4441e5ff3e1f0b2a9be36d24d299bd8b956",
+        "818120cedd5ec677f21e3f16f484b16aed0ccf83472dcf9398aba6f254d8a32008384a",
+        "818120d2c9d6f27f89a183b7c00e34ca89cf8c021decd077a76d2ce7a91a269e01f906",
+        "818120d3c645ccbb84b11567ed3cbc901442e52814c0da7825262b94e8ba8b6aa25eb8",
+        "818120d519e634229ad54ff968edabc2bc929f2d93570848264e1ee4611458ba5fb19b",
+        "818120d67bd3e9f61f3966de21103eaf6c0682f5861f36a9128c2b3cb77a696a9c59c3",
+        "818120d8291a9e944349d0bad8490125514ba841c8ed2dc447e0da69ef21ef928c08fb",
+        "818120d8f8e436eb36af4f75fda91651bf51e75092258915e10c2532d0d3245377ed77",
+        "818120de204d990407a7785cdcf6782df0fe5e85e5d8ef84f0896924193e14f8a4438f",
+        "818120de2724c94c8c504068bc7aeaf2d1406f7da5ce72c43d11c47dd79b67c4076a0f",
+        "818120dee4c189a44a1a34d14becbe0ce1777fb30a742beefc05d572e3f930d79b8239",
+        "818120e03eea3e479f76c58891949841f3edfecf9ce341f16406fa9fb8e8df31a5470a",
+        "818120e08b9acac305aa9187a99d676d76b519c1cfc01e1825391f00e0d0962a3f0c77",
+        "818120e141401f0bbd843611179777737a9257e7a9b45f6eb6c69a34f7380aaf117662",
+        "818120e3daa7ad88b53a30b1b84e2605961a9b54286e74e44afc8ec45f54635ee404f3",
+        "818120e5773a0ef1b7cf24605e62e60b42a01c7132ab33437a9f205e856cf342885550",
+        "818120e906adc4e9ecad8ce0490d9b7fcc844a002ca17debaef6a8462122560d03a320",
+        "818120f130db0daade367fd6d7a3e464bc59e8e4197018964f505b68d7cf58ea9e6a1d",
+        "818120f14041ed29fe1914d7212354da334aeb69180486a2c49fe966ae8bbb02d690ec",
+        "818120f1488735a3eb3f564bc880934941dfed3406401e9f3d708fca9bde241881a5f9",
+        "818120f404673ebe7c5e54fd66e8a9b012f905b8ebd95db68db5aeef4dda0920904f2f",
+        "818120f4bb2f5240e41bdb4c8985b9eea2ea51ac82a54f00b65d041a98bb5ef6e71ea7",
+        "818120f507ce16e4cc83074c4e27e8f7f8a1cec0d34b1c3633430b72322385ffc854b5",
+        "818120f65ee7e1645a5036f230b02ada8dcff5872a1736ea3fe32968d9f4f0e98432cc",
+        "818120f8a6fe8d1f9fab1e196759022c7361fb442ff476cc8a8e6e6250e538c3c30d08",
+        "818120fc84179c0a9b36c9f1ff5d3bd7ea745722de07d2486f8c5e1d0b79dd86c718d2",
+        "818120ff5444153caf6b7e9dd0b0221aad938f37fc738b15ee2f837d19b89566bb1a04",
+        "818120ff81b9d2d987afecbf1a17f8202974a1da0d1c9394bc2396a3b19fbab810a893",
+        "818120ffbf341eca212e0578d41af496c3e3e8dfb3785201104f5a5c60240359f26cb6"
+      ],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "3132382d6c696e6b73",
+      "entity_utf8": "128-links",
+      "description": "Object with exactly 128 canonically sorted links exercising the 2-byte uvarint boundary (0x80 0x01)."
+    },
+    {
+      "id": "object-utf8-multibyte",
+      "kind": "object",
+      "file": "boundary/object-utf8-multibyte.bin",
+      "raw_hex": "810081810000c389646974696f6e203138393020e2809420e59bb3e69bb8e9a4a820f09f939a",
+      "cid": "81812076225db057020280f735a8b5ba46a79983d5b7522e5538c62aac42c6c2277bf1",
+      "envelope_version": 129,
+      "links": [],
+      "payload_codec": {
+        "version": 129,
+        "serialization": 129,
+        "compression": 0,
+        "encryption": 0
+      },
+      "entity_hex": "c389646974696f6e203138393020e2809420e59bb3e69bb8e9a4a820f09f939a",
+      "entity_utf8": "Édition 1890 — 図書館 📚",
+      "description": "Leaf object with 2-, 3-, and 4-byte UTF-8 sequences."
+    },
+    {
+      "id": "object-ref-keyed-max-key",
+      "kind": "object_ref",
+      "file": "boundary/object-ref-keyed-max-key.bin",
+      "raw_hex": "018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922ff01030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5",
+      "variant": "keyed",
+      "cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "key_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5",
+      "description": "ObjectRef::Keyed at exact MAX_LEN (255 bytes), encoding key_len as 2-byte uvarint 0xff 0x01."
+    },
+    {
+      "id": "access-envelope-depth-2-leaf",
+      "kind": "access_envelope_object",
+      "file": "boundary/access-envelope-depth-2-leaf.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881810000818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68010855aa55aa55aa55aa0000",
+      "cid": "818120fc1f91802d028afe288d2be64e334a8a20e0141d54aa421892722e0db166193a",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "target_cid": "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68",
+      "slots_hex": [
+        "55aa55aa55aa55aa"
+      ],
+      "subgroup_links": [],
+      "roster_hex": null,
+      "depth": 2,
+      "description": "Leaf subgroup AccessEnvelope object valid at exact maximum ADR 0010 nesting depth 2 (zero subgroup links, absent roster)."
+    }
+  ],
+  "malformed": [
+    {
+      "id": "cid-truncated-header",
+      "target": "cid_binary",
+      "description": "CID binary shorter than 3-byte header.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-truncated-header.bin",
+      "raw_hex": "8181"
+    },
+    {
+      "id": "cid-trailing-bytes",
+      "target": "cid_binary",
+      "description": "Valid CID followed by one unexpected trailing byte.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-trailing-bytes.bin",
+      "raw_hex": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf100"
+    },
+    {
+      "id": "cid-wrong-sha256-digest-len",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha256 algorithm paired with non-canonical 31-byte digest.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha256-digest-len.bin",
+      "raw_hex": "81811f11111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-wrong-sha512-digest-len-short",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with non-canonical 63-byte digest (1 byte below 64-byte boundary).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-short.bin",
+      "raw_hex": "81843f111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-wrong-sha512-digest-len-long",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with non-canonical 65-byte digest (1 byte above 64-byte boundary).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-long.bin",
+      "raw_hex": "8184411111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-wrong-sha512-digest-len-32",
+      "target": "cid_binary",
+      "description": "Recognized draft-sha512 (0x84) algorithm paired with 32-byte SHA-256 digest length.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-wrong-sha512-digest-len-32.bin",
+      "raw_hex": "8184201111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "cid-text-uppercase",
+      "target": "cid_text",
+      "description": "CID text encoding containing uppercase hex letters (non-canonical).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/cid-text-uppercase.bin",
+      "raw_hex": "38313831323038324542304645363644393436433935413831363745414330424131423132453544333930314634434444344431434246314430443033364343383242444631"
+    },
+    {
+      "id": "envelope-empty",
+      "target": "envelope",
+      "expected_cid": "818120e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "Zero-byte raw object passes Step 1 CID verification for empty slice then fails Step 2 envelope parse.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/envelope-empty.bin",
+      "raw_hex": ""
+    },
+    {
+      "id": "envelope-truncated-link",
+      "target": "envelope",
+      "expected_cid": "8181201b16c9c9e08b9bc05aa616c45ded63e77029c2822e610ca7b2ed5e7e3a8bfcd3",
+      "description": "Object envelope declares 1 link whose digest is truncated before EOF.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/envelope-truncated-link.bin",
+      "raw_hex": "810181812082eb0fe66d946c"
+    },
+    {
+      "id": "envelope-noncanonical-uvarint",
+      "target": "envelope",
+      "expected_cid": "818120a2bde962923400d47413c1b1e449e454356f73c3b2e39117a3483f5ddbef2985",
+      "description": "Object envelope encodes link_count=0 as non-canonical 2-byte uvarint [0x80, 0x00].",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/envelope-noncanonical-uvarint.bin",
+      "raw_hex": "81800081810000"
+    },
+    {
+      "id": "envelope-unsorted-links",
+      "target": "envelope",
+      "expected_cid": "818120b46fcf864aa084e7992b247bef2cee911a282279b66d617e40ea4cb3bfa934d9",
+      "description": "Object envelope contains two valid CIDs in descending (unsorted) byte order.",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateLinks",
+        "fault_attribution": "PostCid",
+        "index": 1,
+        "violation": "Unsorted"
+      },
+      "file": "malformed/envelope-unsorted-links.bin",
+      "raw_hex": "810281812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf18181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c81810000"
+    },
+    {
+      "id": "envelope-duplicate-links",
+      "target": "envelope",
+      "expected_cid": "818120e3fcbb39963bffd81b533932e5531cc11ffe37f940f526afb168b0010fb5d72d",
+      "description": "Object envelope contains duplicate child CID entries.",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateLinks",
+        "fault_attribution": "PostCid",
+        "index": 1,
+        "violation": "Duplicate"
+      },
+      "file": "malformed/envelope-duplicate-links.bin",
+      "raw_hex": "810281812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf181812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf181810000"
+    },
+    {
+      "id": "envelope-link-count-over-bound",
+      "target": "envelope",
+      "expected_cid": "818120d010f0477f82b44eeb753832e50cbfe8f26d093c8192a15ef20c2c3446a3e711",
+      "description": "Object envelope declares link_count=4097 exceeding DRAFT_DEFAULT.max_links (4096).",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "LinkCount",
+        "actual": 4097,
+        "limit": 4096
+      },
+      "file": "malformed/envelope-link-count-over-bound.bin",
+      "raw_hex": "818120"
+    },
+    {
+      "id": "envelope-unfamiliar-version",
+      "target": "envelope",
+      "expected_cid": "8181203973e14d1863191f85ebd9dbd2a4607809a85fc3a8ee722e010666b7e96881e3",
+      "description": "Intact object using unfamiliar envelope_version 0x82 (must report UnknownEnvelopeVersion, never empty links).",
+      "expected_error": {
+        "variant": "UnknownEnvelopeVersion",
+        "fault_attribution": "PostCid",
+        "version": 130
+      },
+      "file": "malformed/envelope-unfamiliar-version.bin",
+      "raw_hex": "820081810000"
+    },
+    {
+      "id": "object-cid-bitflip",
+      "target": "object",
+      "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "description": "Single bit flipped in P1 raw bytes relative to expected CID (Step 1 Peer fault).",
+      "expected_error": {
+        "variant": "CidMismatch",
+        "fault_attribution": "Peer",
+        "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+        "actual_cid": "81812093b01dce4a4a6785dcabb52e53b9d10489012603be626cdbf8548c9c630a7caa"
+      },
+      "file": "malformed/object-cid-bitflip.bin",
+      "raw_hex": "81008181000031383931"
+    },
+    {
+      "id": "object-raw-over-bound",
+      "target": "object",
+      "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "bounds": {
+        "max_raw_object_bytes": 9,
+        "max_links": 4096,
+        "max_decompressed_bytes": 16777216
+      },
+      "description": "Raw bytes exceed max_raw_object_bytes before CID hashing (Step 1 Peer fault).",
+      "expected_error": {
+        "variant": "RawObjectTooLarge",
+        "fault_attribution": "Peer",
+        "actual": 10,
+        "limit": 9
+      },
+      "file": "malformed/object-raw-over-bound.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-durable-policy-rejects-draft",
+      "target": "object",
+      "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "policy": "durable_only",
+      "description": "Valid draft object rejected as unverifiable under FormatPolicy::DurableOnly.",
+      "expected_error": {
+        "variant": "UnsupportedCidVersion",
+        "fault_attribution": "Unverifiable",
+        "version": 129
+      },
+      "file": "malformed/object-durable-policy-rejects-draft.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-sha512-durable-policy-rejects-draft",
+      "target": "object",
+      "expected_cid": "818440f4b0ab0dd7447b9a0032fe072669a1cde97ffa6fbaab01361573ee9d75b9b86977db795497d08d52b9f383f6cfd052d765c260fefec36a89c85ba8fdf03bdf70",
+      "policy": "durable_only",
+      "description": "Valid object addressed by a draft-sha512 (0x84) CID rejected as unverifiable under FormatPolicy::DurableOnly.",
+      "expected_error": {
+        "variant": "UnsupportedCidVersion",
+        "fault_attribution": "Unverifiable",
+        "version": 129
+      },
+      "file": "malformed/object-sha512-durable-policy-rejects-draft.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-truncated-codec-header",
+      "target": "object",
+      "expected_cid": "81812077a8848f041f77cce326c45f38eb209d0b8badada094a212ea0fa10fa429ea83",
+      "description": "Valid ObjectEnvelope whose payload_section is only 3 bytes (< 4-byte PayloadCodecHeader).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-truncated-codec-header.bin",
+      "raw_hex": "8100818100"
+    },
+    {
+      "id": "object-unsupported-codec-comp",
+      "target": "object",
+      "expected_cid": "818120cb363f767701268f08459e7d4e4416fc127da88402d599240d0b89b16c6fc652",
+      "description": "Unsupported compression stage 0x82 must fail at Step 3 BEFORE Step 4 asks for encryption key.",
+      "expected_error": {
+        "variant": "UnsupportedCodec",
+        "fault_attribution": "PostCid",
+        "stage": "Compression",
+        "id": 130,
+        "reason": "Unknown"
+      },
+      "file": "malformed/object-unsupported-codec-comp.bin",
+      "raw_hex": "810081818281aabb"
+    },
+    {
+      "id": "object-unsupported-codec-enc",
+      "target": "object",
+      "expected_cid": "818120db58bce1ebc8ca16bc522fd385d97da1ed02dd35a2c71d7e87b17ca701980060",
+      "description": "Unsupported encryption stage 0x82 rejected at Step 3.",
+      "expected_error": {
+        "variant": "UnsupportedCodec",
+        "fault_attribution": "PostCid",
+        "stage": "Encryption",
+        "id": 130,
+        "reason": "Unknown"
+      },
+      "file": "malformed/object-unsupported-codec-enc.bin",
+      "raw_hex": "810081810082aabb"
+    },
+    {
+      "id": "object-reserved-serialization",
+      "target": "object",
+      "expected_cid": "818120a3b817d7b95d739b89a7d6f2458ee4636c7a214515e9df74a3e5373c43f9e692",
+      "description": "PayloadCodecHeader uses reserved 0x00 in required serialization slot.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-reserved-serialization.bin",
+      "raw_hex": "810081000000aa"
+    },
+    {
+      "id": "object-encrypted-missing-key",
+      "target": "object",
+      "expected_cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "description": "Valid encrypted object decoded with no key supplied yields MissingPermission.",
+      "expected_error": {
+        "variant": "MissingPermission",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-encrypted-missing-key.bin",
+      "raw_hex": "8100818100810102030405060708090a0b0c0d0e0f104e6a76e4384b1a972c32af7c0628d4974bf990a30680380fb20218b6590cb4de6043f2ae827c3990d6aff3373438455cded639ec5afcf8fdbe8e81f2df3ebb1e2c2efebc"
+    },
+    {
+      "id": "object-encrypted-wrong-key",
+      "target": "object",
+      "expected_cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "key_hex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeffe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+      "description": "Valid encrypted object decoded with wrong key fails key-commitment & auth tags (DecryptionFailed).",
+      "expected_error": {
+        "variant": "DecryptionFailed",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-encrypted-wrong-key.bin",
+      "raw_hex": "8100818100810102030405060708090a0b0c0d0e0f104e6a76e4384b1a972c32af7c0628d4974bf990a30680380fb20218b6590cb4de6043f2ae827c3990d6aff3373438455cded639ec5afcf8fdbe8e81f2df3ebb1e2c2efebc"
+    },
+    {
+      "id": "object-encrypted-tampered-ad",
+      "target": "object",
+      "expected_cid": "818120bca04355bd073a75ede8edb0918fa7995ac9660987334d1fb9d9ad69fdf10e64",
+      "key_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "description": "Ciphertext transplanted into an envelope with altered visible links (valid CID, tampered associated data -> DecryptionFailed).",
+      "expected_error": {
+        "variant": "DecryptionFailed",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-encrypted-tampered-ad.bin",
+      "raw_hex": "81018181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c81810081a1a2a3a4a5a6a7a8a9aaabacadaeafb06856e127b1cccddae11eaf30d39220b669d11c61ea516a66d444da2572b06b8f63af7f80fc4e33096af886aecad03c945a1687d7bc21f6777f65c7a2a3cc8d22fcec2528f724dc53d047a349f5135566213ea8e870ca7b354e5328139fc726445b27d20e4b6619f82d3a6759f6c759d4f12f81583bfa3d38af7a4655897b62fe3d0ac3e5dcde37f7043a8f04bcb4a91fd2750e181d1dd47b426c92771ca016d36493bbc9418a809d55a6"
+    },
+    {
+      "id": "object-encrypted-truncated",
+      "target": "object",
+      "expected_cid": "818120aa5be904a4032dedc8313b777aa2a7de283ffa24e13e45a1ca322128f67cccb6",
+      "key_hex": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "description": "Encrypted payload_bytes shorter than 80-byte draft-aead-v1 framing overhead.",
+      "expected_error": {
+        "variant": "DecryptionFailed",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-encrypted-truncated.bin",
+      "raw_hex": "81008181008155555555555555555555555555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "id": "object-keyed-ref-to-plaintext",
+      "target": "object_for_ref",
+      "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "key_hex": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+      "description": "ObjectRef::Keyed pointing to an object with encryption = none must fail with ReferenceCodecMismatch.",
+      "expected_error": {
+        "variant": "ReferenceCodecMismatch",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-keyed-ref-to-plaintext.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-decompression-bomb",
+      "target": "object",
+      "expected_cid": "818120b62e1729e4e5fd9ffcee3cf176e259495a7777703b8e7cabca472722821b4424",
+      "description": "Tiny draft-rle-v1 object declaring decompressed_len = 16 MiB + 1 rejected before allocation.",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "DecompressedBytes",
+        "actual": 16777217,
+        "limit": 16777216
+      },
+      "file": "malformed/object-decompression-bomb.bin",
+      "raw_hex": "81008181810081808008"
+    },
+    {
+      "id": "object-corrupt-compressed",
+      "target": "object",
+      "expected_cid": "818120a18896fbaf58f206d1f475332f302d8fe3d4a9cf80db198c2be3b1203546a951",
+      "description": "draft-rle-v1 stream with truncated literal packet fails Step 5 with DecompressionFailed.",
+      "expected_error": {
+        "variant": "DecompressionFailed",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-corrupt-compressed.bin",
+      "raw_hex": "8100818181000a094142"
+    },
+    {
+      "id": "object-none-over-decompressed-bound",
+      "target": "object",
+      "expected_cid": "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1",
+      "bounds": {
+        "max_raw_object_bytes": 4194304,
+        "max_links": 4096,
+        "max_decompressed_bytes": 3
+      },
+      "description": "Uncompressed P1 (4-byte entity) exceeds tight max_decompressed_bytes=3 at Step 5.",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "DecompressedBytes",
+        "actual": 4,
+        "limit": 3
+      },
+      "file": "malformed/object-none-over-decompressed-bound.bin",
+      "raw_hex": "81008181000031383930"
+    },
+    {
+      "id": "object-link-mismatch",
+      "target": "object_step6",
+      "expected_cid": "81812040df0d6058bdddc7a4f86bb56f43a41ae1eaad35107001db0bc0d161ec442cda",
+      "required_links": [
+        "8181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c",
+        "81812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1"
+      ],
+      "description": "Valid object whose visible links omit required Q and include extraneous A fails Step 6 LinkMismatch.",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [
+          "8181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c"
+        ],
+        "extra": [
+          "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+        ]
+      },
+      "file": "malformed/object-link-mismatch.bin",
+      "raw_hex": "810281812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf18181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a81810000020081812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1008181205468d9572aa07f5c8add33af5c0ad6c3a8478ef1f210cea5cbab9ed87043c34c"
+    },
+    {
+      "id": "object-ref-unknown-tag",
+      "target": "object_ref",
+      "description": "ObjectRef with unrecognized tag byte 0x02.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-ref-unknown-tag.bin",
+      "raw_hex": "0281812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1"
+    },
+    {
+      "id": "object-ref-trailing-bytes",
+      "target": "object_ref",
+      "description": "Valid ObjectRef::Public followed by 1 trailing byte.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-ref-trailing-bytes.bin",
+      "raw_hex": "0081812082eb0fe66d946c95a8167eac0ba1b12e5d3901f4cdd4d1cbf1d0d036cc82bdf1ff"
+    },
+    {
+      "id": "object-ref-empty-key",
+      "target": "object_ref",
+      "description": "ObjectRef::Keyed declaring key_len = 0.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-ref-empty-key.bin",
+      "raw_hex": "018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b4592200"
+    },
+    {
+      "id": "object-ref-key-over-bound",
+      "target": "object_ref",
+      "description": "ObjectRef::Keyed declaring key_len = 256 exceeding ObjectKey::MAX_LEN (255).",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "KeyBytes",
+        "actual": 256,
+        "limit": 255
+      },
+      "file": "malformed/object-ref-key-over-bound.bin",
+      "raw_hex": "018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b459228002"
+    },
+    {
+      "id": "object-ref-noncanonical-key-len",
+      "target": "object_ref",
+      "description": "ObjectRef::Keyed encoding key_len=32 as non-canonical overlong uvarint [0xa0, 0x00].",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/object-ref-noncanonical-key-len.bin",
+      "raw_hex": "018181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922a0001112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30"
+    },
+    {
+      "id": "access-envelope-trailing-bytes",
+      "target": "access_envelope_payload",
+      "description": "Valid AccessEnvelope entity payload followed by 1 trailing byte.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/access-envelope-trailing-bytes.bin",
+      "raw_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe0102030400"
+    },
+    {
+      "id": "access-envelope-unsorted-slots",
+      "target": "access_envelope_payload",
+      "description": "AccessEnvelope payload with anonymous slots in descending byte order.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/access-envelope-unsorted-slots.bin",
+      "raw_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021088ffeeddccbbaa0099887766554433221001aabbccddeeff0011223344556677880000"
+    },
+    {
+      "id": "access-envelope-bad-roster-flag",
+      "target": "access_envelope_payload",
+      "description": "AccessEnvelope payload with invalid roster_present flag 0x02 (must be 0x00 or 0x01).",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/access-envelope-bad-roster-flag.bin",
+      "raw_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000002"
+    },
+    {
+      "id": "access-envelope-slot-past-eof",
+      "target": "access_envelope_payload",
+      "description": "AccessEnvelope payload declaring slot length 64 with only 4 bytes remaining.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/access-envelope-slot-past-eof.bin",
+      "raw_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a680140deadbeef"
+    },
+    {
+      "id": "access-envelope-depth-exceeded",
+      "target": "access_envelope_object",
+      "expected_cid": "8181204266b746f49b7ca6252bdf0a9d728a3e7d689dcefecc4b2b7659681f0f719fe1",
+      "depth": 2,
+      "description": "AccessEnvelope carrying subgroup_links validated at depth 2 violates ADR 0010 depth <= 2 cap (reaches depth 3).",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "AccessEnvelopeDepth",
+        "actual": 3,
+        "limit": 2
+      },
+      "file": "malformed/access-envelope-depth-exceeded.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881810000818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304"
+    },
+    {
+      "id": "access-envelope-outer-encrypted",
+      "target": "access_envelope_object",
+      "expected_cid": "8181209f41a293c58fbf41a5ee03c2e807455a39676fd7142437e8aec48e26a4b45922",
+      "depth": 1,
+      "description": "AccessEnvelope outer object declaring encryption = draft-aead-v1 (0x81) violates ADR 0010 encryption = none invariant and fails with MalformedEncoding rather than MissingPermission.",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      },
+      "file": "malformed/access-envelope-outer-encrypted.bin",
+      "raw_hex": "8100818100810102030405060708090a0b0c0d0e0f104e6a76e4384b1a972c32af7c0628d4974bf990a30680380fb20218b6590cb4de6043f2ae827c3990d6aff3373438455cded639ec5afcf8fdbe8e81f2df3ebb1e2c2efebc"
+    }
+  ]
+}

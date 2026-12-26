@@ -1,0 +1,34 @@
+# Serializing writes and caching reads
+
+[`Host::new`](../../src/host/mod.rs) wires the shared store, peer handler,
+replication engine, and shard replication engine from
+[injected capabilities](../../src/host/types.rs). `Host::start` spawns
+configured background loops; `reconcile_gate` and `shard_reconcile_gate`
+serialize their passes separately, while the single permit on
+`storage_write_gate` prevents a concurrent flush from making a half-finished
+publish durable.
+
+## Write transaction
+
+1. In [`publish.rs`](../../src/host/publish.rs), validate the root before
+   building [access grants](../../src/host/access.rs). For automatic
+   tracking, reserve space for the outer root before writing.
+2. Call `write_pin_metadata_cache_and_flush_locked` with the permit held.
+   Write objects, pins, metadata, then optional staged cache entries.
+   Update reachability and commit the tracking reservation only on success.
+3. On failure, `fail_publish_with_rollback` removes new metadata, new pins,
+   then new objects before restoring old metadata. Preserve existing pins
+   and report cleanup failures as `PublishError::IncompleteRollback`.
+
+## Read session
+
+[`ReadState`](../../src/host/read.rs) shares telemetry, peer exclusions, and
+cache guards across a [traversal](../../src/host/traversal.rs). Run the
+reader callback before caching: `StepError::InvalidObject` blocks insertion.
+Cache writes and the final durable flush take the gate separately. Respect
+outstanding shard reservations when checking available space.
+
+Optional `ReadPeerHints` run only after a local miss. Keep their block cache
+scoped to one traversal, and sort eligible peers stably after normal peer
+ordering and taint exclusion. Cancellation ends the lookup; an advice
+timeout leaves the original order intact.

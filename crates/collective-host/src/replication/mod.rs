@@ -1,0 +1,57 @@
+//! Naive Stage 2 schema-agnostic Merkle DAG replication and repair baseline
+//! (ADRs 0001, 0002, 0003, 0005, 0006, 0008, 0009, and 0010).
+//!
+//! Deliberately implements the simplest working bare-[`Cid`] replication and
+//! repair loop (full configured peer list, single-object `GetObject` fetches,
+//! distinct control-plane operations `HasObject` / `ListRoots` /
+//! `AnnounceRoot`, no sharding/Bloom filters/scarcity routing/abuse defenses)
+//! so Step 2 protocol ADRs have honest, un-tuned baselines to hill-climb
+//! against.
+//!
+//! Security and durability invariants:
+//! - Operates strictly on bare [`Cid`]s and visible [`ObjectEnvelope::links`]
+//!   — zero decryption keys and zero application entity schemas.
+//! - Refuses to claim a complete copy on [`ObjectError::UnknownEnvelopeVersion`]
+//!   (ADR 0003).
+//! - Rejects corrupt bytes via mandatory raw-byte CID verification before
+//!   writing to [`LocalStore`] (ADR 0002, ADR 0006).
+//! - Respects [`LocalStore`] capacity budgets and never evicts pinned objects
+//!   (ADR 0001, ADR 0008).
+//! - Calls [`LocalStore::flush`] before reporting replicas as durable
+//!   (ADR 0003, ADR 0005, ADR 0008).
+//! - The background loop runs in the host's [`collective_runtime::TaskGroup`]
+//!   and serializes passes with [`crate::Host::reconcile_once`]. Group shutdown
+//!   cancels pending timers and wakeups along with the loop (ADR 0005).
+//!
+//! Each pass shares one peer quarantine across root discovery, presence
+//! probes, and object pulls. A malformed response or CID mismatch excludes
+//! that peer for the rest of the pass, not future passes. The host reuses
+//! intact local objects across editions. When an ancestor meets the copy
+//! target but its subtree does not, the host can fetch the ancestor just to
+//! inspect its links without storing it. Budget exhaustion is reported
+//! separately from other storage failures, which propagate via
+//! [`ReplicationError::LocalStore`].
+
+mod completeness;
+mod control_state;
+mod engine;
+mod fetch;
+mod partial_holdings;
+mod types;
+
+#[cfg(doc)]
+use collective_object::{Cid, ObjectEnvelope, ObjectError};
+#[cfg(doc)]
+use collective_storage::LocalStore;
+
+pub(crate) use self::completeness::{
+    CompletenessCheckError, evaluate_durable_completeness, evaluate_has_object_durable,
+};
+pub(crate) use self::control_state::{HostControlState, PassWork, TrackedRootReservation};
+pub(crate) use self::engine::{ReplicationCancel, ReplicationEngine};
+pub use self::types::{
+    AnnounceRootOutcome, DEFAULT_MAX_RETIRED_ROOTS, DEFAULT_MAX_TRACKED_ROOTS,
+    DEFAULT_RECONCILE_INTERVAL, DEFAULT_REPLICATION_K_TARGET, DEFAULT_REPLICATION_WAKE_JITTER_MAX,
+    HostProtocolStateDiagnostics, MAX_TRACKED_ROOTS_LIMIT, ReconciliationReport, ReplicationConfig,
+    ReplicationError, ReplicationStats, RootReconciliationReport,
+};

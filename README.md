@@ -1,0 +1,98 @@
+# Collective
+
+Collective is a local-first, peer-to-peer storage project. Our goal is to help
+communities use, improve, and preserve datasets larger than any one member
+can store, without depending on a single host.
+
+## Vision
+
+Imagine a group of libraries collectively preserving a 50 TB collection of
+public-domain books. A small branch can spare 500 GB. It chooses to keep the
+local history collection available offline and contributes the rest of that
+space to help preserve books held by other branches.
+
+Readers can use these collections like they use filesystems on their computer,
+allowing them to utilize tools they already know. They can also donate a portion
+of their storage to the service.
+
+These collections are also meant to be living. A volunteer, utilizing
+simpler git-like tools can correct an archived transcription or share
+a new edition.
+
+The collections are also version controlled. A researcher can still retrieve and
+verify the exact edition cited in a paper years earlier.
+
+The collections are also durable beyond the lifetime of a specific entity.
+If the library that started the archive can no longer host it, the others
+can keep it available from the copies they maintain. The data structures it uses
+are built to allow them to evolve.
+
+## Our goals
+
+- **Share the cost of hosting.** Let each participant decide how much storage
+  to contribute and which data to keep close. No one should have to host a
+  complete copy to participate.
+- **Work with familiar tools.** Let people browse a large dataset as files
+  and directories and fetch only the parts their applications need.
+- **Keep local work independent of the network.** Make it possible to read
+  retained data and stage changes offline, then share updates when connected.
+- **Keep access under the owner's control.**
+  Helping store someone's data should not require permission to read it.
+  People should be able to move their data to another host without losing
+  access to it.
+- **Make collaboration verifiable.** Give each snapshot a stable identity so
+  people can check what they received, build on one another's work, and refer
+  back to an earlier version.
+- **Preserve data as participants come and go.** Help communities notice
+  when too few copies remain and restore coverage before data is lost.
+
+## Project status
+
+Collective is in active workspace implementation. The foundational Rust
+workspace crates — deterministic execution primitives, `#![no_std]` stored
+objects and draft format test vectors, local storage and peer transport
+contracts, schema-agnostic Merkle DAG host orchestration (including edits,
+commits, retirement, and naive replication), and the deterministic simulator
+with Stage 1 pull-request scorecard comparison — are implemented and tested in
+CI. Frozen durable stored formats, production I/O adapters (HTTP, disk storage,
+Tor), and user-facing CLI/mount workflows are not yet built. The
+[architecture decision records](./docs/adrs/README.md) track the choices we
+make, the alternatives we consider, and the trade-offs we accept along the way.
+
+## Repository layout
+
+- [`crates/`](./crates/AGENTS.md) — Rust workspace crates defined in
+  [`Cargo.toml`](./Cargo.toml), each documenting its own responsibility in
+  `crates/<crate>/README.md`.
+- [`spec/`](./spec/README.md) — language-neutral stored-format byte
+  specifications (`spec/formats/`) and binary/JSON test vectors
+  (`spec/vectors/`).
+- [`scenarios/`](./scenarios/README.md) — versioned simulation scenario
+  manifests (`scenarios/smoke/`) and calibrated direct/Tor link profiles
+  (`scenarios/profiles/`).
+- [`scorecard/`](./scorecard/README.md) — eight-dimension scorecard thresholds,
+  locked canonical JSON baselines (`scorecard/baselines/`), and permanent ADR
+  comparison records (`scorecard/records/`).
+- [`docs/adrs/`](./docs/adrs/README.md) — accepted architecture decision
+  records and cross-crate documentation.
+- [`tools/`](./tools/check) — repository verification entrypoint
+  ([`./tools/check`](./tools/check)), workspace dependency policy checker
+  ([`./tools/check-workspace-deps`](./tools/check-workspace-deps)), and Clippy
+  edge overrides.
+
+## Development
+
+The [dev container](./.devcontainer/devcontainer.json) installs
+`markdownlint-cli2` through Microsoft's npm proxy alongside the pinned Rust
+toolchain from [`rust-toolchain.toml`](./rust-toolchain.toml) (`rustc`,
+`cargo`, `rustfmt`, and `clippy`). Run [`./tools/check`](./tools/check) from
+the repository root to lint Markdown, run the
+[`tools/check-workspace-deps`](./tools/check-workspace-deps) policy checker
+and its self-tests, verify the Rust toolchain, and check formatting,
+`#![no_std]` compilation, dual-pass Clippy, tests, and the Stage 1 smoke
+scorecard comparison. To run the check outside the container, use the same npm
+registry, tool versions, and Rust toolchain as the
+[Dockerfile](./.devcontainer/Dockerfile).
+
+[GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
+dev container on pushes and pull requests.

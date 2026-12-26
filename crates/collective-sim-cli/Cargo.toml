@@ -1,0 +1,28 @@
+[package]
+name = "collective-sim-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic simulation scenario runner, composition root wiring collective-host into collective-sim, and ADR 0008 Stage 1 scorecard CLI for Collective."
+
+[package.metadata.collective]
+kind = "binary"
+runtime = "io"
+
+[[bin]]
+name = "collective-sim-cli"
+path = "src/main.rs"
+
+[dependencies]
+collective-host = { path = "../collective-host" }
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-sim = { path = "../collective-sim" }
+collective-storage = { path = "../collective-storage" }
+collective-transport = { path = "../collective-transport" }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

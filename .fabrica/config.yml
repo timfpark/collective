@@ -1,0 +1,149 @@
+# Fabrica Issue Agent configuration (version: 1)
+# Schema defined across ADRs 0002-0005.
+# Precedence: CLI flags > environment variables > .fabrica/config.yml > built-in defaults.
+version: 1
+
+repo: null
+
+runner:
+  min_version: null # Optional SemVer floor (e.g., "0.1.0"); startup fails fast if runner is older
+
+agents:
+  # List every automated agent on every runner, never human reviewers.
+  # Example GH_TOKEN pool: trusted_logins: [agent-alpha, agent-beta]
+  # Repeated --trusted-agent-login > comma-separated FABRICA_TRUSTED_AGENT_LOGINS
+  # > agents.trusted_logins from origin/<default> or explicit --config. Self is implicit.
+  # Write access alone does not identify peers for blocking reviews, re-review or
+  # verified suggestions. The roster also trusts cross-agent Tier 1 markers and
+  # excludes agents from human owner/reviewer selection, Stage 6a human approval,
+  # Tier 2 commands and needs-human retry resets.
+  trusted_logins: []
+
+backlog:
+  label: fabrica:backlog # Used to locate the open central Backlog Issue
+  issue: null            # Optional explicit issue number; overrides label lookup
+
+decomposition:
+  mode: auto             # off | manual | auto
+  native_sub_issues: true
+
+models:
+
+  default: gemini-4-neon
+  readiness: null         # Inherits default when null
+  implementation: gpt-6.3-astra
+  review: null            # Inherits default (independent peer code review)
+  feedback: null
+  ci_fix: null
+  conflict_resolution: null
+  followup: null
+
+reasoning_effort:
+  default: high           # none | minimal | low | medium | high | xhigh | max
+  readiness: null
+  implementation: max
+  review: null
+  feedback: null
+  ci_fix: null
+  conflict_resolution: null
+  followup: null
+
+context_tier:
+  default: long_context   # default | long_context
+  readiness: null
+  implementation: null
+  review: null
+  feedback: null
+  ci_fix: null
+  conflict_resolution: null
+  followup: null
+
+polling:
+  interval_seconds: 60
+  ci_poll_interval_seconds: 30
+  ci_timeout_seconds: 1800
+  review_claim_timeout_seconds: 2100
+  blocking_reviewer_timeout_seconds: 3600
+
+checks:
+  local_command: "tools/check" # Set to your deterministic local verification command (e.g., ./tools/check)
+  local_timeout_seconds: 300
+  include_commit_statuses: true
+  github_check_runs:
+    mode: auto                 # off | auto | enforce
+
+review:
+  wait_for_ci: true     # Require PR CI checks to pass on headRefOid before Stage 4 claims the PR
+  required_approvals: 1 # Distinct non-author peer approvals required before merge (1 or 2)
+
+limits:
+  max_active_issues_per_agent: 1
+  max_active_backlog_items: 3  # Repo-wide CONWIP cap across all agents (checked in Stage 1 Tier 3)
+  max_local_fix_attempts: 2    # Local worktree fix loops when checks.local_command fails before push
+  max_local_flake_retries: 1   # Bounded deterministic retries on transient host/runtime crashes in checks.local_command (0 disables)
+  max_review_rounds: 3
+  max_ci_fix_attempts: 2
+  max_ci_infra_reruns: 2       # Bounded gh run rerun --failed attempts for classified infra flakes
+  max_sync_attempts: 3
+  max_review_failures: 3       # Maximum Stage 4 peer review failures per PR head SHA before escalation
+  max_credits_per_issue: null  # Optional cumulative AI credit ceiling across stages for a single issue/PR
+
+locks:
+  backlog_ttl_seconds: 60
+  max_acquire_attempts: 5
+  initial_backoff_ms: 500       # Equal-jitter exponential backoff base delay
+  max_backoff_ms: 8000          # Maximum backoff sleep between acquisition attempts
+  clock_skew_grace_seconds: 5   # Server-clock grace buffer before deleting an expired lock
+  min_remaining_ttl_seconds: 10 # Minimum remaining lease time required before editing Backlog Issue
+  verify_delay_ms: 250          # Read-after-write settle delay before post-write verification GET
+  max_verify_retries: 1         # Maximum reconciliation retries when post-write verification fails
+
+merge:
+  strategy: squash # squash | merge | rebase
+  delete_branch: true
+  require_human_paths: # Reserved paths requiring human sign-off (mirrored in .github/CODEOWNERS)
+    - .fabrica/**
+    - .github/CODEOWNERS
+    - .github/workflows/**
+    - docs/adrs/**
+    - scenarios/holdout/**
+    - "**/AGENTS.md"
+
+copilot:
+  max_ai_credits: null                       # Optional per-session soft credit cap (--max-ai-credits)
+  sandbox: true                              # Default unattended posture; set false only in network-restricted containers
+  max_consecutive_identical_tool_failures: 5 # Early-terminate stage on repeated identical failing tool calls
+
+prompts:
+  dir: .fabrica/prompts
+  budgets:
+    issue_body_bytes: 32768
+    comments_bytes: 131072
+    adrs_bytes: 131072
+    scoped_guides_bytes: 32768
+    pr_diff_bytes: 524288
+    ci_logs_bytes: 49152
+    total_prompt_bytes: 1310720
+
+timeouts:
+  readiness_seconds: 900
+  implementation_seconds: 3600
+  review_seconds: 1800
+  feedback_seconds: 1800
+  ci_fix_seconds: 1800
+  conflict_resolution_seconds: 1800
+  followup_seconds: 900
+
+observability:
+  log_format: json          # json | pretty
+  log_level: info           # debug | info | warn | error
+  copilot_log_level: error  # none | error | warning | info | debug
+  failed_log_dir: null      # Directory to retain redacted copilot-logs/ on non-success exits
+  metrics_sink: none        # none | jsonl | otlp
+  metrics_file: null        # Required when metrics_sink is jsonl
+  extra_secret_env_vars: [] # Additional env var names to redact and pass to --secret-env-vars
+  command_patterns:         # Optional regex overrides for classifying local build/test/check commands
+    build: []
+    test: []
+    check: []
+# Fabrica required CI contexts: []

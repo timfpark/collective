@@ -1,0 +1,85 @@
+# Using `collective-storage`
+
+The [crate root](../../src/lib.rs) re-exports the public API. Follow the
+module links to Rust `//!` and `///` comments for exact contracts and errors.
+
+## Store data locally
+
+- [`contract`](../../src/contract.rs): `LocalStore` reads and writes immutable
+  bytes by bare content identifier (`Cid`). Object, metadata, and pin changes
+  are visible before `flush` makes them crash-durable.
+  Check individual entries with `is_object_durable` or `is_metadata_durable`.
+- [`error`](../../src/error.rs): `LocalStoreError::UnavailableLocally` means
+  this host lacks the object, not that the collection does. Handle corruption,
+  capacity, pin protection, and I/O failures separately.
+- [`metadata`](../../src/metadata.rs): Use `MetadataNamespace` to isolate
+  mutable records such as drafts, collection heads, and history pins from
+  immutable edition objects. `list_metadata_keys` lists one namespace at a time.
+  The six `COLLECTION_*` constants separate policies, heads, conflict evidence,
+  pending commits, local names, and history pins. The
+  [host](../../../collective-host/docs/internal/collection.md) owns their
+  record layouts and flush ordering.
+- [`budget`](../../src/budget.rs): Read `StorageUsage` via `storage_usage`.
+  Use `CapacityBudget` to check net growth and plan eviction of unpinned
+  objects in caller-supplied priority order.
+- [`memory`](../../src/memory.rs): Use `MemoryLocalStore` in tests to simulate
+  crashes, corrupt entries, or inject I/O errors without `collective-sim`.
+
+## Inspect retention and plan garbage collection
+
+- [`completeness`](../../src/completeness.rs): Give `evaluate_completeness`
+  an `EnvelopeLookup`, a root, and optional boundaries where traversal stops.
+  Use `inspect_link_graph` to see which objects are missing or unverifiable.
+- [`gc`](../../src/gc.rs): Supply `pinned_cids` and `GcRetention` rules to
+  `plan_gc_sweep` or `plan_gc_sweep_in_store`. The latter enumerates the live
+  view with `LocalStore::list_object_cids` in canonical order, including
+  corrupt entries. Neither deletes objects. Check `can_sweep()` before
+  acting on `sweep_cids`.
+
+## Verify shards without keys
+
+The [`shard`](../../src/shard/mod.rs) module separates three checks:
+
+- [Inventory](../../src/shard/inventory.rs): `verify_shard_inventory` checks
+  manifest pages and each listed object's CID and raw byte length.
+- [Structure](../../src/shard/structural.rs): `verify_shard_structural` also
+  checks that visible links yield the declared entry roots and stop boundaries.
+- [Edition coverage](../../src/shard/coverage.rs): `verify_edition_coverage`
+  checks handoffs between shard headers from the edition root without reading
+  manifests or objects.
+
+For inventory and structure, supply a `RawObjectLookup` or use the `_in_store`
+variants. [Shard errors](../../src/shard/error.rs) distinguish local, peer,
+policy, and publisher faults. None of these checks proves durable retention;
+the host must confirm it separately after `flush`.
+
+## Compare local partitions
+
+Use [`partition_dag`](../../src/partition/mod.rs) with a `RawObjectLookup`
+and explicit byte limits. `PartitionConfig` selects subtree weight or
+content-defined cuts, single roots or sibling packs, shared-subtree overlap
+limits and a [manifest layout](../../../collective-object/docs/external/shards.md#local-layout-comparisons).
+Pass that layout to the `*_with_layout` inventory, structural and coverage
+checks. Ordinary host checks still use the draft layout.
+
+`Partition::repartition` needs bytes only for new CIDs. Start with the data
+root, then add each wrapper as a new root to keep its cut separate. The
+result identifies reused shards and pairs each manifest with a local
+[`ImplicitCut`](../../src/partition/implicit.rs) over the same members.
+`implicit_descriptor_bytes` counts just the two framed CID lists per cut.
+Neither representation changes default whole-DAG replication.
+
+## Index an edition
+
+Build a [`ShardIndex`](../../src/shard_index/mod.rs) from a verified
+partition. Choose a flat entry directory or independently reusable prefix
+pages. `advance` takes a new bare root and a lookup for new bytes; retain
+the previous snapshot for older citations. Advance from the data root to
+each outer wrapper separately. An archival history root is a separate
+snapshot, never an implicit traversal of commit parents.
+
+`query` gives exact boundary handoffs and optional
+[Bloom or Merkle prefix candidates](../../src/shard_index/hints.rs) inside
+cuts. Neither a positive nor a miss proves membership. Authenticate the
+indicated blocks, keep other peers eligible and verify the requested CID.
+See the [paired simulator commands](../../../collective-sim-cli/docs/external/shard-experiments.md).

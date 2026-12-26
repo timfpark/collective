@@ -1,0 +1,97 @@
+{
+  "cohorts": {
+    "broadband": {
+      "base_rtt_ms": 20,
+      "description": "Asymmetric residential broadband access link operating over 6-hop Tor onion circuits with Tor inbound reachability.",
+      "downlink_bps": 100000000,
+      "drop_rate_bps": 0,
+      "jitter_quantum_ns": 1000,
+      "max_jitter_ms": 4,
+      "mid_stream_drop_rate_bps": 0,
+      "reachability": "tor_enabled",
+      "sources": [
+        "FCC Measuring Broadband America Fixed Broadband Report (physical access link)",
+        "Tor Rendezvous Specification v3 (rend-spec-v3 onion service inbound reachability)",
+        "Collective ADR 0005 calibrated home_broadband + standard Tor circuit preset"
+      ],
+      "uplink_bps": 15000000
+    },
+    "fiber": {
+      "base_rtt_ms": 10,
+      "description": "Symmetric institutional fiber access link operating over 6-hop Tor onion circuits with Tor inbound reachability.",
+      "downlink_bps": 1000000000,
+      "drop_rate_bps": 0,
+      "jitter_quantum_ns": 1000,
+      "max_jitter_ms": 1,
+      "mid_stream_drop_rate_bps": 0,
+      "reachability": "tor_enabled",
+      "sources": [
+        "Internet2 institutional campus fiber telemetry (physical access link)",
+        "Tor Rendezvous Specification v3 (rend-spec-v3)",
+        "Collective ADR 0005 calibrated institutional_fiber + standard Tor circuit preset"
+      ],
+      "uplink_bps": 1000000000
+    },
+    "mobile": {
+      "base_rtt_ms": 60,
+      "description": "Lossy cellular 4G/LTE and 5G access link crossing carrier-grade NAT via 6-hop Tor onion services.",
+      "downlink_bps": 35000000,
+      "drop_rate_bps": 150,
+      "jitter_quantum_ns": 1000,
+      "max_jitter_ms": 40,
+      "mid_stream_drop_rate_bps": 100,
+      "reachability": "tor_enabled",
+      "sources": [
+        "Opensignal & Ookla Speedtest Global Index mobile datasets (physical access link)",
+        "Tor Rendezvous Specification v3 (NAT-crossing onion service reachability)",
+        "Collective ADR 0005 calibrated mobile_cellular + standard Tor circuit preset"
+      ],
+      "uplink_bps": 8000000
+    },
+    "nat_broadband": {
+      "base_rtt_ms": 20,
+      "description": "NAT-restricted residential broadband branch whose inbound connectivity is restored across NAT via simulated Tor onion services.",
+      "downlink_bps": 100000000,
+      "drop_rate_bps": 0,
+      "jitter_quantum_ns": 1000,
+      "max_jitter_ms": 4,
+      "mid_stream_drop_rate_bps": 0,
+      "reachability": "tor_enabled",
+      "sources": [
+        "FCC Measuring Broadband America Fixed Broadband Report (physical access link)",
+        "RFC 4787 & Tor Rendezvous Specification v3 (outbound-built onion services crossing residential NAT)",
+        "Collective ADR 0005 and ADR 0008 Tor NAT-traversal model"
+      ],
+      "uplink_bps": 15000000
+    }
+  },
+  "default_cohort": "broadband",
+  "description": "Calibrated 6-hop Tor onion-service link profile for ADR 0005 and ADR 0008 evaluations modeling initial circuit setup delay amortized by circuit reuse, idle expiry and max-lifetime rotation, elevated per-RTT latency, per-circuit throughput cap, and NAT-crossing onion reachability.",
+  "name": "tor",
+  "schema_version": 1,
+  "sources": [
+    "Tor Project Metrics (OnionPerf 6-hop onion service time-to-first-byte, circuit build time, and per-circuit throughput measurements)",
+    "Tor Rendezvous Specification v3 (rend-spec-v3: 6-hop rendezvous circuit model, 10-minute circuit rotation lifetime, NAT-crossing onion services)",
+    "FCC Measuring Broadband America, Internet2, and Opensignal/Ookla datasets (underlying physical access links)",
+    "Collective ADR 0005 initial Tor circuit calibration baseline (to be recalibrated against Stage 4 live two-node Arti benchmarks)"
+  ],
+  "tor_circuit": {
+    "base_rtt_ms": 250,
+    "circuit_setup_delay_ms": 400,
+    "circuit_setup_jitter_ms": 50,
+    "description": "Standard 6-hop Tor rendezvous circuit: 400 ms (+ up to 50 ms jitter) circuit setup amortized by per-pair reuse, 250 ms (+ up to 30 ms jitter) per-RTT latency, 2 MB/s (16 Mbps) per-circuit throughput cap, 60 s idle expiry, and 600 s (10 min) max lifetime.",
+    "drop_rate_bps": 0,
+    "idle_expiry_ms": 60000,
+    "jitter_quantum_ns": 1000,
+    "max_jitter_ms": 30,
+    "max_lifetime_ms": 600000,
+    "mid_stream_drop_rate_bps": 0,
+    "per_circuit_bps": 16000000,
+    "sources": [
+      "Tor Project Metrics (OnionPerf circuit build latency and onion-service RTT distributions)",
+      "Tor Rendezvous Specification v3 (rend-spec-v3 circuit reuse and 10-minute max lifetime)",
+      "Collective ADR 0005 standard TorCircuitProfile preset"
+    ]
+  },
+  "transport_mode": "tor"
+}

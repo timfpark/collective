@@ -1,0 +1,37 @@
+# From seed results to comparisons
+
+[`scorecard`](../../src/scorecard/mod.rs) aggregates honest-host results by
+scenario and profile. Follow the dimension's Rust docs for the raw JSON
+fields. [`summaries`](../../src/scorecard/summaries.rs) ranks integer samples
+and ratios before converting to display units.
+
+| Dimension | Activation and measurement |
+| --- | --- |
+| [Opening speed](../../src/scorecard/opening_speed.rs) | Reader workload: eligible attempts, verified reads, latency, and wire cost. |
+| [Durability](../../src/scorecard/durability.rs) | Departures: lost logical bytes and recovery of the surviving objects. |
+| [Hosting cost](../../src/scorecard/hosting_cost.rs) | Stage 2: integrate durable and useful bytes over virtual time. |
+| [Edit cost](../../src/scorecard/edit_cost.rs) | Edits: changed objects, transmitted bytes, and time to verified durable copies. |
+
+## Compare paired seeds
+
+- [`compare`](../../src/compare/mod.rs) shares
+  [threshold definitions](../../src/compare/thresholds.rs) with milestone
+  recording. The [report parser](../../src/compare/report_parser.rs)
+  recomputes summaries from raw arrays and checks
+  [dimension consistency](../../src/compare/report_validators.rs).
+- The [engine](../../src/compare/engine.rs) checks provenance, coverage,
+  safety, and per-profile floors. Pair measurements by seed before taking
+  the median of [exact deltas](../../src/compare/exact.rs).
+- [`stats`](../../src/compare/stats.rs) bootstraps a deterministic 95%
+  confidence interval. An improvement or regression requires at least 20
+  pairs, an interval excluding zero, a Wilcoxon signed-rank result in the
+  same direction (`p < 0.05`), and a change meeting the practical-effect
+  threshold. The sign test is diagnostic only.
+
+## Follow a metric across milestones
+
+[`milestone`](../../src/milestone/mod.rs) defines series identity.
+[`record`](../../src/milestone/record.rs) captures the active thresholds
+and compatible deltas. [`history`](../../src/milestone/history.rs) starts a
+new series when units, formulas, amendments, re-baseline IDs, or provenance
+change. See the [ledger tests](../../tests/milestone_history_e2e.rs).

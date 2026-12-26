@@ -1,0 +1,193 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+repo_root="$(pwd)"
+
+require_tool() {
+    if ! "$@" >/dev/null; then
+        printf 'error: required tool check failed: %s\n' "$*" >&2
+        exit 1
+    fi
+}
+
+markdownlint-cli2 "**/*.{md,markdown}"
+
+require_tool node --version
+require_tool rustc --version
+require_tool cargo --version
+require_tool rustfmt --version
+require_tool cargo fmt --version
+require_tool cargo clippy --version
+
+./tools/check-markdown-links
+
+if [ -d tools/tests ]; then
+    node --test tools/tests/*.test.js
+fi
+
+check_plan="$(./tools/check-workspace-deps --print-check-plan)"
+
+plan_query() {
+    printf '%s' "$check_plan" | node -e '
+        const fs = require("node:fs");
+        const mode = process.argv[1];
+        const plan = JSON.parse(fs.readFileSync(0, "utf8"));
+        switch (mode) {
+            case "has_members":
+                process.stdout.write(plan.has_members ? "yes" : "no");
+                break;
+            case "has_non_isolated_members":
+                process.stdout.write(plan.has_non_isolated_members ? "yes" : "no");
+                break;
+            case "has_default_members":
+                process.stdout.write(plan.has_default_members ? "yes" : "no");
+                break;
+            case "no_std":
+                process.stdout.write((plan.no_std || []).join(" "));
+                break;
+            case "strict_clippy":
+                process.stdout.write((plan.strict_clippy || []).join(" "));
+                break;
+            case "edge_clippy_all_features":
+                process.stdout.write((plan.edge_clippy_all_features || []).join(" "));
+                break;
+            case "edge_clippy_custom":
+                for (const entry of plan.edge_clippy_custom || []) {
+                    const features = (entry.features || []).join(",");
+                    process.stdout.write(`${entry.crate}\t${features}\n`);
+                }
+                break;
+            default:
+                console.error(`error: unknown plan_query mode: ${mode}`);
+                process.exit(1);
+        }
+    ' "$1"
+}
+
+run_no_std_check() {
+    crates="$1"
+    for crate in $crates; do
+        cargo check --locked -p "$crate" --no-default-features
+    done
+}
+
+run_clippy_pass() {
+    conf_dir="$1"
+    extra_flag="$2"
+    crates="$3"
+    for crate in $crates; do
+        if [ -n "$extra_flag" ]; then
+            CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets "$extra_flag" -p "$crate" -- -D warnings
+        else
+            CLIPPY_CONF_DIR="$conf_dir" cargo clippy --locked --all-targets -p "$crate" -- -D warnings
+        fi
+    done
+}
+
+has_members="$(plan_query has_members)"
+
+if [ "$has_members" = "yes" ]; then
+    cargo fmt --all -- --check
+
+    no_std_crates="$(plan_query no_std)"
+    if [ -n "$no_std_crates" ]; then
+        run_no_std_check "$no_std_crates"
+    fi
+
+    strict_clippy_crates="$(plan_query strict_clippy)"
+    if [ -n "$strict_clippy_crates" ]; then
+        run_clippy_pass "$repo_root" "--all-features" "$strict_clippy_crates"
+    fi
+
+    edge_clippy_all_features_crates="$(plan_query edge_clippy_all_features)"
+    if [ -n "$edge_clippy_all_features_crates" ]; then
+        run_clippy_pass "$repo_root/tools/lints/edge" "--all-features" "$edge_clippy_all_features_crates"
+    fi
+
+    # Default io crates with optional isolated or heavy dependencies (for
+    # example, collective-cli's non-default tor feature) lint only their
+    # resolved safe non-default features so everyday ./tools/check preserves
+    # optional-feature coverage without compiling isolated integrations.
+    edge_clippy_custom="$(plan_query edge_clippy_custom)"
+    if [ -n "$edge_clippy_custom" ]; then
+        tab="$(printf '\t')"
+        while IFS="$tab" read -r crate features; do
+            [ -n "$crate" ] || continue
+            if [ -n "$features" ]; then
+                CLIPPY_CONF_DIR="$repo_root/tools/lints/edge" cargo clippy --locked --all-targets --features "$features" -p "$crate" -- -D warnings
+            else
+                CLIPPY_CONF_DIR="$repo_root/tools/lints/edge" cargo clippy --locked --all-targets -p "$crate" -- -D warnings
+            fi
+        done <<EOF
+$edge_clippy_custom
+EOF
+    fi
+
+    has_non_isolated_members="$(plan_query has_non_isolated_members)"
+    has_default_members="$(plan_query has_default_members)"
+    if [ "$has_non_isolated_members" = "yes" ] && [ "$has_default_members" != "yes" ]; then
+        printf 'error: workspace has non-isolated members but workspace.default-members is empty\n' >&2
+        exit 1
+    fi
+    if [ "$has_default_members" = "yes" ]; then
+        cargo test --locked
+
+        if [ -d crates/collective-sim-cli ]; then
+            if [ ! -f scorecard/baselines/smoke.json ] \
+                || [ ! -f scorecard/thresholds.json ] \
+                || [ ! -d scenarios/smoke ] \
+                || [ ! -d scenarios/profiles ]; then
+                printf 'error: missing Stage 2 PR smoke scenarios, baseline, or thresholds\n' >&2
+                exit 1
+            fi
+            smoke_candidate="$(mktemp "${TMPDIR:-/tmp}/collective-smoke.XXXXXX")"
+            cleanup_smoke() {
+                rm -f "$smoke_candidate"
+            }
+            trap cleanup_smoke EXIT INT TERM
+            # Verify safety invariants, per-seed trace determinism, Dimensions
+            # 1-4 comparison against the authoritative Stage 2 PR smoke
+            # baseline, and the ADR 0008 <= 120s combined PR smoke + compare
+            # runtime budget across all committed PR smoke scenarios (Stage 1 +
+            # Stage 2).
+            ./tools/run-within-budget \
+                --max-seconds 120 \
+                --label "PR smoke suite" \
+                -- \
+                sh -eu -c '
+                    smoke_candidate="$1"
+                    cargo run --locked -q -p collective-sim-cli -- smoke \
+                        --scenarios-dir scenarios/smoke \
+                        --profiles-dir scenarios/profiles \
+                        --output "$smoke_candidate" >/dev/null
+                    cargo run --locked -q -p collective-sim-cli -- compare \
+                        --baseline scorecard/baselines/smoke.json \
+                        --candidate "$smoke_candidate" \
+                        --thresholds scorecard/thresholds.json
+                ' sh "$smoke_candidate"
+            rm -f "$smoke_candidate"
+            trap - EXIT INT TERM
+
+            # Verify committed scorecard/HISTORY.md stays bit-for-bit in sync
+            # with scorecard/records/ whenever milestone records (or HISTORY.md)
+            # exist, without mutating Git state on everyday PRs.
+            has_scorecard_records="no"
+            if [ -d scorecard/records ]; then
+                for record_file in scorecard/records/*.json; do
+                    if [ -f "$record_file" ]; then
+                        has_scorecard_records="yes"
+                        break
+                    fi
+                done
+            fi
+            if [ "$has_scorecard_records" = "yes" ] || [ -f scorecard/HISTORY.md ]; then
+                cargo run --locked -q -p collective-sim-cli -- history \
+                    --records-dir scorecard/records \
+                    --thresholds scorecard/thresholds.json \
+                    --out scorecard/HISTORY.md \
+                    --check
+            fi
+        fi
+    fi
+fi

@@ -1,0 +1,35 @@
+# Stage 2 lifecycle and measurement
+
+[`config/stage2`](../../src/config/stage2.rs) validates schedules, including
+quiet edit windows. [`runner/lifecycle`](../../src/runner/lifecycle.rs)
+registers temporary outages, permanent departures, edits, and retirements.
+The [runner](../../src/runner/mod.rs) snapshots before events at `t_warm`
+and drains events **through** each repair deadline before scoring that wave.
+
+## Count storage and surviving data
+
+- [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`
+  and notifies the observer through a weak reference after successful flushes.
+  Flush and lifecycle callbacks update the
+  [durable storage timeline](../../src/stage2/mod.rs) without adding timers
+  that would change the trace.
+- Keep logical corpus bytes (`U_corpus`) separate from stored bytes. A
+  [shared DAG](../../src/config/dag.rs) can have multiple logical positions
+  for one physical content identifier (CID). Unchanged positions count once
+  across retained editions. Retirement can change the corpus after a grace
+  period without reclaiming any physical bytes.
+- [`survival`](../../src/stage2/survival.rs) verifies each occurrence's own
+  root-to-leaf path in the union of flushed, CID-verified objects on surviving
+  honest hosts. Another path to the same leaf cannot replace a lost parent.
+  [`placement`](../../src/stage2/placement.rs) bounds the repair target by
+  surviving capacity and mandatory pins.
+
+## Attribute traffic
+
+[`AttemptScopedTransport`](../../src/runner/wire.rs) wraps `SimPeerTransport`
+and uses the counter active while polling a read. Hosting cost counts all
+honest traffic, separating payload transfers (`OP_GET_OBJECT` and
+`OP_GET_SHARD_OBJECTS` via [`is_control_plane_op`](../../src/stage2/mod.rs))
+from control traffic and counting overlapping repair intervals only once.
+Edit windows use unscoped traffic so normal replication and control bytes
+count, but unrelated reader requests and replies do not.

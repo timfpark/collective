@@ -1,0 +1,21 @@
+[package]
+name = "collective-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core runtime-neutral host protocol orchestration, peer wire facade, mandatory CID verification, and generic Merkle DAG operations for Collective."
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "deterministic"
+
+[dependencies]
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-storage = { path = "../collective-storage" }
+collective-transport = { path = "../collective-transport" }
+
+[lints]
+workspace = true

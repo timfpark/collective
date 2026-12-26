@@ -1,0 +1,2275 @@
+#!/usr/bin/env node
+"use strict";
+
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  extractMarkdownLinks,
+  extractRelativePath,
+  maskIgnoredMarkdown,
+} = require("./check-markdown-links");
+
+const VALID_KINDS = new Set(["kit", "contract", "implementation", "binary"]);
+const VALID_RUNTIMES = new Set(["no_std", "deterministic", "io", "isolated"]);
+const CRATE_DOC_DIRS = ["docs/external", "docs/internal"];
+const LIB_TARGET_KINDS = new Set([
+  "lib",
+  "rlib",
+  "dylib",
+  "cdylib",
+  "staticlib",
+  "proc-macro",
+]);
+
+const FORBIDDEN_CATCH_ALL_NAMES = new Set([
+  "collective-domain",
+  "collective-core",
+  "collective-common",
+  "collective-shared",
+  "collective-types",
+  "collective-util",
+]);
+
+const FORBIDDEN_CORE_FEATURES = new Set(["sim", "tokio", "tor", "http"]);
+
+const CORE_BANNED_EXTERNAL_EXACT = new Set([
+  "tokio",
+  "async-std",
+  "smol",
+  "hyper",
+  "http",
+  "reqwest",
+  "axum",
+  "rusqlite",
+]);
+
+const OS_MOUNT_EXTERNAL_EXACT = new Set([
+  "fuser",
+  "fuse",
+  "fuse3",
+  "fuse-backend-rs",
+  "polyfuse",
+  "winfsp",
+  "winfsp-sys",
+  "projfs",
+  "windows-projfs",
+]);
+
+const MAX_CARGO_BUFFER = 64 * 1024 * 1024;
+
+function normalizeName(name) {
+  return name.replace(/_/g, "-");
+}
+
+function isTorExternalCrate(normName) {
+  return (
+    normName === "arti" ||
+    normName.startsWith("arti-") ||
+    normName === "tor" ||
+    normName.startsWith("tor-")
+  );
+}
+
+function isOsMountExternalCrate(normName) {
+  return OS_MOUNT_EXTERNAL_EXACT.has(normName);
+}
+
+function formatDepTable(dep) {
+  const kindPart =
+    dep.kind === "dev"
+      ? "dev-dependencies"
+      : dep.kind === "build"
+        ? "build-dependencies"
+        : "dependencies";
+  const table = dep.target
+    ? `[target.'${dep.target}'.${kindPart}]`
+    : `[${kindPart}]`;
+  return dep.rename ? `${table} (renamed as ${dep.rename})` : table;
+}
+
+function parseArgs(argv) {
+  let manifestPath = null;
+  let printCheckPlan = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      process.stdout.write(
+        "Usage: check-workspace-deps [--manifest-path <path>] [--print-check-plan]\n\n" +
+          "Enforce ADR 0007 Cargo workspace kind, runtime, target, lint, feature,\n" +
+          "and transitive external-dependency policies, plus crate documentation layout.\n"
+      );
+      process.exit(0);
+    }
+    if (arg === "--print-check-plan") {
+      printCheckPlan = true;
+      continue;
+    }
+    if (arg === "--manifest-path") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--manifest-path requires a value");
+      }
+      manifestPath = argv[i + 1];
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--manifest-path=")) {
+      manifestPath = arg.slice("--manifest-path=".length);
+      if (!manifestPath) {
+        throw new Error("--manifest-path requires a non-empty value");
+      }
+      continue;
+    }
+    throw new Error(`unknown argument: ${arg}`);
+  }
+  return { manifestPath, printCheckPlan };
+}
+
+function runCargo(args) {
+  try {
+    return {
+      ok: true,
+      stdout: execFileSync("cargo", args, {
+        encoding: "utf8",
+        maxBuffer: MAX_CARGO_BUFFER,
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+      stderr: "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: typeof err.stdout === "string" ? err.stdout : "",
+      stderr: typeof err.stderr === "string" ? err.stderr : String(err.message),
+      status: err.status ?? 1,
+    };
+  }
+}
+
+// Minimal recursive-descent TOML parser covering tables, arrays of tables,
+// inline tables, arrays, dotted/quoted keys, strings, booleans, and numbers.
+function parseToml(source, filePath) {
+  const text = source.startsWith("\uFEFF") ? source.slice(1) : source;
+  let pos = 0;
+  const len = text.length;
+
+  function fail(msg) {
+    const line = text.slice(0, pos).split("\n").length;
+    throw new Error(`TOML parse error in ${filePath}:${line}: ${msg}`);
+  }
+
+  function skipWs() {
+    while (pos < len && (text[pos] === " " || text[pos] === "\t")) {
+      pos += 1;
+    }
+  }
+
+  function skipWsAndComments(allowNewlines) {
+    while (pos < len) {
+      const ch = text[pos];
+      if (ch === " " || ch === "\t") {
+        pos += 1;
+      } else if (allowNewlines && (ch === "\n" || ch === "\r")) {
+        pos += 1;
+      } else if (ch === "#") {
+        while (pos < len && text[pos] !== "\n") {
+          pos += 1;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  function parseBasicString(multiline) {
+    const delim = multiline ? '"""' : '"';
+    pos += delim.length;
+    if (multiline) {
+      if (text[pos] === "\r" && text[pos + 1] === "\n") {
+        pos += 2;
+      } else if (text[pos] === "\n") {
+        pos += 1;
+      }
+    }
+    let out = "";
+    while (pos < len) {
+      if (multiline && text.startsWith('"""', pos)) {
+        // Handle up to 2 extra quotes immediately before closing """.
+        let quotes = 0;
+        while (text[pos + quotes] === '"') {
+          quotes += 1;
+        }
+        if (quotes >= 3 && quotes <= 5) {
+          out += '"'.repeat(quotes - 3);
+          pos += quotes;
+          return out;
+        }
+      } else if (!multiline && text[pos] === '"') {
+        pos += 1;
+        return out;
+      }
+      const ch = text[pos];
+      if (ch === "\\") {
+        pos += 1;
+        if (pos >= len) {
+          fail("unterminated escape sequence");
+        }
+        const esc = text[pos];
+        if (multiline && (esc === "\n" || esc === "\r" || esc === " " || esc === "\t")) {
+          // Line-ending backslash trims whitespace and newlines.
+          while (
+            pos < len &&
+            (text[pos] === " " ||
+              text[pos] === "\t" ||
+              text[pos] === "\r" ||
+              text[pos] === "\n")
+          ) {
+            pos += 1;
+          }
+          continue;
+        }
+        pos += 1;
+        switch (esc) {
+          case "b":
+            out += "\b";
+            break;
+          case "t":
+            out += "\t";
+            break;
+          case "n":
+            out += "\n";
+            break;
+          case "f":
+            out += "\f";
+            break;
+          case "r":
+            out += "\r";
+            break;
+          case '"':
+            out += '"';
+            break;
+          case "\\":
+            out += "\\";
+            break;
+          case "u": {
+            const hex = text.slice(pos, pos + 4);
+            pos += 4;
+            out += String.fromCodePoint(parseInt(hex, 16));
+            break;
+          }
+          case "U": {
+            const hex = text.slice(pos, pos + 8);
+            pos += 8;
+            out += String.fromCodePoint(parseInt(hex, 16));
+            break;
+          }
+          default:
+            out += esc;
+        }
+      } else {
+        out += ch;
+        pos += 1;
+      }
+    }
+    fail("unterminated basic string");
+  }
+
+  function parseLiteralString(multiline) {
+    const delim = multiline ? "'''" : "'";
+    pos += delim.length;
+    if (multiline) {
+      if (text[pos] === "\r" && text[pos + 1] === "\n") {
+        pos += 2;
+      } else if (text[pos] === "\n") {
+        pos += 1;
+      }
+    }
+    let out = "";
+    while (pos < len) {
+      if (multiline && text.startsWith("'''", pos)) {
+        let quotes = 0;
+        while (text[pos + quotes] === "'") {
+          quotes += 1;
+        }
+        if (quotes >= 3 && quotes <= 5) {
+          out += "'".repeat(quotes - 3);
+          pos += quotes;
+          return out;
+        }
+      } else if (!multiline && text[pos] === "'") {
+        pos += 1;
+        return out;
+      }
+      out += text[pos];
+      pos += 1;
+    }
+    fail("unterminated literal string");
+  }
+
+  function parseKeySegment() {
+    skipWs();
+    if (pos >= len) {
+      fail("unexpected end of file while reading key");
+    }
+    const ch = text[pos];
+    if (ch === '"') {
+      return parseBasicString(false);
+    }
+    if (ch === "'") {
+      return parseLiteralString(false);
+    }
+    const start = pos;
+    while (pos < len && /[A-Za-z0-9_-]/.test(text[pos])) {
+      pos += 1;
+    }
+    if (pos === start) {
+      fail(`unexpected character '${ch}' in key`);
+    }
+    return text.slice(start, pos);
+  }
+
+  function parseKeyPath() {
+    const parts = [parseKeySegment()];
+    while (true) {
+      skipWs();
+      if (text[pos] === ".") {
+        pos += 1;
+        parts.push(parseKeySegment());
+      } else {
+        break;
+      }
+    }
+    return parts;
+  }
+
+  function parseArray() {
+    pos += 1; // '['
+    const arr = [];
+    while (true) {
+      skipWsAndComments(true);
+      if (pos >= len) {
+        fail("unterminated array");
+      }
+      if (text[pos] === "]") {
+        pos += 1;
+        return arr;
+      }
+      arr.push(parseValue());
+      skipWsAndComments(true);
+      if (text[pos] === ",") {
+        pos += 1;
+      } else if (text[pos] === "]") {
+        pos += 1;
+        return arr;
+      } else {
+        fail(`expected ',' or ']' in array, found '${text[pos]}'`);
+      }
+    }
+  }
+
+  function setPath(target, parts, value) {
+    let cur = target;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const part = parts[i];
+      if (
+        !Object.prototype.hasOwnProperty.call(cur, part) ||
+        cur[part] === null ||
+        typeof cur[part] !== "object"
+      ) {
+        cur[part] = Object.create(null);
+      }
+      cur = cur[part];
+      if (Array.isArray(cur)) {
+        cur = cur[cur.length - 1];
+      }
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+
+  function parseInlineTable() {
+    pos += 1; // '{'
+    const obj = Object.create(null);
+    skipWsAndComments(true);
+    if (text[pos] === "}") {
+      pos += 1;
+      return obj;
+    }
+    while (true) {
+      skipWsAndComments(true);
+      if (text[pos] === "}") {
+        pos += 1;
+        return obj;
+      }
+      const keyParts = parseKeyPath();
+      skipWs();
+      if (text[pos] !== "=") {
+        fail(`expected '=' in inline table, found '${text[pos]}'`);
+      }
+      pos += 1;
+      skipWs();
+      const val = parseValue();
+      setPath(obj, keyParts, val);
+      skipWsAndComments(true);
+      if (text[pos] === ",") {
+        pos += 1;
+      } else if (text[pos] === "}") {
+        pos += 1;
+        return obj;
+      } else {
+        fail(`expected ',' or '}' in inline table, found '${text[pos]}'`);
+      }
+    }
+  }
+
+  function parseValue() {
+    skipWs();
+    if (pos >= len) {
+      fail("unexpected end of file while reading value");
+    }
+    if (text.startsWith('"""', pos)) {
+      return parseBasicString(true);
+    }
+    if (text[pos] === '"') {
+      return parseBasicString(false);
+    }
+    if (text.startsWith("'''", pos)) {
+      return parseLiteralString(true);
+    }
+    if (text[pos] === "'") {
+      return parseLiteralString(false);
+    }
+    if (text[pos] === "[") {
+      return parseArray();
+    }
+    if (text[pos] === "{") {
+      return parseInlineTable();
+    }
+    // Primitive token (boolean, number, date/time).
+    const start = pos;
+    while (
+      pos < len &&
+      text[pos] !== "\n" &&
+      text[pos] !== "\r" &&
+      text[pos] !== "#" &&
+      text[pos] !== "," &&
+      text[pos] !== "]" &&
+      text[pos] !== "}"
+    ) {
+      pos += 1;
+    }
+    const raw = text.slice(start, pos).trim();
+    if (raw === "true") {
+      return true;
+    }
+    if (raw === "false") {
+      return false;
+    }
+    const numStr = raw.replace(/_/g, "");
+    if (/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(numStr)) {
+      return Number(numStr);
+    }
+    return raw;
+  }
+
+  function ensureTable(rootObj, parts, isArrayTable) {
+    let cur = rootObj;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const part = parts[i];
+      if (!Object.prototype.hasOwnProperty.call(cur, part)) {
+        cur[part] = Object.create(null);
+      }
+      cur = cur[part];
+      if (Array.isArray(cur)) {
+        cur = cur[cur.length - 1];
+      }
+    }
+    const last = parts[parts.length - 1];
+    if (isArrayTable) {
+      if (!Object.prototype.hasOwnProperty.call(cur, last)) {
+        cur[last] = [];
+      }
+      const next = Object.create(null);
+      cur[last].push(next);
+      return next;
+    }
+    if (!Object.prototype.hasOwnProperty.call(cur, last)) {
+      cur[last] = Object.create(null);
+    }
+    return cur[last];
+  }
+
+  const root = Object.create(null);
+  let current = root;
+
+  while (pos < len) {
+    skipWsAndComments(true);
+    if (pos >= len) {
+      break;
+    }
+    if (text[pos] === "[") {
+      const isArrayTable = text[pos + 1] === "[";
+      pos += isArrayTable ? 2 : 1;
+      const parts = parseKeyPath();
+      skipWs();
+      if (isArrayTable) {
+        if (!text.startsWith("]]", pos)) {
+          fail("expected ']]' closing array-of-tables header");
+        }
+        pos += 2;
+      } else {
+        if (text[pos] !== "]") {
+          fail("expected ']' closing table header");
+        }
+        pos += 1;
+      }
+      current = ensureTable(root, parts, isArrayTable);
+      skipWsAndComments(false);
+      if (pos < len && text[pos] !== "\n" && text[pos] !== "\r") {
+        fail(`unexpected trailing token after table header: '${text[pos]}'`);
+      }
+    } else {
+      const keyParts = parseKeyPath();
+      skipWs();
+      if (text[pos] !== "=") {
+        fail(`expected '=' after key, found '${text[pos]}'`);
+      }
+      pos += 1;
+      const val = parseValue();
+      setPath(current, keyParts, val);
+      skipWsAndComments(false);
+      if (pos < len && text[pos] !== "\n" && text[pos] !== "\r") {
+        fail(`unexpected trailing token after value: '${text[pos]}'`);
+      }
+    }
+  }
+
+  return root;
+}
+
+// Strip Rust comments (including nested block comments) and string/char
+// literals while preserving newlines so attribute checks never false-positive.
+function stripRustCommentsAndLiterals(src) {
+  const out = [];
+  const len = src.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Line comment
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < len && src[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Nested block comment
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < len && depth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (src[i] === "*" && src[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          if (src[i] === "\n") {
+            out.push("\n");
+          }
+          i += 1;
+        }
+      }
+      out.push(" ");
+      continue;
+    }
+
+    // Raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if (
+      (ch === "r" ||
+        ((ch === "b" || ch === "c") && next === "r")) &&
+      (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]))
+    ) {
+      let j = ch === "r" ? i + 1 : i + 2;
+      let hashes = 0;
+      while (j < len && src[j] === "#") {
+        hashes += 1;
+        j += 1;
+      }
+      if (j < len && src[j] === '"') {
+        j += 1;
+        const closing = '"' + "#".repeat(hashes);
+        while (j < len) {
+          if (src.startsWith(closing, j)) {
+            j += closing.length;
+            break;
+          }
+          if (src[j] === "\n") {
+            out.push("\n");
+          }
+          j += 1;
+        }
+        out.push(" ");
+        i = j;
+        continue;
+      }
+    }
+
+    // Normal/byte/c string literals: "...", b"...", c"..."
+    if (
+      ch === '"' ||
+      ((ch === "b" || ch === "c") &&
+        next === '"' &&
+        (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])))
+    ) {
+      i += ch === '"' ? 1 : 2;
+      while (i < len) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i += 1;
+          break;
+        }
+        if (src[i] === "\n") {
+          out.push("\n");
+        }
+        i += 1;
+      }
+      out.push(" ");
+      continue;
+    }
+
+    // Char / byte char literal (distinguished from Rust lifetimes like 'a)
+    if (
+      ch === "'" ||
+      (ch === "b" &&
+        next === "'" &&
+        (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1])))
+    ) {
+      const startQuote = ch === "'" ? i : i + 1;
+      let j = startQuote + 1;
+      let matchedChar = false;
+      if (j < len && src[j] === "\\") {
+        // Escaped char literal: '\'', '\n', '\x7f', '\u{...}'
+        j += 2;
+        while (j < len && src[j] !== "'" && src[j] !== "\n" && j - startQuote <= 16) {
+          j += 1;
+        }
+        if (j < len && src[j] === "'") {
+          matchedChar = true;
+          j += 1;
+        }
+      } else if (j + 1 < len && src[j] !== "'" && src[j] !== "\n" && src[j + 1] === "'") {
+        matchedChar = true;
+        j += 2;
+      }
+      if (matchedChar) {
+        out.push(" ");
+        i = j;
+        continue;
+      }
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join("");
+}
+
+function findUnsafeCodeOverridesInRustSource(src) {
+  const stripped = stripRustCommentsAndLiterals(src);
+  const hits = [];
+  const len = stripped.length;
+  let i = 0;
+
+  while (i < len) {
+    if (stripped[i] === "#") {
+      let j = i + 1;
+      if (stripped[j] === "!") {
+        j += 1;
+      }
+      while (j < len && /\s/.test(stripped[j])) {
+        j += 1;
+      }
+      if (stripped[j] === "[") {
+        const attrStart = i;
+        let depth = 1;
+        j += 1;
+        while (j < len && depth > 0) {
+          if (stripped[j] === "[") {
+            depth += 1;
+          } else if (stripped[j] === "]") {
+            depth -= 1;
+          }
+          j += 1;
+        }
+        const attrText = stripped.slice(attrStart, j);
+        if (/\b(?:allow|warn|expect)\s*\([^)]*\bunsafe_code\b/.test(attrText)) {
+          const line = stripped.slice(0, attrStart).split("\n").length;
+          hits.push({ line, attr: attrText.replace(/\s+/g, " ").trim() });
+        }
+        i = j;
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  return hits;
+}
+
+function hasUnconditionalNoStdAttribute(src) {
+  let text = src.startsWith("\uFEFF") ? src.slice(1) : src;
+  // Strip an optional leading Rust shebang line without consuming `#![...]`
+  // or `#! /* comment */ [...]`.
+  if (text.startsWith("#!") && !/^#![ \t\r\n]*(?:\[|\/[/*])/.test(text)) {
+    const nl = text.indexOf("\n");
+    text = nl === -1 ? "" : text.slice(nl + 1);
+  }
+
+  const stripped = stripRustCommentsAndLiterals(text);
+  const len = stripped.length;
+  let i = 0;
+
+  // Recognize crate-root inner attributes only in the leading inner-attribute
+  // sequence before any outer attribute, item, or macro invocation.
+  while (i < len) {
+    while (i < len && /\s/.test(stripped[i])) {
+      i += 1;
+    }
+    if (i >= len || stripped[i] !== "#") {
+      return false;
+    }
+
+    let j = i + 1;
+    while (j < len && /\s/.test(stripped[j])) {
+      j += 1;
+    }
+    if (j >= len || stripped[j] !== "!") {
+      return false;
+    }
+
+    j += 1;
+    while (j < len && /\s/.test(stripped[j])) {
+      j += 1;
+    }
+    if (j >= len || stripped[j] !== "[") {
+      return false;
+    }
+
+    const contentStart = j + 1;
+    let depth = 1;
+    j += 1;
+    while (j < len && depth > 0) {
+      if (stripped[j] === "[") {
+        depth += 1;
+      } else if (stripped[j] === "]") {
+        depth -= 1;
+      }
+      j += 1;
+    }
+    if (depth !== 0) {
+      return false;
+    }
+
+    const inner = stripped.slice(contentStart, j - 1).trim();
+    if (inner === "no_std") {
+      return true;
+    }
+    i = j;
+  }
+
+  return false;
+}
+
+function walkFiles(dir, visitor) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === "target" || entry.name === ".git") {
+      continue;
+    }
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(fullPath, visitor);
+    } else {
+      visitor(fullPath, entry.name);
+    }
+  }
+}
+
+function computeDefaultActivatedDepsAndFeatures(pkg) {
+  const featuresMap = pkg.features || {};
+  const enabledFeatures = new Set();
+  const activatedDepKeys = new Set();
+  const queue = [];
+
+  if (Object.prototype.hasOwnProperty.call(featuresMap, "default")) {
+    enabledFeatures.add("default");
+    queue.push("default");
+  }
+
+  while (queue.length > 0) {
+    const feat = queue.shift();
+    const items = featuresMap[feat] || [];
+    for (const item of items) {
+      if (typeof item !== "string") {
+        continue;
+      }
+      if (item.startsWith("dep:")) {
+        activatedDepKeys.add(item.slice(4));
+      } else if (item.includes("/")) {
+        const slashIdx = item.indexOf("/");
+        const prefix = item.slice(0, slashIdx);
+        if (prefix.endsWith("?")) {
+          continue;
+        }
+        activatedDepKeys.add(prefix);
+        if (
+          Object.prototype.hasOwnProperty.call(featuresMap, prefix) &&
+          !enabledFeatures.has(prefix)
+        ) {
+          enabledFeatures.add(prefix);
+          queue.push(prefix);
+        }
+      } else if (
+        Object.prototype.hasOwnProperty.call(featuresMap, item) &&
+        !enabledFeatures.has(item)
+      ) {
+        enabledFeatures.add(item);
+        queue.push(item);
+      }
+    }
+  }
+
+  return { enabledFeatures, activatedDepKeys };
+}
+
+function findPath(adjacency, startId, isTarget) {
+  const visited = new Set([startId]);
+  const queue = [[startId]];
+  while (queue.length > 0) {
+    const curPath = queue.shift();
+    const last = curPath[curPath.length - 1];
+    const neighbors = adjacency.get(last) || [];
+    for (const nextId of neighbors) {
+      if (visited.has(nextId)) {
+        continue;
+      }
+      const nextPath = [...curPath, nextId];
+      if (isTarget(nextId)) {
+        return nextPath;
+      }
+      visited.add(nextId);
+      queue.push(nextPath);
+    }
+  }
+  return null;
+}
+
+function parseCargoTreePackages(stdout, memberByRealpath) {
+  const found = [];
+  const seen = new Set();
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("[")) {
+      continue;
+    }
+    const match = /^([A-Za-z0-9_-]+)\s+v([^\s]+)(.*)$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const name = match[1];
+    const version = match[2];
+    const rest = match[3] || "";
+
+    const parens = [];
+    const parenRegex = /\(([^)]+)\)/g;
+    let pm;
+    while ((pm = parenRegex.exec(rest)) !== null) {
+      parens.push(pm[1]);
+    }
+
+    let realPath = null;
+    for (const p of parens) {
+      if (p === "*" || p === "proc-macro") {
+        continue;
+      }
+      if (fs.existsSync(p)) {
+        try {
+          realPath = fs.realpathSync(p);
+          break;
+        } catch {
+          // Ignore non-filesystem annotations such as git URLs.
+        }
+      }
+    }
+
+    const workspaceMember =
+      realPath && memberByRealpath.has(realPath)
+        ? memberByRealpath.get(realPath)
+        : null;
+
+    const dedupeKey = `${name}@${version}@${realPath || "ext"}`;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    found.push({
+      name,
+      normName: normalizeName(name),
+      version,
+      realPath,
+      workspaceMember,
+    });
+  }
+
+  return found;
+}
+
+function runCargoTreeInvert(manifestArgs, crateName, featureFlags, edges, dep) {
+  const spec = `${dep.name}@${dep.version}`;
+  const baseArgs = [
+    "tree",
+    "--locked",
+    ...manifestArgs,
+    "-p",
+    crateName,
+    ...featureFlags,
+    "--edges",
+    edges,
+    "--target",
+    "all",
+  ];
+
+  let res = runCargo([...baseArgs, "-i", spec]);
+  if (!res.ok || !res.stdout.trim()) {
+    res = runCargo([...baseArgs, "-i", dep.name]);
+  }
+  const output = res.stdout.trim() || res.stderr.trim();
+  const cmdDisplay = `cargo tree -p ${crateName}${featureFlags.length ? " " + featureFlags.join(" ") : ""} --edges ${edges} -i ${dep.name}`;
+  return { cmdDisplay, output };
+}
+
+function getExternalBanReason(member, depNormName, edgeScope, defaultFeaturesOnly) {
+  const runtime = member.runtime;
+  const kind = member.kind;
+  const crateNorm = member.normName;
+
+  if (runtime === "no_std") {
+    if (
+      CORE_BANNED_EXTERNAL_EXACT.has(depNormName) ||
+      isTorExternalCrate(depNormName) ||
+      isOsMountExternalCrate(depNormName) ||
+      depNormName === "rand" ||
+      depNormName === "getrandom"
+    ) {
+      return `external crate "${depNormName}" is forbidden in runtime = "no_std" crates`;
+    }
+    return null;
+  }
+
+  if (runtime === "deterministic") {
+    if (
+      CORE_BANNED_EXTERNAL_EXACT.has(depNormName) ||
+      isTorExternalCrate(depNormName) ||
+      isOsMountExternalCrate(depNormName)
+    ) {
+      return `external crate "${depNormName}" is forbidden in runtime = "deterministic" crates`;
+    }
+    if (depNormName === "getrandom" && edgeScope === "normal,build") {
+      return 'external crate "getrandom" is forbidden in normal/build dependencies of runtime = "deterministic" crates';
+    }
+    return null;
+  }
+
+  if (runtime === "io") {
+    const isTor = isTorExternalCrate(depNormName);
+    const isMount = isOsMountExternalCrate(depNormName);
+    if (!isTor && !isMount) {
+      return null;
+    }
+    if (kind !== "binary") {
+      return `external crate "${depNormName}" is forbidden outside runtime = "isolated" crates and non-default collective-cli features`;
+    }
+    if (crateNorm === "collective-sim-cli") {
+      return `external crate "${depNormName}" is forbidden in collective-sim-cli`;
+    }
+    if (crateNorm !== "collective-cli") {
+      return `external crate "${depNormName}" may be wired behind non-default features only in collective-cli (forbidden in binary crate "${member.name}")`;
+    }
+    if (defaultFeaturesOnly) {
+      return `external crate "${depNormName}" must not be enabled by default features or dev/build dependencies of binary crate "${member.name}"`;
+    }
+    return null;
+  }
+
+  if (runtime === "isolated") {
+    if (isTorExternalCrate(depNormName) && crateNorm !== "collective-tor") {
+      return `Tor/Arti crate "${depNormName}" is forbidden in runtime = "isolated" crate "${member.name}" (confined to collective-tor)`;
+    }
+    if (isOsMountExternalCrate(depNormName) && crateNorm !== "collective-mount") {
+      return `OS mount crate "${depNormName}" is forbidden in runtime = "isolated" crate "${member.name}" (confined to collective-mount)`;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function hasHeavyOrIsolatedDep(resolvedDeps, selfId) {
+  return resolvedDeps.some((dep) => {
+    if (dep.workspaceMember) {
+      return (
+        dep.workspaceMember.id !== selfId &&
+        dep.workspaceMember.runtime === "isolated"
+      );
+    }
+    return (
+      isTorExternalCrate(dep.normName) ||
+      isOsMountExternalCrate(dep.normName)
+    );
+  });
+}
+
+function validateWorkspaceEdge(src, dst, edgeInfo, defaultActivation, errors) {
+  const beforeCount = errors.length;
+  const edgeLabel = `crate "${src.name}" -> "${dst.name}" in ${edgeInfo.tableDesc}`;
+
+  // Kind rules (only if both crates declared valid kinds)
+  if (src.kind && dst.kind) {
+    if (dst.kind === "binary") {
+      errors.push(
+        `${edgeLabel}: no crate may depend on kind = "binary" crate "${dst.name}"`
+      );
+    } else if (src.kind === "kit") {
+      errors.push(
+        `${edgeLabel}: kind = "kit" crate "${src.name}" must have zero workspace dependencies`
+      );
+    } else if (
+      src.kind === "contract" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      errors.push(
+        `${edgeLabel}: kind = "contract" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
+      );
+    } else if (src.kind === "implementation" && dst.kind === "implementation") {
+      errors.push(
+        `${edgeLabel}: sibling implementation -> implementation edges are forbidden by ADR 0007 (communicate via a contract crate wired in a binary)`
+      );
+    } else if (
+      src.kind === "implementation" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      errors.push(
+        `${edgeLabel}: kind = "implementation" crate may depend only on contract and kit crates (found kind = "${dst.kind}")`
+      );
+    }
+  }
+
+  // Specific contract & binary isolation rules
+  if (
+    (src.normName === "collective-storage" &&
+      dst.normName === "collective-transport") ||
+    (src.normName === "collective-transport" &&
+      dst.normName === "collective-storage")
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-storage and collective-transport must remain mutually independent`
+    );
+  }
+
+  if (
+    src.normName === "collective-cli" &&
+    dst.normName === "collective-sim"
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-cli may never depend on collective-sim`
+    );
+  }
+
+  if (
+    src.normName === "collective-sim-cli" &&
+    dst.kind === "implementation" &&
+    (dst.runtime === "io" || dst.runtime === "isolated")
+  ) {
+    errors.push(
+      `${edgeLabel}: collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crate "${dst.name}"`
+    );
+  }
+
+  // Runtime rules (only if both crates declared valid runtimes)
+  if (src.runtime && dst.runtime) {
+    if (src.runtime === "no_std" && dst.runtime !== "no_std") {
+      errors.push(
+        `${edgeLabel}: runtime = "no_std" crate may depend only on runtime = "no_std" workspace crates (found runtime = "${dst.runtime}")`
+      );
+    } else if (
+      src.runtime === "deterministic" &&
+      dst.runtime !== "no_std" &&
+      dst.runtime !== "deterministic"
+    ) {
+      errors.push(
+        `${edgeLabel}: runtime = "deterministic" crate may depend only on no_std and deterministic workspace crates (found runtime = "${dst.runtime}")`
+      );
+    } else if (src.runtime === "io" && dst.runtime === "isolated") {
+      if (src.kind !== "binary") {
+        errors.push(
+          `${edgeLabel}: non-binary runtime = "io" crate may not depend on runtime = "isolated" crate "${dst.name}"`
+        );
+      } else if (src.normName !== "collective-cli") {
+        errors.push(
+          `${edgeLabel}: only collective-cli may wire runtime = "isolated" crate "${dst.name}" behind a non-default feature (forbidden in binary crate "${src.name}")`
+        );
+      } else if (edgeInfo.kind !== null || edgeInfo.optional !== true) {
+        errors.push(
+          `${edgeLabel}: runtime = "io" binary crate may depend on runtime = "isolated" crate "${dst.name}" only via an optional normal dependency`
+        );
+      } else {
+        const depKeys = Array.isArray(edgeInfo.depKeys)
+          ? edgeInfo.depKeys
+          : edgeInfo.depKey
+            ? [edgeInfo.depKey]
+            : [];
+        if (depKeys.some((k) => defaultActivation.activatedDepKeys.has(k))) {
+          errors.push(
+            `${edgeLabel}: runtime = "io" binary crate "${src.name}" enables runtime = "isolated" crate "${dst.name}" via default features`
+          );
+        }
+      }
+    }
+  }
+
+  return errors.length > beforeCount;
+}
+
+function getTransitiveWorkspaceBanReason(src, dst, defaultFeaturesOnly) {
+  if (src.id === dst.id) {
+    return null;
+  }
+
+  if (src.kind && dst.kind) {
+    if (dst.kind === "binary") {
+      return `no crate may depend on kind = "binary" crate "${dst.name}"`;
+    }
+    if (src.kind === "kit") {
+      return `kind = "kit" crate "${src.name}" must have zero workspace dependencies (resolved workspace crate "${dst.name}")`;
+    }
+    if (src.kind === "contract" && dst.kind !== "contract" && dst.kind !== "kit") {
+      return `kind = "contract" crate may depend only on contract and kit crates (resolved kind = "${dst.kind}" crate "${dst.name}")`;
+    }
+    if (src.kind === "implementation" && dst.kind === "implementation") {
+      return `sibling implementation -> implementation dependency on "${dst.name}" is forbidden by ADR 0007`;
+    }
+    if (
+      src.kind === "implementation" &&
+      dst.kind !== "contract" &&
+      dst.kind !== "kit"
+    ) {
+      return `kind = "implementation" crate may depend only on contract and kit crates (resolved kind = "${dst.kind}" crate "${dst.name}")`;
+    }
+  }
+
+  if (
+    (src.normName === "collective-storage" &&
+      dst.normName === "collective-transport") ||
+    (src.normName === "collective-transport" &&
+      dst.normName === "collective-storage")
+  ) {
+    return `collective-storage and collective-transport must remain mutually independent (resolved "${dst.name}")`;
+  }
+
+  if (src.normName === "collective-cli" && dst.normName === "collective-sim") {
+    return `collective-cli may never depend on collective-sim`;
+  }
+
+  if (
+    src.normName === "collective-sim-cli" &&
+    dst.kind === "implementation" &&
+    (dst.runtime === "io" || dst.runtime === "isolated")
+  ) {
+    return `collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crate "${dst.name}"`;
+  }
+
+  if (src.runtime && dst.runtime) {
+    if (src.runtime === "no_std" && dst.runtime !== "no_std") {
+      return `runtime = "no_std" crate may depend only on runtime = "no_std" workspace crates (resolved runtime = "${dst.runtime}" crate "${dst.name}")`;
+    }
+    if (
+      src.runtime === "deterministic" &&
+      dst.runtime !== "no_std" &&
+      dst.runtime !== "deterministic"
+    ) {
+      return `runtime = "deterministic" crate may depend only on no_std and deterministic workspace crates (resolved runtime = "${dst.runtime}" crate "${dst.name}")`;
+    }
+    if (src.runtime === "io" && dst.runtime === "isolated") {
+      if (src.kind !== "binary") {
+        return `non-binary runtime = "io" crate may not depend on runtime = "isolated" crate "${dst.name}"`;
+      }
+      if (src.normName !== "collective-cli") {
+        return `only collective-cli may wire runtime = "isolated" crate "${dst.name}" behind a non-default feature (forbidden in binary crate "${src.name}")`;
+      }
+      if (defaultFeaturesOnly) {
+        return `runtime = "isolated" workspace crate "${dst.name}" is enabled under default features or dev/build dependencies`;
+      }
+    }
+  }
+
+  return null;
+}
+
+function computeEdgeClippyPlan(
+  members,
+  defaultMemberIds,
+  allFeaturesResolvedByMemberId,
+  manifestArgs,
+  memberByRealpath
+) {
+  const edgeClippyAllFeatures = [];
+  const edgeClippyCustom = [];
+
+  for (const member of members) {
+    if (!defaultMemberIds.has(member.id) || member.runtime !== "io") {
+      continue;
+    }
+
+    const allResolved = allFeaturesResolvedByMemberId.get(member.id) || [];
+    if (!hasHeavyOrIsolatedDep(allResolved, member.id)) {
+      edgeClippyAllFeatures.push(member.name);
+      continue;
+    }
+
+    const isFeatureComboSafe = (featuresList) => {
+      const featureArgs =
+        featuresList.length > 0 ? ["--features", featuresList.join(",")] : [];
+      const res = runCargo([
+        "tree",
+        "--locked",
+        ...manifestArgs,
+        "-p",
+        member.name,
+        ...featureArgs,
+        "--edges",
+        "normal,build,dev",
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+      ]);
+      if (!res.ok) {
+        throw new Error(
+          `cargo tree failed while computing edge Clippy feature plan for "${member.name}" (${featuresList.join(",")}):\n${res.stderr.trim()}`
+        );
+      }
+      const deps = parseCargoTreePackages(res.stdout, memberByRealpath);
+      return !hasHeavyOrIsolatedDep(deps, member.id);
+    };
+
+    const nonDefaultFeatures = Object.keys(member.pkg.features || {})
+      .filter((f) => f !== "default")
+      .sort();
+    const safeFeatures = nonDefaultFeatures.filter((feat) =>
+      isFeatureComboSafe([feat])
+    );
+
+    if (safeFeatures.length <= 1) {
+      edgeClippyCustom.push({ crate: member.name, features: safeFeatures });
+    } else if (isFeatureComboSafe(safeFeatures)) {
+      edgeClippyCustom.push({ crate: member.name, features: safeFeatures });
+    } else {
+      // Weak-dependency interaction between individually safe features:
+      // partition into maximal safe feature sets so every safe feature is linted.
+      const groups = [];
+      for (const feat of safeFeatures) {
+        let placed = false;
+        for (const group of groups) {
+          if (isFeatureComboSafe([...group, feat])) {
+            group.push(feat);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          groups.push([feat]);
+        }
+      }
+      for (const group of groups) {
+        edgeClippyCustom.push({ crate: member.name, features: group });
+      }
+    }
+  }
+
+  return { edgeClippyAllFeatures, edgeClippyCustom };
+}
+
+function readRequiredCrateDoc({ name, pkgDirReal, relDir }, file, errors) {
+  const filePath = path.join(pkgDirReal, file);
+  try {
+    // Only the original crate README check follows symlinks.
+    const stat =
+      file === "README.md" ? fs.statSync(filePath) : fs.lstatSync(filePath);
+    if (stat.isFile()) {
+      const text = fs.readFileSync(filePath, "utf8");
+      if (text.trim().length > 0) {
+        return text;
+      }
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") {
+      throw err;
+    }
+  }
+  errors.push(
+    `crate "${name}" (${relDir}): missing non-empty ${path.join(relDir, file)}`
+  );
+  return null;
+}
+
+function parseCrateReadmeMetadata(readmeText) {
+  const masked = maskIgnoredMarkdown(readmeText);
+  const kinds = [];
+  const runtimes = [];
+
+  for (const rawLine of masked.split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    const kindMatch = /^-\s+\*\*Kind:\*\*\s+`([^`]+)`$/.exec(line);
+    if (kindMatch) {
+      kinds.push(kindMatch[1]);
+      continue;
+    }
+    const runtimeMatch = /^-\s+\*\*Runtime:\*\*\s+`([^`]+)`$/.exec(line);
+    if (runtimeMatch) {
+      runtimes.push(runtimeMatch[1]);
+    }
+  }
+
+  return { kinds, runtimes };
+}
+
+function decodedRelativeLinkPath(target) {
+  const pathPart = extractRelativePath(target);
+  if (pathPart === null) {
+    return null;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch (err) {
+    if (!(err instanceof URIError)) {
+      throw err;
+    }
+    decoded = pathPart;
+  }
+  return path.isAbsolute(decoded) ? null : decoded;
+}
+
+function validateCrateDocLinks({ name, pkgDirReal, relDir }, file, text, errors) {
+  if (text === null) {
+    return;
+  }
+  const targets = new Set();
+  for (const link of extractMarkdownLinks(text)) {
+    const relative = decodedRelativeLinkPath(link.target);
+    if (relative !== null) {
+      targets.add(path.resolve(pkgDirReal, relative));
+    }
+  }
+  for (const dir of CRATE_DOC_DIRS) {
+    const dirPath = path.join(pkgDirReal, dir);
+    if (!targets.has(dirPath) && !targets.has(path.join(dirPath, "README.md"))) {
+      errors.push(
+        `crate "${name}" (${relDir}): ${path.join(relDir, file)}: missing relative Markdown link to ${dir}/ or ${dir}/README.md`
+      );
+    }
+  }
+}
+
+function validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors) {
+  const agentsPath = path.join(workspaceRootReal, "AGENTS.md");
+  let agentsText = null;
+  try {
+    const stat = fs.statSync(agentsPath);
+    if (stat.isFile()) {
+      agentsText = fs.readFileSync(agentsPath, "utf8");
+    }
+  } catch {
+    return;
+  }
+  if (agentsText === null) {
+    return;
+  }
+
+  const expectedMemberReadmes = new Set();
+  for (const member of members) {
+    const relDirPosix = member.relDir.split(path.sep).join("/");
+    expectedMemberReadmes.add(path.posix.join(relDirPosix, "README.md"));
+  }
+
+  const linkedTargets = new Set();
+  const links = extractMarkdownLinks(agentsText);
+  const crateReadmeRe = /^crates\/[^/]+\/README\.md$/;
+
+  for (const link of links) {
+    const decoded = decodedRelativeLinkPath(link.target);
+    if (decoded === null) {
+      continue;
+    }
+
+    const normalized = path.posix.normalize(decoded);
+    linkedTargets.add(normalized);
+
+    if (
+      crateReadmeRe.test(normalized) &&
+      !expectedMemberReadmes.has(normalized)
+    ) {
+      errors.push(
+        `AGENTS.md:${link.line}: crate README link "${link.target}" (${normalized}) does not match any workspace member`
+      );
+    }
+  }
+
+  for (const member of members) {
+    const relDirPosix = member.relDir.split(path.sep).join("/");
+    const expectedReadme = path.posix.join(relDirPosix, "README.md");
+    if (!linkedTargets.has(expectedReadme)) {
+      errors.push(
+        `AGENTS.md: missing relative Markdown link to workspace member "${member.name}" (${expectedReadme})`
+      );
+    }
+  }
+}
+
+function main() {
+  const { manifestPath, printCheckPlan } = parseArgs(process.argv.slice(2));
+  const manifestArgs = manifestPath ? ["--manifest-path", manifestPath] : [];
+
+  // Pass 1: fast workspace graph via cargo metadata --no-deps
+  const noDepsRes = runCargo([
+    "metadata",
+    "--no-deps",
+    "--format-version",
+    "1",
+    ...manifestArgs,
+  ]);
+  if (!noDepsRes.ok) {
+    process.stderr.write(
+      `error: cargo metadata --no-deps failed:\n${noDepsRes.stderr.trim()}\n`
+    );
+    process.exit(1);
+  }
+
+  const noDepsMeta = JSON.parse(noDepsRes.stdout);
+  const workspaceMemberIds = new Set(noDepsMeta.workspace_members || []);
+  const workspaceRootReal = fs.realpathSync(noDepsMeta.workspace_root);
+
+  if (workspaceMemberIds.size === 0) {
+    const emptyErrors = [];
+    validateRootAgentsWorkspaceMap(workspaceRootReal, [], emptyErrors);
+    if (emptyErrors.length > 0) {
+      process.stderr.write(
+        `workspace dependency policy check failed (${emptyErrors.length} error${emptyErrors.length === 1 ? "" : "s"}):\n`
+      );
+      for (const err of emptyErrors) {
+        process.stderr.write(`  - ${err}\n`);
+      }
+      process.exit(1);
+    }
+    if (printCheckPlan) {
+      process.stdout.write(
+        `${JSON.stringify({
+          has_members: false,
+          has_non_isolated_members: false,
+          has_default_members: false,
+          no_std: [],
+          strict_clippy: [],
+          edge_clippy_all_features: [],
+          edge_clippy_custom: [],
+        })}\n`
+      );
+    }
+    process.exit(0);
+  }
+
+  const defaultMemberIds = new Set(noDepsMeta.workspace_default_members || []);
+  const errors = [];
+
+  const members = [];
+  const memberById = new Map();
+  const memberByRealpath = new Map();
+
+  for (const pkg of noDepsMeta.packages || []) {
+    if (!workspaceMemberIds.has(pkg.id)) {
+      continue;
+    }
+    const pkgDirReal = fs.realpathSync(path.dirname(pkg.manifest_path));
+    const collectiveMeta =
+      pkg.metadata &&
+      typeof pkg.metadata === "object" &&
+      !Array.isArray(pkg.metadata) &&
+      pkg.metadata.collective &&
+      typeof pkg.metadata.collective === "object" &&
+      !Array.isArray(pkg.metadata.collective)
+        ? pkg.metadata.collective
+        : null;
+
+    const kind =
+      collectiveMeta && typeof collectiveMeta.kind === "string"
+        ? collectiveMeta.kind
+        : null;
+    const runtime =
+      collectiveMeta && typeof collectiveMeta.runtime === "string"
+        ? collectiveMeta.runtime
+        : null;
+
+    const libTargetNames = new Set(
+      (pkg.targets || [])
+        .filter((t) => (t.kind || []).some((k) => LIB_TARGET_KINDS.has(k)))
+        .map((t) => normalizeName(t.name))
+    );
+
+    const member = {
+      id: pkg.id,
+      name: pkg.name,
+      normName: normalizeName(pkg.name),
+      version: pkg.version,
+      pkg,
+      pkgDirReal,
+      relDir: path.relative(workspaceRootReal, pkgDirReal) || ".",
+      kind: kind && VALID_KINDS.has(kind) ? kind : null,
+      rawKind: kind,
+      runtime: runtime && VALID_RUNTIMES.has(runtime) ? runtime : null,
+      rawRuntime: runtime,
+      hasCollectiveMeta: Boolean(collectiveMeta),
+      libTargetNames,
+    };
+
+    members.push(member);
+    memberById.set(member.id, member);
+    memberByRealpath.set(member.pkgDirReal, member);
+  }
+
+  // Parse root Cargo.toml to verify workspace unsafe_code = "forbid" when core crates exist.
+  const rootManifestPath = path.join(workspaceRootReal, "Cargo.toml");
+  let rootToml = null;
+  try {
+    rootToml = parseToml(fs.readFileSync(rootManifestPath, "utf8"), rootManifestPath);
+  } catch (err) {
+    errors.push(`failed to parse root manifest ${rootManifestPath}: ${err.message}`);
+  }
+
+  const hasCoreRuntimeCrates = members.some(
+    (m) => m.runtime === "no_std" || m.runtime === "deterministic"
+  );
+  if (hasCoreRuntimeCrates && rootToml) {
+    const wsRustLints = rootToml?.workspace?.lints?.rust;
+    const wsUnsafe =
+      wsRustLints && typeof wsRustLints === "object"
+        ? wsRustLints.unsafe_code ?? wsRustLints["unsafe-code"]
+        : null;
+    const wsUnsafeLevel =
+      typeof wsUnsafe === "string"
+        ? wsUnsafe
+        : wsUnsafe && typeof wsUnsafe === "object"
+          ? wsUnsafe.level
+          : null;
+    if (wsUnsafeLevel !== "forbid") {
+      errors.push(
+        `root Cargo.toml must declare [workspace.lints.rust] unsafe_code = "forbid" when runtime = "no_std" or "deterministic" crates are present`
+      );
+    }
+  }
+
+  const reportedIntermediateClippy = new Set();
+
+  // Per-member Pass 1 checks
+  for (const member of members) {
+    const { pkg, name, normName, pkgDirReal, relDir } = member;
+
+    // 1. Forbidden catch-all crate names
+    if (FORBIDDEN_CATCH_ALL_NAMES.has(normName)) {
+      errors.push(
+        `crate "${name}" (${relDir}): catch-all crate name is forbidden by ADR 0007 (use a single-responsibility name)`
+      );
+    }
+
+    // 2. [package.metadata.collective] kind & runtime
+    if (!member.hasCollectiveMeta) {
+      errors.push(
+        `crate "${name}" (${relDir}): missing [package.metadata.collective] table declaring kind and runtime`
+      );
+    } else {
+      if (!member.kind) {
+        errors.push(
+          `crate "${name}" (${relDir}): invalid or missing [package.metadata.collective].kind = ${JSON.stringify(member.rawKind)} (expected one of: kit, contract, implementation, binary)`
+        );
+      }
+      if (!member.runtime) {
+        errors.push(
+          `crate "${name}" (${relDir}): invalid or missing [package.metadata.collective].runtime = ${JSON.stringify(member.rawRuntime)} (expected one of: no_std, deterministic, io, isolated)`
+        );
+      }
+    }
+
+    // 3. [lints] workspace = true and unsafe_code override bans
+    let memberToml = null;
+    try {
+      memberToml = parseToml(
+        fs.readFileSync(pkg.manifest_path, "utf8"),
+        pkg.manifest_path
+      );
+    } catch (err) {
+      errors.push(`crate "${name}" (${relDir}): failed to parse Cargo.toml: ${err.message}`);
+    }
+
+    if (memberToml) {
+      if (memberToml?.lints?.workspace !== true) {
+        errors.push(
+          `crate "${name}" (${relDir}): Cargo.toml must declare [lints] workspace = true`
+        );
+      }
+      if (member.runtime === "no_std" || member.runtime === "deterministic") {
+        const rustLints = memberToml?.lints?.rust;
+        if (
+          rustLints &&
+          typeof rustLints === "object" &&
+          (Object.prototype.hasOwnProperty.call(rustLints, "unsafe_code") ||
+            Object.prototype.hasOwnProperty.call(rustLints, "unsafe-code"))
+        ) {
+          errors.push(
+            `crate "${name}" (${relDir}): Cargo.toml must not override [lints.rust] unsafe_code in runtime = "${member.runtime}" crates`
+          );
+        }
+      }
+    }
+
+    // 4. Target separation: binary -> bin only; kit/contract/implementation -> lib only
+    const targets = pkg.targets || [];
+    const libTargets = targets.filter((t) =>
+      (t.kind || []).some((k) => LIB_TARGET_KINDS.has(k))
+    );
+    const hasLib = libTargets.length > 0;
+    const hasBin = targets.some((t) => (t.kind || []).includes("bin"));
+
+    if (member.kind === "binary") {
+      if (hasLib) {
+        errors.push(
+          `crate "${name}" (${relDir}): kind = "binary" crate must expose bin target(s) only, never a lib target`
+        );
+      }
+      if (!hasBin) {
+        errors.push(
+          `crate "${name}" (${relDir}): kind = "binary" crate must expose at least one bin target`
+        );
+      }
+    } else if (member.kind) {
+      if (hasBin) {
+        errors.push(
+          `crate "${name}" (${relDir}): kind = "${member.kind}" crate must expose a lib target only, never a bin target`
+        );
+      }
+      if (!hasLib) {
+        errors.push(
+          `crate "${name}" (${relDir}): kind = "${member.kind}" crate must expose a lib target`
+        );
+      }
+    }
+
+    // 4b. Unconditional #![no_std] requirement on runtime = "no_std" library targets
+    if (member.runtime === "no_std") {
+      for (const libTarget of libTargets) {
+        const srcPath = libTarget.src_path;
+        const relSrc = srcPath
+          ? path.relative(workspaceRootReal, srcPath)
+          : path.join(relDir, "src", "lib.rs");
+        let srcText = null;
+        try {
+          srcText = fs.readFileSync(srcPath, "utf8");
+        } catch {
+          errors.push(
+            `crate "${name}" (${relDir}): failed to read runtime = "no_std" library target "${relSrc}"`
+          );
+          continue;
+        }
+        if (!hasUnconditionalNoStdAttribute(srcText)) {
+          errors.push(
+            `crate "${name}" (${relDir}): runtime = "no_std" library target "${relSrc}" must unconditionally declare #![no_std]`
+          );
+        }
+      }
+    }
+
+    // 5. Required per-crate documentation and Kind/Runtime metadata sync
+    const readmeText = readRequiredCrateDoc(member, "README.md", errors);
+    if (relDir.startsWith(`crates${path.sep}`)) {
+      const agentsText = readRequiredCrateDoc(member, "AGENTS.md", errors);
+      for (const dir of CRATE_DOC_DIRS) {
+        readRequiredCrateDoc(member, `${dir}/README.md`, errors);
+      }
+      validateCrateDocLinks(member, "AGENTS.md", agentsText, errors);
+      validateCrateDocLinks(member, "README.md", readmeText, errors);
+    }
+    if (readmeText !== null) {
+      const readmeRel = path.join(relDir, "README.md");
+      const { kinds, runtimes } = parseCrateReadmeMetadata(readmeText);
+      if (member.kind) {
+        if (kinds.length === 0) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} is missing metadata line "- **Kind:** \`${member.kind}\`"`
+          );
+        } else if (kinds.length > 1) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares multiple "- **Kind:**" metadata lines (${kinds.map((k) => JSON.stringify(k)).join(", ")})`
+          );
+        } else if (kinds[0] !== member.kind) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares Kind = ${JSON.stringify(kinds[0])}, which does not match Cargo.toml [package.metadata.collective].kind = ${JSON.stringify(member.kind)}`
+          );
+        }
+      }
+      if (member.runtime) {
+        if (runtimes.length === 0) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} is missing metadata line "- **Runtime:** \`${member.runtime}\`"`
+          );
+        } else if (runtimes.length > 1) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares multiple "- **Runtime:**" metadata lines (${runtimes.map((r) => JSON.stringify(r)).join(", ")})`
+          );
+        } else if (runtimes[0] !== member.runtime) {
+          errors.push(
+            `crate "${name}" (${relDir}): ${readmeRel} declares Runtime = ${JSON.stringify(runtimes[0])}, which does not match Cargo.toml [package.metadata.collective].runtime = ${JSON.stringify(member.runtime)}`
+          );
+        }
+      }
+    }
+
+    // 6. Local clippy.toml/.clippy.toml and source unsafe_code overrides in no_std/deterministic
+    if (member.runtime === "no_std" || member.runtime === "deterministic") {
+      walkFiles(pkgDirReal, (fullPath, entryName) => {
+        const relFile = path.relative(workspaceRootReal, fullPath);
+        if (entryName === "clippy.toml" || entryName === ".clippy.toml") {
+          errors.push(
+            `crate "${name}" (${relDir}): forbidden local Clippy config "${relFile}" inside runtime = "${member.runtime}" crate`
+          );
+        } else if (entryName.endsWith(".rs")) {
+          const src = fs.readFileSync(fullPath, "utf8");
+          const hits = findUnsafeCodeOverridesInRustSource(src);
+          for (const hit of hits) {
+            errors.push(
+              `crate "${name}" (${relDir}): forbidden unsafe_code lint override at ${relFile}:${hit.line}: ${hit.attr}`
+            );
+          }
+        }
+      });
+
+      // Also reject clippy.toml/.clippy.toml in directories strictly between
+      // workspace root and the crate directory (e.g. crates/clippy.toml).
+      let parentDir = path.dirname(pkgDirReal);
+      while (
+        parentDir.length > workspaceRootReal.length &&
+        parentDir.startsWith(workspaceRootReal + path.sep)
+      ) {
+        for (const cfgName of ["clippy.toml", ".clippy.toml"]) {
+          const candidate = path.join(parentDir, cfgName);
+          if (fs.existsSync(candidate) && !reportedIntermediateClippy.has(candidate)) {
+            reportedIntermediateClippy.add(candidate);
+            errors.push(
+              `forbidden intermediate Clippy config "${path.relative(workspaceRootReal, candidate)}" overrides workspace clippy.toml for runtime = "${member.runtime}" crate "${name}"`
+            );
+          }
+        }
+        parentDir = path.dirname(parentDir);
+      }
+
+      // 7. Forbidden features on no_std / deterministic crates
+      for (const feat of Object.keys(pkg.features || {})) {
+        if (FORBIDDEN_CORE_FEATURES.has(feat)) {
+          errors.push(
+            `crate "${name}" (${relDir}): forbidden Cargo feature "${feat}" on runtime = "${member.runtime}" crate`
+          );
+        }
+      }
+    }
+
+    // 8. workspace.default-members policy:
+    //    - isolated crates must be excluded
+    //    - non-isolated crates (no_std, deterministic, io) must be included so
+    //      everyday `cargo test` and `./tools/check` never silently skip them
+    if (member.runtime === "isolated" && defaultMemberIds.has(member.id)) {
+      errors.push(
+        `crate "${name}" (${relDir}): runtime = "isolated" crate must be excluded from workspace.default-members`
+      );
+    } else if (
+      member.runtime &&
+      member.runtime !== "isolated" &&
+      !defaultMemberIds.has(member.id)
+    ) {
+      errors.push(
+        `crate "${name}" (${relDir}): runtime = "${member.runtime}" crate must be included in workspace.default-members (only runtime = "isolated" crates may be excluded)`
+      );
+    }
+
+    // 9. collective-cli must not enable `tor` feature by default
+    if (normName === "collective-cli") {
+      const { enabledFeatures } = computeDefaultActivatedDepsAndFeatures(pkg);
+      if (enabledFeatures.has("tor")) {
+        errors.push(
+          `crate "${name}" (${relDir}): "tor" feature must not be enabled by default`
+        );
+      }
+    }
+  }
+
+  // Verify root AGENTS.md workspace crate map when AGENTS.md is present
+  validateRootAgentsWorkspaceMap(workspaceRootReal, members, errors);
+
+  // Pass 1 workspace dependency graph checks (matched by canonical realpath across all tables)
+  const workspaceAdjacency = new Map();
+  const directPairs = new Set();
+
+  for (const src of members) {
+    const defaultActivation = computeDefaultActivatedDepsAndFeatures(src.pkg);
+    const neighbors = new Set();
+    workspaceAdjacency.set(src.id, neighbors);
+
+    for (const dep of src.pkg.dependencies || []) {
+      if (!dep.path) {
+        continue;
+      }
+      let depRealpath;
+      try {
+        depRealpath = fs.realpathSync(dep.path);
+      } catch {
+        continue;
+      }
+      const dst = memberByRealpath.get(depRealpath);
+      if (!dst) {
+        continue;
+      }
+
+      neighbors.add(dst.id);
+      directPairs.add(`${src.id}->${dst.id}`);
+
+      validateWorkspaceEdge(
+        src,
+        dst,
+        {
+          tableDesc: formatDepTable(dep),
+          kind: dep.kind ?? null,
+          optional: dep.optional === true,
+          depKey: dep.rename || dep.name,
+        },
+        defaultActivation,
+        errors
+      );
+    }
+  }
+
+  // Transitive workspace isolation checks (catch indirect bypasses through intermediate contracts)
+  for (const src of members) {
+    if (
+      src.normName === "collective-storage" ||
+      src.normName === "collective-transport"
+    ) {
+      const forbiddenTarget =
+        src.normName === "collective-storage"
+          ? "collective-transport"
+          : "collective-storage";
+      const chain = findPath(
+        workspaceAdjacency,
+        src.id,
+        (id) => memberById.get(id)?.normName === forbiddenTarget
+      );
+      if (chain && chain.length > 2) {
+        const names = chain.map((id) => memberById.get(id).name).join(" -> ");
+        errors.push(
+          `transitive dependency forbidden: ${names} (collective-storage and collective-transport must remain mutually independent)`
+        );
+      }
+    }
+
+    if (src.normName === "collective-cli") {
+      const chain = findPath(
+        workspaceAdjacency,
+        src.id,
+        (id) => memberById.get(id)?.normName === "collective-sim"
+      );
+      if (chain && chain.length > 2) {
+        const names = chain.map((id) => memberById.get(id).name).join(" -> ");
+        errors.push(
+          `transitive dependency forbidden: ${names} (collective-cli may never depend on collective-sim)`
+        );
+      }
+    }
+
+    if (src.normName === "collective-sim-cli") {
+      for (const dst of members) {
+        if (
+          dst.kind === "implementation" &&
+          (dst.runtime === "io" || dst.runtime === "isolated") &&
+          !directPairs.has(`${src.id}->${dst.id}`)
+        ) {
+          const chain = findPath(
+            workspaceAdjacency,
+            src.id,
+            (id) => id === dst.id
+          );
+          if (chain) {
+            const names = chain.map((id) => memberById.get(id).name).join(" -> ");
+            errors.push(
+              `transitive dependency forbidden: ${names} (collective-sim-cli may never depend on runtime = "${dst.runtime}" implementation crates)`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    process.stderr.write(
+      `workspace dependency policy check failed (${errors.length} error${errors.length === 1 ? "" : "s"}):\n`
+    );
+    for (const err of errors) {
+      process.stderr.write(`  - ${err}\n`);
+    }
+    process.exit(1);
+  }
+
+  // Pass 2: resolved workspace edges, external crates & feature hygiene
+  // (cargo metadata --locked --all-features + per-crate cargo tree)
+  const lockedMetaRes = runCargo([
+    "metadata",
+    "--format-version",
+    "1",
+    "--locked",
+    "--all-features",
+    ...manifestArgs,
+  ]);
+  if (!lockedMetaRes.ok) {
+    process.stderr.write(
+      `error: cargo metadata --format-version 1 --locked failed (ensure Cargo.lock is present and up to date):\n${lockedMetaRes.stderr.trim()}\n`
+    );
+    process.exit(1);
+  }
+
+  const lockedMeta = JSON.parse(lockedMetaRes.stdout);
+  const lockedDefaultIds = new Set(lockedMeta.workspace_default_members || []);
+  for (const member of members) {
+    if (member.runtime === "isolated" && lockedDefaultIds.has(member.id)) {
+      errors.push(
+        `crate "${member.name}" (${member.relDir}): runtime = "isolated" crate must be excluded from workspace.default-members`
+      );
+    } else if (
+      member.runtime &&
+      member.runtime !== "isolated" &&
+      !lockedDefaultIds.has(member.id)
+    ) {
+      errors.push(
+        `crate "${member.name}" (${member.relDir}): runtime = "${member.runtime}" crate must be included in workspace.default-members (only runtime = "isolated" crates may be excluded)`
+      );
+    }
+  }
+
+  // Map every resolved package ID to its workspace member (if any) using
+  // Cargo package IDs and canonical manifest directory realpaths so version-only
+  // dependencies redirected via [patch.crates-io] are caught while genuinely
+  // external same-named packages remain unaffected.
+  const lockedMemberByPkgId = new Map();
+  for (const pkg of lockedMeta.packages || []) {
+    let member = memberById.get(pkg.id) || null;
+    if (!member && pkg.manifest_path) {
+      try {
+        const pkgDirReal = fs.realpathSync(path.dirname(pkg.manifest_path));
+        member = memberByRealpath.get(pkgDirReal) || null;
+      } catch {
+        member = null;
+      }
+    }
+    if (member) {
+      lockedMemberByPkgId.set(pkg.id, member);
+    }
+  }
+
+  const directResolvedErrorPairs = new Set();
+  const resolveNodes = lockedMeta.resolve?.nodes || [];
+  for (const node of resolveNodes) {
+    const src = lockedMemberByPkgId.get(node.id);
+    if (!src) {
+      continue;
+    }
+    const defaultActivation = computeDefaultActivatedDepsAndFeatures(src.pkg);
+
+    for (const edge of node.deps || []) {
+      const dst = lockedMemberByPkgId.get(edge.pkg);
+      if (!dst) {
+        continue;
+      }
+
+      const depKinds =
+        Array.isArray(edge.dep_kinds) && edge.dep_kinds.length > 0
+          ? edge.dep_kinds
+          : [{ kind: null, target: null }];
+
+      for (const dk of depKinds) {
+        const edgeKind = dk.kind ?? null;
+        const edgeTarget = dk.target ?? null;
+        const edgeNameNorm = normalizeName(edge.name);
+        const matchedDeclared = (src.pkg.dependencies || []).filter((d) => {
+          if (normalizeName(d.name) !== dst.normName) {
+            return false;
+          }
+          if (d.path) {
+            try {
+              if (fs.realpathSync(d.path) !== dst.pkgDirReal) {
+                return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          if ((d.kind ?? null) !== edgeKind || (d.target ?? null) !== edgeTarget) {
+            return false;
+          }
+          if (d.rename) {
+            return normalizeName(d.rename) === edgeNameNorm;
+          }
+          if (dst.libTargetNames.size > 0) {
+            return dst.libTargetNames.has(edgeNameNorm);
+          }
+          return normalizeName(d.name) === edgeNameNorm;
+        });
+        const rename = matchedDeclared[0]?.rename || null;
+        const optional =
+          matchedDeclared.length > 0 &&
+          matchedDeclared.every((d) => d.optional === true);
+        const depKeys =
+          matchedDeclared.length > 0
+            ? matchedDeclared.map((d) => d.rename || d.name)
+            : [dst.name];
+        const tableDesc = formatDepTable({
+          kind: edgeKind,
+          target: edgeTarget,
+          rename,
+        });
+
+        const failed = validateWorkspaceEdge(
+          src,
+          dst,
+          {
+            tableDesc,
+            kind: edgeKind,
+            optional,
+            depKeys,
+          },
+          defaultActivation,
+          errors
+        );
+        if (failed) {
+          directResolvedErrorPairs.add(`${src.id}->${dst.id}`);
+        }
+      }
+    }
+  }
+
+  const allFeaturesResolvedByMemberId = new Map();
+
+  for (const member of members) {
+    // Define per-crate cargo tree passes:
+    // - Always inspect `--all-features --edges normal,build` (ADR 0007 primary pass)
+    // - Also inspect `--all-features --edges normal,build,dev` to catch dev-dependency leaks
+    // - For `collective-cli`, inspect default features (`--edges normal,build,dev` without
+    //   `--all-features`) to prove no isolated/Tor/OS-mount crates are pulled by default
+    //   features or dev/build dependencies.
+    const passes = [
+      {
+        featureFlags: ["--all-features"],
+        edges: "normal,build",
+        defaultFeaturesOnly: false,
+      },
+      {
+        featureFlags: ["--all-features"],
+        edges: "normal,build,dev",
+        defaultFeaturesOnly: false,
+      },
+    ];
+
+    if (
+      member.runtime === "io" &&
+      member.kind === "binary" &&
+      member.normName === "collective-cli"
+    ) {
+      passes.push({
+        featureFlags: [],
+        edges: "normal,build,dev",
+        defaultFeaturesOnly: true,
+      });
+    }
+
+    const reportedForMember = new Set();
+
+    for (const pass of passes) {
+      const treeRes = runCargo([
+        "tree",
+        "--locked",
+        ...manifestArgs,
+        "-p",
+        member.name,
+        ...pass.featureFlags,
+        "--edges",
+        pass.edges,
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+      ]);
+
+      if (!treeRes.ok) {
+        errors.push(
+          `crate "${member.name}": cargo tree --locked -p ${member.name} ${pass.featureFlags.join(" ")} --edges ${pass.edges} failed:\n${treeRes.stderr.trim()}`
+        );
+        continue;
+      }
+
+      const resolvedDeps = parseCargoTreePackages(
+        treeRes.stdout,
+        memberByRealpath
+      );
+
+      if (!pass.defaultFeaturesOnly && pass.edges === "normal,build,dev") {
+        allFeaturesResolvedByMemberId.set(member.id, resolvedDeps);
+      }
+
+      for (const dep of resolvedDeps) {
+        if (dep.workspaceMember) {
+          const dst = dep.workspaceMember;
+          if (
+            dst.id === member.id ||
+            reportedForMember.has(`ws:${dst.id}`) ||
+            directResolvedErrorPairs.has(`${member.id}->${dst.id}`)
+          ) {
+            continue;
+          }
+
+          const wsReason = getTransitiveWorkspaceBanReason(
+            member,
+            dst,
+            pass.defaultFeaturesOnly
+          );
+          if (wsReason) {
+            reportedForMember.add(`ws:${dst.id}`);
+            const invert = runCargoTreeInvert(
+              manifestArgs,
+              member.name,
+              pass.featureFlags,
+              pass.edges,
+              dep
+            );
+            errors.push(
+              `crate "${member.name}" (${member.relDir}): ${wsReason}\n` +
+                `    ${invert.cmdDisplay}\n` +
+                invert.output
+                  .split("\n")
+                  .map((l) => `    ${l}`)
+                  .join("\n")
+            );
+          }
+          continue;
+        }
+
+        if (reportedForMember.has(`ext:${dep.normName}`)) {
+          continue;
+        }
+
+        const reason = getExternalBanReason(
+          member,
+          dep.normName,
+          pass.edges,
+          pass.defaultFeaturesOnly
+        );
+        if (!reason) {
+          continue;
+        }
+
+        reportedForMember.add(`ext:${dep.normName}`);
+        const invert = runCargoTreeInvert(
+          manifestArgs,
+          member.name,
+          pass.featureFlags,
+          pass.edges,
+          dep
+        );
+        errors.push(
+          `crate "${member.name}" (${member.relDir}): ${reason}\n` +
+            `    ${invert.cmdDisplay}\n` +
+            invert.output
+              .split("\n")
+              .map((l) => `    ${l}`)
+              .join("\n")
+        );
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    process.stderr.write(
+      `workspace dependency policy check failed (${errors.length} error${errors.length === 1 ? "" : "s"}):\n`
+    );
+    for (const err of errors) {
+      process.stderr.write(`  - ${err}\n`);
+    }
+    process.exit(1);
+  }
+
+  if (printCheckPlan) {
+    const { edgeClippyAllFeatures, edgeClippyCustom } = computeEdgeClippyPlan(
+      members,
+      lockedDefaultIds,
+      allFeaturesResolvedByMemberId,
+      manifestArgs,
+      memberByRealpath
+    );
+    const plan = {
+      has_members: members.length > 0,
+      has_non_isolated_members: members.some(
+        (m) => m.runtime && m.runtime !== "isolated"
+      ),
+      has_default_members: lockedDefaultIds.size > 0,
+      no_std: members
+        .filter((m) => m.runtime === "no_std")
+        .map((m) => m.name),
+      strict_clippy: members
+        .filter(
+          (m) => m.runtime === "no_std" || m.runtime === "deterministic"
+        )
+        .map((m) => m.name),
+      edge_clippy_all_features: edgeClippyAllFeatures,
+      edge_clippy_custom: edgeClippyCustom,
+    };
+    process.stdout.write(`${JSON.stringify(plan)}\n`);
+  }
+}
+
+try {
+  main();
+} catch (err) {
+  process.stderr.write(`error: ${err.message}\n`);
+  process.exit(1);
+}

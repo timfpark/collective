@@ -1,0 +1,25 @@
+# Published stored-format specifications
+
+This directory holds published, byte-level format specifications and canonical
+identifier registries for Collective's immutable editions. Specifications here
+are the sole source of truth for stored bytes and must not rely on Rust type
+definitions or serialization library defaults
+([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md),
+[ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+
+## Specifications
+
+| Specification | Stability | Scope |
+| --- | --- | --- |
+| [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
+| [`draft-commit-v0.md`](./draft-commit-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` (including canonical domain-separated signing transcript), and opt-in blind archival `HistoryIndex` |
+| [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `PolicyFormatSpec`, signature-free `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead`, clock-free verifiers, and soft freshness |
+| [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, direct proof verifiers, and order-independent conflict classifiers |
+| [`draft-shard-v0.md`](./draft-shard-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 simulation host-layer `ShardDescriptor`, `ShardId`, domain-separated canonical paged Merkle manifest pages, traversal bounds, and fault attribution |
+
+## Status
+
+`draft-object-v0`, `draft-commit-v0`, `draft-collection-v0`,
+`draft-collection-conflict-v0`, and `draft-shard-v0` are published strictly for
+unstable Stage 1–2 simulation and are rejected by durable readers. No frozen
+durable specifications are published yet.

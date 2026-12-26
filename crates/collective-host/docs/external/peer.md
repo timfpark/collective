@@ -1,0 +1,62 @@
+# Peer requests and wire operations
+
+Use [`PeerClient`](../../src/peer.rs) for typed requests to a logical peer.
+`get_object` checks the raw bytes against the requested CID before parsing
+the envelope. `IntegrityMismatch` implicates the peer; an unknown envelope
+version or invalid envelope after verification does not.
+`get_object_into_store` leaves flushing to the caller.
+
+Register [`Host::peer_handler`](../../src/host/mod.rs) for inbound calls.
+`HostPeerHandler` never lets a peer write, pin, delete, or flush local data.
+The [draft wire codec](../../src/wire.rs) classifies data (`is_payload_operation`)
+and control (`is_control_operation`) operations across the whole-DAG, living
+collection and shard protocols:
+
+| Operation | What the response means |
+| --- | --- |
+| `OP_GET_OBJECT` | Raw object bytes, with no outer frame or durability claim |
+| `OP_HAS_OBJECT` | Durable presence of this object and, separately, completeness of its reachable graph |
+| `OP_LIST_ROOTS` | Sorted tracked roots, not proof of possession |
+| `OP_ANNOUNCE_ROOT` | Whether a root hint was accepted, not a storage commitment |
+
+## Living collections
+
+Use [`Host::new_for_collection`](../../src/collection/wire/scope.rs) with
+a verifier and one `CollectionScope`. Public Commons is open. A Private
+Community requires a local invitation pool of authenticated peer IDs,
+including this host. Use a separate identity, transport and store per
+privacy scope. Register `peer_handler()` and keep the host alive.
+`Host::new` does not enable these operations.
+
+Choose a peer explicitly. The [client](../../src/collection/wire/client.rs)
+verifies replies before the caller decides whether to retain them:
+
+- `get_policy_chain` returns exact policy objects and detached endorsements.
+  Call `FetchedPolicyChain::accept` before using the accepted policy for
+  `get_signed_head`. Pass the result to `Host::accept_head` for the
+  [local rollback and conflict checks](./collection.md).
+- `get_equivocation_proof` takes a head position, including a past one.
+  Use `Host::accept_equivocation_proof` to retain it. `get_governance_conflict`
+  takes a successor epoch; `FetchedGovernanceConflict::accept` retains the
+  proof or disjoint fork without choosing a winner.
+
+`MalformedResponse` warrants a peer penalty. `UnsupportedFormat` means the
+local verifier cannot follow a format, not that the peer sent a rival policy.
+No call discovers peers, broadcasts a head or confirms remote durability.
+
+## Shard wire operations
+
+The [`shard_wire`](../../src/shard_wire/mod.rs) module adds bare-`ShardId`
+draft (`0x81`) operations: control calls (`OP_HAS_SHARD`, `OP_LIST_SHARDS`,
+`OP_ANNOUNCE_SHARD`, `OP_GET_SHARD_DESCRIPTOR`, `OP_GET_MANIFEST_PAGE`) and
+chunked bulk transfer (`OP_GET_SHARD_OBJECTS`).
+
+- [`PeerClient` shard methods](../../src/shard_wire/client.rs) and
+  `PeerShardFetchSource` enforce normative response caps before dialing,
+  verify raw CID hashes first, reject unsolicited or duplicate streamed CIDs
+  as peer faults, and surface post-CID publisher errors via
+  `ShardPeerClientError` without penalizing honest peers.
+- [`HostPeerHandler` shard dispatch](../../src/shard_wire/handler.rs)
+  advertises a shard only when all four ADR 0014 claims hold (structurally
+  complete and durably flushed) and rejects `OP_GET_SHARD_OBJECTS` requests
+  for CIDs outside the shard manifest.

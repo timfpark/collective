@@ -1,0 +1,52 @@
+---
+title: Architecture Decision Records
+description: Index of architectural decisions
+author: Tim Park
+ms.date: 2026-12-24
+ms.topic: reference
+keywords:
+  - adr
+  - architecture
+estimated_reading_time: 2
+---
+
+## Purpose
+
+Architecture decision records capture consequential technical choices, the
+alternatives weighed against them, and the trade-offs accepted. An ADR explains
+why the application is built the way it is, so a later reader can tell a
+deliberate decision from an accident.
+
+Decisions that have not been made yet carry a story in the Github Backlog
+alongside the delivery work they unblock.
+
+Every subsystem shares this log and its numbering, including decisions that
+affect only one subsystem. ADR and backlog numbers are independent. Each record
+starts with a concise and highly readable `Decision summary` so contributors
+and coding agents can read the active decisions without paging through
+rejected options, and lists the subsystems it governs in its `subsystems`
+frontmatter repeated in the `Subsystems` column below.
+
+When a new ADR amends one or more earlier ADRs, record the amendment
+bidirectionally: list `amends [ADR NNNN](./NNNN-slug.md)` on the new ADR's
+`Status` line and add `amended YYYY-MM-DD by [ADR NNNN](./NNNN-slug.md)` to
+each amended ADR's `Status` line.
+
+## Records
+
+| ADR                                                                   | Title                                                           | Subsystems                                              | Summary                                                                                                                                                                                    | Status   |
+|-----------------------------------------------------------------------|-----------------------------------------------------------------|---------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------|
+| [0001](./0001-decentralized-local-first-storage.md)                   | Decentralized, local-first storage                              | Storage, Filesystem, Versioning, Networking             | Participants set storage limits and choose what to keep. They read and verify retained data and stage edits offline. Fetching or confirming other copies requires peers.                   | Accepted |
+| [0002](./0002-immutable-content-addressed-merkle-dags.md)             | Immutable, content-addressed Merkle DAGs                        | Storage, Filesystem, Versioning, Networking             | A root CID identifies an immutable edition. Readers verify one page along its path from the root. Edits write a new root and reuse unchanged objects.                                      | Accepted |
+| [0003](./0003-storage-objects-and-application-entities.md)            | Storage objects and application entities                        | Storage, Filesystem, Versioning, Networking             | Each object lists the children it needs beside an opaque payload. Hosts follow links to keep a dataset or shard they cannot read. Only readers can detect a wrong list.                    | Accepted |
+| [0004](./0004-implementation-language-and-stored-formats.md)          | Implementation language and language-independent stored formats | Storage, Filesystem, Versioning, Networking, Simulation | Collective's hosts and tools use Rust for repeatable async simulation, memory safety, and native binaries. Published byte specs and test vectors define stored formats.                    | Accepted |
+| [0005](./0005-deterministic-simulated-network.md)                     | Deterministic simulated network                                 | Storage, Networking, Simulation                         | Real host code runs on a single-threaded executor with injected clock, randomness, tasks, storage, and wire-encoded transport so one seed repeats thousands of hosts.                      | Accepted |
+| [0006](./0006-transport-independent-service-interfaces.md)            | Transport-independent service interfaces                        | Storage, Networking, Simulation                         | Local storage stays separate from a narrow runtime-neutral peer transport seam carrying wire bytes and chunked streams; direct TCP and isolated Tor share HTTP/1.1.                        | Accepted |
+| [0007](./0007-workspace-layout-and-dependency-rules.md)               | Workspace layout and dependency rules                           | Storage, Filesystem, Versioning, Networking, Simulation | Single-responsibility crates use four kinds (`kit`, `contract`, `implementation`, `binary`) plus runtime tiers enforced by `no_std`, Clippy, and `cargo metadata`.                         | Accepted |
+| [0008](./0008-scorecard-for-evaluating-changes.md)                    | Scorecard for evaluating network and storage changes            | Storage, Filesystem, Versioning, Networking, Simulation | Eight separate user-visible dimensions with floors, targets, paired seeds, direct/Tor runs, holdouts, and real-machine checks govern protocol and storage changes.                         | Accepted |
+| [0009](./0009-self-describing-cids-and-composable-codecs.md)          | Self-describing content identifiers and composable codecs       | Storage, Filesystem, Versioning, Networking             | CIDs identify hash algorithms and raw bytes; objects pair visible links with a three-stage payload codec header so mixed formats decode offline without host upgrades.                     | Accepted |
+| [0010](./0010-read-access-control-key-distribution-and-revocation.md) | Read access control, key distribution, and revocation           | Storage, Filesystem, Versioning, Networking             | Entities carry tagged `ObjectRef` capabilities inside opaque payloads while anonymous access envelopes wrap roots for offline reads, delegation, and forward revocation.                   | Accepted |
+| [0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)          | User walkthrough and Day-1 / Day-2 workflows                    | Storage, Filesystem, Versioning, Networking             | One `collective` binary uses single links, zero-secret envelopes, file grants/bundles, explicit storage/Tor consent, tiered file access, and Stage 4 manifests (amended by 0012, 0013).    | Accepted |
+| [0012](./0012-threat-model-and-privacy-goals.md)                      | Threat model and privacy goals                                  | Storage, Filesystem, Versioning, Networking, Simulation | Two-posture security pairs plaintext/capability-encrypted public commons and private pools with bridged Tor, at-rest storage blinding, and cohort-safe abuse defense (amends 0011).        | Accepted |
+| [0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)   | Commit history, edition chaining, and mutable collection heads  | Storage, Filesystem, Versioning, Networking             | Separate immutable commits link only data roots while keeping parents in payloads; self-certifying signed heads advance living collections with anti-rollback defense (amends 0011).       | Accepted |
+| [0014](./0014-shards-as-unit-of-replication.md)                       | Shards as the unit of replication over generic Merkle DAGs      | Storage, Versioning, Networking, Simulation             | Shards commit bare-CID object inventories in canonical paged Merkle manifests with link-verified graph boundaries, staying reusable across edits and redundancy-agnostic.                  | Accepted |

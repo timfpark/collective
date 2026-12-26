@@ -1,0 +1,37 @@
+# Host setup, writes, and verified reads
+
+Pass [`HostConfig` and `HostCapabilities`](../../src/host/types.rs) to
+[`Host::new`](../../src/host/mod.rs). Supply the clock, randomness, task
+group, peer transport, and local store. Register `peer_handler()` with the
+transport. `start` runs configured background work; `shutdown` cancels it.
+
+## Save or publish
+
+- [`encode_object`](../../src/host/publish.rs) takes sorted, unique child
+  CIDs and opaque payload bytes without writing. `write_object` and
+  `write_objects` save locally and flush before returning. On failure,
+  `PublishError::IncompleteRollback` identifies any failed cleanup steps.
+- `publish_dag` checks the root `ObjectRef` against the batch or local store.
+  Supply an [`AccessGrantBuilder`](../../src/host/access.rs) to wrap a keyed
+  root, or use `publish_access_envelope` for the envelope alone. Automatic
+  [tracking](./replication.md) makes only the outer root discoverable after
+  flush. This does not confirm any remote copies.
+
+## Choose a read
+
+- [`fetch_object_bytes`](../../src/host/read.rs) checks local storage first,
+  then tries known peers. It verifies the bytes against the CID before
+  parsing the envelope. `ReadError::UnavailableLocally` does not mean the
+  object is missing from the DAG.
+- `Host::with_read_peer_hints` optionally prioritizes known providers on a
+  local miss. A lookup can use the traversal's first CID, previous provider
+  and per-read routing cache. It cannot add peers, exclude fallback peers
+  or bypass verification.
+- `read_object` also decodes the payload using a public or keyed `ObjectRef`.
+  `read_object_via_envelope` first resolves the grant. In both cases the
+  caller must [check the entity's required links](../../../collective-object/docs/external/README.md).
+- Use [`resolve_dag_path`](../../src/host/traversal.rs) or
+  `traverse_dag_subtree` to validate the entity and select children in a
+  callback before caching. `fetch_dag_subtree_bytes` follows visible links
+  alone, without read keys. The `_with_cancel` variants accept a caller
+  cancellation token.

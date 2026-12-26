@@ -1,0 +1,25 @@
+# collective-sim-cli
+
+- **Kind:** `binary`
+- **Runtime:** `io`
+- **Workspace dependencies:** `collective-object`, `collective-runtime`,
+  `collective-storage`, `collective-transport`, `collective-host`,
+  `collective-sim`
+
+## Responsibility
+
+`collective-sim-cli` wires [`collective-host`](../collective-host/README.md)
+into [`collective-sim`](../collective-sim/README.md) to run real host code in
+[deterministic simulations](../../docs/adrs/0005-deterministic-simulated-network.md).
+Neither implementation depends on the other
+([ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).
+
+It runs library and Merkle DAG workloads, compares opening speed, durability,
+hosting cost, and edit cost against
+[ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
+baselines, and records scorecard milestones. Opt-in
+[paired shard experiments](./docs/external/shard-experiments.md) use the
+same simulator but produce separate, non-scorecard reports.
+
+- [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
+- [Module map and implementation invariants](./docs/internal/README.md)
