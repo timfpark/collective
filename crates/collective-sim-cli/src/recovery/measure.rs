@@ -21,20 +21,27 @@ use crate::json::JsonValue as Json;
 use crate::runner::RunError;
 use crate::stage2::{WireByteSplit, verified_durable_object};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(crate) struct Snapshot {
     shards: u64,
     full: u64,
     online: u64,
     no_full: u64,
+    one_full: u64,
     archive: u64,
     available_positions: u64,
     missing_positions: u64,
     reconstructable: u64,
+    failure_margins: BTreeMap<usize, u64>,
     archive_only: u64,
     boundary_shards: u64,
     boundary_full: u64,
     boundary_coded: u64,
+    boundary_no_full: u64,
+    boundary_archive_only: u64,
 }
 
 fn inventory_present(store: &SimLocalStore, cut: &PartitionCut) -> bool {
@@ -99,26 +106,33 @@ impl Snapshot {
             }
             out.online += online;
             out.no_full += u64::from(online == 0);
-            if boundaries.contains(id) {
+            out.one_full += u64::from(online == 1);
+            let boundary = boundaries.contains(id);
+            if boundary {
                 out.boundary_shards += 1;
                 out.boundary_full += online;
                 out.boundary_coded += u64::from(state.stripes.contains_key(id));
+                out.boundary_no_full += u64::from(online == 0);
             }
             let Some(stripe) = state.stripes.get(id) else {
                 continue;
             };
             out.archive += 1;
             let record = &stripe.record;
-            let has_metadata = stripe.metadata.difference(&state.sleeping).any(|&i| {
-                let store = &nodes[i].store;
-                inventory_present(store, cut)
-                    && store
-                        .get_durable_metadata(&RECORDS, stripe.cid.as_canonical_bytes())
-                        .is_some_and(|raw| {
-                            verify_and_decode_recovery_record(&stripe.cid, &raw, draft).as_ref()
-                                == Ok(record)
-                        })
-            });
+            let metadata_disks = stripe
+                .metadata
+                .difference(&state.sleeping)
+                .filter(|&&i| {
+                    let store = &nodes[i].store;
+                    inventory_present(store, cut)
+                        && store
+                            .get_durable_metadata(&RECORDS, stripe.cid.as_canonical_bytes())
+                            .is_some_and(|raw| {
+                                verify_and_decode_recovery_record(&stripe.cid, &raw, draft).as_ref()
+                                    == Ok(record)
+                            })
+                })
+                .count();
             let mut symbols = Vec::new();
             let mut disks = BTreeSet::new();
             for (&pos, &i) in &stripe.fragments {
@@ -135,7 +149,7 @@ impl Snapshot {
             }
             out.available_positions += symbols.len() as u64;
             out.missing_positions += (record.fragment_cids().len() - stripe.fragments.len()) as u64;
-            if has_metadata && symbols.len() >= record.k() {
+            if metadata_disks > 0 && symbols.len() >= record.k() {
                 // A raw position count is not evidence of reconstructability.
                 let slices: Vec<_> = symbols.iter().map(|(p, b)| (*p, b.as_ref())).collect();
                 RecoveryInventory::verify(
@@ -146,8 +160,13 @@ impl Snapshot {
                 )
                 .and_then(|inv| inv.reconstruct(record, &slices, draft))
                 .map_err(|e| RunError::new(format!("archive audit for {id}: {e}")))?;
+                // Losing the last inventory and record also breaks recovery,
+                // even if enough independent symbol positions would survive.
+                let margin = (symbols.len() - record.k()).min(metadata_disks - 1);
+                *out.failure_margins.entry(margin).or_default() += 1;
                 out.reconstructable += 1;
                 out.archive_only += u64::from(online == 0);
+                out.boundary_archive_only += u64::from(boundary && online == 0);
             }
         }
         Ok(out)
@@ -159,6 +178,7 @@ impl Snapshot {
             ("complete_flushed_copies", Json::uint(self.full)),
             ("available_complete_copies", Json::uint(self.online)),
             ("shards_without_available_copy", Json::uint(self.no_full)),
+            ("shards_with_one_available_copy", Json::uint(self.one_full)),
             ("coded_shards", Json::uint(self.archive)),
             (
                 "available_fragment_positions",
@@ -170,12 +190,29 @@ impl Snapshot {
             ),
             ("reconstructable_shards", Json::uint(self.reconstructable)),
             (
+                "reconstructable_by_failure_margin",
+                Json::Object(
+                    self.failure_margins
+                        .iter()
+                        .map(|(margin, count)| (margin.to_string(), Json::uint(*count)))
+                        .collect(),
+                ),
+            ),
+            (
                 "reconstructable_without_available_copy",
                 Json::uint(self.archive_only),
             ),
             ("boundary_shards", Json::uint(self.boundary_shards)),
             ("available_boundary_copies", Json::uint(self.boundary_full)),
             ("coded_boundary_shards", Json::uint(self.boundary_coded)),
+            (
+                "boundary_shards_without_available_copy",
+                Json::uint(self.boundary_no_full),
+            ),
+            (
+                "reconstructable_boundaries_without_available_copy",
+                Json::uint(self.boundary_archive_only),
+            ),
         ])
     }
 }
@@ -330,6 +367,14 @@ impl Audit {
             ("final", self.final_state.report()),
             ("waves", Json::Array(self.waves.values().cloned().collect())),
             ("repair_window", self.union.report()),
+            (
+                "total_rebuilt_fragments",
+                Json::uint(self.work.rebuilt_symbols),
+            ),
+            (
+                "total_copies_from_fragments",
+                Json::uint(self.work.recovered_copies),
+            ),
             ("peak_sleeping_hosts", Json::uint(self.peak_sleeping as u64)),
             (
                 "peak_sleeping_complete_copies",
