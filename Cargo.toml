@@ -7,6 +7,7 @@ members = [
     "crates/collective-sim",
     "crates/collective-sim-cli",
     "crates/collective-storage",
+    "crates/collective-tokio",
     "crates/collective-transport",
 ]
 default-members = [
@@ -17,6 +18,7 @@ default-members = [
     "crates/collective-sim",
     "crates/collective-sim-cli",
     "crates/collective-storage",
+    "crates/collective-tokio",
     "crates/collective-transport",
 ]
 resolver = "2"
@@ -32,6 +34,7 @@ bytes = { version = "1", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 futures-io = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false }
+getrandom = { version = "0.4", default-features = false }
 http = { version = "1", default-features = false }
 httparse = { version = "1", default-features = false }
 rand_core = { version = "0.9", default-features = false }

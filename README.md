@@ -54,9 +54,11 @@ objects and draft format test vectors, local storage and peer transport
 contracts, schema-agnostic Merkle DAG host orchestration (including edits,
 commits, retirement, and naive replication), and the deterministic simulator
 with Stage 1 pull-request scorecard comparison — are implemented and tested in
-CI. The [HTTP/1.1 peer server](./crates/collective-http/README.md) handles
-bounded requests on supplied byte streams. The HTTP client, TCP and Tor
-connections, disk storage, frozen durable formats, and user-facing CLI/mount
+CI. The [Tokio adapter](./crates/collective-tokio/README.md) supplies clocks,
+randomness, and task scheduling for standalone hosts, and the
+[HTTP/1.1 peer server](./crates/collective-http/README.md) handles bounded
+requests on supplied byte streams. The HTTP client, TCP and Tor connections,
+disk storage, frozen durable stored formats, and user-facing CLI/mount
 workflows are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.

@@ -150,7 +150,14 @@ threat-model proofs are separate decisions.
 
 Status: Accepted; amended 2026-12-23 by
 [ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
-[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)
+[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
+amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
+
+*ADR 0019 supersedes the managed host default, automatic donation of spare
+capacity and examples mixing verification messages with file output.
+Commands attach to an explicitly started foreground `collective host` or
+run standalone without starting a service. Keep consent separate and
+diagnostics on stderr. The ADR 0012 and ADR 0013 amendments remain in force.*
 
 ## Problem and constraints
 
