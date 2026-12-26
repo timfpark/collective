@@ -1,8 +1,8 @@
 //! Cancellable FIFO directional access-link queues and pipelined wire-frame
 //! delivery in exact integer nanoseconds (ADR 0005).
 //!
-//! Every simulated host owns separate uplink and downlink [`LinkQueue`]s, and
-//! every active Tor circuit owns separate forward and reverse [`LinkQueue`]s.
+//! Every simulated host owns separate uplink and downlink queues, and every
+//! active Tor circuit owns separate forward and reverse queues.
 //! Dropping or cancelling an in-flight transmission immediately cancels its
 //! scheduled [`EventId`] and advances the next queued transfer with zero ghost
 //! reservations.
