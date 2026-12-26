@@ -1,12 +1,17 @@
 //! ADR 0013 local state transitions against crashable contract doubles.
 
+#[path = "collection/conflicts.rs"]
+mod conflicts;
+#[path = "collection/resolution.rs"]
+mod resolution;
+
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    CollectionStateError, CollectionVerifier, Commit, CommitOptions, CommitParentRef,
+    CollectionStateError, CollectionVerifier, Commit, CommitBounds, CommitOptions, CommitParentRef,
     DraftAccessGrantResolver, HeadDurability, HeadFlushConfirmation, HeadRejection, Host,
     HostCapabilities, HostConfig, ObjectEncryption, PublishAccessEnvelope, PublishError,
     PublishedCommit, ReadError,
@@ -55,6 +60,7 @@ struct Fixture {
     store: Arc<MemoryLocalStore>,
     network: Arc<LoopbackPeerTransport>,
     genesis: Epoch,
+    bounds: CommitBounds,
 }
 
 impl Fixture {
@@ -67,12 +73,15 @@ impl Fixture {
             clock,
             store: Arc::new(MemoryLocalStore::unlimited()),
             genesis: Epoch::new(None, 1),
+            bounds: CommitBounds::DRAFT_DEFAULT,
         }
     }
 
     fn host(&self) -> Host {
         Host::new(
-            HostConfig::new(PeerId::new("local")).with_known_peers([PeerId::new("unscoped")]),
+            HostConfig::new(PeerId::new("local"))
+                .with_known_peers([PeerId::new("unscoped")])
+                .with_commit_bounds(self.bounds),
             HostCapabilities::new(
                 self.clock.clone(),
                 Arc::new(ChaCha20RngSource::new(7)),
@@ -137,6 +146,16 @@ struct Epoch {
 
 impl Epoch {
     fn new(parent: Option<&Self>, min_head_seq: u64) -> Self {
+        let publishers = if parent.is_none() { 10..=12 } else { 20..=21 };
+        Self::with_keys(parent, min_head_seq, 2, publishers)
+    }
+
+    fn with_keys(
+        parent: Option<&Self>,
+        min_head_seq: u64,
+        governance_threshold: u16,
+        publishers: std::ops::RangeInclusive<u8>,
+    ) -> Self {
         let seq = parent.map_or(0, |p| p.seq + 1);
         let linkage = match parent {
             None => PolicyLinkage::Genesis {
@@ -154,14 +173,10 @@ impl Epoch {
                 policy_seq: seq,
                 linkage,
                 next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA512,
-                governance_threshold: 2,
+                governance_threshold,
                 governance_keys: vec![steward(1), steward(2), steward(3)],
                 publisher_threshold: 1,
-                publisher_keys: if parent.is_none() {
-                    vec![publisher(10), publisher(11), publisher(12)]
-                } else {
-                    vec![publisher(20), publisher(21)]
-                },
+                publisher_keys: publishers.map(publisher).collect(),
                 min_head_seq,
             },
             &BOUNDS,
@@ -243,7 +258,11 @@ impl Epoch {
         previous: Option<&SignedHead>,
         signer: u8,
     ) -> SignedHead {
-        let mut params = SignedHeadParams {
+        signed(self.params(seq, target, previous), signer)
+    }
+
+    fn params(&self, seq: u64, target: &Cid, previous: Option<&SignedHead>) -> SignedHeadParams {
+        SignedHeadParams {
             head_version: HeadVersion::DRAFT_V1,
             collection_id: self.id.clone(),
             policy_seq: self.seq,
@@ -254,15 +273,34 @@ impl Epoch {
             history_index: None,
             issued_at: Some(100),
             valid_until: Some(110),
-            publisher_signatures: vec![PublisherSignature {
-                public_key: publisher(signer),
-                signature: sign(&[signer], &[]),
-            }],
-        };
-        let draft = SignedHead::new(params.clone(), &BOUNDS, DRAFT).unwrap();
-        params.publisher_signatures[0].signature =
-            sign(&[signer], &signed_head_signing_transcript(&draft));
-        SignedHead::new(params, &BOUNDS, DRAFT).unwrap()
+            publisher_signatures: Vec::new(),
+        }
+    }
+}
+
+fn signed(mut params: SignedHeadParams, signer: u8) -> SignedHead {
+    params.publisher_signatures = vec![PublisherSignature {
+        public_key: publisher(signer),
+        signature: sign(&[signer], &[]),
+    }];
+    let draft = SignedHead::new(params.clone(), &BOUNDS, DRAFT).unwrap();
+    params.publisher_signatures[0].signature =
+        sign(&[signer], &signed_head_signing_transcript(&draft));
+    SignedHead::new(params, &BOUNDS, DRAFT).unwrap()
+}
+
+async fn observe_conflict(host: &Host, heads: &[SignedHead]) {
+    assert!(heads.len() >= 2);
+    for (i, head) in heads.iter().enumerate() {
+        let result = host.accept_head(head.collection_id(), head, &Verify).await;
+        if i == 0 {
+            assert_eq!(result, Ok(HeadOrdering::Advances));
+        } else {
+            assert_eq!(
+                result,
+                Err(CollectionStateError::Head(HeadRejection::Conflict))
+            );
+        }
     }
 }
 

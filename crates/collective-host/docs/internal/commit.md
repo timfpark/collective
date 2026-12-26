@@ -17,4 +17,6 @@ a re-encrypted data root and carries no parent keys into the new commit.
   ancestry offline before rewrapping. Under a withholding policy, missing
   or unchecked ancestors block a direct rewrap. Even an explicit grant of
   all history must validate retained ancestors and respect the inspection
-  limit.
+  limit. [Conflict resolution](./collection.md#conflict-evidence-and-review)
+  calls the same guard before sharing retained commit keys and reuses the
+  history page encoder inside its own atomic batch.

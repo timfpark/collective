@@ -3,7 +3,9 @@ use std::fmt;
 use collective_object::{CollectionError, HeadPosition};
 use collective_storage::LocalStoreError;
 
-use crate::{PublishError, ReadError};
+use crate::{EnrollmentError, PublishError, ReadError};
+
+use super::ResolutionWarning;
 
 /// Host decisions distinct from malformed records and invalid signatures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,17 @@ pub enum CollectionStateError {
     UnknownCollection,
     InvalidPetname,
     GovernanceFrozen,
+    /// The candidate is not a known fork, or disagrees with a trusted prefix.
+    UntrustedPolicy,
+    /// No matching open conflict or retained supersession at this position.
+    NoConflict,
+    /// The signed successor or candidate set changed since preparation or audit.
+    StaleResolution,
+    InvalidResolution(&'static str),
+    /// The caller would otherwise promote or publish without surfacing an
+    /// outstanding reader warning. Does not lower the verified floor.
+    ResolutionWarnings(Vec<ResolutionWarning>),
+    Enrollment(EnrollmentError),
     Verification(CollectionError),
     Head(HeadRejection),
     Target(ReadError),
@@ -77,6 +90,12 @@ impl From<ReadError> for CollectionStateError {
     }
 }
 
+impl From<EnrollmentError> for CollectionStateError {
+    fn from(value: EnrollmentError) -> Self {
+        Self::Enrollment(value)
+    }
+}
+
 impl From<PublishError> for CollectionStateError {
     fn from(value: PublishError) -> Self {
         Self::Storage(value)
@@ -97,6 +116,17 @@ impl fmt::Display for CollectionStateError {
             Self::GovernanceFrozen => {
                 f.write_str("conflicting governance policies froze the collection")
             }
+            Self::UntrustedPolicy => f.write_str("unknown or permanently rejected policy branch"),
+            Self::NoConflict => f.write_str("no matching collection conflict"),
+            Self::StaleResolution => f.write_str("the conflict or resolving head has changed"),
+            Self::InvalidResolution(detail) => write!(f, "cannot resolve conflict: {detail}"),
+            Self::ResolutionWarnings(warnings) => {
+                for warning in warnings {
+                    writeln!(f, "{warning}")?;
+                }
+                Ok(())
+            }
+            Self::Enrollment(err) => err.fmt(f),
             Self::Verification(err) => err.fmt(f),
             Self::Head(err) => err.fmt(f),
             Self::Target(err) => err.fmt(f),
@@ -109,6 +139,7 @@ impl std::error::Error for CollectionStateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Verification(err) => Some(err),
+            Self::Enrollment(err) => Some(err),
             Self::Target(err) => Some(err),
             Self::Storage(err) => Some(err),
             _ => None,

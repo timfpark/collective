@@ -419,6 +419,16 @@ and freeze compromised epochs or forked chains). Direct governance proof
 verification always enforces `P_{d-1}.next_policy_format` support and
 canonicality on every competing `PolicyRecord` before accepting the proof.
 
+**Host integration (non-normative).** The [local conflict state
+machine](../../crates/collective-host/docs/internal/collection.md#conflict-evidence-and-review)
+retains complete signed candidates, not just the pair in a proof. Quarantine,
+operator branch pins, `Superseded` status and reader acknowledgment are local
+decisions, not additional wire fields. Resolution uses ordinary
+[`Commit` and `HistoryIndex` objects](./draft-commit-v0.md) and one successor
+`SignedHead`. Intermediate commits still link only their data roots. Reader
+rosters remain opaque inside [`AccessEnvelope`](./draft-object-v0.md);
+neither roster identities nor read keys enter conflict records.
+
 ## 9. Normative `draft-collection-conflict-v0` bounds and fault attribution
 
 | Bound | `draft-collection-conflict-v0` default | Minimum invariant | Error on violation |

@@ -4,16 +4,18 @@
 use std::collections::BTreeSet;
 
 use collective_object::{
-    CollectionId, DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, HeadHash, ObjectRef, SignedHead,
-    compute_signed_head_hash, decode_access_envelope,
+    CollectionId, HeadConflictClassification, HeadHash, SignedHead, compute_signed_head_hash,
 };
 use collective_transport::{PeerId, TransportError};
 
 use crate::commit::{LOCAL_COMMITS_NAMESPACE, decode_pending_local_commit_tip};
-use crate::host::{MetadataMutation, map_local_decode_error};
+use crate::host::MetadataMutation;
 use crate::{AccessGrantResolver, CommitHistoryWalk, Host};
 
-use super::{CollectionState, CollectionStateError, CollectionVerifier, HeadRejection};
+use super::{
+    CollectionState, CollectionStateError, CollectionVerifier, ConflictAccess, HeadRejection,
+    HeadResolution,
+};
 
 /// Evidence from a scoped publication adapter that `peer` confirmed a
 /// durable flush of this exact head and target, not just receipt of a hint.
@@ -33,6 +35,11 @@ pub enum HeadDurability {
     },
     /// Distinct other hosts that confirmed the head and target.
     Confirmed { peers: BTreeSet<PeerId> },
+}
+
+enum Publication<'a> {
+    Ordinary(Option<&'a [u8]>),
+    Resolution(&'a HeadResolution),
 }
 
 impl Host {
@@ -59,11 +66,85 @@ impl Host {
         resolver: Option<&dyn AccessGrantResolver>,
         advertise: impl AsyncFnOnce(&SignedHead) -> Result<Vec<HeadFlushConfirmation>, TransportError>,
     ) -> Result<HeadDurability, CollectionStateError> {
+        let access = ConflictAccess {
+            grants: resolver,
+            ..Default::default()
+        };
+        self.publish_successor(
+            id,
+            head,
+            Publication::Ordinary(tip_key),
+            verifier,
+            access,
+            advertise,
+        )
+        .await
+    }
+
+    /// Publish exactly one signed successor of a prepared conflict. Recheck
+    /// the quorum, complete live candidate set, actual local ancestry, rosters
+    /// and metadata under the same permit as installation. A newly observed
+    /// candidate invalidates the preparation, never silently loses a branch.
+    pub async fn publish_head_resolution(
+        &self,
+        resolution: &HeadResolution,
+        head: &SignedHead,
+        verifier: &dyn CollectionVerifier,
+        access: ConflictAccess<'_>,
+        advertise: impl AsyncFnOnce(&SignedHead) -> Result<Vec<HeadFlushConfirmation>, TransportError>,
+    ) -> Result<HeadDurability, CollectionStateError> {
+        self.publish_successor(
+            head.collection_id(),
+            head,
+            Publication::Resolution(resolution),
+            verifier,
+            access,
+            advertise,
+        )
+        .await
+    }
+
+    async fn publish_successor(
+        &self,
+        id: &CollectionId,
+        head: &SignedHead,
+        publication: Publication<'_>,
+        verifier: &dyn CollectionVerifier,
+        access: ConflictAccess<'_>,
+        advertise: impl AsyncFnOnce(&SignedHead) -> Result<Vec<HeadFlushConfirmation>, TransportError>,
+    ) -> Result<HeadDurability, CollectionStateError> {
         let head_hash = {
             let _permit = self.acquire_storage_write_permit().await?;
             let state = self.load_collection_locked(id, verifier).await?;
             let verified = self.check_head(&state, head, verifier)?;
-            let previous = self.publication_predecessor(&state, head)?;
+            let (previous, tip_key) = match publication {
+                Publication::Ordinary(key) => {
+                    let previous = self.publication_predecessor(&state, head)?;
+                    if key.is_none()
+                        && previous.map(SignedHead::target_cid) != Some(head.target_cid())
+                    {
+                        return Err(HeadRejection::PendingTipMismatch.into());
+                    }
+                    (previous, key)
+                }
+                Publication::Resolution(resolution) => {
+                    let candidates = state.concurrent_candidates()?;
+                    let key = resolution.check(self, candidates, head)?;
+                    (None, key)
+                }
+            };
+            // A new policy can supersede a concurrent position too. Do not
+            // let ordinary epoch rollover silently skip its outstanding tips.
+            if let Some(HeadConflictClassification::Concurrent { candidates, .. }) =
+                &state.head_conflict
+            {
+                let warnings = self
+                    .review_resolution_locked(candidates, head, access)
+                    .await?;
+                if !warnings.is_empty() {
+                    return Err(CollectionStateError::ResolutionWarnings(warnings));
+                }
+            }
             let mut ops = Vec::new();
             if let Some(key) = tip_key {
                 let raw = self
@@ -76,7 +157,7 @@ impl Host {
                     return Err(HeadRejection::PendingTipMismatch.into());
                 }
                 let walk = self
-                    .local_head_target(head, resolver, previous.is_some())
+                    .local_head_target(head, access.grants, previous.is_some())
                     .await?;
                 if tip.commit_cid != walk.entries[0].cid || tip.envelope_cid != walk.envelope_cid {
                     return Err(HeadRejection::PendingTipMismatch.into());
@@ -90,13 +171,10 @@ impl Host {
                     audit_cid: tip.commit_cid,
                 });
             } else {
-                if previous.map(SignedHead::target_cid) != Some(head.target_cid()) {
-                    return Err(HeadRejection::PendingTipMismatch.into());
-                }
-                self.local_head_target(head, resolver, false).await?;
+                self.local_head_target(head, access.grants, false).await?;
             }
 
-            ops.push(self.latest_head_mutation(head)?);
+            ops.extend(self.advance_head_mutations(&state, head)?);
             ops.push(self.active_head_mutation(head)?);
             self.write_pin_metadata_and_flush_locked(
                 &[],
@@ -141,7 +219,12 @@ impl Host {
         if same_epoch.is_some() && state.head_conflict.is_some() {
             return Err(HeadRejection::Conflict.into());
         }
-        let previous = same_epoch.or(state.active_readable_head.as_ref());
+        let previous = same_epoch.or_else(|| {
+            state
+                .active_readable_head
+                .as_ref()
+                .filter(|active| state.on_accepted_branch(active))
+        });
         let next = match same_epoch {
             Some(prev) => prev.seq().checked_add(1),
             None => Some(state.policy_chain.active_policy().min_head_seq()),
@@ -172,23 +255,10 @@ impl Host {
         }
         // A wrapped predecessor names E, but the parent in a commit is C.
         // Verify E's public binding without requiring the retired reader key.
-        let outer = self
-            .local_collection_object(&ObjectRef::public(target.clone()), walk.telemetry)
-            .await?;
-        if outer.entity_bytes().first() != Some(&DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE) {
+        let previous = self.conflict_target(target).await?;
+        let Some(envelope) = previous.envelope else {
             return Err(HeadRejection::NotDescendant.into());
-        }
-        let invalid = |err| map_local_decode_error(target, err, walk.telemetry);
-        let envelope = decode_access_envelope(
-            outer.entity_bytes(),
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(invalid)?;
-        envelope.validate_at_depth(1).map_err(invalid)?;
-        outer
-            .verify_required_links(envelope.required_links().iter())
-            .map_err(invalid)?;
+        };
         let base = envelope.target_cid();
         if walk.entries.iter().any(|entry| {
             &entry.cid == base

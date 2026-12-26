@@ -2,25 +2,38 @@
 //! authoritative. Each decision reads the current state under the same write
 //! permit as its flush. No collection is added to unscoped root discovery.
 
+mod audit;
+mod conflict;
 mod error;
 mod head;
 mod policy;
 mod publish;
 
+use std::collections::BTreeSet;
+
 use collective_object::{
     Cid, CollectionBounds, CollectionId, ConflictBounds, GovernancePublicKey,
-    HeadConflictClassification, HeadFreshness, HeadPosition, PolicyConflictClassification,
-    PolicyEndorsement, PublisherPublicKey, SignedHead, VerifiedPolicyChain,
+    HeadConflictClassification, HeadFreshness, HeadPosition, PolicyAnchor,
+    PolicyConflictClassification, PolicyEndorsement, PublisherPublicKey, SignedHead,
+    VerifiedPolicyChain,
 };
 use collective_storage::{LocalStoreError, MetadataNamespace};
 
 use crate::host::{Host, MetadataMutation};
 
+pub use audit::{ConflictAudit, ResolutionWarning};
+pub use conflict::{
+    ConflictAccess, HeadResolution, ReaderRoster, ResolutionOptions, RosterResolver,
+    SupersededConflict,
+};
 pub use error::{CollectionStateError, HeadRejection};
 pub use publish::{HeadDurability, HeadFlushConfirmation};
 
 const BOUNDS: CollectionBounds = CollectionBounds::DRAFT_DEFAULT;
 const CONFLICT_BOUNDS: ConflictBounds = ConflictBounds::DRAFT_DEFAULT;
+const HEADS: MetadataNamespace = MetadataNamespace::COLLECTION_HEADS;
+const CONFLICTS: MetadataNamespace = MetadataNamespace::COLLECTION_EQUIVOCATIONS;
+const POLICIES: MetadataNamespace = MetadataNamespace::COLLECTION_POLICIES;
 
 /// Role-separated signature checks over the canonical transcripts supplied
 /// by `collective-object`. Implementations must be deterministic and clock-free.
@@ -49,11 +62,18 @@ pub struct CollectionState {
     pub endorsements: Vec<PolicyEndorsement>,
     pub latest_verified_head: Option<SignedHead>,
     pub active_readable_head: Option<SignedHead>,
+    /// The operator-confirmed branch prefix, not a replaceable peer hint.
+    pub trusted_policy: Option<PolicyAnchor>,
     /// A verified divergence stops all automatic advancement.
     pub governance_conflict: Option<PolicyConflictClassification>,
+    pub quarantined_governors: BTreeSet<GovernancePublicKey>,
+    /// Offenders in the active policy epoch, including late proofs.
+    pub quarantined_publishers: BTreeSet<PublisherPublicKey>,
     /// Unresolved candidates at the current position, never a replacement
     /// for the last readable head. Only equivocation freezes the epoch.
     pub head_conflict: Option<HeadConflictClassification>,
+    /// All pending reader audits, not just the most recent supersession.
+    pub superseded: Vec<SupersededConflict>,
 }
 
 impl CollectionState {
@@ -84,6 +104,7 @@ impl Host {
     ) -> Result<CollectionState, CollectionStateError> {
         let mut state = self.load_policies_locked(id, verifier).await?;
         self.load_heads_locked(&mut state, verifier).await?;
+        self.load_conflicts_locked(&mut state, verifier).await?;
         Ok(state)
     }
 
@@ -154,6 +175,14 @@ fn put(namespace: MetadataNamespace, key: Vec<u8>, value: Vec<u8>, cid: &Cid) ->
         namespace,
         key,
         value: value.into(),
+        audit_cid: cid.clone(),
+    }
+}
+
+fn delete(namespace: MetadataNamespace, key: Vec<u8>, cid: &Cid) -> MetadataMutation {
+    MetadataMutation::Delete {
+        namespace,
+        key,
         audit_cid: cid.clone(),
     }
 }
