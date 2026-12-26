@@ -58,10 +58,15 @@ CI. The [Tokio adapter](./crates/collective-tokio/README.md) supplies clocks,
 randomness, and task scheduling for standalone hosts, and the
 [HTTP/1.1 peer server](./crates/collective-http/README.md) handles bounded
 requests on supplied byte streams. The HTTP client, TCP and Tor connections,
-disk storage, frozen durable stored formats, and user-facing CLI/mount
-workflows are not yet built. The
+disk storage, frozen durable stored formats, and filesystem mounts are not
+yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
+
+You can [install and remove the experimental `collective` command](./crates/collective-cli/docs/external/README.md)
+without administrator access. **Only help and version work today.** Neither
+starts a service or contacts peers. The planned preview is limited to
+disposable public data in memory on one machine (loopback only).
 
 ## Repository layout
 
