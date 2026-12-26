@@ -19,6 +19,7 @@ http = { workspace = true, features = ["std"] }
 httparse = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+collective-object = { path = "../collective-object" }
 tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
 tokio-util = { workspace = true, features = ["compat"] }
 

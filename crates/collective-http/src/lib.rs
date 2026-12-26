@@ -1,8 +1,9 @@
-//! Bounded HTTP/1.1 exchanges on transport-neutral, already accepted streams.
-//! See [`wire`] for the peer protocol and [`serve_connection`] for admission,
-//! deadlines and cancellation.
+//! Bounded HTTP/1.1 exchanges on transport-neutral byte streams.
+//! [`HttpPeerTransport`] and [`serve_connection`] share the [`wire`] mapping.
 
+mod client;
 mod server;
 pub mod wire;
 
+pub use client::HttpPeerTransport;
 pub use server::serve_connection;
