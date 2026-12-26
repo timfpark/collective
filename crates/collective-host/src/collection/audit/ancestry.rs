@@ -185,7 +185,7 @@ impl Host {
             source,
             telemetry: Default::default(),
         })?;
-        let graph = self.tip_graph(tips, refs).await?;
+        let graph = self.tip_graph(tips, refs, true).await?;
         // A verified parent edge proves the last hop. Never walk beyond
         // ceil(log_fanout(|M|)) edges into a purported staging tree.
         let fanout = self.config.commit_bounds.max_commit_parents;

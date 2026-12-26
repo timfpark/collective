@@ -766,3 +766,236 @@ fn bounded_private_tree_reveals_only_new_stage_keys_and_audits_missing_subtrees(
         assert!(f.network.recorded_calls().is_empty());
     });
 }
+
+#[test]
+fn audit_verifies_bare_parent_private_merge_when_retired_tip_commit_is_unavailable() {
+    run(async {
+        for omit in [false, true] {
+            let f = Fixture::new();
+            let host = f.join().await;
+            let p = &f.genesis;
+            let c1 = save(
+                &host,
+                None,
+                "branch one",
+                &CommitOptions::new()
+                    .with_encryption(ObjectEncryption::Keyed)
+                    .with_access_envelope(membership(1, &[1, 2], &[]).1),
+            )
+            .await;
+            let c2 = save(
+                &host,
+                None,
+                "branch two",
+                &CommitOptions::new()
+                    .with_encryption(ObjectEncryption::Keyed)
+                    .with_access_envelope(membership(2, &[1, 2], &[]).1),
+            )
+            .await;
+            let heads = [
+                p.head(1, c1.target_cid(), None, 10),
+                p.head(1, c2.target_cid(), None, 11),
+            ];
+            observe_conflict(&host, &heads).await;
+            let root = host
+                .write_object(
+                    &[],
+                    b"merged private dataset",
+                    CompressionCodec::NONE,
+                    ObjectEncryption::Keyed,
+                    false,
+                )
+                .await
+                .unwrap()
+                .object_ref;
+            let existing = DraftAccessGrantResolver::new(key(1));
+            let access = editor(&existing);
+            let reconciled = membership(3, &[1, 3], &[2]);
+            if omit {
+                let partial = host
+                    .commit_edition(
+                        vec![CommitParentRef::bare(c1.commit_ref.cid().clone())],
+                        root,
+                        "omits second branch",
+                        &CommitOptions::new()
+                            .with_encryption(ObjectEncryption::Keyed)
+                            .with_access_envelope(reconciled.1),
+                    )
+                    .await
+                    .unwrap();
+                host.accept_head(&p.id, &p.head(2, partial.target_cid(), None, 10), &Verify)
+                    .await
+                    .unwrap();
+            } else {
+                let options = ResolutionOptions {
+                    merged_data_root: Some(root),
+                    membership: Some(reconciled),
+                    message: "complete bare-parent merge".into(),
+                };
+                let plan = host
+                    .prepare_head_resolution(&p.id, &Verify, access, &options)
+                    .await
+                    .unwrap();
+                publish(&host, &plan, access).await;
+            }
+            // Pre-merge commits are not retained by visible links; E_1 stays local.
+            remove(&f, c1.commit_ref.cid()).await;
+            let host = f.restart();
+            let report = audit(&host, &p.id, access).await;
+            if omit {
+                assert_eq!(report.warnings().len(), 1, "{report}");
+                let warning = &report.warnings()[0];
+                assert_eq!(warning.head_hash, p.hash(&heads[1]));
+                assert_eq!(&warning.target_cid, heads[1].target_cid());
+                assert_eq!(warning.commit_cid.as_ref(), Some(c2.commit_ref.cid()));
+                assert_eq!(warning.field, "commit_ancestry");
+                assert!(warning.reason.contains("omitted"), "{warning}");
+                let err = host
+                    .promote_readable_head(&p.id, &Verify, Some(&existing))
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains("CONFLICT RESOLUTION WARNING"));
+            } else {
+                assert!(report.warnings().is_empty(), "{report}");
+                let enrolled = DraftAccessGrantResolver::new(key(3));
+                let enrolled_report = audit(&host, &p.id, editor(&enrolled)).await;
+                assert!(enrolled_report.warnings().is_empty(), "{enrolled_report}");
+            }
+            assert!(f.network.recorded_calls().is_empty());
+        }
+    });
+}
+
+#[test]
+fn private_conflict_resolves_across_policy_rotation_with_clean_audit() {
+    run(async {
+        let f = Fixture::new();
+        let host = f.join().await;
+        let p0 = &f.genesis;
+        let id = &p0.id;
+        let base = save(
+            &host,
+            None,
+            "base private",
+            &CommitOptions::new()
+                .with_encryption(ObjectEncryption::Keyed)
+                .with_access_envelope(membership(0, &[1, 2], &[]).1),
+        )
+        .await;
+        let prev = p0.head(1, base.target_cid(), None, 10);
+        host.accept_head(id, &prev, &Verify).await.unwrap();
+        let grants = DraftAccessGrantResolver::new(key(1));
+        host.promote_readable_head(id, &Verify, Some(&grants))
+            .await
+            .unwrap();
+
+        let c1 = save(
+            &host,
+            Some(base.commit_ref.cid()),
+            "private branch one",
+            &CommitOptions::new()
+                .with_encryption(ObjectEncryption::Keyed)
+                .with_access_envelope(membership(1, &[1, 2], &[]).1),
+        )
+        .await;
+        let c2 = save(
+            &host,
+            Some(base.commit_ref.cid()),
+            "private branch two",
+            &CommitOptions::new()
+                .with_encryption(ObjectEncryption::Keyed)
+                .with_access_envelope(membership(2, &[1, 3], &[2]).1),
+        )
+        .await;
+        let mut h1 = p0.params(2, c1.target_cid(), Some(&prev));
+        h1.valid_until = Some(210);
+        let mut h2 = p0.params(2, c2.target_cid(), Some(&prev));
+        h2.valid_until = Some(240);
+        let heads = [signed(h1, 10), signed(h2, 11)];
+        observe_conflict(&host, &heads).await;
+
+        let p1 = Epoch::new(Some(p0), 3);
+        let cert = p1.endorse(&[1, 2]);
+        host.accept_policy_chain(
+            id,
+            PolicyChainInput::new(&p0.raw, &[p1.step(&cert)]),
+            &Verify,
+        )
+        .await
+        .unwrap();
+        let host = f.restart();
+
+        let root = host
+            .write_object(
+                &[],
+                b"reconciled across epoch",
+                CompressionCodec::NONE,
+                ObjectEncryption::Keyed,
+                false,
+            )
+            .await
+            .unwrap()
+            .object_ref;
+        let access = editor(&grants);
+        let options = ResolutionOptions {
+            merged_data_root: Some(root.clone()),
+            membership: Some(membership(4, &[1, 3], &[2])),
+            message: "resolve after policy rotation".into(),
+        };
+        let plan = host
+            .prepare_head_resolution(id, &Verify, access, &options)
+            .await
+            .unwrap();
+        let params = plan.head_params();
+        assert_eq!(params.policy_seq, p1.seq);
+        assert_eq!(params.policy_cid, p1.cid);
+        assert_eq!(params.seq, 3);
+        assert_eq!(params.prev_head_hash, None);
+        assert_eq!(params.valid_until, Some(240));
+
+        let merged = signed(params, 20);
+        host.publish_head_resolution(&plan, &merged, &Verify, access, async |installed| {
+            assert_eq!(installed, &merged);
+            Ok(Vec::new())
+        })
+        .await
+        .unwrap();
+
+        let host = f.restart();
+        let state = host.collection_state(id, &Verify).await.unwrap();
+        assert_eq!(state.latest_verified_head.as_ref(), Some(&merged));
+        assert_eq!(state.active_readable_head.as_ref(), Some(&merged));
+        assert!(state.head_conflict.is_none());
+        assert_eq!(state.superseded.len(), 1);
+
+        let read = host
+            .read_commit_via_envelope(merged.target_cid(), &grants)
+            .await
+            .unwrap();
+        assert!(read.encrypted);
+        assert_eq!(read.commit.data_root(), &root);
+        let parents: BTreeSet<_> = read
+            .commit
+            .parents()
+            .iter()
+            .map(CommitParentRef::cid)
+            .collect();
+        assert_eq!(parents, [c1.commit_ref.cid(), c2.commit_ref.cid()].into());
+        assert!(read.commit.parents().iter().all(CommitParentRef::is_bare));
+
+        let report = audit(&host, id, access).await;
+        assert!(report.warnings().is_empty(), "{report}");
+        host.acknowledge_conflict_audit(&report, &Verify)
+            .await
+            .unwrap();
+        assert!(
+            f.restart()
+                .collection_state(id, &Verify)
+                .await
+                .unwrap()
+                .superseded
+                .is_empty()
+        );
+        assert!(f.network.recorded_calls().is_empty());
+    });
+}

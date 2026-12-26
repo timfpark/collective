@@ -98,11 +98,7 @@ impl CollectionState {
             return Err(HeadRejection::EpochFrozen.into());
         }
         match &self.head_conflict {
-            Some(HeadConflictClassification::Concurrent { candidates, .. })
-                if candidates[0].head.policy_cid() == self.policy_chain.active_policy_cid() =>
-            {
-                Ok(candidates)
-            }
+            Some(HeadConflictClassification::Concurrent { candidates, .. }) => Ok(candidates),
             _ => Err(CollectionStateError::NoConflict),
         }
     }
@@ -243,7 +239,21 @@ impl Host {
         let state = self.load_collection_locked(id, verifier).await?;
         let candidates = state.concurrent_candidates()?;
         let first = &candidates[0].head;
-        let seq = first.seq().checked_add(1).ok_or(HeadRejection::NotNext)?;
+        let active_policy_cid = state.policy_chain.active_policy_cid();
+        let same_epoch = first.policy_cid() == active_policy_cid;
+        let (policy_seq, policy_cid, seq) = if same_epoch {
+            (
+                first.policy_seq(),
+                first.policy_cid().clone(),
+                first.seq().checked_add(1).ok_or(HeadRejection::NotNext)?,
+            )
+        } else {
+            (
+                state.policy_chain.active_policy_seq(),
+                active_policy_cid.clone(),
+                state.policy_chain.active_policy().min_head_seq(),
+            )
+        };
         self.config
             .commit_bounds
             .validate()
@@ -338,7 +348,7 @@ impl Host {
         };
         let resolved = if fresh {
             let graph = self
-                .tip_graph(&tips.keys().cloned().collect(), &tips)
+                .tip_graph(&tips.keys().cloned().collect(), &tips, false)
                 .await?;
             let parents = graph
                 .maximal
@@ -392,20 +402,24 @@ impl Host {
             .filter_map(|c| c.head.valid_until())
             .max()
             .map(|deadline| deadline.max(issued_at.unwrap_or_default()));
-        let prev_head_hash = first
-            .prev_head_hash()
-            .filter(|prev| {
-                candidates
-                    .iter()
-                    .all(|c| c.head.prev_head_hash() == Some(*prev))
-            })
-            .cloned();
+        let prev_head_hash = if same_epoch {
+            first
+                .prev_head_hash()
+                .filter(|prev| {
+                    candidates
+                        .iter()
+                        .all(|c| c.head.prev_head_hash() == Some(*prev))
+                })
+                .cloned()
+        } else {
+            None
+        };
         Ok(HeadResolution {
             params: SignedHeadParams {
                 head_version: first.head_version(),
                 collection_id: id.clone(),
-                policy_seq: first.policy_seq(),
-                policy_cid: first.policy_cid().clone(),
+                policy_seq,
+                policy_cid,
                 seq,
                 target_cid,
                 prev_head_hash,

@@ -159,6 +159,7 @@ impl Host {
         &self,
         tips: &BTreeSet<Cid>,
         refs: &BTreeMap<Cid, ObjectRef>,
+        allow_unavailable: bool,
     ) -> Result<TipGraph, ReadError> {
         let mut maximal = tips.clone();
         let mut ancestors = BTreeMap::new();
@@ -168,7 +169,11 @@ impl Host {
                     .filter_map(|(cid, r)| Some((cid.clone(), r.key()?.clone()))),
             );
             for (cid, reference) in refs {
-                let walk = self.walk_commit_history(reference, &options).await?;
+                let walk = match self.walk_commit_history(reference, &options).await {
+                    Ok(walk) => walk,
+                    Err(ReadError::UnavailableLocally { .. }) if allow_unavailable => continue,
+                    Err(err) => return Err(err),
+                };
                 let mut covered = BTreeSet::new();
                 for parent in walk.entries.iter().flat_map(|entry| entry.commit.parents()) {
                     if tips.contains(parent.cid()) {
