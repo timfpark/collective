@@ -1,0 +1,26 @@
+[package]
+name = "collective-http"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded HTTP/1.1 peer exchanges over injected byte streams for Collective."
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "io"
+
+[dependencies]
+collective-runtime = { path = "../collective-runtime" }
+collective-transport = { path = "../collective-transport" }
+futures-util = { workspace = true, features = ["io"] }
+http = { workspace = true, features = ["std"] }
+httparse = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+tokio-util = { workspace = true, features = ["compat"] }
+
+[lints]
+workspace = true
