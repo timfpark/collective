@@ -136,9 +136,9 @@ record.
 
 Status: Accepted; amended 2026-12-26 by
 [ADR 0016](./0016-application-entity-schemas.md); amended 2026-12-26 by
-[ADR 0018](./0018-cli-sessions-and-hosting-consent.md)
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
 
-*Under ADR 0018, the sole additional use of draft objects is the disposable
+*Under ADR 0019, the sole additional use of draft objects is the disposable
 public CLI preview in memory on same-machine loopback. Durable readers
 still reject draft identifiers; the publication gates and byte formats are
 unchanged.*
