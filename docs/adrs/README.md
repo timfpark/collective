@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions
 author: Tim Park
-ms.date: 2026-12-25
+ms.date: 2026-12-26
 ms.topic: reference
 keywords:
   - adr
@@ -51,3 +51,4 @@ each amended ADR's `Status` line.
 | [0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)   | Commit history, edition chaining, and mutable collection heads  | Storage, Filesystem, Versioning, Networking             | Separate immutable commits link only data roots while keeping parents in payloads; self-certifying signed heads advance living collections with anti-rollback defense (amends 0011).       | Accepted |
 | [0014](./0014-shards-as-unit-of-replication.md)                       | Shards as the unit of replication over generic Merkle DAGs      | Storage, Versioning, Networking, Simulation             | Shards commit bare-CID object inventories in canonical paged Merkle manifests with link-verified graph boundaries, staying reusable across edits and redundancy-agnostic.                  | Accepted |
 | [0015](./0015-shard-partitioning-and-edition-indexes.md)              | Shard partitioning, locality, and edition indexes               | Storage, Versioning, Networking, Simulation             | Use single-root 32 KiB subtree cuts, separate shared branches, and a flat entry directory in experiments. Missed edit and repair deadlines rule out default activation.                    | Accepted |
+| [0016](./0016-shard-redundancy-placement-and-repair.md)               | Shard redundancy, placement, repair, and Reed-Solomon coding    | Storage, Versioning, Networking, Simulation             | Keep full copies across independent hosts. Check possession with live bytes and distinguish sleep from departure. Coded fragments missed copy targets and remain experimental.             | Accepted |

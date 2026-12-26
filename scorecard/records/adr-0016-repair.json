@@ -1,0 +1,53 @@
+{
+  "adr": "0016",
+  "command": "cargo test --locked --release -p collective-host --test shard_admission recovery::",
+  "fixture": {
+    "coded_positions": 4,
+    "framed_bytes": 4406,
+    "k": 2,
+    "m": 2,
+    "name": "OakCedarFixture.s2",
+    "object_lengths_bytes": [400,1000,3000],
+    "raw_bytes": 4400,
+    "symbol_bytes": 2203
+  },
+  "git_commit": "983e5f48581e61a802292d842a8a8c393994e7c1",
+  "intake": {
+    "capacity_decline_fragment_bytes": 0,
+    "corrupt_peer_fragment_bytes_charged": 3,
+    "local_quorum_peer_calls": 0,
+    "one_retry_fragment_bytes_including_rejection": 4409,
+    "one_retry_interpolated_sources": 1,
+    "one_retry_penalized_peers": 1,
+    "one_retry_verified_object_bytes": 4400,
+    "one_source_interpolated_sources": 0,
+    "one_source_payload_bytes": 2203,
+    "zero_retry_stored_bytes": 0
+  },
+  "local_repair": {
+    "corrupt_fragment_peer_faults": 0,
+    "corrupt_fragment_reservation_bytes": 0,
+    "corrupt_object_bytes": 3000,
+    "corrupt_object_reservation_bytes": 0,
+    "one_byte_fragment_remnant_reservation_bytes": 2202
+  },
+  "publisher_fault": {
+    "actual_bytes": [400,1000,3000],
+    "claimed_bytes": [400,1001,2999],
+    "original_shard_quarantined": false,
+    "penalized_peers": 0,
+    "stored_objects": 0,
+    "wrong_inventory_quarantined": true
+  },
+  "record_kind": "non_simulated_report",
+  "retention": {
+    "after_crash_remaining_fragments": 0,
+    "after_crash_remaining_records": 0,
+    "final_release_fragments": 2,
+    "final_release_records": 1,
+    "protected_in_sequence": ["second edition","retained shard","object pin"],
+    "released_positions": [0,3]
+  },
+  "schema_version": 1,
+  "scope": "Five passing contract tests in crates/collective-host/tests/shard_admission/recovery.rs. In-memory store and loopback, not a disk or network benchmark. Byte figures expand the asserted lengths: three two-byte prefixes, two equal source symbols, fragment payload intake excluding metadata."
+}

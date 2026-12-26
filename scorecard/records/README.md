@@ -123,3 +123,28 @@ values matched, not that the measure was zero. `analysis` names the columns
 for distributions, paired differences and event totals. `experiment` pins
 the inputs and SHA-256 of each temporary pair report. `default_scorecard`
 records the independent ordinary-suite check without changing its edit unit.
+
+### ADR 0016: shard redundancy and recovery
+
+The [Full ADR](./adr-0016/full.json) and [Holdout](./adr-0016/holdout.json)
+snapshots support [ADR 0016](../../docs/adrs/0016-shard-redundancy-placement-and-repair.md).
+Like the partition trials, they are not `compare` inputs or `history`
+milestones. The [local repair companion](./adr-0016-repair.json) records
+capacity, fault attribution and last-reference checks without a network.
+
+For each `experiment.source_sha256` key, use the corresponding
+`experiment.arms` settings with
+[`recovery-experiment`](../../crates/collective-sim-cli/docs/external/recovery-experiments.md)
+and hash the exact temporary JSON file. Each candidate names its full-copy
+control. `boundary_effect` instead compares coding the supplemental cuts
+to keeping them whole, with identical coding on the data. `boundary_probe`
+is a separate cold-reader test, not part of the locked traffic.
+
+Read `analysis` for column order. Within a scenario and profile, a missing
+candidate metric matches its control on every seed. A null time is not a
+zero. `events`, `final` and each wave's snapshots sum observations across
+seeds. In particular, the same lost object can count in several waves.
+Each decoded shard appears in exactly one margin bucket, including zero
+when it has no spare disk. Insufficient inputs earn no entry. Use
+`repair_window` for union totals, never the sum of overlapping waves.
+`default_scorecard` covers only the ordinary whole-graph runs.
