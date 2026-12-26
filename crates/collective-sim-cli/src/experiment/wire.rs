@@ -219,20 +219,15 @@ impl ReadPeerHints for Reader {
                 .map(Record::index)
                 .chain(query.hint_blocks.into_iter().map(Record::hint));
             for block in blocks {
-                if !context.cached_blocks.contains(block.key)
-                    && !block.local(&self.store)
-                    && block
-                        .fetch(&*self.transport, &peers, self.timeout)
-                        .await
-                        .is_err()
-                {
-                    // An unavailable or stale hint is never a negative proof.
-                    self.trial
-                        .catalog
-                        .lock()
-                        .expect("catalog poisoned")
-                        .lookup_failures += 1;
-                    return context.previous.into_iter().cloned().collect();
+                if !context.cached_blocks.contains(block.key) && !block.local(&self.store) {
+                    let fetched = block.fetch(&*self.transport, &peers, self.timeout).await;
+                    let mut catalog = self.trial.catalog.lock().expect("catalog poisoned");
+                    if fetched.is_err() {
+                        // An unavailable or stale hint is never a negative proof.
+                        catalog.lookup_failures += 1;
+                        return context.previous.into_iter().cloned().collect();
+                    }
+                    catalog.read_metadata_round_trips += 1;
                 }
                 context.cached_blocks.insert(block.key.clone());
             }
