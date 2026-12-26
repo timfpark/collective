@@ -1,0 +1,32 @@
+# Commit history and living collections
+
+A commit identifies a fixed edition. A collection can advance to a new
+edition without changing its identity
+([ADR 0013](../../../../docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md)).
+
+## Commits
+
+- [`decode_commit_object`](../../src/commit/wire.rs) checks that only the
+  data root is linked. Parents stay in the payload, so retaining the latest
+  commit does not require its history.
+- See [`Commit` and `HistoryIndex`](../../src/commit/mod.rs) for separate
+  author signature verification and opt-in archival links for blind hosts.
+
+## Signed heads
+
+- Start with the [`CollectionId`](../../src/collection/id.rs) derived from
+  the initial policy. Use [`verify_policy_chain`](../../src/collection/verify.rs)
+  to check governance endorsements before `verify_signed_head` checks the
+  publishers' signatures against that chain.
+- Check [head freshness](../../src/collection/head.rs) separately with
+  `evaluate_head_freshness`. A stale head warrants a warning, not rejection.
+
+## Conflicts
+
+- [Format errors](../../src/collection/error.rs) distinguish unsupported
+  formats from encodings that violate the policy. Neither proves a fork.
+- The [classifiers](../../src/collection/conflict/classify.rs) merge verified
+  signatures on identical bodies. A signer backing distinct bodies at the
+  same position proves equivocation; disjoint signer sets indicate a conflict.
+- For a received proof, use the [proof codecs](../../src/collection/conflict/wire.rs)
+  and the direct verifiers in `classify.rs` against the relevant policy epoch.

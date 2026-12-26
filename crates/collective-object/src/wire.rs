@@ -176,6 +176,10 @@ pub fn encode_envelope_with_policy(
 /// Parses and validates an [`ObjectEnvelope`] from `raw_bytes` (Step 2 of the
 /// ADR 0009 pipeline; hosts stop here and treat `payload_section` as opaque).
 ///
+/// This parser does not verify the object's [`Cid`]. For untrusted bytes, use
+/// [`crate::verify_and_decode_envelope`] so the raw size limit and CID check
+/// precede parsing and failures are attributed to the correct step.
+///
 /// Child [`Cid`] values inside `links` are parsed via self-delimiting CID
 /// framing so unfamiliar child hash algorithms or CID versions are preserved,
 /// sort-checked, and skipped cleanly without losing subsequent links.
