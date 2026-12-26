@@ -15,7 +15,11 @@ In [`replication.rs`](../../src/replication.rs):
   Follow verified visible links, not application payloads.
 - Persist detached subtree roots in
   [`replication.partial_holdings`](../../src/retire/retention.rs) when an
-  ancestor is not stored. This lets offline GC protect partial copies after
-  restart if their owner is still tracked.
+  ancestor is not stored. The [host-wide mark phase](../../src/retire/mark.rs)
+  protects these copies after restart if their owner is still tracked.
+- On plain untracking, stale cleanup drops only its own generation's
+  in-flight claim under the write gate. Keep durable writes and other
+  owners' objects, and hold the [deletion guard](../../src/shard/state.rs)
+  across the remaining deletes. Deliberate retirement handles its own cleanup.
 - Use `LocalStore::is_object_durable` for completeness, not the in-memory
   unflushed set. `PassWorkGuard` accounts for work even on failed passes.

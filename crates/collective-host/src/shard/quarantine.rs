@@ -14,7 +14,6 @@ use collective_storage::{
 };
 
 use crate::host::Host;
-use crate::retire::{RetireError, collect_local_retained_cids_in_store};
 use crate::shard::config::{ShardAdmissionOptions, ShardAdmissionTelemetry, ShardRetentionStatus};
 use crate::shard::error::{ShardAdmissionError, ShardRollbackFailure, ShardRollbackOperation};
 use crate::shard::metadata::{
@@ -670,91 +669,38 @@ impl ShardRuntime {
             .iter()
             .any(|(ns, _, _)| *ns == SHARD_MANIFEST_PAGES_NAMESPACE);
 
-        let mut protected_objects = self.shard_state.protected_object_cids(Some(shard_id));
-        let mut protected_manifest_pages = self
-            .shard_state
-            .protected_manifest_page_cids(Some(shard_id));
-        let mut object_deletion_safe = true;
-        let mut manifest_page_rollback_safe = true;
+        let mut protected_objects = None;
+        let mut protected_manifest_pages = None;
 
         if has_objects_to_delete || has_manifest_pages_to_rollback {
-            let exclude_retained = BTreeSet::from([shard_id.clone()]);
-            match self
-                .collect_retained_shard_protected_refs(
-                    &exclude_retained,
-                    Some(shard_id),
-                    false,
-                    &host_cancel,
-                )
+            let retention = self.retention_context(&host_cancel);
+            let inspection = match retention
+                .collect_retained_shard_protected_refs(Some(shard_id), true)
                 .await
             {
                 Ok(refs) => {
-                    protected_objects.extend(refs.object_cids);
-                    protected_manifest_pages.extend(refs.manifest_page_cids);
-                    if !refs.complete {
-                        object_deletion_safe = false;
-                        manifest_page_rollback_safe = false;
+                    // Object reachability cannot affect manifest-page ownership.
+                    protected_manifest_pages = Some(refs.manifest_page_cids);
+                    if has_objects_to_delete {
+                        retention
+                            .protected_objects_locked(refs.object_cids, &[])
+                            .await
+                    } else {
+                        Ok(refs.object_cids)
                     }
                 }
-                Err(RetireError::LocalStore(error)) => {
-                    object_deletion_safe = false;
-                    manifest_page_rollback_safe = false;
-                    cleanup_errors.push(ShardRollbackFailure {
-                        target: "retained_shards".into(),
-                        operation: ShardRollbackOperation::InspectProtectedReferences,
-                        error,
-                    });
-                }
-                Err(_) => {
-                    object_deletion_safe = false;
-                    manifest_page_rollback_safe = false;
-                }
-            }
-        }
-
-        if has_objects_to_delete {
-            match self.store.pinned_cids().await {
-                Ok(pins) => {
-                    if !pins.is_empty() {
-                        match collect_local_retained_cids_in_store(
-                            self.store.as_ref(),
-                            &self.bounds,
-                            self.policy,
-                            &pins,
-                            false,
-                            &host_cancel,
-                        )
-                        .await
-                        {
-                            Ok((pin_cids, complete)) => {
-                                protected_objects.extend(pin_cids);
-                                if !complete {
-                                    object_deletion_safe = false;
-                                }
-                            }
-                            Err(RetireError::LocalStore(error)) => {
-                                protected_objects.extend(pins);
-                                object_deletion_safe = false;
-                                cleanup_errors.push(ShardRollbackFailure {
-                                    target: "pinned_reachability".into(),
-                                    operation: ShardRollbackOperation::InspectProtectedReferences,
-                                    error,
-                                });
-                            }
-                            Err(_) => {
-                                protected_objects.extend(pins);
-                                object_deletion_safe = false;
-                            }
-                        }
+                Err(err) => Err(err),
+            };
+            match inspection {
+                Ok(objects) => protected_objects = Some(objects),
+                Err(err) => {
+                    if let Some(error) = err.cleanup_store_error() {
+                        cleanup_errors.push(ShardRollbackFailure {
+                            target: "host retention".into(),
+                            operation: ShardRollbackOperation::InspectProtectedReferences,
+                            error,
+                        });
                     }
-                }
-                Err(error) => {
-                    object_deletion_safe = false;
-                    cleanup_errors.push(ShardRollbackFailure {
-                        target: "pinned_cids".into(),
-                        operation: ShardRollbackOperation::InspectProtectedReferences,
-                        error,
-                    });
                 }
             }
         }
@@ -764,9 +710,9 @@ impl ShardRuntime {
             // invalid bytes when another retained shard or active admission
             // protects that page (or when retained-shard inspection failed).
             if namespace == SHARD_MANIFEST_PAGES_NAMESPACE
-                && (!manifest_page_rollback_safe
-                    || Cid::from_canonical_bytes(&key)
-                        .is_ok_and(|page_cid| protected_manifest_pages.contains(&page_cid)))
+                && protected_manifest_pages.as_ref().is_none_or(|pages| {
+                    Cid::from_canonical_bytes(&key).is_ok_and(|cid| pages.contains(&cid))
+                })
             {
                 continue;
             }
@@ -792,15 +738,15 @@ impl ShardRuntime {
             }
         }
 
-        let raw_candidates: Vec<Cid> = uncommitted.newly_written_objects.drain(..).rev().collect();
-        if object_deletion_safe && !raw_candidates.is_empty() {
-            let unreferenced_candidates: Vec<Cid> = raw_candidates
-                .into_iter()
-                .filter(|cid| !protected_objects.contains(cid))
-                .collect();
-            let (committed_deletes, _newly_preserved, _deletion_guard) = self
-                .shard_state
-                .begin_object_deletions(unreferenced_candidates, |cid| cid, Some(shard_id));
+        let mut candidates = std::mem::take(&mut uncommitted.newly_written_objects);
+        if let Some(protected_objects) = protected_objects
+            && !candidates.is_empty()
+        {
+            candidates.retain(|cid| !protected_objects.contains(cid));
+            candidates.reverse();
+            let (committed_deletes, _, _deletion_guard) =
+                self.shard_state
+                    .begin_object_deletions(candidates, |cid| cid, Some(shard_id));
             for cid in committed_deletes {
                 match self.store.delete_object(&cid).await {
                     Ok(()) => {

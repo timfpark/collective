@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 use collective_object::Cid;
 use collective_runtime::{CancellationToken, Either, select_biased};
-use collective_storage::{LocalStoreError, MetadataNamespace};
+use collective_storage::{LocalStore, LocalStoreError, MetadataNamespace};
 
 use crate::commit::{
     LOCAL_COMMITS_NAMESPACE, PendingLocalCommitTip, decode_pending_local_commit_tip,
 };
 use crate::host::{Host, MetadataMutation, PublishError};
 use crate::peer::validate_cid_verifiable;
-use crate::retire::RetireError;
+use crate::retire::{RetentionContext, RetireError};
 use crate::shard::state::ShardHostState;
 
 /// Standardized ADR 0013 [`MetadataNamespace`] storing opt-in archived history
@@ -132,8 +132,9 @@ fn decode_history_pin(bytes: &[u8]) -> Result<Cid, LocalStoreError> {
     Ok(cid)
 }
 
-/// Active in-memory read-cache reservation guard preventing garbage collection
-/// from sweeping the reserved bare [`Cid`]s while the guard is held (ADR 0013).
+/// Active in-memory read-cache reservation guard protecting the reserved bare
+/// [`Cid`]s during GC, shard release, admission rollback, and stale replication
+/// cleanup while the guard is held (ADR 0013).
 ///
 /// Reservations are reference-counted per [`Cid`]: overlapping guards covering
 /// the same CID keep it protected until the last guard referencing it is
@@ -188,10 +189,10 @@ impl Drop for CacheReservation {
     }
 }
 
-pub(crate) struct PartialHoldingEntry {
-    pub(crate) root_cid: Cid,
-    pub(crate) key: Vec<u8>,
-    pub(crate) raw_value: Arc<[u8]>,
+pub(super) struct PartialHoldingEntry {
+    pub(super) root_cid: Cid,
+    pub(super) key: Vec<u8>,
+    pub(super) raw_value: Arc<[u8]>,
 }
 
 impl Host {
@@ -387,7 +388,7 @@ impl Host {
             .await
             .map_err(|_| LocalStoreError::Io("host is shut down".to_owned()))?;
         let host_cancel = self.tasks.cancellation_token();
-        self.load_history_pins_locked(&host_cancel)
+        load_history_pins_locked(self.store.as_ref(), &host_cancel)
             .await
             .map_err(|err| match err {
                 RetireError::ShutDown => LocalStoreError::Io("host is shut down".to_owned()),
@@ -395,111 +396,86 @@ impl Host {
                 other => LocalStoreError::CorruptLocalData(other.to_string()),
             })
     }
+}
 
-    pub(crate) async fn load_pending_local_commit_tips_locked(
-        &self,
-        host_cancel: &CancellationToken,
-    ) -> Result<Vec<PendingLocalCommitTip>, RetireError> {
-        let keys = match select_biased(
+async fn load_retention_entries<T>(
+    store: &dyn LocalStore,
+    namespace: &MetadataNamespace,
+    host_cancel: &CancellationToken,
+    decode: impl Fn(&[u8], Arc<[u8]>) -> Result<T, LocalStoreError>,
+) -> Result<Vec<T>, RetireError> {
+    let keys = match select_biased(
+        pin!(host_cancel.cancelled()),
+        pin!(store.list_metadata_keys(namespace)),
+    )
+    .await
+    {
+        Either::First(()) => return Err(RetireError::ShutDown),
+        Either::Second(res) => res?,
+    };
+    let mut entries = Vec::with_capacity(keys.len());
+    for key in keys {
+        let raw = match select_biased(
             pin!(host_cancel.cancelled()),
-            pin!(self.store.list_metadata_keys(&LOCAL_COMMITS_NAMESPACE)),
+            pin!(store.get_metadata(namespace, &key)),
         )
         .await
         {
             Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(res) => res?,
-        };
-        let mut tips = Vec::with_capacity(keys.len());
-        for key in keys {
-            let raw = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(self.store.get_metadata(&LOCAL_COMMITS_NAMESPACE, &key)),
-            )
-            .await
-            {
-                Either::First(()) => return Err(RetireError::ShutDown),
-                Either::Second(res) => res?,
-            };
-            if let Some(bytes) = raw {
-                tips.push(decode_pending_local_commit_tip(&bytes)?);
-            }
-        }
-        Ok(tips)
-    }
-
-    pub(crate) async fn load_history_pins_locked(
-        &self,
-        host_cancel: &CancellationToken,
-    ) -> Result<Vec<(Vec<u8>, Cid)>, RetireError> {
-        let keys = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.list_metadata_keys(&HISTORY_PINS_NAMESPACE)),
-        )
-        .await
-        {
-            Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(res) => res?,
-        };
-        let mut pins = Vec::with_capacity(keys.len());
-        for key in keys {
-            let raw = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(self.store.get_metadata(&HISTORY_PINS_NAMESPACE, &key)),
-            )
-            .await
-            {
-                Either::First(()) => return Err(RetireError::ShutDown),
-                Either::Second(res) => res?,
-            };
-            if let Some(bytes) = raw {
-                pins.push((key.to_vec(), decode_history_pin(&bytes)?));
-            }
-        }
-        Ok(pins)
-    }
-
-    pub(crate) async fn load_partial_holdings_locked(
-        &self,
-        host_cancel: &CancellationToken,
-    ) -> Result<Vec<PartialHoldingEntry>, RetireError> {
-        let keys = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.list_metadata_keys(&PARTIAL_HOLDINGS_NAMESPACE)),
-        )
-        .await
-        {
-            Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(res) => res?,
-        };
-        let mut entries = Vec::with_capacity(keys.len());
-        for key in keys {
-            let (root_cid, remaining) = Cid::decode_prefix(&key).map_err(|err| {
+            Either::Second(res) => res?.ok_or_else(|| {
                 LocalStoreError::CorruptLocalData(format!(
-                    "invalid bare root CID key in partial holdings metadata: {err}"
+                    "listed {namespace} entry vanished under write lock"
                 ))
-            })?;
-            if !remaining.is_empty() {
-                return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
-                    "trailing bytes in partial holdings metadata key".into(),
-                )));
-            }
-            let raw = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(self.store.get_metadata(&PARTIAL_HOLDINGS_NAMESPACE, &key)),
-            )
-            .await
-            {
-                Either::First(()) => return Err(RetireError::ShutDown),
-                Either::Second(res) => res?,
-            };
-            if let Some(bytes) = raw {
-                entries.push(PartialHoldingEntry {
+            })?,
+        };
+        entries.push(decode(&key, raw)?);
+    }
+    Ok(entries)
+}
+
+pub(super) async fn load_history_pins_locked(
+    store: &dyn LocalStore,
+    host_cancel: &CancellationToken,
+) -> Result<Vec<(Vec<u8>, Cid)>, RetireError> {
+    load_retention_entries(store, &HISTORY_PINS_NAMESPACE, host_cancel, |key, bytes| {
+        Ok((key.to_vec(), decode_history_pin(&bytes)?))
+    })
+    .await
+}
+
+impl RetentionContext<'_> {
+    pub(super) async fn load_pending_local_commit_tips_locked(
+        &self,
+    ) -> Result<Vec<PendingLocalCommitTip>, RetireError> {
+        load_retention_entries(
+            self.store,
+            &LOCAL_COMMITS_NAMESPACE,
+            self.cancel,
+            |_, bytes| decode_pending_local_commit_tip(&bytes),
+        )
+        .await
+    }
+
+    pub(super) async fn load_partial_holdings_locked(
+        &self,
+    ) -> Result<Vec<PartialHoldingEntry>, RetireError> {
+        load_retention_entries(
+            self.store,
+            &PARTIAL_HOLDINGS_NAMESPACE,
+            self.cancel,
+            |key, raw_value| {
+                let root_cid = Cid::from_canonical_bytes(key).map_err(|err| {
+                    LocalStoreError::CorruptLocalData(format!(
+                        "invalid bare root CID key in partial holdings metadata: {err}"
+                    ))
+                })?;
+                Ok(PartialHoldingEntry {
                     root_cid,
                     key: key.to_vec(),
-                    raw_value: bytes,
-                });
-            }
-        }
-        Ok(entries)
+                    raw_value,
+                })
+            },
+        )
+        .await
     }
 }

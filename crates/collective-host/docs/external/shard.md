@@ -18,7 +18,9 @@ an inventory of objects. Holding it does not imply holding the whole edition.
    `verify_retained_shard`. A `retained_shards` listing alone is not proof.
 4. [`release_shards`](../../src/shard/release.rs) reclaims only unshared
    metadata and unprotected objects in the released inventories, never
-   objects beyond their stop boundaries. By default (`untrack_shards = true`),
+   objects beyond their stop boundaries. Objects needed by [tracked
+   replicas](./replication.md) survive release even without a pin, including
+   partial copies. By default (`untrack_shards = true`),
    deliberate release also untracks the shard and suppresses automatic
    re-admission until explicit local opt-in.
 

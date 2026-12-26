@@ -32,11 +32,10 @@ struct ShardHostStateInner {
     /// CIDs protected from concurrent release or rollback deletion.
     active_admissions: BTreeMap<ShardId, ActiveShardReservation>,
     /// Explicit cache-reservation reference counts protecting cached CIDs from
-    /// deletion during shard release, edition retirement, or rollback cleanup.
+    /// reclamation, including cleanup of stale replication passes.
     cache_reservations: BTreeMap<Cid, usize>,
-    /// Reference-counted set of object CIDs currently committed to deletion by
-    /// an active release, retirement, or rollback transaction. While a CID is
-    /// in this set, `reserve_cached_objects` refuses to grant a guard for it.
+    /// While a CID is committed to deletion, `reserve_cached_objects`
+    /// refuses to grant a guard for it.
     pending_deletions: BTreeMap<Cid, usize>,
     /// Shards whose `SHARD_RETENTION_NAMESPACE` write has started in volatile
     /// memory and has not yet completed `LocalStore::flush()`.
@@ -395,12 +394,10 @@ impl ShardHostState {
     }
 
     /// Create an RAII [`CacheReservationGuard`] protecting every CID in `cids`
-    /// from deletion during shard release, edition retirement, or rollback
-    /// cleanup until the guard is dropped.
+    /// from reclamation until the guard is dropped.
     ///
     /// Returns `None` (mutating nothing) if any requested CID is currently
-    /// committed to deletion by an in-progress release, retirement, or
-    /// rollback transaction.
+    /// committed to deletion.
     pub(crate) fn reserve_cached_objects(
         self: &Arc<Self>,
         cids: impl IntoIterator<Item = Cid>,
@@ -425,9 +422,8 @@ impl ShardHostState {
     }
 }
 
-/// RAII guard tracking object CIDs committed to deletion by an active release,
-/// retirement, or rollback transaction so concurrent cache reservations cannot
-/// be granted for them until deletion and flush (or rollback) complete.
+/// RAII guard blocking concurrent cache reservations for CIDs committed to
+/// deletion until the transaction completes or rolls back.
 pub(crate) struct PendingDeletionGuard {
     state: Arc<ShardHostState>,
     cids: Vec<Cid>,
@@ -500,8 +496,8 @@ impl Drop for ShardReservationGuard {
 
 /// RAII guard protecting one or more cached bare [`Cid`]s from reclamation by
 /// [`crate::Host::release_shard`], [`crate::Host::release_shards`],
-/// [`crate::Host::retire_root`], [`crate::Host::retire_roots`], or admission
-/// rollback cleanup for as long as the guard remains alive (ADR 0014).
+/// [`crate::Host::retire_root`], [`crate::Host::retire_roots`], admission
+/// rollback, or stale replication cleanup while the guard is alive (ADR 0014).
 pub struct CacheReservationGuard {
     state: Arc<ShardHostState>,
     cids: Vec<Cid>,

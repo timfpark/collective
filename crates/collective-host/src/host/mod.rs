@@ -237,6 +237,7 @@ impl Host {
             peer_client.clone(),
             Arc::clone(&known_peers),
             Arc::clone(&control_state),
+            Arc::clone(&shard_state),
         ));
 
         let shard_runtime = ShardRuntime {

@@ -6,18 +6,105 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    RetainedShardKind, RetainedShardRecord, RetireOptions, SHARD_DESCRIPTORS_NAMESPACE,
-    SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_RETENTION_NAMESPACE, ShardAdmissionError,
-    ShardAdmissionOptions, ShardReleaseError, ShardReleaseOptions, ShardRetentionStatus,
+    Host, HostCapabilities, HostConfig, ReplicationConfig, RetainedShardKind, RetainedShardRecord,
+    RetireOptions, SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE,
+    SHARD_RETENTION_NAMESPACE, ShardAdmissionError, ShardAdmissionOptions, ShardReleaseError,
+    ShardReleaseOptions, ShardRetentionStatus,
 };
-use collective_runtime::{Clock, ManualClock};
-use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore};
+use collective_runtime::{ChaCha20RngSource, Clock, ManualClock, TaskGroup};
+use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace};
 use collective_transport::LoopbackPeerTransport;
 
 use crate::harness::{
-    FlushHookStore, GatedLocalStore, OakCedarFixture, StoreOpGate, block_on_ready,
-    encode_unknown_envelope_object, expected_new_shard_metadata_bytes, make_host,
+    FlushHookStore, GatedLocalStore, OakCedarFixture, StoreOpGate, TestSpawner, block_on_ready,
+    encode_exact_len_object, encode_unknown_envelope_object, expected_new_shard_metadata_bytes,
+    make_host, peer,
 };
+
+#[test]
+fn release_preserves_unpinned_volunteer_and_restarted_partial_replica_descendants() {
+    let f = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock.clone()));
+    let cedar = make_host(
+        "cedar",
+        Vec::new(),
+        transport.clone(),
+        clock.clone(),
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    transport.register_peer(peer("cedar"), cedar.peer_handler());
+    let detached = encode_exact_len_object(std::slice::from_ref(f.l1.cid()), 128, 0xCA);
+    let owner = encode_exact_len_object(std::slice::from_ref(detached.cid()), 128, 0xCB);
+    block_on_ready(cedar.write_objects([owner.clone()], &[])).unwrap();
+
+    // Cedar holds only the owner, so at k=1 Oak inspects its links without storing it.
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let oak = Host::new(
+        HostConfig::new(peer("oak"))
+            .with_known_peers([peer("cedar")])
+            .with_replication(ReplicationConfig::new().with_k_target(1)),
+        HostCapabilities::new(
+            clock.clone(),
+            Arc::new(ChaCha20RngSource::new(42)),
+            TaskGroup::new(Arc::new(TestSpawner)),
+            transport.clone(),
+            store.clone(),
+        ),
+    );
+    block_on_ready(oak.admit_shard(
+        f.s1.shard_id(),
+        &f.fetch_source("cedar"),
+        &ShardAdmissionOptions::new(),
+    ))
+    .unwrap();
+    block_on_ready(oak.write_objects([detached, f.n2.clone(), f.l3.clone()], &[])).unwrap();
+    assert!(oak.track_root(owner.cid().clone()));
+    block_on_ready(oak.reconcile_once()).unwrap();
+    assert!(!block_on_ready(store.contains_object(owner.cid())).unwrap());
+    drop(oak);
+    store.simulate_crash();
+
+    let oak = make_host("oak", Vec::new(), transport, clock, store.clone());
+    assert!(oak.track_root(owner.cid().clone()));
+    assert!(oak.volunteer_root(f.n2.cid().clone()));
+    assert!(block_on_ready(store.pinned_cids()).unwrap().is_empty());
+    let ns = MetadataNamespace::from_static("replication.partial_holdings");
+    let key = owner.cid().as_canonical_bytes();
+    let holdings = block_on_ready(store.get_metadata(&ns, key))
+        .unwrap()
+        .unwrap();
+    store.corrupt_metadata(&ns, key);
+    assert!(matches!(
+        block_on_ready(oak.release_shard(f.s1.shard_id())),
+        Err(ShardReleaseError::LocalStore(
+            LocalStoreError::CorruptLocalData(_)
+        ))
+    ));
+    assert!(block_on_ready(oak.is_shard_durably_retained(f.s1.shard_id())).unwrap());
+    block_on_ready(store.put_metadata(&ns, key, holdings.clone())).unwrap();
+
+    let outcome = block_on_ready(oak.release_shard(f.s1.shard_id())).unwrap();
+    assert_eq!(
+        outcome
+            .preserved_objects
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([f.d.cid().clone(), f.l1.cid().clone()])
+    );
+    assert_eq!(outcome.reclaimed_object_bytes, 2_900);
+    store.simulate_crash();
+    assert_eq!(
+        block_on_ready(store.get_metadata(&ns, key)).unwrap(),
+        Some(holdings)
+    );
+    assert!(store.contains_durable_object(f.l1.cid()));
+    assert!(
+        block_on_ready(oak.root_completeness(f.n2.cid()))
+            .unwrap()
+            .is_complete_copy()
+    );
+}
 
 #[test]
 fn crash_and_flush_failure_leave_zero_false_durable_retention_claims() {

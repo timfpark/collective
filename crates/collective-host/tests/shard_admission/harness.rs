@@ -482,6 +482,7 @@ impl ShardFetchSource for GatedFetchSource {
 pub(crate) enum ScriptedObjectReply {
     Batch(FetchedShardObjectBatch),
     Err(ShardFetchError),
+    Pending,
 }
 
 pub(crate) struct ScriptedFetchSource {
@@ -535,6 +536,7 @@ impl ShardFetchSource for ScriptedFetchSource {
                 match reply {
                     ScriptedObjectReply::Batch(b) => Ok(b),
                     ScriptedObjectReply::Err(e) => Err(e),
+                    ScriptedObjectReply::Pending => std::future::pending().await,
                 }
             });
         }

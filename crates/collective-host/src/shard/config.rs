@@ -521,13 +521,10 @@ pub struct ShardReleaseOutcome {
     /// because another surviving retained shard or active admission still
     /// references them.
     pub preserved_manifest_pages: Vec<Cid>,
-    /// Owned edition object CIDs deleted from `LocalStore` because no other
-    /// retained shard, independent pin, `retained_roots`, active admission, or
-    /// cache reservation still references them.
+    /// Owned edition object CIDs deleted because no retention described by
+    /// [`crate::Host::release_shards`] still references them.
     pub deleted_objects: Vec<Cid>,
-    /// Owned edition object CIDs preserved untouched due to surviving
-    /// references (overlapping shards, independent pins, active admissions, or
-    /// cache reservations).
+    /// Owned edition object CIDs preserved due to surviving references.
     pub preserved_objects: Vec<Cid>,
     /// Exact total raw edition object bytes reclaimed by `deleted_objects`.
     pub reclaimed_object_bytes: u64,

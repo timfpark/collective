@@ -1,6 +1,5 @@
-//! Shared-object-safe shard release, shared-reference GC protection across
-//! retained shards / independent pins / active admissions / cache reservations,
-//! and rollback helpers (ADRs 0002, 0003, 0008, 0010, and 0014).
+//! Shared-object-safe shard release, shard inventory protection for host-wide
+//! retention marking, and rollback helpers (ADRs 0002, 0003, 0008, 0010, and 0014).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,14 +14,14 @@ use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::{LocalStore, LocalStoreError, MetadataNamespace, metadata_entry_bytes};
 
 use crate::host::Host;
-use crate::retire::RetireError;
+use crate::retire::{RetentionContext, RetireError};
 use crate::shard::config::{ShardReleaseOptions, ShardReleaseOutcome};
 use crate::shard::error::{ShardReleaseError, ShardRollbackFailure, ShardRollbackOperation};
 use crate::shard::metadata::{
     RetainedShardRecord, SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE,
     SHARD_RETENTION_NAMESPACE, decode_shard_id_key,
 };
-use crate::shard::state::{CacheReservationGuard, ShardRuntime};
+use crate::shard::state::CacheReservationGuard;
 
 type DeletedMetadataBackup = (MetadataNamespace, Vec<u8>, Arc<[u8]>);
 type ReleaseObjectDelete = (Cid, Option<Arc<[u8]>>, u64);
@@ -145,25 +144,23 @@ pub(crate) struct ProtectedShardRefs {
 }
 
 impl Host {
-    /// Reserve one cached bare [`Cid`] against deletion by shard release,
-    /// edition retirement, or admission rollback cleanup until the returned
+    /// Protect one cached bare [`Cid`] from reclamation until the returned
     /// [`CacheReservationGuard`] is dropped (ADR 0014).
     ///
     /// Returns `None` if `cid` is already committed to deletion by an
-    /// in-progress release, retirement, or rollback transaction.
+    /// in-progress deletion transaction.
     #[must_use]
     pub fn reserve_cached_object(&self, cid: Cid) -> Option<CacheReservationGuard> {
         self.shard_state
             .reserve_cached_objects(std::iter::once(cid))
     }
 
-    /// Reserve one or more cached bare [`Cid`]s against deletion by shard
-    /// release, edition retirement, or admission rollback cleanup until the
+    /// Protect one or more cached bare [`Cid`]s from reclamation until the
     /// returned [`CacheReservationGuard`] is dropped (ADR 0014).
     ///
     /// Returns `None` (without registering any partial reservation) if any
     /// requested CID is already committed to deletion by an in-progress
-    /// release, retirement, or rollback transaction.
+    /// deletion transaction.
     #[must_use]
     pub fn reserve_cached_objects(
         &self,
@@ -185,9 +182,8 @@ impl Host {
     /// Deletes per-shard retention and descriptor metadata, manifest pages not
     /// referenced by any surviving retained shard or active admission, and
     /// owned objects in `M(S)` (strictly respecting `stop_boundaries`) not
-    /// referenced by any surviving retained shard, independent pin, active
-    /// admission, or active [`CacheReservationGuard`], then flushes
-    /// `LocalStore` atomically with rollback on failure.
+    /// protected by any surviving host retention (see [`Self::release_shards`]),
+    /// then flushes `LocalStore` atomically with rollback on failure.
     ///
     /// # Errors
     ///
@@ -224,6 +220,7 @@ impl Host {
     /// shared exclusively among the released set while preserving every object
     /// still referenced by any surviving retained shard, independent pin,
     /// pending local commit tip, history pin, `options.retained_roots`,
+    /// tracked replica or partial holding, in-flight replication write,
     /// active admission, [`crate::CacheReservation`], or [`CacheReservationGuard`].
     /// Only manifest members are deletion candidates; following links past
     /// `stop_boundaries` would include objects the shard does not own.
@@ -265,27 +262,15 @@ impl Host {
         }
 
         let shard_bounds = options.effective_shard_bounds(self.config.bounds.max_raw_object_bytes);
+        let runtime = self.shard_runtime();
+        let retention = runtime.retention_context(&host_cancel);
 
-        let all_retention_keys = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.list_metadata_keys(&SHARD_RETENTION_NAMESPACE)),
-        )
-        .await
-        {
-            Either::First(()) => return Err(ShardReleaseError::ShutDown),
-            Either::Second(res) => res?,
-        };
-
-        let mut all_retained: BTreeSet<ShardId> = BTreeSet::new();
-        for key in all_retention_keys {
-            all_retained.insert(decode_shard_id_key(&key)?);
-        }
-
-        let retained_to_release: Vec<ShardId> = target_shards
-            .iter()
-            .filter(|id| all_retained.contains(*id))
-            .cloned()
-            .collect();
+        let (all_retained, _) = retention
+            .retained_shard_ids(true)
+            .await
+            .map_err(map_retire_error_to_release)?;
+        let retained_to_release: Vec<ShardId> =
+            target_shards.intersection(&all_retained).cloned().collect();
         if retained_to_release.is_empty() {
             let untracked_shards = if options.untrack_shards {
                 let targets: Vec<ShardId> = target_shards.into_iter().collect();
@@ -298,8 +283,6 @@ impl Host {
                 ..ShardReleaseOutcome::default()
             });
         }
-        let releasing_set: BTreeSet<ShardId> = retained_to_release.iter().cloned().collect();
-
         // 1. Load metadata for every target shard being released (strictly
         //    enumerating M(S) — stop_boundaries are never included in M(S)).
         let mut release_retention_backups: Vec<(ShardId, Arc<[u8]>)> = Vec::new();
@@ -308,47 +291,9 @@ impl Host {
         let mut candidate_objects: BTreeSet<Cid> = BTreeSet::new();
 
         for shard_id in &retained_to_release {
-            let ret_bytes = match select_biased(
-                pin!(host_cancel.cancelled()),
-                pin!(
-                    self.store
-                        .get_metadata(&SHARD_RETENTION_NAMESPACE, shard_id.as_canonical_bytes(),)
-                ),
-            )
-            .await
-            {
-                Either::First(()) => return Err(ShardReleaseError::ShutDown),
-                Either::Second(Ok(Some(bytes))) => bytes,
-                Either::Second(Ok(None)) => {
-                    return Err(ShardReleaseError::CorruptShardMetadata {
-                        shard_id: shard_id.clone(),
-                        detail: "retention entry vanished under write lock".into(),
-                    });
-                }
-                Either::Second(Err(LocalStoreError::CorruptLocalData(detail))) => {
-                    return Err(ShardReleaseError::CorruptShardMetadata {
-                        shard_id: shard_id.clone(),
-                        detail,
-                    });
-                }
-                Either::Second(Err(err)) => return Err(ShardReleaseError::LocalStore(err)),
-            };
-            let _ = RetainedShardRecord::decode(&ret_bytes).map_err(|err| {
-                ShardReleaseError::CorruptShardMetadata {
-                    shard_id: shard_id.clone(),
-                    detail: err.to_string(),
-                }
-            })?;
-            release_retention_backups.push((shard_id.clone(), ret_bytes));
-
-            let loaded = match load_local_shard_metadata(
-                self.store.as_ref(),
-                shard_id,
-                &shard_bounds,
-                self.config.policy,
-                &host_cancel,
-            )
-            .await
+            let (ret_bytes, loaded) = match retention
+                .load_retained_shard(shard_id, &shard_bounds)
+                .await
             {
                 Ok(loaded) => loaded,
                 Err(LoadShardMetadataError::ShutDown) => return Err(ShardReleaseError::ShutDown),
@@ -369,6 +314,7 @@ impl Host {
                 }
             };
 
+            release_retention_backups.push((shard_id.clone(), ret_bytes));
             release_descriptor_backups.push((shard_id.clone(), loaded.descriptor_bytes));
             for (page_cid, page_bytes) in loaded.manifest_pages {
                 candidate_manifest_pages.insert(page_cid, page_bytes);
@@ -378,94 +324,40 @@ impl Host {
             }
         }
 
-        // 2. Collect ALL protected object and manifest-page CIDs from:
-        //    (a) surviving retained shards (fail-closed),
-        //    (b) active concurrent shard admissions & cache reservations, and
-        //    (c) independent pins + explicit retained_roots (fail-closed,
-        //        sharing the `retire` module's blind visible-link GC contract).
-        let mut protected_objects = self.shard_state.protected_object_cids(None);
-        let mut protected_manifest_pages = self.shard_state.protected_manifest_page_cids(None);
-
-        for surviving_id in all_retained.difference(&releasing_set) {
-            let loaded = match load_local_shard_metadata(
-                self.store.as_ref(),
-                surviving_id,
+        // 2. Only the released inventories lose their protection. A tracked
+        //    edition or a detached partial replica can still own their objects.
+        let protected = retention
+            .collect_shard_refs_for(
+                all_retained.difference(&target_shards),
                 &shard_bounds,
-                self.config.policy,
-                &host_cancel,
+                None,
+                true,
             )
             .await
-            {
-                Ok(loaded) => loaded,
-                Err(LoadShardMetadataError::ShutDown) => return Err(ShardReleaseError::ShutDown),
-                Err(LoadShardMetadataError::Missing { missing_cid }) => {
-                    return Err(ShardReleaseError::UnavailableRetainedShardMetadata {
-                        shard_id: surviving_id.clone(),
+            .map_err(|(shard_id, error)| match error {
+                LoadShardMetadataError::ShutDown => ShardReleaseError::ShutDown,
+                LoadShardMetadataError::Missing { missing_cid } => {
+                    ShardReleaseError::UnavailableRetainedShardMetadata {
+                        shard_id,
                         missing_cid,
-                    });
+                    }
                 }
-                Err(LoadShardMetadataError::Corrupt(detail)) => {
-                    return Err(ShardReleaseError::CorruptShardMetadata {
-                        shard_id: surviving_id.clone(),
-                        detail,
-                    });
+                LoadShardMetadataError::Corrupt(detail) => {
+                    ShardReleaseError::CorruptShardMetadata { shard_id, detail }
                 }
-                Err(LoadShardMetadataError::LocalStore(err)) => {
-                    return Err(ShardReleaseError::LocalStore(err));
-                }
-            };
-            for page_cid in loaded.manifest_pages.keys() {
-                protected_manifest_pages.insert(page_cid.clone());
-            }
-            for entry in loaded.verified_manifest.entries() {
-                protected_objects.insert(entry.object_cid().clone());
-            }
-        }
-
-        let current_pins = match select_biased(
-            pin!(host_cancel.cancelled()),
-            pin!(self.store.pinned_cids()),
-        )
-        .await
-        {
-            Either::First(()) => return Err(ShardReleaseError::ShutDown),
-            Either::Second(res) => res?,
-        };
-        let mut pin_and_retained_roots = current_pins;
-        for extra in &options.retained_roots {
-            pin_and_retained_roots.insert(extra.clone());
-        }
-        let pending_tips = self
-            .load_pending_local_commit_tips_locked(&host_cancel)
+                LoadShardMetadataError::LocalStore(err) => ShardReleaseError::LocalStore(err),
+            })?;
+        let protected_objects = retention
+            .protected_objects_locked(protected.object_cids, &options.retained_roots)
             .await
             .map_err(map_retire_error_to_release)?;
-        for tip in pending_tips {
-            pin_and_retained_roots.insert(tip.commit_cid);
-            if let Some(env_cid) = tip.envelope_cid {
-                pin_and_retained_roots.insert(env_cid);
-            }
-        }
-        let history_pins = self
-            .load_history_pins_locked(&host_cancel)
-            .await
-            .map_err(map_retire_error_to_release)?;
-        for (_, hist_cid) in history_pins {
-            pin_and_retained_roots.insert(hist_cid);
-        }
-        if !pin_and_retained_roots.is_empty() {
-            let (pin_reachable, _) = self
-                .collect_local_retained_cids(&pin_and_retained_roots, true, &host_cancel)
-                .await
-                .map_err(map_retire_error_to_release)?;
-            protected_objects.extend(pin_reachable);
-        }
 
         // 3. Partition candidate manifest pages and owned objects into
         //    delete vs preserve in canonical sorted order.
         let mut pages_to_delete: Vec<(Cid, Arc<[u8]>)> = Vec::new();
         let mut preserved_manifest_pages: Vec<Cid> = Vec::new();
         for (page_cid, page_bytes) in candidate_manifest_pages {
-            if protected_manifest_pages.contains(&page_cid) {
+            if protected.manifest_page_cids.contains(&page_cid) {
                 preserved_manifest_pages.push(page_cid);
             } else {
                 pages_to_delete.push((page_cid, page_bytes));
@@ -661,23 +553,6 @@ impl Host {
         })
     }
 
-    pub(crate) async fn collect_retained_shard_protected_refs(
-        &self,
-        exclude_retained: &BTreeSet<ShardId>,
-        exclude_active: Option<&ShardId>,
-        fail_closed_on_incomplete: bool,
-        host_cancel: &CancellationToken,
-    ) -> Result<ProtectedShardRefs, RetireError> {
-        self.shard_runtime()
-            .collect_retained_shard_protected_refs(
-                exclude_retained,
-                exclude_active,
-                fail_closed_on_incomplete,
-                host_cancel,
-            )
-            .await
-    }
-
     async fn fail_shard_release_with_rollback(
         &self,
         source: LocalStoreError,
@@ -723,108 +598,135 @@ impl Host {
     }
 }
 
-impl ShardRuntime {
-    /// Collect all object and manifest-page CIDs owned by retained shards
-    /// (excluding `exclude_shards`), active concurrent shard admissions
-    /// (excluding `exclude_active`), and active cache reservations.
-    ///
-    /// Shared by [`Host::retire_roots`] and admission rollback cleanup so
-    /// edition retirement and rollback never delete objects still referenced by
-    /// retained shards, active admissions, or cache reservations.
-    pub(crate) async fn collect_retained_shard_protected_refs(
+impl RetentionContext<'_> {
+    async fn retained_shard_ids(
         &self,
-        exclude_retained: &BTreeSet<ShardId>,
-        exclude_active: Option<&ShardId>,
-        fail_closed_on_incomplete: bool,
-        host_cancel: &CancellationToken,
-    ) -> Result<ProtectedShardRefs, RetireError> {
-        let mut object_cids = self.shard_state.protected_object_cids(exclude_active);
-        let mut manifest_page_cids = self
-            .shard_state
-            .protected_manifest_page_cids(exclude_active);
-        let mut complete = true;
-
-        let retention_keys = match select_biased(
-            pin!(host_cancel.cancelled()),
+        fail_closed: bool,
+    ) -> Result<(BTreeSet<ShardId>, bool), RetireError> {
+        let keys = match select_biased(
+            pin!(self.cancel.cancelled()),
             pin!(self.store.list_metadata_keys(&SHARD_RETENTION_NAMESPACE)),
         )
         .await
         {
             Either::First(()) => return Err(RetireError::ShutDown),
-            Either::Second(Ok(keys)) => keys,
-            Either::Second(Err(err)) => return Err(RetireError::LocalStore(err)),
+            Either::Second(res) => res?,
         };
-
-        if retention_keys.is_empty() {
-            return Ok(ProtectedShardRefs {
-                object_cids,
-                manifest_page_cids,
-                complete,
-            });
-        }
-
-        let shard_bounds = ShardBounds {
-            max_raw_object_bytes: self.bounds.max_raw_object_bytes,
-            ..ShardBounds::DRAFT_DEFAULT
-        };
-
-        for key in retention_keys {
-            let shard_id = match decode_shard_id_key(&key) {
-                Ok(id) => id,
-                Err(err) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::LocalStore(err));
-                    }
-                    complete = false;
-                    continue;
+        let mut ids = BTreeSet::new();
+        let mut complete = true;
+        for key in keys {
+            match decode_shard_id_key(&key) {
+                Ok(id) => {
+                    ids.insert(id);
                 }
-            };
-            if exclude_retained.contains(&shard_id) {
-                continue;
-            }
-            match load_local_shard_metadata(
-                self.store.as_ref(),
-                &shard_id,
-                &shard_bounds,
-                self.policy,
-                host_cancel,
-            )
-            .await
-            {
-                Ok(loaded) => {
-                    for page_cid in loaded.manifest_pages.keys() {
-                        manifest_page_cids.insert(page_cid.clone());
-                    }
-                    for entry in loaded.verified_manifest.entries() {
-                        object_cids.insert(entry.object_cid().clone());
-                    }
-                }
-                Err(LoadShardMetadataError::ShutDown) => return Err(RetireError::ShutDown),
-                Err(LoadShardMetadataError::Missing { missing_cid }) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::UnavailableRetainedObject { at: missing_cid });
-                    }
-                    complete = false;
-                }
-                Err(LoadShardMetadataError::Corrupt(detail)) => {
-                    if fail_closed_on_incomplete {
-                        return Err(RetireError::LocalStore(LocalStoreError::CorruptLocalData(
-                            format!("corrupt retained shard {shard_id} metadata: {detail}"),
-                        )));
-                    }
-                    complete = false;
-                }
-                Err(LoadShardMetadataError::LocalStore(err)) => {
-                    return Err(RetireError::LocalStore(err));
-                }
+                Err(err) if fail_closed => return Err(RetireError::LocalStore(err)),
+                Err(_) => complete = false,
             }
         }
+        Ok((ids, complete))
+    }
 
+    async fn load_retained_shard(
+        &self,
+        shard_id: &ShardId,
+        bounds: &ShardBounds,
+    ) -> Result<(Arc<[u8]>, LoadedShardMetadata), LoadShardMetadataError> {
+        let record = match select_biased(
+            pin!(self.cancel.cancelled()),
+            pin!(
+                self.store
+                    .get_metadata(&SHARD_RETENTION_NAMESPACE, shard_id.as_canonical_bytes())
+            ),
+        )
+        .await
+        {
+            Either::First(()) => return Err(LoadShardMetadataError::ShutDown),
+            Either::Second(Ok(Some(bytes))) => bytes,
+            Either::Second(Ok(None)) => {
+                return Err(LoadShardMetadataError::Corrupt(
+                    "retention entry vanished under write lock".into(),
+                ));
+            }
+            Either::Second(Err(LocalStoreError::CorruptLocalData(detail))) => {
+                return Err(LoadShardMetadataError::Corrupt(detail));
+            }
+            Either::Second(Err(err)) => return Err(LoadShardMetadataError::LocalStore(err)),
+        };
+        RetainedShardRecord::decode(&record)
+            .map_err(|err| LoadShardMetadataError::Corrupt(err.to_string()))?;
+        let loaded =
+            load_local_shard_metadata(self.store, shard_id, bounds, self.policy, self.cancel)
+                .await?;
+        Ok((record, loaded))
+    }
+
+    async fn collect_shard_refs_for<'a>(
+        &self,
+        surviving: impl Iterator<Item = &'a ShardId>,
+        bounds: &ShardBounds,
+        exclude_active: Option<&ShardId>,
+        fail_closed: bool,
+    ) -> Result<ProtectedShardRefs, (ShardId, LoadShardMetadataError)> {
+        let mut object_cids = self.shard_state.protected_object_cids(exclude_active);
+        let mut manifest_page_cids = self
+            .shard_state
+            .protected_manifest_page_cids(exclude_active);
+        let mut complete = true;
+        for shard_id in surviving {
+            match self.load_retained_shard(shard_id, bounds).await {
+                Ok((_, loaded)) => {
+                    manifest_page_cids.extend(loaded.manifest_pages.into_keys());
+                    object_cids.extend(
+                        loaded
+                            .verified_manifest
+                            .entries()
+                            .iter()
+                            .map(|entry| entry.object_cid().clone()),
+                    );
+                }
+                Err(
+                    LoadShardMetadataError::Missing { .. } | LoadShardMetadataError::Corrupt(_),
+                ) if !fail_closed => complete = false,
+                Err(error) => return Err((shard_id.clone(), error)),
+            }
+        }
         Ok(ProtectedShardRefs {
             object_cids,
             manifest_page_cids,
             complete,
         })
+    }
+
+    pub(crate) async fn collect_retained_shard_protected_refs(
+        &self,
+        rolling_back: Option<&ShardId>,
+        fail_closed: bool,
+    ) -> Result<ProtectedShardRefs, RetireError> {
+        let (mut surviving, complete) = self.retained_shard_ids(fail_closed).await?;
+        if let Some(id) = rolling_back {
+            surviving.remove(id);
+        }
+        let shard_bounds = ShardBounds {
+            max_raw_object_bytes: self.bounds.max_raw_object_bytes,
+            ..ShardBounds::DRAFT_DEFAULT
+        };
+        let mut refs = self
+            .collect_shard_refs_for(surviving.iter(), &shard_bounds, rolling_back, fail_closed)
+            .await
+            .map_err(|(shard_id, error)| match error {
+                LoadShardMetadataError::ShutDown => RetireError::ShutDown,
+                LoadShardMetadataError::Missing { missing_cid } => {
+                    RetireError::UnavailableRetainedObject { at: missing_cid }
+                }
+                LoadShardMetadataError::Corrupt(detail) => {
+                    RetireError::LocalStore(LocalStoreError::CorruptLocalData(format!(
+                        "corrupt retained shard {shard_id} metadata: {detail}"
+                    )))
+                }
+                LoadShardMetadataError::LocalStore(err) => RetireError::LocalStore(err),
+            })?;
+        refs.complete &= complete;
+        Ok(refs)
     }
 }
 
@@ -846,7 +748,7 @@ fn map_retire_error_to_release(err: RetireError) -> ShardReleaseError {
         RetireError::LocalStore(e) => ShardReleaseError::LocalStore(e),
         RetireError::IncompleteRollback { source, .. } => ShardReleaseError::LocalStore(source),
         RetireError::RetiredRootsFull { .. } => {
-            unreachable!("collect_local_retained_cids never produces RetiredRootsFull")
+            unreachable!("retention inspection does not reserve retired roots")
         }
     }
 }

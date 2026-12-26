@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    CachePolicy, ObjectEncryption, RetireOptions, SHARD_MANIFEST_PAGES_NAMESPACE,
-    SHARD_QUARANTINE_NAMESPACE, SHARD_RETENTION_NAMESPACE, ShardAdmissionError,
-    ShardAdmissionOptions, ShardQuarantineReason, ShardRetentionStatus, ShardRollbackOperation,
+    CachePolicy, CommitOptions, FetchedShardObject, FetchedShardObjectBatch, Host,
+    ObjectEncryption, RetireOptions, SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_QUARANTINE_NAMESPACE,
+    SHARD_RETENTION_NAMESPACE, ShardAdmissionError, ShardAdmissionOptions, ShardQuarantineReason,
+    ShardRetentionStatus, ShardRollbackOperation,
 };
 use collective_object::{
     Cid, CompressionCodec, FormatPolicy, ShardBounds, ShardFormat, ShardId, build_shard,
@@ -17,10 +18,189 @@ use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore, ShardVer
 use collective_transport::{Bytes, LoopbackPeerTransport};
 
 use crate::harness::{
-    GatedFetchSource, GatedLocalStore, OakCedarFixture, RecordingFetchSource, StoreOpGate,
-    block_on_ready, encode_exact_len_object, entry, expected_new_shard_metadata_bytes, make_host,
-    peer,
+    GatedFetchSource, GatedLocalStore, OakCedarFixture, RecordingFetchSource, ScriptedFetchSource,
+    ScriptedObjectReply, StoreOpGate, block_on_ready, encode_exact_len_object, entry,
+    expected_new_shard_metadata_bytes, make_host, peer,
 };
+
+#[test]
+fn admission_rollback_preserves_history_commit_and_replication_owners_added_between_batches() {
+    let f = OakCedarFixture::build();
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock.clone()));
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let host = make_host("oak", Vec::new(), transport, clock, store.clone());
+    let history = encode_exact_len_object(std::slice::from_ref(f.d.cid()), 128, 0xAB);
+    block_on_ready(host.write_objects([history.clone()], &[])).unwrap();
+
+    // Return the four objects below R1, then stall the fetch of R1 itself.
+    let source = ScriptedFetchSource::new(f.fetch_source("cedar"));
+    let items = [&f.n1, &f.d, &f.l1, &f.l2]
+        .into_iter()
+        .map(|o| FetchedShardObject::new(o.cid().clone(), Bytes::copy_from_slice(o.raw_bytes())))
+        .collect();
+    source.object_replies.lock().unwrap().extend([
+        ScriptedObjectReply::Batch(FetchedShardObjectBatch::batch(Some(peer("cedar")), items)),
+        ScriptedObjectReply::Pending,
+    ]);
+    let opts = ShardAdmissionOptions::new();
+    let cancel = CancellationToken::new();
+    let mut admission =
+        pin!(host.admit_shard_with_cancel(f.s1.shard_id(), &source, &opts, cancel.clone()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(admission.as_mut().poll(&mut cx).is_pending());
+    assert!(block_on_ready(store.contains_object(f.n1.cid())).unwrap());
+
+    block_on_ready(host.pin_history_root(b"archive", history.cid())).unwrap();
+    let commit = block_on_ready(host.commit_edition(
+        Vec::new(),
+        f.l1.public_ref(),
+        "offline",
+        &CommitOptions::new().with_pin_roots(false),
+    ))
+    .unwrap();
+    assert!(host.track_root(f.l2.cid().clone()));
+    assert!(block_on_ready(store.pinned_cids()).unwrap().is_empty());
+    cancel.cancel();
+    assert!(matches!(
+        admission.as_mut().poll(&mut cx),
+        Poll::Ready(Err(ShardAdmissionError::Cancelled { .. }))
+    ));
+    assert!(!block_on_ready(store.contains_object(f.n1.cid())).unwrap());
+    for root in [history.cid(), commit.commit_ref.cid(), f.l2.cid()] {
+        assert!(
+            block_on_ready(host.root_completeness(root))
+                .unwrap()
+                .is_complete_copy()
+        );
+    }
+    assert_eq!(host.active_shard_reserved_bytes(), 0);
+}
+
+fn gated_replication_pair() -> (Host, Host, Arc<GatedLocalStore>) {
+    let clock = Arc::new(ManualClock::new());
+    let transport = Arc::new(LoopbackPeerTransport::new(clock.clone()));
+    let cedar = make_host(
+        "cedar",
+        Vec::new(),
+        transport.clone(),
+        clock.clone(),
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    transport.register_peer(peer("cedar"), cedar.peer_handler());
+    let store = Arc::new(GatedLocalStore::new(
+        Arc::new(MemoryLocalStore::unlimited()),
+    ));
+    let oak = make_host("oak", vec![peer("cedar")], transport, clock, store.clone());
+    (cedar, oak, store)
+}
+
+#[test]
+fn release_preserves_exact_in_flight_writes_until_the_untracked_pass_exits() {
+    let f = OakCedarFixture::build();
+    let (cedar, host, store) = gated_replication_pair();
+    block_on_ready(cedar.write_objects([f.n2.clone()], &[])).unwrap();
+    let read = StoreOpGate::new(None);
+    store.set_get_object_gate(f.d.cid().min(f.l3.cid()).clone(), read.clone());
+    assert!(host.volunteer_root(f.n2.cid().clone()));
+    let mut pass = pin!(host.reconcile_once());
+    assert!(
+        pass.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(read.is_paused());
+    assert!(host.untrack_root(f.n2.cid()));
+
+    // The pass wrote only N2. S2 reuses it and adds D and L3 itself.
+    block_on_ready(host.admit_shard(
+        f.s2.shard_id(),
+        &f.fetch_source("cedar"),
+        &ShardAdmissionOptions::new(),
+    ))
+    .unwrap();
+    let released = block_on_ready(host.release_shard(f.s2.shard_id())).unwrap();
+    assert_eq!(released.preserved_objects, [f.n2.cid().clone()]);
+    assert_eq!(released.deleted_objects.len(), 2);
+    read.release();
+    block_on_ready(pass).unwrap();
+    let gc = block_on_ready(host.collect_garbage(&RetireOptions::collect_unreferenced())).unwrap();
+    assert_eq!(gc.deleted_cids, [f.n2.cid().clone()]);
+}
+
+#[test]
+fn stale_replication_cleanup_respects_cache_guards_and_deduplicated_admission_objects() {
+    let f = OakCedarFixture::build();
+    let (cedar, host, store) = gated_replication_pair();
+    // BFS reaches D via N1 only after storing all direct children.
+    let archived = encode_exact_len_object(&[], 128, 0xAD);
+    block_on_ready(host.pin_history_root(b"archive", archived.cid())).unwrap();
+    let root = encode_exact_len_object(
+        &[
+            f.n1.cid().clone(),
+            f.l1.cid().clone(),
+            f.l2.cid().clone(),
+            f.l3.cid().clone(),
+            archived.cid().clone(),
+        ],
+        500,
+        0xAC,
+    );
+    block_on_ready(cedar.write_objects(
+        [
+            root.clone(),
+            f.n1.clone(),
+            f.l1.clone(),
+            f.l2.clone(),
+            f.l3.clone(),
+            f.d.clone(),
+            archived.clone(),
+        ],
+        &[],
+    ))
+    .unwrap();
+    assert!(host.volunteer_root(root.cid().clone()));
+    let read = StoreOpGate::new(None);
+    store.set_get_object_gate(f.d.cid().clone(), read.clone());
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut pass = pin!(host.reconcile_once());
+    assert!(pass.as_mut().poll(&mut cx).is_pending());
+    assert!(read.is_paused());
+    assert!(!block_on_ready(store.is_object_durable(f.l3.cid())).unwrap());
+
+    let cache = block_on_ready(host.reserve_cache_cids([f.l1.cid().clone()])).unwrap();
+    assert_eq!(cache.cids(), std::slice::from_ref(f.l1.cid()));
+    let source = GatedFetchSource::new(f.fetch_source("cedar"));
+    let opts = ShardAdmissionOptions::new();
+    let mut admission = pin!(host.admit_shard(f.s2.shard_id(), &source, &opts));
+    assert!(admission.as_mut().poll(&mut cx).is_pending());
+    assert!(source.is_paused());
+
+    assert!(host.untrack_root(root.cid()));
+    let inspect = StoreOpGate::new(None);
+    store.push_pinned_cids_gate(inspect.clone());
+    let delete = StoreOpGate::new(None);
+    store.set_delete_object_gate(root.cid().clone(), delete.clone());
+    read.release();
+    assert!(pass.as_mut().poll(&mut cx).is_pending());
+    assert!(inspect.is_paused());
+    let _guard = host.reserve_cached_object(f.l2.cid().clone()).unwrap();
+    inspect.release();
+    assert!(pass.as_mut().poll(&mut cx).is_pending());
+    assert!(delete.is_paused());
+    assert!(host.reserve_cached_object(root.cid().clone()).is_none());
+    delete.release();
+    assert!(matches!(pass.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+    assert!(!block_on_ready(store.contains_object(root.cid())).unwrap());
+    assert!(!block_on_ready(store.contains_object(f.n1.cid())).unwrap());
+    for leaf in [&f.l1, &f.l2, &f.l3, &archived] {
+        assert!(block_on_ready(store.contains_object(leaf.cid())).unwrap());
+    }
+    source.release();
+    let outcome = block_on_ready(admission).unwrap();
+    assert!(outcome.deduplicated_objects.contains(f.l3.cid()));
+    assert!(block_on_ready(host.is_shard_durably_retained(f.s2.shard_id())).unwrap());
+}
 
 #[test]
 fn concurrent_reservations_never_breach_budget_or_evict_pins_and_guard_rollback() {
