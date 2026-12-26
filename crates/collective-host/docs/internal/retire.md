@@ -7,8 +7,9 @@ through planning, deletion, and flush or rollback. The
 payload-only commit parents.
 
 1. Preflight the bounded retirement table in
-   [`HostControlState`](../../src/replication.rs). `RetiredRootsFull` fails
-   before storage changes, without evicting earlier suppressions.
+   [`HostControlState`](../../src/replication/control_state.rs).
+   `RetiredRootsFull` fails before storage changes, without evicting earlier
+   suppressions.
 2. Use the [host-wide mark phase](../../src/retire/mark.rs) shared with
    shard release, admission rollback, and stale replication cleanup.
    The [sweep planner](../../../collective-storage/src/gc.rs) follows pins,
