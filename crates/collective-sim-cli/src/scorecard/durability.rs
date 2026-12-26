@@ -240,6 +240,18 @@ impl SeedDurability {
 }
 
 /// Aggregated multi-seed ADR 0008 Dimension 2 (Durability) report.
+///
+/// `data_loss_fraction.per_seed_bytes` holds `[lost_bytes, pre_depart_bytes]`
+/// for the worst loss fraction in each seed (last wave wins ties). Independently,
+/// `diagnostics.unrestored_object_fraction.per_seed_counts` takes the worst
+/// `[unrestored_objects_at_deadline, recoverable_objects]` ratio.
+///
+/// `recovery_time_s` and `time_below_k2_s` take each seed's longest wave
+/// duration for their respective replica targets; a missing duration stays
+/// null. Both carry `per_seed_recovery_scope` and aggregate `recovery_scope`
+/// (`partial_after_loss` if any loss occurred). `recovery_time_s` also carries
+/// `per_seed_recovery_completed`; `recovery_completed` requires every wave
+/// of every seed to have restored its surviving subset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DurabilityReport {
     pub data_loss_fraction: RatioMetricSummary,

@@ -38,7 +38,9 @@ pub struct CohortLinkSpec {
 /// Optional per-cohort access-link overrides declared on a `hosts.cohorts[]`
 /// entry in a [`ScenarioManifest`](super::ScenarioManifest), applied on top of
 /// the resolved [`LinkProfileConfig`] cohort at runtime without mutating locked
-/// profile files.
+/// profile files. Specify `max_jitter` in `_ms` or `_ns` and `drop_rate` and
+/// `mid_stream_drop_rate` in `_bps` or `_ppm`. These override only the access
+/// link, not the Tor circuit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CohortLinkOverrides {
     pub max_jitter: Option<DurationNs>,
@@ -66,6 +68,11 @@ impl CohortLinkOverrides {
 
 /// Versioned (`schema_version: 1`) network link profile configuration
 /// (`direct`, `tor`, or mixed `dual`).
+///
+/// Provide `name`, `transport_mode`, and at least one link via `cohorts` or
+/// `default_link` (named `default`). Set `default_cohort` if multiple cohorts
+/// exist without a `default`. Cohorts can override the transport mode and
+/// six-hop `tor_circuit` settings. `prefer_tor` applies only to `dual`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkProfileConfig {
     pub name: String,

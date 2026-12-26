@@ -135,6 +135,21 @@ fn default_seed_set_id(seeds: &[u64]) -> String {
 }
 
 /// Execute one deterministic simulation seed end-to-end.
+///
+/// Keep scenario randomness separate from each host's streams. Initial
+/// publication uses `access-envelope-keys` in honest-host order when needed
+/// and `dag-workload-gen` for DAG sizes. Seeded sharing derives its own
+/// `dag-sharing-gen` child without consuming size draws.
+///
+/// Register sleep/wake (`sleep-outages`), departures (`departures`), edits
+/// (`edit-schedule`), retirements, then reads (`workload-schedule`). Stream
+/// labels isolate random draws, but registration order breaks ties in strict
+/// mode and orders the choices for seeded tie-breaking in chaos mode.
+/// Within the read stream, periodic selection precedes random requests.
+///
+/// Snapshot before events at `t_warm`, drain each inclusive repair deadline,
+/// and settle tail cancellations at `t_end`. Take the trace fingerprint then,
+/// before shutdown or end-of-run store verification can add events.
 pub fn run_single_seed(
     manifest: &ScenarioManifest,
     profile: &LinkProfileConfig,

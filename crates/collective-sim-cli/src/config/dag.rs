@@ -50,10 +50,21 @@ pub struct SharedSubtreeRule {
 /// Bounded opt-in intra-edition DAG sharing configuration for [`DagSpec`]
 /// (ADR 0008, ADR 0014).
 ///
-/// Supports both explicit deterministic regression rules (`shared_leaves`,
-/// `shared_subtrees`) and seeded parameterized sharing (`leaf_share_bps`,
-/// `subtree_share_bps`, `subtree_depth`) for highly shared DAG-diamond
-/// workloads, bounded by `max_fan_in`.
+/// Omit `dag.sharing` or set it to `null` for the original tree generator.
+/// Otherwise specify at least one explicit rule or positive sharing rate:
+///
+/// - `shared_leaves` uses leaf indices for `source` and `targets` (depth >= 2).
+///   `shared_subtrees` uses branch-digit arrays of equal length and full leaf
+///   span (`2 <= length < dag.depth`). A rule must span distinct parents.
+///   Do not chain aliases, nest targets, or put a source inside a target.
+/// - `subtree_share_bps` and `leaf_share_bps` range from 0 to 10,000. Seeded
+///   sharing resolves subtrees before leaves. `subtree_depth` defaults to
+///   `dag.depth - 1` and is valid only for a positive subtree rate.
+///
+/// `max_fan_in` (2 to 64, default 16) includes the source. In `public` mode
+/// short payloads can yield identical CIDs even without an explicit alias.
+/// Validation checks for branch collisions and excess fan-in using known
+/// payload equivalences; construction checks the actual encoded CIDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DagSharingSpec {
     pub shared_leaves: Vec<SharedLeafRule>,

@@ -211,6 +211,13 @@ impl DatasetSpec {
 }
 
 /// Versioned (`schema_version: 1`) simulation scenario manifest.
+///
+/// JSON requires `name`, `hosts`, `windows`, and exactly one top-level
+/// `collection` or `dag` (not a `dataset` wrapper). `workload` is required
+/// unless the manifest includes `replication` or a nonempty Stage 2 schedule.
+/// `windows` expresses `warmup`, `measurement`, and `read_timeout` in `_ms`
+/// or `_ns`; the read timeout must fit inside the measurement window.
+/// Both honest and hostile host cohorts must resolve in every selected profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScenarioManifest {
     pub name: String,

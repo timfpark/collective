@@ -336,6 +336,17 @@ impl ScorecardReport {
 
     /// Build the canonical per-`(scenario, profile)` JSON object shared by
     /// single-run and multi-profile suite reports.
+    ///
+    /// `scenarios[scenario][profile]` contains `dimensions`, `safety_invariants`,
+    /// and `trace_fingerprints` keyed by decimal seed. Only suites supply the
+    /// `duplicate_seed_trace_check`. All per-seed arrays follow `provenance.seeds`,
+    /// not the lexicographic order of the fingerprint keys.
+    ///
+    /// Unscheduled dimensions have `status: "not_yet_active"`. Active metrics
+    /// retain raw integers alongside nearest-rank `median`, `p25`, `p75`, and
+    /// `worst`. Null samples and zero-denominator ratios rank worst, not zero;
+    /// `unmeasurable` indicates an undefined median. Times use `per_seed_ns`
+    /// and exact `*_ns` summaries alongside millisecond or second displays.
     #[must_use]
     pub fn profile_entry_to_json(
         &self,

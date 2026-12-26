@@ -278,6 +278,21 @@ pub fn run_holdout_suite(options: &SuiteRunOptions<'_>) -> Result<SuiteScorecard
 /// Execute an ADR 0008 suite tier (`smoke`, `full`, or `holdout`) with full
 /// per-seed duplicate-seed trace repeatability checks and deterministic
 /// canonical result assembly across `--jobs 1` and `--jobs > 1`.
+///
+/// `smoke` and `full` reject paths into holdout directories, including
+/// symlinked directories and files, before opening manifests. They also
+/// reject manifests declaring `suite: "holdout"`. Discovery validates all
+/// `*.json` manifests before filtering by `name`; each requested name must
+/// exist exactly once.
+///
+/// Unless `--seeds` overrides them, selected manifests must agree on the
+/// ordered list or all omit it to use the tier defaults. `--seed-set-id`
+/// overrides any declared labels, which otherwise must agree. Holdout appends
+/// unseen `--extra-seeds` in order, then validates the combined list against
+/// both reserved tuning ranges.
+///
+/// Only the first pass contributes samples. The replay must match its trace
+/// fingerprint, dimension results, safety checks, and Stage 2 telemetry.
 pub fn run_suite(
     tier: SuiteTier,
     options: &SuiteRunOptions<'_>,

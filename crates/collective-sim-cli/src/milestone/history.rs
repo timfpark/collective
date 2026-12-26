@@ -87,6 +87,11 @@ pub fn run_history_command(options: &HistoryOptions) -> Result<HistoryOutcome, M
 
 /// Deterministically discover, parse, validate, and order all milestone JSON
 /// records directly inside `records_dir`.
+///
+/// Skip canonical `compare --json-out` reports and `non_simulated_report`
+/// companions. Sort milestones by unique `milestone_id`, not filesystem time.
+/// Check stored median differences against resolved predecessors without
+/// treating a paired median as a difference of medians.
 pub fn load_milestone_records(
     records_dir: &Path,
 ) -> Result<Vec<LoadedMilestoneRecord>, MilestoneError> {

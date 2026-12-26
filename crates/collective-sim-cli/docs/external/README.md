@@ -1,0 +1,56 @@
+# Using `collective-sim-cli`
+
+Run these commands from the repository root. Use `--help` for the full
+[flag reference](../../src/cli.rs) or `--version` for the binary version.
+
+## Run one scenario
+
+```sh
+cargo run --locked -p collective-sim-cli -- run \
+  --scenario scenarios/smoke/stage1-opening-speed.json \
+  --profile scenarios/profiles/direct.json --seeds 1000..=1004
+```
+
+`run` requires both file paths and an explicit seed list. Both inputs are
+[versioned JSON](../../src/config/mod.rs) (`schema_version: 1`):
+
+- The [scenario](../../../../scenarios/README.md) defines hosts, timing
+  windows, a `collection` or `dag` dataset, and reader or lifecycle events.
+  See [`ScenarioManifest`](../../src/config/scenario.rs).
+- The [link profile](../../../../scenarios/profiles/README.md) supplies
+  network settings for each host group (cohort). See
+  [`LinkProfileConfig`](../../src/config/profile.rs).
+
+## Run a suite
+
+Suites replay every seed on each profile. Use a suite, not `run`, to produce
+a candidate for [`compare`](./reports.md).
+
+| Command | Default scenario directory | Profiles | Fallback seeds |
+| --- | --- | --- | --- |
+| `smoke` | `scenarios/smoke` | `direct`, `tor` | `1000..=1004` |
+| `full` | `scenarios/full` | `direct`, `tor`, `dual` | `10000..=10019` |
+| `holdout` | `scenarios/holdout` | `direct`, `tor`, `dual` | `90000..=90019` |
+
+Use `--scenarios-dir` and `--profiles-dir` (default `scenarios/profiles`) to
+change input directories. Repeat `--scenario <name>` to select manifest names,
+not paths. Suites use the selected manifests' common seeds unless overridden.
+Reserve `holdout` for acceptance gates. Its `--extra-seeds` option appends
+unseen CI seeds without changing the manifests.
+
+For `run` and suites, `--seeds` accepts comma-separated unique `u64` values
+and inclusive ranges. `--seed-set-id` labels the set. `--jobs` runs independent
+simulations in parallel (1 to 256 workers, default 1) without changing output.
+Stdout is a human summary; use `--output <path>` for a
+[JSON scorecard](./reports.md). For permanent snapshots and the Markdown
+ledger, see [`record` and `history`](./milestones.md).
+
+## Exit codes
+
+The [entrypoint](../../src/main.rs) writes errors to stderr. Check the exit
+code even if a report was written.
+
+- `0`: Success, including help and version.
+- `1`: Input file, execution, or output error; failed safety, replay, or
+  comparison checks; or `history --check` drift.
+- `2`: Command-line parsing error, such as a missing flag or duplicate seed.

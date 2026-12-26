@@ -96,6 +96,21 @@ pub struct CompareOptions {
 /// Compare `baseline` and `candidate` scorecard reports against `thresholds`
 /// according to ADR 0008's provenance, zero-tolerance invariant, paired-seed,
 /// per-profile floor, and Full ADR paired statistical rules.
+///
+/// Match simulator version, suite, manifest and profile hashes, seed-set ID,
+/// and ordered seeds. `--allow-rebaseline-audit` reports drift instead of
+/// rejecting it; different seed lists disable pairing. Coverage still has to
+/// match the candidate suite's thresholds, including active dimensions, raw
+/// representations, and units. A change from `objects_pre_sharding` to
+/// `shards`, for example, cannot be compared across the boundary.
+///
+/// A failed candidate replay is fatal; a different fingerprint from the
+/// baseline is diagnostic. Active nulls fail floors, incomplete recovery fails
+/// `recovery_time_s`, and failed convergence fails all Edit Cost floors.
+/// `read_success_rate` and `data_loss_fraction` require worst-seed bounds.
+/// Without such a bound, more than 10% of seeds breaching the median floor
+/// triggers a warning. Neither warnings nor paired classifications determine
+/// `passed`: only candidate invariants and floors do.
 pub fn compare_scorecards(
     baseline: &ParsedScorecardReport,
     candidate: &ParsedScorecardReport,

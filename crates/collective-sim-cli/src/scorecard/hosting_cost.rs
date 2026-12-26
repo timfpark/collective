@@ -882,6 +882,28 @@ impl EditionRetirementDiagnosticsReport {
 }
 
 /// Aggregated multi-seed ADR 0008 Dimension 3 (Hosting Cost) report.
+///
+/// `metrics` stores exact `u128` `[numerator, denominator]` pairs in
+/// `per_seed_byte_ns`. For each seed the common denominator is the integral
+/// `sum(u_corpus_bytes * dt_ns)` over `[t_warm, t_end]`. Numerators are:
+///
+/// - `storage_gb_per_useful_gb`: `sum(total_honest_durable_bytes * dt_ns)`.
+/// - `traffic_gb_per_useful_gb`: `wire_bytes * window_duration_ns`, so the
+///   ratio divides traffic by the time-weighted mean useful bytes.
+/// - `traffic_gb_per_useful_gb_per_day`: `wire_bytes * NANOS_PER_DAY`.
+///   Omit this metric for windows shorter than six virtual hours.
+///
+/// Traffic retains unscaled `per_seed_wire_bytes` and nested `egress` and
+/// `ingress` ratios with `per_seed_bytes`. Under `diagnostics`, the repair
+/// window union plus steady-state traffic reproduces the whole window in
+/// each direction and for both control and payload. Do not sum individual
+/// `per_seed_waves`: they can overlap or start before warmup ends.
+///
+/// `control_traffic_fraction` pairs control and total bytes. Protocol state
+/// and index diagnostics pair totals with surviving honest host counts and
+/// include `per_seed_p50` and `per_seed_max`. Only runs with retirements
+/// include `edition_retirements`; its post-grace storage ratio integrates
+/// both numerator and denominator over `[post_grace_start_ns, t_end]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostingCostReport {
     pub window_duration_ns: u64,
