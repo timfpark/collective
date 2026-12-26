@@ -8,8 +8,9 @@
 
 `collective-storage` defines the `LocalStore` contract shared by hosts and
 the simulator and provides `MemoryLocalStore` for tests. Its helpers check
-storage budgets, plan eviction and garbage collection, and verify object
-graphs and shards without contacting peers or using decryption keys
+storage budgets, plan eviction and garbage collection, verify object graphs
+and shards, and compare local DAG partitions without contacting peers or
+using decryption keys
 ([ADR 0001](../../docs/adrs/0001-decentralized-local-first-storage.md),
 [ADR 0014](../../docs/adrs/0014-shards-as-unit-of-replication.md)).
 

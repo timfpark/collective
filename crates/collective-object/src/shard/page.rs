@@ -14,7 +14,7 @@ use crate::shard::error::{
     ShardBoundKind, ShardCidListField, ShardError, ShardLayoutViolation, ShardOverflowField,
 };
 use crate::shard::types::{
-    ShardBounds, ShardDescriptorVersion, ShardRecordKind, check_cid_verifiable,
+    ShardBounds, ShardDescriptorVersion, ShardLayout, ShardRecordKind, check_cid_verifiable,
 };
 use crate::shard::wire::{internal_children_encoded_len, leaf_entries_encoded_len};
 
@@ -199,7 +199,24 @@ impl ManifestLeafPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
-        let total_bytes = validate_leaf_page_parts(descriptor_version, &entries, bounds, policy)?;
+        Self::new_with_layout(
+            descriptor_version,
+            entries,
+            bounds,
+            policy,
+            ShardLayout::DRAFT_V1,
+        )
+    }
+
+    pub(crate) fn new_with_layout(
+        descriptor_version: ShardDescriptorVersion,
+        entries: Vec<ManifestEntry>,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+        layout: ShardLayout,
+    ) -> Result<Self, ShardError> {
+        descriptor_version.validate(policy)?;
+        let total_bytes = validate_leaf_page_parts(layout, &entries, bounds)?;
         Ok(Self {
             descriptor_version,
             entries,
@@ -219,7 +236,8 @@ impl ManifestLeafPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<(), ShardError> {
-        validate_leaf_page_parts(self.descriptor_version, &self.entries, bounds, policy)?;
+        let layout = self.descriptor_version.validate(policy)?;
+        validate_leaf_page_parts(layout, &self.entries, bounds)?;
         Ok(())
     }
 
@@ -287,13 +305,27 @@ impl ManifestInternalPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<Self, ShardError> {
-        let (total_objects, total_bytes) = validate_internal_page_parts(
+        Self::new_with_layout(
             descriptor_version,
             tree_level,
-            &children,
+            children,
             bounds,
             policy,
-        )?;
+            ShardLayout::DRAFT_V1,
+        )
+    }
+
+    pub(crate) fn new_with_layout(
+        descriptor_version: ShardDescriptorVersion,
+        tree_level: u8,
+        children: Vec<ManifestChildRef>,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+        layout: ShardLayout,
+    ) -> Result<Self, ShardError> {
+        descriptor_version.validate(policy)?;
+        let (total_objects, total_bytes) =
+            validate_internal_page_parts(layout, tree_level, &children, bounds, policy)?;
         Ok(Self {
             descriptor_version,
             tree_level,
@@ -317,7 +349,7 @@ impl ManifestInternalPage {
         policy: FormatPolicy,
     ) -> Result<(), ShardError> {
         validate_internal_page_parts(
-            self.descriptor_version,
+            self.descriptor_version.validate(policy)?,
             self.tree_level,
             &self.children,
             bounds,
@@ -437,10 +469,33 @@ impl ManifestPage {
         bounds: &ShardBounds,
         policy: FormatPolicy,
     ) -> Result<(), ShardError> {
+        self.validate_with_layout(bounds, policy, ShardLayout::DRAFT_V1)
+    }
+
+    /// Recheck page-local invariants for a simulator candidate. Only a
+    /// complete manifest traversal can verify the page's position and split.
+    pub fn validate_with_layout(
+        &self,
+        bounds: &ShardBounds,
+        policy: FormatPolicy,
+        layout: ShardLayout,
+    ) -> Result<(), ShardError> {
+        self.descriptor_version().validate(policy)?;
         match self {
-            Self::Leaf(page) => page.validate_with_policy(bounds, policy),
-            Self::Internal(page) => page.validate_with_policy(bounds, policy),
+            Self::Leaf(page) => {
+                validate_leaf_page_parts(layout, page.entries(), bounds)?;
+            }
+            Self::Internal(page) => {
+                validate_internal_page_parts(
+                    layout,
+                    page.tree_level(),
+                    page.children(),
+                    bounds,
+                    policy,
+                )?;
+            }
         }
+        Ok(())
     }
 
     /// Returns the total byte sum committed by this page.
@@ -454,12 +509,11 @@ impl ManifestPage {
 }
 
 fn validate_leaf_page_parts(
-    descriptor_version: ShardDescriptorVersion,
+    layout: ShardLayout,
     entries: &[ManifestEntry],
     bounds: &ShardBounds,
-    policy: FormatPolicy,
 ) -> Result<u64, ShardError> {
-    let layout = descriptor_version.validate(policy)?;
+    layout.validate()?;
     if entries.is_empty() {
         return Err(ShardError::NonCanonicalLayout {
             violation: ShardLayoutViolation::EmptyPage,
@@ -531,13 +585,13 @@ fn validate_leaf_page_parts(
 }
 
 fn validate_internal_page_parts(
-    descriptor_version: ShardDescriptorVersion,
+    layout: ShardLayout,
     tree_level: u8,
     children: &[ManifestChildRef],
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<(u64, u64), ShardError> {
-    let layout = descriptor_version.validate(policy)?;
+    layout.validate()?;
     if tree_level == 0 {
         return Err(ShardError::NonCanonicalLayout {
             violation: ShardLayoutViolation::UnexpectedTreeLevel {

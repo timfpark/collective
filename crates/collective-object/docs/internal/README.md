@@ -52,5 +52,11 @@ boundary cases, and errors with fault attribution.
 | [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
 | [Shards](../../../../spec/vectors/draft-shard-v0/README.md) | [Tree layout](../../src/shard/types.rs) and [bounded traversal](../../src/shard/manifest.rs) | [Shard vectors](../../tests/draft_shard_v0_vectors.rs) |
 
+For shards, `CanonicalTreePlan` drives both construction and verification.
+Use its ranges and per-page minima for simulator layouts too: greedy splits
+reserve two children per remaining internal page, and count fields can have
+different widths within a level. Keep the [layout tests](../../src/shard/tests.rs)
+separate from the fixed `0x81` vectors.
+
 Run `cargo test --locked -p collective-object` for these suites, unit tests,
 and [conflict evidence regressions](../../tests/conflict_evidence_selection.rs).

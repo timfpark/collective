@@ -30,7 +30,8 @@ pub mod inventory;
 pub mod structural;
 
 pub use coverage::{
-    EditionCoverageReport, verify_edition_coverage, verify_edition_coverage_with_policy,
+    EditionCoverageReport, verify_edition_coverage, verify_edition_coverage_with_layout,
+    verify_edition_coverage_with_policy,
 };
 pub use error::{
     EditionCoverageError, EditionCoverageFault, ShardVerificationError, ShardVerificationFault,
@@ -38,10 +39,13 @@ pub use error::{
 pub use inventory::{
     FnRawObjectLookup, RawObjectLookup, ShardInventoryReport, ShardInventoryStatus,
     verify_shard_inventory, verify_shard_inventory_in_store,
-    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
+    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_layout,
+    verify_shard_inventory_with_policy,
 };
 pub use structural::{
     ShardStructuralReport, ShardStructuralStatus, verify_shard_link_graph,
-    verify_shard_link_graph_with_policy, verify_shard_structural, verify_shard_structural_in_store,
-    verify_shard_structural_in_store_with_policy, verify_shard_structural_with_policy,
+    verify_shard_link_graph_with_layout, verify_shard_link_graph_with_policy,
+    verify_shard_structural, verify_shard_structural_in_store,
+    verify_shard_structural_in_store_with_policy, verify_shard_structural_with_layout,
+    verify_shard_structural_with_policy,
 };

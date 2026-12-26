@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use collective_object::{
     BoundKind, Cid, FormatPolicy, ManifestPageLookup, ObjectBounds, ObjectError, ShardBoundKind,
-    ShardBounds, ShardDescriptor, ShardError, decode_envelope,
+    ShardBounds, ShardDescriptor, ShardError, ShardLayout, decode_envelope,
 };
 
 use crate::completeness::{CompletenessStatus, EnvelopeLookup};
@@ -359,6 +359,32 @@ where
     M: ManifestPageLookup + ?Sized,
     O: RawObjectLookup + ?Sized,
 {
+    verify_shard_structural_with_layout(
+        descriptor,
+        manifest_pages,
+        objects,
+        shard_bounds,
+        object_bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Simulator-only structural audit, retaining the same inventory, graph and
+/// fault checks as [`verify_shard_structural_with_policy`].
+pub fn verify_shard_structural_with_layout<M, O>(
+    descriptor: &ShardDescriptor,
+    manifest_pages: &M,
+    objects: &O,
+    shard_bounds: &ShardBounds,
+    object_bounds: &ObjectBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ShardStructuralReport, ShardVerificationError>
+where
+    M: ManifestPageLookup + ?Sized,
+    O: RawObjectLookup + ?Sized,
+{
     let mut acc = StructuralAccumulator::default();
     let inventory = collect_shard_inventory_pure(
         descriptor,
@@ -366,6 +392,7 @@ where
         objects,
         shard_bounds,
         policy,
+        layout,
         |cid, raw| acc.parse_verified_object(cid, raw, object_bounds, policy),
     )?;
     acc.finalize(descriptor, inventory)
@@ -500,14 +527,39 @@ pub fn verify_shard_link_graph_with_policy<L>(
 where
     L: EnvelopeLookup + ?Sized,
 {
-    if inventory.descriptor() != descriptor {
+    verify_shard_link_graph_with_layout(
+        descriptor,
+        inventory,
+        envelopes,
+        shard_bounds,
+        object_bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Audits a cached inventory only under its original simulator layout. A
+/// nonstandard inventory cannot stand in for ordinary `0x81` verification.
+pub fn verify_shard_link_graph_with_layout<L>(
+    descriptor: &ShardDescriptor,
+    inventory: &ShardInventoryReport,
+    envelopes: &L,
+    shard_bounds: &ShardBounds,
+    object_bounds: &ObjectBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ShardStructuralReport, ShardVerificationError>
+where
+    L: EnvelopeLookup + ?Sized,
+{
+    if inventory.descriptor() != descriptor || inventory.layout() != layout {
         return Err(ShardVerificationError::InventoryDescriptorMismatch {
             expected: Box::new(descriptor.clone()),
             actual: Box::new(inventory.descriptor().clone()),
         });
     }
 
-    descriptor.validate_with_policy(shard_bounds, policy)?;
+    descriptor.validate_with_layout(shard_bounds, policy, layout)?;
 
     let mut working_inventory = inventory.clone();
     if let Some(ref draft_page_cid) = working_inventory.first_draft_manifest_page_cid {

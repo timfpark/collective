@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use collective_object::{
     Cid, FormatPolicy, ManifestPageLookup, ManifestVerification, ObjectError, ShardBounds,
-    ShardDescriptor, ShardError, ShardOverflowField, VerifiedManifest, verify_manifest,
-    verify_manifest_entry_bytes,
+    ShardDescriptor, ShardError, ShardLayout, ShardOverflowField, VerifiedManifest,
+    verify_manifest, verify_manifest_entry_bytes, verify_manifest_with_layout,
 };
 
 use crate::contract::LocalStore;
@@ -279,6 +279,7 @@ impl ShardInventoryStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShardInventoryReport {
     descriptor: ShardDescriptor,
+    layout: ShardLayout,
     pub(crate) status: ShardInventoryStatus,
     pub(crate) manifest: Option<VerifiedManifest>,
     pub(crate) max_manifest_page_bytes: usize,
@@ -298,6 +299,12 @@ impl ShardInventoryReport {
     #[must_use]
     pub const fn descriptor(&self) -> &ShardDescriptor {
         &self.descriptor
+    }
+
+    /// Layout used to verify this inventory, including any partial traversal.
+    #[must_use]
+    pub const fn layout(&self) -> ShardLayout {
+        self.layout
     }
 
     /// Returns the overall inventory completeness status.
@@ -462,12 +469,36 @@ where
     M: ManifestPageLookup + ?Sized,
     O: RawObjectLookup + ?Sized,
 {
+    verify_shard_inventory_with_layout(
+        descriptor,
+        manifest_pages,
+        objects,
+        bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Local simulator inventory audit bound to an explicit manifest layout.
+pub fn verify_shard_inventory_with_layout<M, O>(
+    descriptor: &ShardDescriptor,
+    manifest_pages: &M,
+    objects: &O,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ShardInventoryReport, ShardVerificationError>
+where
+    M: ManifestPageLookup + ?Sized,
+    O: RawObjectLookup + ?Sized,
+{
     collect_shard_inventory_pure(
         descriptor,
         manifest_pages,
         objects,
         bounds,
         policy,
+        layout,
         |_, _| {},
     )
 }
@@ -532,8 +563,9 @@ where
         .await
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ObservedManifestStats {
+    layout: ShardLayout,
     pub(crate) max_page_bytes: usize,
     pub(crate) observed_metadata_bytes: usize,
     pub(crate) first_draft_page_cid: Option<Cid>,
@@ -556,8 +588,9 @@ impl<'a, M: ManifestPageLookup + ?Sized> TrackingManifestPageLookup<'a, M> {
         }
     }
 
-    fn finish(self) -> ObservedManifestStats {
+    fn finish(self, layout: ShardLayout) -> ObservedManifestStats {
         ObservedManifestStats {
+            layout,
             max_page_bytes: self.max_page_bytes.get(),
             observed_metadata_bytes: self.observed_metadata_bytes.get(),
             first_draft_page_cid: self.first_draft_page_cid.into_inner(),
@@ -589,6 +622,7 @@ pub(crate) fn collect_shard_inventory_pure<M, O, F>(
     objects: &O,
     bounds: &ShardBounds,
     policy: FormatPolicy,
+    layout: ShardLayout,
     mut on_verified: F,
 ) -> Result<ShardInventoryReport, ShardVerificationError>
 where
@@ -597,8 +631,8 @@ where
     F: FnMut(&Cid, &[u8]),
 {
     let tracker = TrackingManifestPageLookup::new(manifest_pages);
-    let verification = verify_manifest(descriptor, &tracker, bounds, policy)?;
-    let manifest_stats = tracker.finish();
+    let verification = verify_manifest_with_layout(descriptor, &tracker, bounds, policy, layout)?;
+    let manifest_stats = tracker.finish(layout);
     let verified_manifest = match verification {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
@@ -675,7 +709,7 @@ where
 {
     let tracker = TrackingManifestPageLookup::new(manifest_pages);
     let verification = verify_manifest(descriptor, &tracker, bounds, policy)?;
-    let manifest_stats = tracker.finish();
+    let manifest_stats = tracker.finish(ShardLayout::DRAFT_V1);
     let verified_manifest = match verification {
         ManifestVerification::Complete(manifest) => manifest,
         ManifestVerification::Incomplete { missing_pages } => {
@@ -773,6 +807,7 @@ fn incomplete_manifest_report(
     let missing_manifest_pages: BTreeSet<Cid> = missing_pages.into_iter().collect();
     ShardInventoryReport {
         descriptor: descriptor.clone(),
+        layout: manifest_stats.layout,
         status: ShardInventoryStatus::Incomplete {
             missing_manifest_pages: missing_manifest_pages.iter().cloned().collect(),
             missing_objects: Vec::new(),
@@ -828,6 +863,7 @@ fn finish_inventory_report(
 
     ShardInventoryReport {
         descriptor: descriptor.clone(),
+        layout: manifest_stats.layout,
         status,
         manifest: Some(verified_manifest),
         max_manifest_page_bytes: manifest_stats.max_page_bytes,

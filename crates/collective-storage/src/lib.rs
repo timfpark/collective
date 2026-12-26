@@ -1,6 +1,6 @@
 //! Runtime-neutral [`LocalStore`] contract and deterministic
 //! [`MemoryLocalStore`] test double for Collective. Helpers cover capacity
-//! budgets, link-graph completeness, blind shard verification, and
+//! budgets, link-graph completeness, local partition experiments, blind shard verification, and
 //! mark-and-sweep garbage collection planning (ADRs 0001, 0003, 0005, 0006,
 //! 0007, 0008, 0010, 0013, and 0014).
 //!
@@ -17,6 +17,7 @@ pub mod error;
 pub mod gc;
 pub mod memory;
 pub mod metadata;
+pub mod partition;
 pub mod shard;
 
 pub use budget::{
@@ -37,13 +38,20 @@ pub use gc::{
 };
 pub use memory::MemoryLocalStore;
 pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
+pub use partition::{
+    CutHeuristic, ImplicitCut, Partition, PartitionConfig, PartitionCut, PartitionError,
+    RootPolicy, partition_dag, verify_implicit_coverage,
+};
 pub use shard::{
     EditionCoverageError, EditionCoverageFault, EditionCoverageReport, FnRawObjectLookup,
     RawObjectLookup, ShardInventoryReport, ShardInventoryStatus, ShardStructuralReport,
     ShardStructuralStatus, ShardVerificationError, ShardVerificationFault, verify_edition_coverage,
-    verify_edition_coverage_with_policy, verify_shard_inventory, verify_shard_inventory_in_store,
-    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_policy,
-    verify_shard_link_graph, verify_shard_link_graph_with_policy, verify_shard_structural,
-    verify_shard_structural_in_store, verify_shard_structural_in_store_with_policy,
+    verify_edition_coverage_with_layout, verify_edition_coverage_with_policy,
+    verify_shard_inventory, verify_shard_inventory_in_store,
+    verify_shard_inventory_in_store_with_policy, verify_shard_inventory_with_layout,
+    verify_shard_inventory_with_policy, verify_shard_link_graph,
+    verify_shard_link_graph_with_layout, verify_shard_link_graph_with_policy,
+    verify_shard_structural, verify_shard_structural_in_store,
+    verify_shard_structural_in_store_with_policy, verify_shard_structural_with_layout,
     verify_shard_structural_with_policy,
 };

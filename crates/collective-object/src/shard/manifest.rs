@@ -18,12 +18,12 @@ use crate::shard::page::{
 };
 use crate::shard::types::{
     CanonicalTreePlan, ShardBounds, ShardDescriptor, ShardDescriptorVersion, ShardFormat, ShardId,
-    ShardRecordKind, ShardTotals, check_cid_params_verifiable, map_cid_err, split_range,
+    ShardLayout, ShardRecordKind, ShardTotals, check_cid_params_verifiable, map_cid_err,
     verify_cid_raw_bytes_within_limit,
 };
 use crate::shard::wire::{
-    decode_manifest_page, decode_record_header_for_version, encode_manifest_page,
-    encode_shard_descriptor,
+    decode_manifest_page_with_layout, decode_record_header_for_version,
+    encode_manifest_page_with_layout, encode_shard_descriptor_with_layout,
 };
 
 /// A single encoded canonical manifest page pairing its bare [`Cid`], parsed
@@ -235,10 +235,22 @@ pub fn build_manifest(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<BuiltManifest, ShardError> {
+    build_manifest_with_layout(format, entries, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Builds a simulator manifest under an explicit layout. The layout is
+/// out-of-band: pass it unchanged to [`verify_manifest_with_layout`].
+pub fn build_manifest_with_layout(
+    format: ShardFormat,
+    entries: impl IntoIterator<Item = ManifestEntry>,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<BuiltManifest, ShardError> {
     let descriptor_version = format.descriptor_version;
     let cid_version = format.cid_version;
     let hash_algorithm = format.hash_algorithm;
-    let layout = descriptor_version.validate(policy)?;
+    descriptor_version.validate(policy)?;
     check_cid_params_verifiable(cid_version, hash_algorithm, policy)?;
 
     let canonical = canonicalize_manifest_entries(entries, bounds)?;
@@ -263,15 +275,16 @@ pub fn build_manifest(
     let mut ordered_pages = Vec::with_capacity(plan.total_pages() as usize);
     let mut manifest_metadata_bytes: usize = 0;
 
-    // Level 0: build canonical balanced leaf pages.
+    // Level 0: build leaf pages in canonical key order.
     let p0 = plan.level_count(0);
     let mut current_level_refs = Vec::with_capacity(p0 as usize);
     let mut total_bytes: u64 = 0;
 
     for leaf_idx in 0..p0 {
-        let (start, end) = split_range(total_objects, p0, leaf_idx);
+        let (start, end) = plan.object_range(0, leaf_idx);
         let slice = canonical[start as usize..end as usize].to_vec();
-        let leaf = ManifestLeafPage::new(descriptor_version, slice, bounds, policy)?;
+        let leaf =
+            ManifestLeafPage::new_with_layout(descriptor_version, slice, bounds, policy, layout)?;
         total_bytes =
             total_bytes
                 .checked_add(leaf.total_bytes())
@@ -280,7 +293,7 @@ pub fn build_manifest(
                 })?;
 
         let page = ManifestPage::Leaf(leaf);
-        let raw_bytes = encode_manifest_page(&page, bounds, policy)?;
+        let raw_bytes = encode_manifest_page_with_layout(&page, bounds, policy, layout)?;
         manifest_metadata_bytes = manifest_metadata_bytes.checked_add(raw_bytes.len()).ok_or(
             ShardError::ArithmeticOverflow {
                 field: ShardOverflowField::ManifestMetadataBytes,
@@ -313,19 +326,24 @@ pub fn build_manifest(
         current_level_refs.push(child_ref);
     }
 
-    // Levels 1..=depth: build canonical balanced internal pages bottom-up.
+    // Levels 1..=depth: build internal pages bottom-up.
     for level in 1..=plan.depth() {
         let ph = plan.level_count(level);
-        let child_total = current_level_refs.len() as u64;
         let mut next_level_refs = Vec::with_capacity(ph as usize);
 
         for node_idx in 0..ph {
-            let (start, end) = split_range(child_total, ph, node_idx);
+            let (start, end) = plan.child_range(level, node_idx);
             let children = current_level_refs[start as usize..end as usize].to_vec();
-            let internal =
-                ManifestInternalPage::new(descriptor_version, level, children, bounds, policy)?;
+            let internal = ManifestInternalPage::new_with_layout(
+                descriptor_version,
+                level,
+                children,
+                bounds,
+                policy,
+                layout,
+            )?;
             let page = ManifestPage::Internal(internal);
-            let raw_bytes = encode_manifest_page(&page, bounds, policy)?;
+            let raw_bytes = encode_manifest_page_with_layout(&page, bounds, policy, layout)?;
             manifest_metadata_bytes = manifest_metadata_bytes.checked_add(raw_bytes.len()).ok_or(
                 ShardError::ArithmeticOverflow {
                     field: ShardOverflowField::ManifestMetadataBytes,
@@ -395,6 +413,28 @@ pub fn build_shard(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<BuiltShard, ShardError> {
+    build_shard_with_layout(
+        format,
+        entries,
+        entry_roots,
+        stop_boundaries,
+        bounds,
+        policy,
+        ShardLayout::DRAFT_V1,
+    )
+}
+
+/// Builds a local comparison candidate without assigning a new version ID.
+/// Nonstandard layouts are not valid alternatives to the `0x81` wire format.
+pub fn build_shard_with_layout(
+    format: ShardFormat,
+    entries: impl IntoIterator<Item = ManifestEntry>,
+    entry_roots: impl IntoIterator<Item = Cid>,
+    stop_boundaries: impl IntoIterator<Item = Cid>,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<BuiltShard, ShardError> {
     let canonical_entries = canonicalize_manifest_entries(entries, bounds)?;
 
     let mut canonical_roots: Vec<Cid> = entry_roots.into_iter().collect();
@@ -409,9 +449,9 @@ pub fn build_shard(
     check_entries_disjoint_from_boundaries(&canonical_entries, &canonical_stops)?;
     check_entry_roots_present(&canonical_entries, &canonical_roots)?;
 
-    let manifest = build_manifest(format, canonical_entries, bounds, policy)?;
+    let manifest = build_manifest_with_layout(format, canonical_entries, bounds, policy, layout)?;
 
-    let descriptor = ShardDescriptor::new_with_policy(
+    let descriptor = ShardDescriptor::new_with_layout(
         format.descriptor_version,
         manifest.manifest_root().clone(),
         canonical_roots,
@@ -422,8 +462,10 @@ pub fn build_shard(
         },
         bounds,
         policy,
+        layout,
     )?;
-    let descriptor_bytes = encode_shard_descriptor(&descriptor, bounds, policy)?;
+    let descriptor_bytes =
+        encode_shard_descriptor_with_layout(&descriptor, bounds, policy, layout)?;
     let shard_id = ShardId::from_descriptor_bytes(
         format.cid_version,
         format.hash_algorithm,
@@ -617,7 +659,19 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
     bounds: &ShardBounds,
     policy: FormatPolicy,
 ) -> Result<ManifestVerification, ShardError> {
-    let plan = descriptor.validate_with_policy(bounds, policy)?;
+    verify_manifest_with_layout(descriptor, lookup, bounds, policy, ShardLayout::DRAFT_V1)
+}
+
+/// Simulator-only counterpart of [`verify_manifest`]. Uses one layout for
+/// descriptor admission, per-page caps, split checks and remaining-byte bounds.
+pub fn verify_manifest_with_layout<L: ManifestPageLookup + ?Sized>(
+    descriptor: &ShardDescriptor,
+    lookup: &L,
+    bounds: &ShardBounds,
+    policy: FormatPolicy,
+    layout: ShardLayout,
+) -> Result<ManifestVerification, ShardError> {
+    let plan = descriptor.validate_with_layout(bounds, policy, layout)?;
     let depth = plan.depth();
     let expected_version = descriptor.descriptor_version();
 
@@ -705,7 +759,7 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
                 ShardRecordKind::ManifestInternalPage => {}
             }
 
-            let page = decode_manifest_page(raw, bounds, policy)?;
+            let page = decode_manifest_page_with_layout(raw, bounds, policy, layout)?;
             let ManifestPage::Internal(internal) = page else {
                 unreachable!("record kind verified as ManifestInternalPage");
             };
@@ -854,7 +908,7 @@ pub fn verify_manifest<L: ManifestPageLookup + ?Sized>(
             ShardRecordKind::ManifestLeafPage => {}
         }
 
-        let page = decode_manifest_page(raw, bounds, policy)?;
+        let page = decode_manifest_page_with_layout(raw, bounds, policy, layout)?;
         let ManifestPage::Leaf(leaf) = page else {
             unreachable!("record kind verified as ManifestLeafPage");
         };

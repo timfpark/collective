@@ -135,6 +135,8 @@ impl fmt::Display for ShardOverflowField {
 /// Specific `descriptor_version` canonical Merkle manifest layout violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShardLayoutViolation {
+    /// A simulator layout cannot form nonempty leaves and non-unary levels.
+    InvalidParameters { detail: &'static str },
     /// `total_objects` fits in one leaf page (single-leaf fast path), yet
     /// `manifest_root` points to an internal page instead of a direct leaf.
     WrappedSingleLeaf,
@@ -188,6 +190,7 @@ pub enum ShardLayoutViolation {
 impl fmt::Display for ShardLayoutViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidParameters { detail } => write!(f, "invalid manifest layout: {detail}"),
             Self::WrappedSingleLeaf => f.write_str(
                 "wrapped single-leaf manifest: total_objects fits in one leaf page so manifest_root must be a leaf directly",
             ),
