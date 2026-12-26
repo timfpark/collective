@@ -9,9 +9,9 @@
   envelope. Only integrity mismatches and malformed responses warrant peer
   penalties, not payload or envelope failures after verification.
 - `HostPeerHandler` serves `GetObject` from `LocalStore` but delegates
-  `HasObject` to [durability checks](../../src/replication.rs). An unflushed
-  object is absent for this probe. An unfamiliar envelope cannot prove a
-  complete copy.
+  `HasObject` to [durability checks](../../src/replication/completeness.rs).
+  An unflushed object is absent for this probe. An unfamiliar envelope cannot
+  prove a complete copy.
 - A standalone handler lists no roots and rejects announcements. When
   enabled, announcements update bounded in-memory tracking only. Keep
   [local controls](../../src/host/control.rs) off the wire.

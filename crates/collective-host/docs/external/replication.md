@@ -1,9 +1,9 @@
 # Replicating and repairing tracked roots
 
-Stage 2 replication follows visible links and pulls missing or corrupt
-objects one at a time. Enable the background loop with
+Stage 2 [replication](../../src/replication/mod.rs) follows visible links
+and pulls missing or corrupt objects one at a time. Enable the loop with
 [`HostConfig::with_replication`](../../src/host/types.rs) and `Host::start`.
-[`ReplicationConfig`](../../src/replication.rs) sets the target number of
+[`ReplicationConfig`](../../src/replication/types.rs) sets the target number of
 durable copies (`k_target`, default 3), discovery, and scheduling.
 
 - [`track_root`](../../src/host/control.rs) makes a root discoverable.
