@@ -796,7 +796,8 @@ pub(crate) const fn check_serialization_codec_supported(
     check_version_id(
         CollectionFormatField::SerializationCodec,
         codec.as_u8(),
-        codec.is_supported(),
+        // Policy records still use the original one-byte entity tags.
+        matches!(codec, SerializationCodec::DRAFT_CANONICAL_V1),
         codec.is_draft(),
         "serialization codec 0x00 or 0xFF is reserved",
         policy,

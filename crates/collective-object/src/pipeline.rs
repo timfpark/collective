@@ -260,7 +260,8 @@ pub fn verify_and_decode_envelope(
 }
 
 /// Encodes an immutable stored object following ADR 0009's write pipeline
-/// (`compress -> encrypt -> object envelope -> raw-byte CID`).
+/// (`compress -> encrypt -> object envelope -> raw-byte CID`) with the original
+/// [`SerializationCodec::DRAFT_CANONICAL_V1`] layout.
 ///
 /// `links` must already be canonically sorted and duplicate-free (use
 /// [`crate::canonicalize_links`] or [`crate::canonical_links_from_refs`]);
@@ -279,6 +280,29 @@ pub fn encode_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
+    encode_object_with_serialization(
+        links,
+        entity_bytes,
+        SerializationCodec::DRAFT_CANONICAL_V1,
+        compression,
+        encryption,
+        bounds,
+        policy,
+    )
+}
+
+/// Like [`encode_object`], but declares the caller's serialization in the
+/// codec header before encryption and CID computation. The caller owns the
+/// entity layout and supplies its canonical bytes and required links.
+pub fn encode_object_with_serialization(
+    links: &[Cid],
+    entity_bytes: &[u8],
+    serialization: SerializationCodec,
+    compression: CompressionCodec,
+    encryption: WriteEncryption<'_>,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<EncodedObject, ObjectError> {
     if !policy.allows_draft() {
         return Err(ObjectError::UnsupportedCidVersion {
             version: CidVersion::DRAFT_V1,
@@ -291,7 +315,7 @@ pub fn encode_object(
     };
     let codec_header = PayloadCodecHeader::new_with_policy(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        serialization,
         compression,
         encryption_codec,
         policy,
@@ -385,7 +409,8 @@ pub fn encode_object(
     Ok(EncodedObject { cid, raw_bytes })
 }
 
-/// Executes Steps 1–5 of the ADR 0009 verification and decoding pipeline:
+/// Executes Steps 1–5 of the ADR 0009 verification and decoding pipeline
+/// for the original [`SerializationCodec::DRAFT_CANONICAL_V1`] layout:
 ///
 /// 1. Raw-byte CID hash verification within `bounds.max_raw_object_bytes`.
 /// 2. `ObjectEnvelope` parsing, bounds check, and canonical link check.
@@ -409,6 +434,26 @@ pub fn decode_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<DecodedObject, ObjectError> {
+    decode_object_with_serialization(
+        expected_cid,
+        raw_bytes,
+        key,
+        SerializationCodec::DRAFT_CANONICAL_V1,
+        bounds,
+        policy,
+    )
+}
+
+/// Like [`decode_object`], but requires the application decoder's exact
+/// serialization at Step 3. Never infer a layout from the entity's first byte.
+pub fn decode_object_with_serialization(
+    expected_cid: &Cid,
+    raw_bytes: &[u8],
+    key: Option<&ObjectKey>,
+    serialization: SerializationCodec,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<DecodedObject, ObjectError> {
     // Step 1: CID verification over exact raw received bytes (peer/unverifiable faults).
     expected_cid.verify_raw_bytes_within_bounds(raw_bytes, bounds, policy)?;
 
@@ -418,7 +463,7 @@ pub fn decode_object(
 
     // Step 3: PayloadCodecHeader parse and policy/support validation (before Step 4 key checks).
     let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate(policy)?;
+    codec_header.validate_for_serialization(serialization, policy)?;
 
     // Step 4: Reference/codec agreement and key-committing AEAD decryption.
     codec_header.check_key_agreement(key.is_some())?;
@@ -539,7 +584,7 @@ pub fn decode_access_envelope_object(
 
     // Step 3: PayloadCodecHeader parse and policy/support validation.
     let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate(policy)?;
+    codec_header.validate_for_serialization(SerializationCodec::DRAFT_CANONICAL_V1, policy)?;
 
     // ADR 0010 outer-codec invariant: access envelopes must declare encryption = none
     // (checked immediately after Step 3 so outer-encrypted envelopes fail with
