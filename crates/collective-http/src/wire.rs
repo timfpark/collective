@@ -15,10 +15,12 @@
 //! Keep both halves open until the response arrives. Requests are sequential;
 //! stop reusing the connection on `Connection: close` or any error.
 //!
-//! Responses have an exact `Content-Length`. `200` carries only the handler's
+//! The server sends an exact `Content-Length`. `200` carries only the handler's
 //! raw octets (up to [`collective_transport::DEFAULT_MAX_RESPONSE_BYTES`]),
-//! never an operation prefix or an extra object envelope. Clients must enforce
-//! their own response cap while reading and check the exact length.
+//! never an operation prefix or an extra object envelope. The client checks
+//! the length and enforces its own cap while reading. Without a length it
+//! accepts only `Connection: close`, reads to EOF under the same cap and
+//! deadline, and never reuses that stream.
 //!
 //! Errors have empty bodies. Malformed framing (`400`), unsupported routes
 //! or operations (`403`), wrong method (`405`), missing length (`411`),
@@ -27,16 +29,19 @@
 //! waiting for input sends `408`; a handler timeout sends `504`. See
 //! [`classify_status`] for the caller's interpretation.
 
+use std::io;
+
 use collective_transport::{Bytes, DEFAULT_MAX_REQUEST_BYTES, OperationId, TransportError};
+use futures_util::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use http::{StatusCode, uri::Authority};
 
 /// The only supported request target, with no query or path parameters.
 pub const REQUEST_PATH: &str = "/v1/request";
 /// Media type of both binary frames and raw replies.
 pub const MEDIA_TYPE: &str = "application/octet-stream";
-/// Includes the request line and terminating blank line.
+/// Includes the request or status line and terminating blank line.
 pub const MAX_HEADER_BYTES: usize = 8192;
-/// Maximum number of HTTP header fields per request.
+/// Maximum number of HTTP header fields per message.
 pub const MAX_HEADERS: usize = 32;
 
 /// Explicit HTTP exposure policy. The handler can further restrict admission.
@@ -79,6 +84,52 @@ pub(crate) fn decode_operation(name: &[u8]) -> Result<OperationId, StatusCode> {
         .ok_or(StatusCode::FORBIDDEN)
 }
 
+pub(crate) fn request_head(length: usize) -> String {
+    // Neither the opaque dialer address nor the logical peer ID is an authority.
+    format!(
+        "POST {REQUEST_PATH} HTTP/1.1\r\nHost: peer\r\nContent-Type: {MEDIA_TYPE}\r\n\
+         Content-Length: {length}\r\nConnection: keep-alive\r\n\r\n"
+    )
+}
+
+pub(crate) enum HeadError {
+    Io(io::Error),
+    Truncated,
+    Invalid(StatusCode),
+}
+
+/// Limit the reader itself: even an unterminated first line is bounded.
+pub(crate) async fn read_head(
+    input: &mut (impl AsyncBufRead + Unpin),
+) -> Result<Option<Vec<u8>>, HeadError> {
+    let mut limited = input.take(MAX_HEADER_BYTES as u64);
+    let mut bytes = Vec::new();
+    loop {
+        let n = limited
+            .read_until(b'\n', &mut bytes)
+            .await
+            .map_err(HeadError::Io)?;
+        if n == 0 {
+            return if bytes.is_empty() {
+                Ok(None)
+            } else {
+                Err(HeadError::Truncated)
+            };
+        }
+        if n == 2 && bytes.ends_with(b"\r\n") {
+            return Ok(Some(bytes));
+        }
+        if bytes.len() == MAX_HEADER_BYTES {
+            return Err(HeadError::Invalid(
+                StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            ));
+        }
+        if !bytes.ends_with(b"\r\n") {
+            return Err(HeadError::Invalid(StatusCode::BAD_REQUEST));
+        }
+    }
+}
+
 pub(crate) struct RequestHead {
     length: usize,
     pub close: bool,
@@ -99,7 +150,7 @@ impl RequestHead {
     }
 }
 
-pub(crate) fn parse_head(bytes: &[u8]) -> Result<RequestHead, StatusCode> {
+pub(crate) fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, StatusCode> {
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut request = httparse::Request::new(&mut fields);
     match request.parse(bytes) {
@@ -116,44 +167,15 @@ pub(crate) fn parse_head(bytes: &[u8]) -> Result<RequestHead, StatusCode> {
         return Err(StatusCode::FORBIDDEN);
     }
 
-    let (mut host, mut length, mut media_type, mut connection) = (None, None, None, None);
-    for field in request.headers {
-        let slot = match field.name.to_ascii_lowercase().as_str() {
-            "host" => &mut host,
-            "content-length" => &mut length,
-            "content-type" => &mut media_type,
-            "connection" => &mut connection,
-            "content-encoding" => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE),
-            "expect" => return Err(StatusCode::EXPECTATION_FAILED),
-            "transfer-encoding" | "trailer" | "upgrade" => return Err(StatusCode::BAD_REQUEST),
-            _ => continue,
-        };
-        if slot.replace(field.value).is_some() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-    }
-    let authority = Authority::try_from(host.ok_or(StatusCode::BAD_REQUEST)?)
+    let headers = Headers::parse(request.headers)?;
+    let authority = Authority::try_from(headers.host.ok_or(StatusCode::BAD_REQUEST)?)
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     if authority.host().is_empty() || authority.as_str().contains('@') {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let close = match connection {
-        None => false,
-        Some(value) if value.eq_ignore_ascii_case(b"close") => true,
-        Some(value) if value.eq_ignore_ascii_case(b"keep-alive") => false,
-        Some(_) => return Err(StatusCode::BAD_REQUEST),
-    };
-    if !media_type.is_some_and(|value| value.eq_ignore_ascii_case(MEDIA_TYPE.as_bytes())) {
-        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    }
-    let digits = length.ok_or(StatusCode::LENGTH_REQUIRED)?;
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let length = str::from_utf8(digits)
-        .map_err(|_| StatusCode::BAD_REQUEST)?
-        .parse::<usize>()
-        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let close = headers.close()?;
+    headers.check_media_type()?;
+    let length = headers.length()?.ok_or(StatusCode::LENGTH_REQUIRED)?;
     if length < 2 {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -161,6 +183,103 @@ pub(crate) fn parse_head(bytes: &[u8]) -> Result<RequestHead, StatusCode> {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     Ok(RequestHead { length, close })
+}
+
+pub(crate) struct ResponseHead {
+    pub status: StatusCode,
+    pub length: Option<usize>,
+    pub close: bool,
+}
+
+pub(crate) fn parse_response_head(bytes: &[u8]) -> Result<ResponseHead, TransportError> {
+    use TransportError::MalformedResponse;
+
+    let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut response = httparse::Response::new(&mut fields);
+    match response.parse(bytes) {
+        Ok(httparse::Status::Complete(n)) if n == bytes.len() && response.version == Some(1) => {}
+        _ => return Err(MalformedResponse),
+    }
+    let status = StatusCode::from_u16(response.code.ok_or(MalformedResponse)?)
+        .map_err(|_| MalformedResponse)?;
+    let headers = Headers::parse(response.headers).map_err(|_| MalformedResponse)?;
+    if status == StatusCode::OK || headers.media_type.is_some() {
+        headers.check_media_type().map_err(|_| MalformedResponse)?;
+    }
+    let close = headers.close().map_err(|_| MalformedResponse)?;
+    let length = headers.length().map_err(|_| MalformedResponse)?;
+    if length.is_none() && !close {
+        return Err(MalformedResponse);
+    }
+    Ok(ResponseHead {
+        status,
+        length,
+        close,
+    })
+}
+
+#[derive(Default)]
+struct Headers<'a> {
+    host: Option<&'a [u8]>,
+    length: Option<&'a [u8]>,
+    media_type: Option<&'a [u8]>,
+    connection: Option<&'a [u8]>,
+}
+
+impl<'a> Headers<'a> {
+    fn parse(fields: &[httparse::Header<'a>]) -> Result<Self, StatusCode> {
+        let mut headers = Self::default();
+        for field in fields {
+            let slot = match field.name.to_ascii_lowercase().as_str() {
+                "host" => &mut headers.host,
+                "content-length" => &mut headers.length,
+                "content-type" => &mut headers.media_type,
+                "connection" => &mut headers.connection,
+                "content-encoding" => return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+                "expect" => return Err(StatusCode::EXPECTATION_FAILED),
+                "transfer-encoding" | "trailer" | "upgrade" => return Err(StatusCode::BAD_REQUEST),
+                _ => continue,
+            };
+            if slot.replace(field.value).is_some() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        Ok(headers)
+    }
+
+    fn close(&self) -> Result<bool, StatusCode> {
+        match self.connection {
+            None => Ok(false),
+            Some(value) if value.eq_ignore_ascii_case(b"close") => Ok(true),
+            Some(value) if value.eq_ignore_ascii_case(b"keep-alive") => Ok(false),
+            Some(_) => Err(StatusCode::BAD_REQUEST),
+        }
+    }
+
+    fn check_media_type(&self) -> Result<(), StatusCode> {
+        if self
+            .media_type
+            .is_some_and(|value| value.eq_ignore_ascii_case(MEDIA_TYPE.as_bytes()))
+        {
+            Ok(())
+        } else {
+            Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        }
+    }
+
+    fn length(&self) -> Result<Option<usize>, StatusCode> {
+        let Some(digits) = self.length else {
+            return Ok(None);
+        };
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        str::from_utf8(digits)
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .parse::<usize>()
+            .map(Some)
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)
+    }
 }
 
 /// Classify a final HTTP status for the caller (ADR 0006).

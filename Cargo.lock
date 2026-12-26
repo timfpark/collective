@@ -50,6 +50,7 @@ dependencies = [
 name = "collective-http"
 version = "0.1.0"
 dependencies = [
+ "collective-object",
  "collective-runtime",
  "collective-transport",
  "futures-util",

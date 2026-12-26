@@ -8,7 +8,7 @@ use collective_transport::{
 use futures_util::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use http::StatusCode;
 
-use crate::wire::{self, MAX_HEADER_BYTES};
+use crate::wire::{self, HeadError};
 
 const MAX_REQUESTS_PER_CONNECTION: usize = 64;
 
@@ -99,29 +99,13 @@ struct Request {
 }
 
 async fn receive(input: &mut BufReader<&mut BoxAsyncStream>) -> Result<Option<Request>, Failure> {
-    // Limit the reader itself: even an unterminated first line is bounded.
-    let mut limited = (&mut *input).take(MAX_HEADER_BYTES as u64);
-    let mut bytes = Vec::new();
-    loop {
-        let n = limited.read_until(b'\n', &mut bytes).await?;
-        if n == 0 {
-            return if bytes.is_empty() {
-                Ok(None)
-            } else {
-                Err(Failure::Disconnected)
-            };
-        }
-        if n == 2 && bytes.ends_with(b"\r\n") {
-            break;
-        }
-        if bytes.len() == MAX_HEADER_BYTES {
-            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.into());
-        }
-        if !bytes.ends_with(b"\r\n") {
-            return Err(StatusCode::BAD_REQUEST.into());
-        }
-    }
-    let head = wire::parse_head(&bytes)?;
+    let bytes = match wire::read_head(input).await {
+        Ok(None) => return Ok(None),
+        Ok(Some(bytes)) => bytes,
+        Err(HeadError::Io(_) | HeadError::Truncated) => return Err(Failure::Disconnected),
+        Err(HeadError::Invalid(status)) => return Err(Failure::Reply(status)),
+    };
+    let head = wire::parse_request_head(&bytes)?;
     let mut prefix = [0];
     input.read_exact(&mut prefix).await?;
     let (name_len, payload_len) = head.body_lengths(prefix[0])?;

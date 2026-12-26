@@ -1,16 +1,17 @@
-use std::future::{pending, ready};
-use std::sync::Mutex;
-use std::task::{Context, Poll, Waker};
+use std::task::Poll;
 
-use collective_http::{serve_connection, wire};
-use collective_runtime::{BoxFuture, CancellationToken, DurationNs, ManualClock, Semaphore};
+use collective_http::wire;
+use collective_runtime::DurationNs;
 use collective_transport::{
-    AcceptedStream, BoxChunkStream, Bytes, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_REQUEST_BYTES,
-    DEFAULT_MAX_RESPONSE_BYTES, OperationId, PeerContext, PeerHandler, PeerId, TransportError,
-    TransportKind, box_async_stream,
+    AcceptedStream, Bytes, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_REQUEST_BYTES,
+    DEFAULT_MAX_RESPONSE_BYTES, OperationId, PeerId, TransportError, TransportKind,
+    box_async_stream,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio_util::compat::TokioAsyncReadCompatExt;
+
+mod support;
+use support::{Endpoint, Reply, poll};
 
 const FRAME: &[u8] = b"\x0dv1.object.get\x81\x00\xff\r\n\r\n";
 const CLOSE: &str = "Connection: close\r\n";
@@ -28,79 +29,7 @@ fn pair(capacity: usize) -> (DuplexStream, AcceptedStream) {
     (client, stream)
 }
 
-type Serving<'a> = BoxFuture<'a, Result<(), TransportError>>;
-
-fn poll(server: &mut Serving<'_>) -> Poll<Result<(), TransportError>> {
-    server
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
-}
-
-enum Reply {
-    Echo,
-    Fixed(Result<Bytes, TransportError>),
-    Stall,
-}
-
-struct Endpoint {
-    calls: Mutex<Vec<(OperationId, PeerContext)>>,
-    reply: Reply,
-    clock: ManualClock,
-    connections: Semaphore,
-    stop: CancellationToken,
-}
-
-impl PeerHandler for Endpoint {
-    fn handle_request<'a>(
-        &'a self,
-        ctx: &'a PeerContext,
-        op: OperationId,
-        payload: Bytes,
-    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        self.calls.lock().unwrap().push((op, ctx.clone()));
-        match &self.reply {
-            Reply::Echo => Box::pin(ready(Ok(payload))),
-            Reply::Fixed(result) => Box::pin(ready(result.clone())),
-            Reply::Stall => Box::pin(pending()),
-        }
-    }
-
-    fn handle_stream<'a>(
-        &'a self,
-        _: &'a PeerContext,
-        _: OperationId,
-        _: Bytes,
-    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        panic!("HTTP request reached bulk dispatch")
-    }
-}
-
 impl Endpoint {
-    fn new(reply: Reply) -> Self {
-        Self {
-            calls: Mutex::default(),
-            reply,
-            clock: ManualClock::new(),
-            connections: Semaphore::new(1),
-            stop: CancellationToken::new(),
-        }
-    }
-
-    fn serve(&self, stream: AcceptedStream) -> Serving<'_> {
-        Box::pin(serve_connection(
-            stream,
-            self,
-            &self.clock,
-            &self.connections,
-            &self.stop,
-        ))
-    }
-
-    fn assert_idle(&self) {
-        assert_eq!(self.connections.available_permits(), 1);
-        assert_eq!(self.clock.pending_timers(), 0);
-    }
-
     async fn check_error(&self, request: &[u8], status: u16, error: TransportError) {
         let (mut client, stream) = pair(request.len().max(512));
         client.write_all(request).await.unwrap();

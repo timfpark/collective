@@ -58,10 +58,10 @@ CI. The [filesystem contract](./crates/collective-fs/README.md) checks
 namespaced application schemas and child links, but does not yet implement
 files or directories. The [Tokio adapter](./crates/collective-tokio/README.md)
 supplies clocks, randomness, and task scheduling for standalone hosts, and the
-[HTTP/1.1 peer server](./crates/collective-http/README.md) handles bounded
-requests on supplied byte streams. The HTTP client, TCP and Tor connections,
-disk storage, frozen durable stored formats, and filesystem mounts are not
-yet built. The
+[HTTP/1.1 peer client and server](./crates/collective-http/README.md) exchange
+bounded requests and replies on supplied byte streams. TCP and Tor connections,
+bulk HTTP transfers, disk storage, frozen durable stored formats, and
+filesystem mounts are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 
