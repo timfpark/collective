@@ -58,6 +58,16 @@ The following fields belong only to recovery reports:
   exclude sleepers. `reconstructable_shards` requires a complete available
   inventory and record and successful decoding from distinct online disks.
   It does not imply network reachability or a complete replica.
+- `reconstructable_by_failure_margin` groups those decoded shards by the
+  number of further arbitrary disk losses the **archive alone** can take:
+  `min(verified positions - k, online inventory-and-record disks - 1)`.
+  Zero means one more loss could break recovery. Too few inputs produce
+  no margin entry; a verification error during decoding aborts the run.
+  Compare with `shards_without_available_copy`
+  and `shards_with_one_available_copy`, not a sum of copies and fragments.
+  `boundary_shards_without_available_copy` counts policy or envelope cuts
+  with no online full copy; `reconstructable_boundaries_without_available_copy`
+  counts the subset recoverable from the archive.
 - `repair_window_wire` counts all honest traffic at both endpoints.
   `recovery.repair_window` counts the union of repair windows once.
   `repair_byte_amplification` divides background **transmitted** bytes
@@ -65,7 +75,9 @@ The following fields belong only to recovery reports:
   successfully restored object and fragment bytes after deduplication.
   No restored bytes gives `null`. Each wave also reports its own ratio.
   Sleeping disks stay assigned. Check peak sleeping positions, sleep
-  duration and steady-state traffic for unnecessary repairs.
+  duration and steady-state traffic for unnecessary repairs. Unlike the
+  repair windows, `total_rebuilt_fragments` and `total_copies_from_fragments`
+  include completed reconstructions even in runs with no departures.
 - `final_storage.durable_bytes` includes all objects, pins, indexes,
   inventories, records and fragments on surviving disks. `recovery_storage`
   breaks down charges **already included** in `metadata_bytes`. Source
