@@ -201,6 +201,13 @@ pub(crate) struct CrashRecoverySummary {
 
 /// Crash-consistent simulated [`LocalStore`] owned by one host inside a
 /// [`crate::Simulator`] (ADR 0005).
+///
+/// [`LocalStore::list_object_cids`] lists the live snapshot in canonical
+/// [`Cid`] order, including corrupt entries. [`LocalStore::get_object`] and
+/// [`LocalStore::put_object`] verify the raw bytes against the supplied CID.
+///
+/// The [`CapacityBudget`] counts object bytes, namespaced metadata, and pin
+/// records in each snapshot. [`Self::plan_eviction`] excludes live pins.
 #[derive(Clone)]
 pub struct SimLocalStore {
     host_id: HostId,

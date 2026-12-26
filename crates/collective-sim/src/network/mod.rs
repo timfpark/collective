@@ -2642,6 +2642,16 @@ impl SimNetwork {
 
 /// Simulated runtime-neutral [`PeerTransport`] bound to one simulated host boot
 /// generation (ADRs 0005 and 0006).
+///
+/// [`PeerTransport::request`] and [`PeerTransport::open_stream`] carry real
+/// wire bytes. The receiver rejects oversized requests and stream opens with
+/// [`TransportError::Rejected`] before dispatch to its [`PeerHandler`].
+/// Callers must verify received object bytes against their CIDs even when
+/// transport succeeds.
+///
+/// Streams pull one chunk at a time and hold any configured concurrency
+/// permits beyond the open call. Dropping a stream early cancels the handler
+/// and releases the permits on both hosts.
 #[derive(Clone)]
 pub struct SimPeerTransport {
     host_id: HostId,
