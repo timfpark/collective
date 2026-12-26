@@ -91,6 +91,7 @@ fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
     let providers = Arc::clone(&nodes);
     let citation = root.clone();
     let route = Arc::clone(&index);
+    let catalog = Arc::clone(&trial.catalog);
     sim.block_on(async move {
         providers[0].copy_index(&route, None).await.unwrap();
         for cut in route.partition().cuts() {
@@ -146,6 +147,7 @@ fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
     // One verified directory lookup, then three object reads without a
     // speculative request to the wrong side of the boundary.
     assert_eq!(stats(2).requests_sent, 4);
+    assert_eq!(catalog.lock().unwrap().read_metadata_round_trips, 1);
     assert_eq!(
         stats(2).operation_telemetry(&GET_INDEX).rx_bytes,
         index.index_blocks().next().unwrap().bytes().len() as u64

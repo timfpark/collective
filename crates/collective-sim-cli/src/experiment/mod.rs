@@ -41,6 +41,7 @@ struct Catalog {
     pending: BTreeMap<ShardId, BTreeSet<usize>>,
     failed_pulls: u64,
     lookup_failures: u64,
+    read_metadata_round_trips: u64,
     totals: Totals,
 }
 

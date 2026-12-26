@@ -107,3 +107,19 @@ runs, human usability trial summaries, or security review records declaring
 `"record_kind": "non_simulated_report"`) may live alongside milestone records
 in this directory; `collective-sim-cli history` recognizes and skips both
 cleanly while rejecting malformed milestone records.
+
+### ADR 0015: shard experiments
+
+The [Full ADR](./adr-0015/full.json) and [Holdout](./adr-0015/holdout.json)
+snapshots support [ADR 0015](../../docs/adrs/0015-shard-partitioning-and-edition-indexes.md).
+They live in a separate directory because `shard-experiment` compares two
+experimental arms, **not** a candidate and an official baseline. Neither is
+a `history` milestone or a `compare` input. The
+[local layout measurements](./adr-0015-layout.json) used no network.
+
+Each scenario has profile-independent `cuts` and separate `direct` and `tor`
+results. Read a factor over its `control`: a missing field means all 20
+values matched, not that the measure was zero. `analysis` names the columns
+for distributions, paired differences and event totals. `experiment` pins
+the inputs and SHA-256 of each temporary pair report. `default_scorecard`
+records the independent ordinary-suite check without changing its edit unit.

@@ -227,6 +227,8 @@ pub(super) fn measurements(
         return Err(RunError::new("missing edition directory"));
     }
     let mut previous = BTreeSet::<&ShardId>::new();
+    let mut previous_pages = BTreeMap::new();
+    let mut previous_blocks = BTreeSet::new();
     let mut editions = Vec::new();
     let mut changed = Vec::new();
     for (edition, index) in stage.editions.iter().zip(&catalog.editions) {
@@ -237,16 +239,21 @@ pub(super) fn measurements(
         let objects: BTreeSet<&Cid> = cuts.iter().flat_map(|c| &c.owned).collect();
         let ids: BTreeSet<_> = index.shard_ids().collect();
         let added = ids.difference(&previous).count() as u64;
-        let manifest_bytes = if trial.arm.implicit {
-            0
+        let pages = if trial.arm.implicit {
+            BTreeMap::new()
         } else {
             cuts.iter()
                 .flat_map(|cut| cut.shard.manifest().pages())
                 .collect::<BTreeMap<_, _>>()
-                .values()
-                .map(|b| b.len() as u64)
-                .sum()
         };
+        let reused_pages = pages
+            .keys()
+            .filter(|cid| previous_pages.contains_key(*cid))
+            .count();
+        let new_blocks = records(index)
+            .filter(|block| !previous_blocks.contains(block.key))
+            .map(|block| block.bytes.len() as u64)
+            .sum();
         changed.push(added);
         let labels: Vec<_> = ids
             .iter()
@@ -267,7 +274,33 @@ pub(super) fn measurements(
                 Json::uint(cuts.iter().map(|c| c.owned.len() as u64).sum()),
             ),
             ("reused_shards", Json::uint(ids.len() as u64 - added)),
-            ("manifest_bytes", Json::uint(manifest_bytes)),
+            (
+                "max_shard_bytes",
+                Json::opt_uint(
+                    cuts.iter()
+                        .map(|c| c.shard.descriptor().total_bytes())
+                        .max(),
+                ),
+            ),
+            (
+                "max_shard_objects",
+                Json::opt_uint(
+                    cuts.iter()
+                        .map(|c| c.shard.descriptor().total_objects())
+                        .max(),
+                ),
+            ),
+            ("manifest_page_count", Json::uint(pages.len() as u64)),
+            ("reused_manifest_pages", Json::uint(reused_pages as u64)),
+            (
+                "max_manifest_page_bytes",
+                Json::opt_uint(pages.values().map(|b| b.len() as u64).max()),
+            ),
+            (
+                "manifest_bytes",
+                Json::uint(pages.values().map(|b| b.len() as u64).sum()),
+            ),
+            ("new_index_and_hint_bytes", Json::uint(new_blocks)),
             (
                 "index_root",
                 Json::string(
@@ -289,6 +322,8 @@ pub(super) fn measurements(
             ),
         ]));
         previous = ids;
+        previous_pages = pages;
+        previous_blocks = records(index).map(|block| block.key).collect();
     }
     let edits = stage
         .edits
@@ -357,6 +392,14 @@ pub(super) fn measurements(
         ("trace_fingerprint", Json::string(&result.trace_fingerprint)),
         ("eligible_reads", Json::uint(reads.eligible_read_attempts)),
         ("verified_reads", Json::uint(reads.verified_complete_reads)),
+        (
+            "read_object_fetches",
+            Json::uint(reads.total_remote_fetches),
+        ),
+        (
+            "read_metadata_round_trips",
+            Json::uint(catalog.read_metadata_round_trips),
+        ),
         (
             "ttfp_p50_ms",
             Json::opt_float(reads.ttfp_p50_ns.map(nanos_to_ms)),
