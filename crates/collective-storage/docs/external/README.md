@@ -1,0 +1,50 @@
+# Using `collective-storage`
+
+The [crate root](../../src/lib.rs) re-exports the public API. Follow the
+module links to Rust `//!` and `///` comments for exact contracts and errors.
+
+## Store data locally
+
+- [`contract`](../../src/contract.rs): `LocalStore` reads and writes immutable
+  bytes by bare content identifier (`Cid`). Object, metadata, and pin changes
+  are visible before `flush` makes them crash-durable.
+  Check individual entries with `is_object_durable` or `is_metadata_durable`.
+- [`error`](../../src/error.rs): `LocalStoreError::UnavailableLocally` means
+  this host lacks the object, not that the collection does. Handle corruption,
+  capacity, pin protection, and I/O failures separately.
+- [`metadata`](../../src/metadata.rs): Use `MetadataNamespace` to isolate
+  mutable records such as drafts, collection heads, and history pins from
+  immutable edition objects. `list_metadata_keys` lists one namespace at a time.
+- [`budget`](../../src/budget.rs): Read `StorageUsage` via `storage_usage`.
+  Use `CapacityBudget` to check net growth and plan eviction of unpinned
+  objects in caller-supplied priority order.
+- [`memory`](../../src/memory.rs): Use `MemoryLocalStore` in tests to simulate
+  crashes, corrupt entries, or inject I/O errors without `collective-sim`.
+
+## Inspect retention and plan garbage collection
+
+- [`completeness`](../../src/completeness.rs): Give `evaluate_completeness`
+  an `EnvelopeLookup`, a root, and optional boundaries where traversal stops.
+  Use `inspect_link_graph` to see which objects are missing or unverifiable.
+- [`gc`](../../src/gc.rs): Supply `pinned_cids` and `GcRetention` rules to
+  `plan_gc_sweep` or `plan_gc_sweep_in_store`. The latter enumerates the live
+  view with `LocalStore::list_object_cids` in canonical order, including
+  corrupt entries. Neither deletes objects. Check `can_sweep()` before
+  acting on `sweep_cids`.
+
+## Verify shards without keys
+
+The [`shard`](../../src/shard/mod.rs) module separates three checks:
+
+- [Inventory](../../src/shard/inventory.rs): `verify_shard_inventory` checks
+  manifest pages and each listed object's CID and raw byte length.
+- [Structure](../../src/shard/structural.rs): `verify_shard_structural` also
+  checks that visible links yield the declared entry roots and stop boundaries.
+- [Edition coverage](../../src/shard/coverage.rs): `verify_edition_coverage`
+  checks handoffs between shard headers from the edition root without reading
+  manifests or objects.
+
+For inventory and structure, supply a `RawObjectLookup` or use the `_in_store`
+variants. [Shard errors](../../src/shard/error.rs) distinguish local, peer,
+policy, and publisher faults. None of these checks proves durable retention;
+the host must confirm it separately after `flush`.
