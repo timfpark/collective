@@ -61,6 +61,7 @@ namespace partitioning rule:
 | Envelope version (`envelope_version`) | `draft-envelope-v1` | `0x81` | Unstable draft |
 | Payload codec version (`payload_codec_version`) | `draft-codec-v1` | `0x81` | Unstable draft |
 | Serialization (`serialization`) | `draft-canonical-v1` | `0x81` | Unstable draft |
+| Serialization (`serialization`) | [`draft-namespaced-v1`](./draft-entity-v0.md) | `0x82` | Unstable draft |
 | Compression (`compression`) | `none` (Stage 1 default) | `0x00` | Universal |
 | Compression (`compression`) | `draft-rle-v1` (bounded RLE simulation codec) | `0x81` | Unstable draft |
 | Encryption (`encryption`) | `none` | `0x00` | Universal |
@@ -405,8 +406,8 @@ Normative rules:
 ## 10. Access envelope (`AccessEnvelope`)
 
 An `AccessEnvelope` is stored as an ordinary object whose outer `payload_codec`
-**must** declare `encryption = 0x00` (`none`) and whose visible object `links`
-**must** equal the canonical sorted unique union
+**must** declare `serialization = 0x81` and `encryption = 0x00` (`none`).
+Its visible object `links` **must** equal the canonical sorted unique union
 `{ target_cid } ∪ subgroup_links`.
 
 ### 10.1 Entity payload encoding
@@ -465,7 +466,7 @@ Every conforming reader executes these six steps in strict order:
 | 3 | Reader only | Parse 4-byte `payload_codec` from `payload_section` and validate all version/stage IDs under policy (before checking keys) | `MalformedEncoding`, `UnsupportedCodec` | `PostCid` |
 | 4 | Reader only | Check reference/codec key agreement; if encrypted, verify key commitment and AEAD tag binding `associated_data` and decrypt | `MissingPermission`, `ReferenceCodecMismatch`, `DecryptionFailed` | `PostCid` |
 | 5 | Reader only | Decompress within `max_decompressed_bytes` | `BoundsExceeded(DecompressedBytes)`, `DecompressionFailed` | `PostCid` |
-| 6 | Reader only | Deserialize entity and cross-check required child CIDs against visible `links` (reporting both missing and extra links) | `MalformedEncoding`, `LinkMismatch` | `PostCid` |
+| 6 | Reader only | Deserialize with the declared serialization and cross-check required child CIDs against visible `links` (reporting both missing and extra links) | `MalformedEncoding`, `LinkMismatch`; see also [namespaced entity errors](./draft-entity-v0.md#reading-one-object) | `PostCid` |
 
 ### Reference-versus-codec agreement (Step 4, ADR 0010)
 

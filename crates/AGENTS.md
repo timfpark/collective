@@ -68,7 +68,8 @@ target-specific dependencies with zero allowlists:
 - **Kinds:**
   - `kit` (`lib` only, zero workspace dependencies): `collective-runtime`.
   - `contract` (`lib` only, depends only on `contract`/`kit`):
-    `collective-object`, `collective-storage`, `collective-transport`.
+    `collective-object`, `collective-fs`, `collective-storage`,
+    `collective-transport`.
     `collective-storage` and `collective-transport` never depend on each other.
   - `implementation` (`lib` only, depends only on `contract`/`kit`):
     `collective-host`, `collective-sim`, `collective-tokio`, and future

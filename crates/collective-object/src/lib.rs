@@ -126,9 +126,10 @@ pub use id::{
 pub use pipeline::{
     DRAFT_AEAD_AUTH_TAG_LEN, DRAFT_AEAD_COMMIT_TAG_LEN, DRAFT_AEAD_NONCE_LEN, DRAFT_AEAD_OVERHEAD,
     DecodedObject, EncodedObject, WriteEncryption, compress_draft_v1,
-    decode_access_envelope_object, decode_object, decode_object_for_ref, decompress_draft_v1,
-    decrypt_draft_aead_v1, encode_access_envelope_object, encode_object, encrypt_draft_aead_v1,
-    verify_and_decode_envelope,
+    decode_access_envelope_object, decode_object, decode_object_for_ref,
+    decode_object_with_serialization, decompress_draft_v1, decrypt_draft_aead_v1,
+    encode_access_envelope_object, encode_object, encode_object_with_serialization,
+    encrypt_draft_aead_v1, verify_and_decode_envelope,
 };
 pub use recovery::{
     DRAFT_MANIFEST_FRAMING, DRAFT_RECOVERY_VERSION, DRAFT_RS_GF256, EncodedRecovery,
