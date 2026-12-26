@@ -3,8 +3,8 @@
 //! Pure `#![no_std]` + `alloc` stored-object and access-control reference
 //! contract for Collective.
 //!
-//! Governs the core immutable-edition data model across ADRs 0002, 0003, 0004,
-//! 0007, 0009, and 0010:
+//! Stored objects and related records (ADRs 0002, 0003, 0004, 0007, 0009,
+//! 0010, 0013, and 0014):
 //!
 //! - [`Cid`]: self-describing content identifier over raw stored object bytes.
 //! - [`ObjectEnvelope`]: host-readable versioned envelope with canonically
@@ -15,6 +15,10 @@
 //! - [`ObjectKey`], [`ObjectRef`], and [`AccessEnvelope`]: redacted,
 //!   zeroize-on-drop symmetric keys, tagged entity payload capabilities, and
 //!   recipient-anonymous access envelopes.
+//! - [`wire`] and [`pipeline`]: canonical framing and six-step verification.
+//!   Hosts stop at [`verify_and_decode_envelope`]. Readers using
+//!   [`decode_object_for_ref`] finish by deserializing the entity and calling
+//!   [`DecodedObject::verify_required_refs`] or [`DecodedObject::verify_required_links`].
 //! - [`Commit`], [`CommitParentRef`], [`CommitAuthor`], and [`HistoryIndex`]:
 //!   schema-agnostic immutable commit history and opt-in blind archival index
 //!   entities with draft canonical codecs and pure validators (ADR 0013).
@@ -25,6 +29,10 @@
 //!   two-tier governance policy chains, detached endorsements, bounded mutable
 //!   heads, conflict/equivocation proofs, clock-free verifiers, order-
 //!   independent conflict classifiers, and soft freshness evaluation (ADR 0013).
+//! - [`ShardDescriptor`], [`ShardId`], and [`ManifestPage`]: bare-CID
+//!   replication records outside the edition. [`build_shard`] constructs a
+//!   deterministic paged Merkle manifest; [`verify_manifest`] checks its
+//!   layout, ordering, and totals within [`ShardBounds`] (ADR 0014).
 //! - [`ObjectError`]: typed error hierarchy separating Step 1 serving-peer
 //!   faults ([`ObjectError::CidMismatch`], [`ObjectError::RawObjectTooLarge`])
 //!   from unverifiable CIDs and post-CID writer/codec/permission faults.

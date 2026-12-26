@@ -585,6 +585,11 @@ struct ExpectedNode {
 
 /// Pure, bounded, level-by-level canonical Merkle manifest verifier (ADR 0014).
 ///
+/// [`ManifestVerification::Complete`] verifies the inventory claim, not the
+/// objects it names. Check each object's bytes with [`verify_manifest_entry_bytes`].
+/// Deriving the exact entry roots and stop boundaries from the objects' visible
+/// links is a separate structural check.
+///
 /// Enforces:
 /// 1. Descriptor invariants and derived traversal caps (`max_manifest_depth`,
 ///    `max_manifest_pages`, and minimum `max_manifest_metadata_bytes`) **before**
