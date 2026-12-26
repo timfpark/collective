@@ -35,21 +35,36 @@ and pins together from `durable`.
 
 ## Follow a peer call
 
+- [`network`](../../src/network/mod.rs): `SimNetwork` owns host registration,
+  lifecycle transitions, partitions, fault rules, and telemetry queries.
+- [`transport`](../../src/network/transport.rs): `SimPeerTransport` binds
+  requests and stream opens to one host boot. It races each call against
+  cancellation and its deadline.
+- [`delivery`](../../src/network/delivery.rs): `prepare_call` checks the
+  endpoints and registers the transfer. Each wire leg samples delay and
+  loss and tracks received bytes as they arrive.
 - [`profile`](../../src/network/profile.rs): `resolve_path` matches the
   caller's dial options to the target's profile and reachability.
   `NatRestricted` hosts are outbound-only, even with a Tor profile.
-- [`network`](../../src/network/mod.rs): `SimNetwork::acquire_tor_circuit`
-  shares 6-hop setup and reuses circuits per ordered host pair. Idle expiry
-  or lifetime rotation forces a fresh setup on the next call. Rotation lets
-  active streams finish; collapse disconnects all users of that circuit.
+- [`transfer`](../../src/network/transfer.rs): `TransferLease` shares permits,
+  cancellation, and receive guards between the network and the caller.
+  Release resources outside both the network and lease locks.
 - [`fault`](../../src/network/fault.rs): Run hooks in registration order
   outside the network lock. If none injects a fault, the first matching
   queued rule takes precedence over the most specific persistent rule.
+- [`tor`](../../src/network/tor.rs): `SimNetwork::acquire_tor_circuit`
+  shares 6-hop setup and reuses circuits per ordered host pair. Idle expiry
+  or lifetime rotation forces a fresh setup on the next call. Rotation lets
+  active streams finish; collapse disconnects all users of that circuit.
 - [`queue`](../../src/network/queue.rs): `deliver_wire_frame` pipelines the
   sender's uplink and receiver's downlink through separate FIFO queues.
   Tor adds a queue per circuit direction. Cancellation frees slots immediately.
+- [`stream`](../../src/network/stream.rs): `SimChunkStream` pulls one chunk
+  at a time. On early drop, cancel the handler before dropping its stream;
+  on clean EOF, disarm the cancellation guard.
 - [`telemetry`](../../src/network/telemetry.rs): Per-operation `tx_bytes`
   and `rx_bytes` must sum to host totals, including partial transfers.
 
-See the [determinism and lifecycle tests](../../tests/deterministic_sim.rs)
-and [network transport tests](../../tests/network_transport.rs).
+See the [determinism and lifecycle tests](../../tests/deterministic_sim.rs),
+[network transport tests](../../tests/network_transport.rs), and
+[stream teardown test](../../tests/stream_lifecycle.rs).
