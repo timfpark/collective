@@ -75,7 +75,7 @@ target-specific dependencies with zero allowlists:
     `collective-host`, `collective-sim`, `collective-tokio`, and future
     storage/network/OS adapters. **Zero sibling `implementation` dependencies.**
   - `binary` (`bin` only, never depended on): composition roots
-    (`collective-sim-cli`, future `collective-cli` and `collective-parity`).
+    (`collective-cli`, `collective-sim-cli`, and future `collective-parity`).
 - **Runtime tiers:**
   - `no_std`: compiles as `#![no_std]` + `alloc` with `--no-default-features`
     (`collective-object`).
