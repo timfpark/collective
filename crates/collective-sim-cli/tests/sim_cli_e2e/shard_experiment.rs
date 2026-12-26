@@ -108,21 +108,47 @@ fn single_factor_pairs_replay_and_charge_real_storage_and_traffic() {
                     storage["metadata_bytes"].as_u64()
                 );
                 assert!(arm["verified_reads"].as_u64() > 0);
+                assert!(arm["read_object_fetches"].as_u64() > 0);
+                assert!(arm["read_metadata_round_trips"].as_u64() > 0);
                 assert!(arm["repair_window_wire"].obj()["total_bytes"].as_u64() > 0);
                 assert!(arm["sleep_events"].as_u64() > 0);
                 assert_eq!(arm["edits"].arr().len(), 2);
+                let first = arm["editions"].arr()[0].obj();
+                assert_eq!(first["manifest_page_count"].as_u64() == 0, implicit);
+                assert_eq!(first["max_manifest_page_bytes"].is_null(), implicit);
+                assert_eq!(first["reused_manifest_pages"].as_u64(), 0);
+                assert_eq!(
+                    first["new_index_and_hint_bytes"].as_u64(),
+                    first["index_bytes"].as_u64() + first["hint_bytes"].as_u64()
+                );
                 for (edit, edition) in arm["edits"].arr().iter().zip(&arm["editions"].arr()[1..]) {
                     let edit = edit.obj();
+                    let edition = edition.obj();
+                    if !implicit {
+                        assert!(
+                            edition["reused_manifest_pages"].as_u64()
+                                >= edition["reused_shards"].as_u64()
+                        );
+                    }
                     assert!(
                         edit["bytes_sent_per_edit"].as_u64() >= edit["control_tx_bytes"].as_u64()
                     );
                     assert!(edit["control_tx_bytes"].as_u64() > 0);
                     assert_eq!(
                         edit["shards_changed_per_edit"].as_u64(),
-                        edition.obj()["shard_count"].as_u64()
-                            - edition.obj()["reused_shards"].as_u64()
+                        edition["shard_count"].as_u64() - edition["reused_shards"].as_u64()
                     );
                 }
+            }
+            if factor == "paged" {
+                let updated = candidate["editions"].arr()[1].obj();
+                assert!(
+                    updated["new_index_and_hint_bytes"].as_u64() < updated["index_bytes"].as_u64()
+                );
+                assert!(
+                    candidate["read_metadata_round_trips"].as_u64()
+                        > control["read_metadata_round_trips"].as_u64()
+                );
             }
             if matches!(factor, "implicit" | "paged" | "bloom" | "prefix") {
                 for (a, b) in control["editions"]
