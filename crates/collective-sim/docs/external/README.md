@@ -41,8 +41,9 @@ defaults.
 ## Connect peers and measure traffic
 
 - [`network`](../../src/network/mod.rs): Register a `PeerHandler` whenever a
-  serving host boots. Use `SimPeerTransport` for bounded `request` calls or
-  pull-based `open_stream` transfers. Check object bytes against their CIDs.
+  serving host boots. Use [`SimPeerTransport`](../../src/network/transport.rs)
+  for bounded `request` calls or pull-based `open_stream` transfers. Check
+  object bytes against their CIDs.
 - [Profiles](../../src/network/profile.rs): A `NetworkProfile` selects a
   direct `LinkProfile` or pairs it with a `TorCircuitProfile` for Tor-only
   or dual transport.
