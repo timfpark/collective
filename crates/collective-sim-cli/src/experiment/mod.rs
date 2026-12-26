@@ -20,6 +20,7 @@ use collective_storage::shard_index::ShardIndex;
 use crate::compare::ParsedScorecardReport;
 use crate::config::{LoadedLinkProfile, ScenarioManifest};
 use crate::json::JsonValue;
+use crate::recovery;
 use crate::runner::{RunError, run_single_seed_inner};
 use crate::suite::{
     SuiteInputs, SuiteRunOptions, SuiteTier, load_suite_inputs, run_parallel_tasks,
@@ -29,6 +30,9 @@ use args::Arm;
 pub(crate) use args::ExperimentArgs;
 pub(crate) use placement::Placement;
 use report::Totals;
+pub(crate) use report::object;
+pub(crate) use transfer::{Node, PullError};
+pub(crate) use wire::peer;
 
 /// Ideal provider discovery is held constant across arms. A host enters
 /// these tables only after local verification and a successful flush.
@@ -43,6 +47,7 @@ struct Catalog {
     lookup_failures: u64,
     read_metadata_round_trips: u64,
     totals: Totals,
+    recovery: recovery::State,
 }
 
 #[derive(Clone)]
@@ -181,6 +186,11 @@ pub(crate) fn execute(args: &ExperimentArgs) -> Result<(), RunError> {
             })
         };
         let dag = scenario.dag().expect("validated experiment dataset");
+        let control = run(args.control)?;
+        let candidate = run(args.candidate)?;
+        if args.control.recovery.is_some() {
+            recovery::verify_pair(&control, &candidate)?;
+        }
         Ok(report::object([
             ("scenario", JsonValue::string(&scenario.name)),
             ("depth", JsonValue::uint(dag.depth as u64)),
@@ -188,8 +198,8 @@ pub(crate) fn execute(args: &ExperimentArgs) -> Result<(), RunError> {
             ("leaf_count", JsonValue::uint(dag.leaf_count as u64)),
             ("profile", JsonValue::string(&profile.config.name)),
             ("seed", JsonValue::uint(seed)),
-            ("control", run(args.control)?),
-            ("candidate", run(args.candidate)?),
+            ("control", control),
+            ("candidate", candidate),
         ]))
     })?;
     let json = report::experiment(args, &inputs, pairs)

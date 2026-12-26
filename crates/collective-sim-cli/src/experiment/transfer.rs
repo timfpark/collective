@@ -52,7 +52,7 @@ impl ShardFetchSource for PointPull {
     }
 }
 
-pub(super) struct Node {
+pub(crate) struct Node {
     pub host: Arc<Host>,
     pub store: SimLocalStore,
     pub transport: SimPeerTransport,
@@ -60,14 +60,14 @@ pub(super) struct Node {
 }
 
 #[derive(Debug)]
-pub(super) enum PullError {
+pub(crate) enum PullError {
     Unavailable,
     Capacity,
     Invalid(RunError),
 }
 
 impl PullError {
-    fn invalid(error: impl std::fmt::Display) -> Self {
+    pub(crate) fn invalid(error: impl std::fmt::Display) -> Self {
         Self::Invalid(RunError::new(error.to_string()))
     }
 }
@@ -155,12 +155,13 @@ impl Node {
         cut: &PartitionCut,
         implicit: bool,
         sources: Option<&[PeerId]>,
-    ) -> Result<(), PullError> {
+    ) -> Result<u64, PullError> {
         if implicit {
-            return self.walk_cut(cut, sources).await;
+            self.walk_cut(cut, sources).await?;
+            return Ok(0);
         }
         let options = ShardAdmissionOptions::new();
-        if let Some(peers) = sources {
+        let outcome = if let Some(peers) = sources {
             let timeout = self.host.config().request_timeout;
             let transport = Arc::new(self.transport.clone());
             let source = PointPull {
@@ -182,11 +183,11 @@ impl Node {
             };
             self.host
                 .admit_shard(cut.shard.shard_id(), &source, &options)
-                .await?;
+                .await?
         } else {
-            self.host.admit_built_shard(&cut.shard, &options).await?;
-        }
-        Ok(())
+            self.host.admit_built_shard(&cut.shard, &options).await?
+        };
+        Ok(outcome.accepted_object_delta_bytes)
     }
 
     async fn walk_cut(

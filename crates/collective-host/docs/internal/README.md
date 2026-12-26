@@ -17,6 +17,7 @@ exercise it.
 | [Wire framing and peer dispatch](./peer.md) | [Peer protocol](../../tests/peer_protocol.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
 | [Reconciliation and repair](./replication.md) | [Replication](../../tests/replication/main.rs) |
 | [Shard admission, replication, and release](./shard.md) | [Shard admission](../../tests/shard_admission/main.rs), [Shard wire and replication](../../tests/shard_wire_and_replication.rs) |
+| [Archival recovery](./shard.md#archival-recovery) | [Recovery and release](../../tests/shard_admission/recovery.rs), [Pool isolation](../../tests/collection/wire.rs) |
 
 Keep single-crate tests on contract doubles. See the
 [public guide](../external/README.md) for caller-facing behavior.

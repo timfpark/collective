@@ -1034,6 +1034,11 @@ fn attach_telemetry(err: ReadError, telemetry: ReadTelemetry) -> ReadError {
             source,
             telemetry,
         },
+        ReadError::Recovery { cid, source, .. } => ReadError::Recovery {
+            cid,
+            source,
+            telemetry,
+        },
         ReadError::LocalStore { cid, source, .. } => ReadError::LocalStore {
             cid,
             source,

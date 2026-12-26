@@ -45,6 +45,14 @@ durable retention
 [Recovery records](./formats/draft-recovery-v0.md) refer to a bare shard
 ID. They do not alter descriptors, manifests, edition objects or the
 full-copy default. Erasure coding adds redundancy, not confidentiality.
+The [host experiment](../crates/collective-host/docs/external/recovery.md)
+uses the existing draft record and fragment bytes unchanged. Its read-only
+requests carry a draft wire version (`0x81`) and the canonical record CID,
+followed only for a fragment by its zero-based one-octet position. The
+response is the exact record or symbol, with no outer frame. These calls
+and local edition references are not new stored formats. The
+[paired runner](../crates/collective-sim-cli/docs/external/recovery-experiments.md)
+charges framing and padding without changing edition or shard identity.
 
 [Local partition experiments](../crates/collective-storage/docs/external/README.md#compare-local-partitions)
 do not extend [draft-shard-v0](./formats/draft-shard-v0.md). Version `0x81`

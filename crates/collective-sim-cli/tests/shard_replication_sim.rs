@@ -28,6 +28,9 @@ use collective_sim::{
 use collective_storage::{LocalStore, verify_edition_coverage};
 use collective_transport::{OperationId, PeerId, ReachabilityMode};
 
+#[path = "shard_replication_sim/recovery.rs"]
+mod recovery;
+
 fn encode_obj(links: &[Cid], payload: &[u8]) -> EncodedObject {
     let sorted = canonicalize_links(links.iter().cloned());
     encode_object(

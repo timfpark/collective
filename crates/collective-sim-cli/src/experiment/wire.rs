@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use collective_host::recovery::RecoverySources;
 use collective_host::{Host, ReadHintContext, ReadPeerHints};
 use collective_object::Cid;
 use collective_runtime::{BoxFuture, DurationNs};
@@ -144,7 +145,7 @@ pub(super) fn records(index: &ShardIndex) -> impl Iterator<Item = Record<'_>> {
         .chain(index.hint_blocks().map(Record::hint))
 }
 
-pub(super) fn peer(i: usize) -> PeerId {
+pub(crate) fn peer(i: usize) -> PeerId {
     HostId::new(i as u64).to_peer_id()
 }
 
@@ -233,17 +234,52 @@ impl ReadPeerHints for Reader {
             }
             let catalog = self.trial.catalog.lock().expect("catalog poisoned");
             let mut preferred = BTreeSet::new();
+            let mut archived = false;
             for id in query.candidates {
+                archived |= catalog.recovery.stripes.contains_key(id);
                 if let Some(holders) = catalog.holders.get(id) {
-                    preferred.extend(holders.iter().copied().map(peer));
+                    preferred.extend(
+                        holders
+                            .difference(&catalog.recovery.sleeping)
+                            .copied()
+                            .map(peer),
+                    );
                 }
             }
             if preferred.is_empty()
+                && !archived
                 && let Some(last) = context.previous
             {
                 preferred.insert(last.clone());
             }
             preferred
         })
+    }
+
+    fn recovery_sources(
+        &self,
+        root: &Cid,
+        cid: &Cid,
+        cached_blocks: &BTreeSet<Cid>,
+    ) -> Option<RecoverySources> {
+        self.trial.arm.recovery?;
+        let catalog = self.trial.catalog.lock().expect("catalog poisoned");
+        let index = catalog
+            .editions
+            .iter()
+            .find(|index| index.edition_root() == root)?;
+        let query = index.query(cid);
+        if !query
+            .index_blocks
+            .iter()
+            .all(|b| cached_blocks.contains(b.cid()))
+        {
+            return None;
+        }
+        query
+            .candidates
+            .into_iter()
+            .find_map(|id| catalog.recovery.stripes.get(id))
+            .map(|s| s.sources(&catalog.recovery.sleeping))
     }
 }

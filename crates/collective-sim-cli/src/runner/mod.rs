@@ -567,6 +567,7 @@ pub(super) fn run_single_seed_inner(
         t_end_ns,
         &observer,
         &sleep_tokens,
+        placement.as_ref(),
         &mut sim,
     )?;
 
@@ -645,6 +646,11 @@ pub(super) fn run_single_seed_inner(
     // perturbing events, tie-breaking, or traces.
     let finalize_waves_at = |deadline_ns: u64, dep_indices: &[usize]| {
         for &dep_idx in dep_indices {
+            if let Some(plan) = &placement
+                && let Err(error) = plan.checkpoint(Some(dep_idx))
+            {
+                record_fatal(&fatal_error, error);
+            }
             if let Err(err) = observer.finalize_departure_wave(dep_idx, deadline_ns) {
                 record_fatal(
                     &fatal_error,
@@ -730,6 +736,9 @@ pub(super) fn run_single_seed_inner(
     // Aggregate total honest network telemetry across all honest hosts
     // (including traffic incurred before any host departed).
     if let Some(trial) = trial {
+        if let Some(plan) = &placement {
+            plan.checkpoint(None)?;
+        }
         trial.capture(&sim, &honest_ids)?;
     }
     let mut total_honest_tx_bytes = 0u64;

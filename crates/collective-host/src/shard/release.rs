@@ -140,6 +140,7 @@ pub(crate) async fn load_local_shard_metadata(
 pub(crate) struct ProtectedShardRefs {
     pub(crate) object_cids: BTreeSet<Cid>,
     pub(crate) manifest_page_cids: BTreeSet<Cid>,
+    pub(crate) stop_boundaries: BTreeSet<Cid>,
     pub(crate) complete: bool,
 }
 
@@ -326,7 +327,7 @@ impl Host {
 
         // 2. Only the released inventories lose their protection. A tracked
         //    edition or a detached partial replica can still own their objects.
-        let protected = retention
+        let mut protected = retention
             .collect_shard_refs_for(
                 all_retained.difference(&target_shards),
                 &shard_bounds,
@@ -347,6 +348,14 @@ impl Host {
                 }
                 LoadShardMetadataError::LocalStore(err) => ShardReleaseError::LocalStore(err),
             })?;
+        let records = self.recovery_records_locked().await?;
+        let recovery = self.recovery_inventories_locked(&records).await?;
+        release_descriptor_backups.retain(|(id, _)| !recovery.contains_key(id));
+        for inventory in recovery.into_values() {
+            protected
+                .manifest_page_cids
+                .extend(inventory.manifest_pages.into_keys());
+        }
         let protected_objects = retention
             .protected_objects_locked(protected.object_cids, &options.retained_roots)
             .await
@@ -672,9 +681,11 @@ impl RetentionContext<'_> {
             .shard_state
             .protected_manifest_page_cids(exclude_active);
         let mut complete = true;
+        let mut stop_boundaries = BTreeSet::new();
         for shard_id in surviving {
             match self.load_retained_shard(shard_id, bounds).await {
                 Ok((_, loaded)) => {
+                    stop_boundaries.extend(loaded.descriptor.stop_boundaries().iter().cloned());
                     manifest_page_cids.extend(loaded.manifest_pages.into_keys());
                     object_cids.extend(
                         loaded
@@ -693,6 +704,7 @@ impl RetentionContext<'_> {
         Ok(ProtectedShardRefs {
             object_cids,
             manifest_page_cids,
+            stop_boundaries,
             complete,
         })
     }

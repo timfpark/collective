@@ -48,3 +48,20 @@ so `reserve_cached_objects` cannot reserve an object being deleted.
   suppress `OP_LIST_SHARDS` and `OP_ANNOUNCE_SHARD` re-admission until
   explicit local opt-in (`track_shard`, `volunteer_shard`, `announce_shard`,
   or `admit_shard`).
+
+## Archival recovery
+
+- [Wire dispatch](../../src/recovery/wire.rs) uses the existing collection
+  gate. A source can serve a flushed symbol or regenerate it from verified
+  full holdings. [Intake](../../src/recovery/fetch.rs) shares one byte and
+  retry budget across record, descriptor, pages and symbols. Prefer local
+  symbols, then systematic positions. A faulty external record is not
+  proof against its shard; a CID-valid object of the wrong length is.
+- [Storage](../../src/recovery/storage.rs) reserves net growth in the
+  shard admission pool. Share descriptor and page rows but keep symbols
+  outside the object table. Never write `shard.retained` from a fragment
+  transaction. Only full recovery goes through `repair_shard`.
+- [Release](../../src/recovery/release.rs) checks edition references, pins,
+  shard inventories and handoffs under the write gate. Mark pages and
+  symbol CIDs across all surviving records before deleting. Equal symbols
+  can share a CID even at different positions.

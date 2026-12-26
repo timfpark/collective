@@ -15,6 +15,7 @@ Start at the [crate root](../../src/lib.rs) for re-exports. The linked Rust
 | [Fetch or serve objects and shards over the peer protocol](./peer.md) | `PeerClient` and `HostPeerHandler` |
 | [Replicate tracked roots and inspect progress](./replication.md) | `ReplicationConfig` |
 | [Admit, replicate, repair, or release a shard](./shard.md) | `Host::admit_shard` and `ShardReplicationConfig` |
+| [Store, recover or release archival fragments](./recovery.md) | `Host::archive_shard`, `Host::recovery` and `Host::release_recovery` |
 
 For shared state and transaction ordering, see the
 [internal guide](../internal/README.md).

@@ -105,6 +105,8 @@ pub(crate) enum WireStage {
     Descriptor,
     Manifest,
     Object,
+    RecoveryRecord,
+    Fragment,
 }
 
 pub(crate) fn account_wire_bytes(
@@ -125,6 +127,13 @@ pub(crate) fn account_wire_bytes(
         }
         WireStage::Object => {
             telemetry.object_wire_bytes = telemetry.object_wire_bytes.saturating_add(added);
+        }
+        WireStage::RecoveryRecord => {
+            telemetry.recovery_record_wire_bytes =
+                telemetry.recovery_record_wire_bytes.saturating_add(added);
+        }
+        WireStage::Fragment => {
+            telemetry.fragment_wire_bytes = telemetry.fragment_wire_bytes.saturating_add(added);
         }
     }
     if next_total > intake_caps.max_total_wire_bytes {
