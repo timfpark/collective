@@ -37,27 +37,24 @@ pub(super) enum Selection {
     Own(Server, Owner, Vec<u8>),
 }
 
-async fn lock(mut directory: File) -> io::Result<control::Lease> {
+async fn lock(directory: &File) -> io::Result<()> {
     loop {
-        match control::Lease::try_lock(directory) {
-            Ok(lease) => return Ok(lease),
-            Err((file, TryLockError::WouldBlock)) => {
-                directory = file;
-                sleep(Duration::from_millis(5)).await;
-            }
-            Err((_, TryLockError::Error(error))) => return Err(error),
+        match directory.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(5)).await,
+            Err(TryLockError::Error(error)) => return Err(error),
         }
     }
 }
 
-async fn account_lock(root: &Path, create: bool) -> Result<Option<control::Lease>, Error> {
+async fn account_lock(root: &Path, create: bool) -> Result<Option<File>, Error> {
     let Some(gate) = control::directory(root, create)? else {
         return Ok(None);
     };
-    let lease = timeout(control::DEADLINE, lock(gate))
+    timeout(control::DEADLINE, lock(&gate))
         .await
         .map_err(|_| Error::Unknown)??;
-    Ok(Some(lease))
+    Ok(Some(gate))
 }
 
 pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Selection, Error> {
