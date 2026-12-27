@@ -14,6 +14,7 @@ definitions or serialization library defaults
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-file-v0.md`](./draft-file-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Inline files, ordered file parts and bounded data leaves |
+| [`draft-directory-v0.md`](./draft-directory-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Bounded directories, portable names, entry order and required child references |
 | [`draft-commit-v0.md`](./draft-commit-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` (including canonical domain-separated signing transcript), and opt-in blind archival `HistoryIndex` |
 | [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `PolicyFormatSpec`, signature-free `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead`, clock-free verifiers, and soft freshness |
 | [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, direct proof verifiers, and order-independent conflict classifiers |
@@ -22,10 +23,10 @@ definitions or serialization library defaults
 
 ## Status
 
-`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-commit-v0`,
-`draft-collection-v0`, `draft-collection-conflict-v0`, `draft-shard-v0`, and
-`draft-recovery-v0` are published for unstable Stage 1–2 simulation only,
-with one exception:
+`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-directory-v0`,
+`draft-commit-v0`, `draft-collection-v0`, `draft-collection-conflict-v0`,
+`draft-shard-v0`, and `draft-recovery-v0` are published for unstable Stage
+1–2 simulation only, with one exception:
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 permits `draft-object-v0`, including `draft-entity-v0` payloads, in the
 disposable public CLI preview, in memory on same-machine loopback.

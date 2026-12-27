@@ -19,7 +19,8 @@ the [pinned Rust toolchain](../../../../rust-toolchain.toml):
 cargo build --locked --release -p collective-cli --bin collective
 ```
 
-Cargo may need to download dependencies. Add `--offline` if they are cached.
+Cargo may need to download dependencies. Add `--offline` if the registry
+metadata and dependencies are cached.
 
 ## Install and inspect
 

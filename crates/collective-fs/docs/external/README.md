@@ -21,5 +21,18 @@ namespace UUID, local type name and version. A child has its own schema.
   `part.child.cid()` to `part.decode_data` to verify the child and its
   length. Count every occurrence, even when reusing verified bytes.
 
+## One directory
+
+Build a [directory](../../src/draft/directory.rs) with `Directory::new`
+and pass it to `encode_entity`. The writer accepts any enumeration order,
+not duplicate or case-colliding names. `Directory::decode` checks the
+entire stored directory before `entries` or `lookup` can expose a result.
+Neither operation needs the children.
+
+Use `validate_name` for a single component, not a path. `lookup` matches
+case exactly. Only `Ok(None)` means the name is absent. A hit gives the
+declared kind and child reference, not a guarantee that the child is
+available or has that kind.
+
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.

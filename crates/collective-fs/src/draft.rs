@@ -1,5 +1,6 @@
 //! Non-durable `draft-entity-v0` framing and application field codecs.
-//! See [`mod@file`] for the bounded file and data schemas.
+//! See [`directory`] for bounded directories and [`mod@file`] for bounded
+//! file and data schemas.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{EntityError, RequiredRefs, Schema};
 
+pub mod directory;
 pub mod file;
 
 /// Shared by the draft filesystem schemas, not other applications.
