@@ -2,8 +2,11 @@
 //! are version, operation (reply: status), big-endian u16 length, body and EOF.
 //! A staged operation instead holds the client's write half open during work.
 //! Only READY -> COMMIT + EOF can promote that work to owner state.
+//! Read-only file exchanges keep the same request cap but allow a bounded
+//! file before the final receipt (see `file`).
 
 mod endpoint;
+mod file;
 mod offer;
 #[cfg(test)]
 mod tests;
@@ -20,6 +23,7 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) use endpoint::{Server, directory, occupied};
+pub(super) use file::FileRead;
 
 const VERSION: u8 = 1;
 const STAGED: u8 = 2;
@@ -49,6 +53,11 @@ pub(super) enum Rejection {
     LinkMismatch = 16,
     NotJoined = 17,
     Unavailable = 18,
+    InvalidPath = 19,
+    IsDirectory = 20,
+    NotDirectory = 21,
+    NameAbsent = 22,
+    InvalidObject = 23,
 }
 
 pub(super) type Reply = Result<Vec<u8>, Rejection>;
@@ -57,10 +66,12 @@ pub(super) enum Request<'a> {
     Command(u8, &'a [u8]),
     Stage(u8, &'a [u8], Confirmation<'a>),
     Offer(Confirmation<'a>),
+    Open(&'a [u8]),
 }
 
 pub(super) enum Response {
     Reply(Reply),
+    File(FileRead),
     Stop,
 }
 
@@ -125,26 +136,38 @@ async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
 fn decode_reply(frame: &[u8]) -> io::Result<Reply> {
     match decode(frame) {
         Ok((0, data)) => Ok(Ok(data.to_vec())),
-        Ok((1, [])) => Ok(Err(Rejection::Malformed)),
-        Ok((2, [])) => Ok(Err(Rejection::Unsupported)),
-        Ok((3, [])) => Ok(Err(Rejection::TooLarge)),
-        Ok((4, [])) => Ok(Err(Rejection::Conflict)),
-        Ok((5, [])) => Ok(Err(Rejection::Failed)),
-        Ok((6, [])) => Ok(Err(Rejection::InvalidLink)),
-        Ok((7, [])) => Ok(Err(Rejection::TorOnly)),
-        Ok((8, [])) => Ok(Err(Rejection::UnsupportedCid)),
-        Ok((9, [])) => Ok(Err(Rejection::Unreachable)),
-        Ok((10, [])) => Ok(Err(Rejection::NotHeld)),
-        Ok((11, [])) => Ok(Err(Rejection::TimedOut)),
-        Ok((12, [])) => Ok(Err(Rejection::PeerFailure)),
-        Ok((13, [])) => Ok(Err(Rejection::UnsupportedFormat)),
-        Ok((14, [])) => Ok(Err(Rejection::Integrity)),
-        Ok((15, [])) => Ok(Err(Rejection::InvalidDirectory)),
-        Ok((16, [])) => Ok(Err(Rejection::LinkMismatch)),
-        Ok((17, [])) => Ok(Err(Rejection::NotJoined)),
-        Ok((18, [])) => Ok(Err(Rejection::Unavailable)),
+        Ok((tag, [])) => Ok(Err(rejection(tag)?)),
         _ => Err(ErrorKind::InvalidData.into()),
     }
+}
+
+fn rejection(tag: u8) -> io::Result<Rejection> {
+    Ok(match tag {
+        1 => Rejection::Malformed,
+        2 => Rejection::Unsupported,
+        3 => Rejection::TooLarge,
+        4 => Rejection::Conflict,
+        5 => Rejection::Failed,
+        6 => Rejection::InvalidLink,
+        7 => Rejection::TorOnly,
+        8 => Rejection::UnsupportedCid,
+        9 => Rejection::Unreachable,
+        10 => Rejection::NotHeld,
+        11 => Rejection::TimedOut,
+        12 => Rejection::PeerFailure,
+        13 => Rejection::UnsupportedFormat,
+        14 => Rejection::Integrity,
+        15 => Rejection::InvalidDirectory,
+        16 => Rejection::LinkMismatch,
+        17 => Rejection::NotJoined,
+        18 => Rejection::Unavailable,
+        19 => Rejection::InvalidPath,
+        20 => Rejection::IsDirectory,
+        21 => Rejection::NotDirectory,
+        22 => Rejection::NameAbsent,
+        23 => Rejection::InvalidObject,
+        _ => return Err(ErrorKind::InvalidData.into()),
+    })
 }
 
 /// Connect under the account lock. Never resolve the name again after the
@@ -265,13 +288,18 @@ async fn exchange(
     endpoint::check_peer(&stream)?;
     let mut frame = Vec::new();
     timeout_at(deadline, (&mut stream).take(4).read_to_end(&mut frame)).await??;
+    if let [file::OPEN, 0, hi, lo] = frame.as_slice() {
+        let length = usize::from(u16::from_be_bytes([*hi, *lo]));
+        file::exchange(stream, length, deadline, handle).await?;
+        return Ok(None);
+    }
     if frame == offer::HEADER {
         deadline += offer::WINDOW;
     }
-    timeout_at(deadline, dispatch(stream, frame, handle)).await?
+    timeout_at(deadline, ordinary_exchange(stream, frame, handle)).await?
 }
 
-async fn dispatch(
+async fn ordinary_exchange(
     mut stream: UnixStream,
     mut frame: Vec<u8>,
     handle: &impl AsyncFn(Request<'_>) -> io::Result<Response>,
@@ -299,6 +327,7 @@ async fn dispatch(
     };
     let rejection = match response {
         Response::Stop => return Ok(Some(StopReply(stream))),
+        Response::File(_) => return Err(ErrorKind::InvalidData.into()),
         Response::Reply(Ok(data)) if data.len() <= MAX_BODY => {
             write_frame(&mut stream, 0, &data).await?;
             return Ok(None);

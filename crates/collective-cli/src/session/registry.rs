@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 
-use super::{Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP, UNSERVE, share};
+use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP, UNSERVE, share};
 use crate::control::{self, Attachment, Rejection, Server};
 use crate::link::PublicLink;
 
@@ -34,6 +34,7 @@ impl Owner {
 
 pub(super) enum Selection {
     Output(Vec<u8>),
+    Open(Option<(Attachment, Owner)>),
     Prepared(control::Prepared),
     Share(share::Pending),
     Own(Server, Owner, Vec<u8>),
@@ -66,6 +67,7 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
     );
     let Some(gate) = account_lock(root, starting).await? else {
         return match operation {
+            Operation::OneShot(..) => Ok(Selection::Open(None)),
             Operation::Reader(_) => Err(Rejection::NotJoined.into()),
             Operation::Unserve => Ok(Selection::Output(NOT_SERVING.into())),
             _ => Ok(Selection::Output(STOPPED.into())),
@@ -108,6 +110,13 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             }
             (Owner::Standalone(Role::Share), Vec::new())
         }
+        Operation::OneShot(..) => {
+            if !status.host {
+                return Ok(Selection::Open(None));
+            }
+            let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
+            return Ok(Selection::Open(Some((client, Owner::Host))));
+        }
         Operation::Reader(action) => {
             if status.reader != 1 {
                 return Err(Rejection::NotJoined.into());
@@ -119,6 +128,9 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             };
             let client = Attachment::connect(&root.join(owner.directory())).await?;
             drop(gate);
+            if matches!(action, Action::Open(_)) {
+                return Ok(Selection::Open(Some((client, owner))));
+            }
             let reply = client.command(READER_ACTION, &action.encode()).await??;
             return Ok(Selection::Output(reply));
         }

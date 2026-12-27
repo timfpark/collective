@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use collective_fs::EntityError;
 use collective_fs::draft::directory::{Directory, EntryKind, validate_name};
-use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
+use collective_fs::draft::path_components;
 use collective_host::{Host, PeerClientError, ReadError};
 use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use collective_transport::TransportError;
@@ -19,15 +19,19 @@ pub(super) struct Joined {
     first_file: Option<String>,
 }
 
-pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session, u64), Rejection> {
+pub(super) fn parse_link(input: &[u8]) -> Result<PublicLink, Rejection> {
     // The owner cannot rely on validation in a different process.
-    let link = str::from_utf8(input)
+    str::from_utf8(input)
         .map_err(|_| Rejection::InvalidLink)?
         .parse::<PublicLink>()
         .map_err(|error| match error {
             LinkError::Invalid => Rejection::InvalidLink,
             LinkError::UnsupportedCid => Rejection::UnsupportedCid,
-        })?;
+        })
+}
+
+pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session, u64), Rejection> {
+    let link = parse_link(input)?;
     let host = engine(parent, Some(&link))?;
     let fetched = host
         .fetch_object_bytes(link.root())
@@ -38,10 +42,9 @@ pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session
         fetched.raw_bytes(),
         FormatPolicy::AllowDraft,
     )
-    .map_err(|error| match error {
-        EntityError::UnsupportedSchema { .. } => Rejection::UnsupportedFormat,
-        EntityError::Object(source) => object_error(source),
-        EntityError::ConflictingDecoders { .. } => Rejection::Failed,
+    .map_err(|error| match entity_error(error) {
+        Rejection::InvalidObject => Rejection::InvalidDirectory,
+        reason => reason,
     })?;
     let reader = Joined {
         // The exclusive reader reservation rules out every occupied alias.
@@ -128,12 +131,7 @@ impl Action {
         if !safe_alias(alias) {
             return None;
         }
-        if let Some(path) = path
-            && (path.len() > MAX_PATH_BYTES
-                || path.split('/').enumerate().any(|(depth, name)| {
-                    depth >= MAX_PATH_COMPONENTS || validate_name(name).is_err()
-                }))
-        {
+        if path.is_some_and(|path| path_components(path).is_err()) {
             return None;
         }
         match verb {
@@ -170,20 +168,30 @@ impl Action {
     }
 }
 
-fn object_error(error: ObjectError) -> Rejection {
+pub(super) fn entity_error(error: EntityError) -> Rejection {
+    match error {
+        EntityError::UnsupportedSchema { .. } => Rejection::UnsupportedFormat,
+        EntityError::Object(source) => object_error(source),
+        EntityError::ConflictingDecoders { .. } => Rejection::Failed,
+    }
+}
+
+pub(super) fn object_error(error: ObjectError) -> Rejection {
     match error {
         ObjectError::UnsupportedCidVersion { .. }
         | ObjectError::UnsupportedHashAlgorithm { .. } => Rejection::UnsupportedCid,
         ObjectError::UnknownEnvelopeVersion { .. } | ObjectError::UnsupportedCodec { .. } => {
             Rejection::UnsupportedFormat
         }
-        ObjectError::CidMismatch { .. } => Rejection::Integrity,
+        ObjectError::CidMismatch { .. } | ObjectError::RawObjectTooLarge { .. } => {
+            Rejection::Integrity
+        }
         ObjectError::LinkMismatch { .. } => Rejection::LinkMismatch,
-        _ => Rejection::InvalidDirectory,
+        _ => Rejection::InvalidObject,
     }
 }
 
-fn fetch_error(error: ReadError) -> Rejection {
+pub(super) fn fetch_error(error: ReadError) -> Rejection {
     match error {
         ReadError::UnavailableLocally { .. } => Rejection::Unreachable,
         ReadError::Object { source, .. } => object_error(source),
@@ -209,21 +217,25 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
     match reason {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
         Rejection::Failed => (1, "Cannot start this session."),
-        Rejection::NotJoined => (1, "Not joined. Check 'collective status'."),
+        Rejection::NotJoined => (
+            1,
+            "Not joined. Try 'collective join <public-link>' or 'collective open <public-link> <path>'.",
+        ),
         Rejection::InvalidLink => (2, "Invalid link. No connection attempted."),
+        Rejection::InvalidPath => (2, "Invalid relative file path. No connection attempted."),
+        Rejection::IsDirectory => (2, "Cannot open a directory as a file."),
+        Rejection::NotDirectory => (2, "A path component is not a directory."),
         Rejection::TorOnly => (2, "Tor-only policy unsupported. No connection attempted."),
         Rejection::Unavailable => (
             2,
             "Not available in draft preview. No connection attempted.",
         ),
+        Rejection::NameAbsent => (3, "No such name in the verified directory."),
         Rejection::Unreachable => (4, "Unavailable from peers: unreachable."),
         Rejection::NotHeld => (4, "Unavailable from peers: not held."),
         Rejection::TimedOut => (4, "Unavailable from peers: timed out."),
         Rejection::PeerFailure => (4, "Unavailable from peers: request failed."),
-        Rejection::UnsupportedCid => (
-            5,
-            "Unsupported CID format; update required. No connection attempted.",
-        ),
+        Rejection::UnsupportedCid => (5, "Unsupported CID format; update required."),
         Rejection::UnsupportedFormat => {
             (5, "Bytes intact; cannot read this format. Update required.")
         }
@@ -232,7 +244,11 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
             "Integrity failure: peer bytes did not match the CID; discarded.",
         ),
         Rejection::InvalidDirectory => (7, "Bytes intact; expected a valid public directory."),
-        Rejection::LinkMismatch => (7, "Bytes intact; directory references disagree with links."),
+        Rejection::InvalidObject => (
+            7,
+            "Bytes intact; malformed or inconsistent filesystem data.",
+        ),
+        Rejection::LinkMismatch => (7, "Bytes intact; object references disagree with links."),
         Rejection::Malformed | Rejection::Unsupported | Rejection::TooLarge => {
             Error::Unknown.diagnostic()
         }

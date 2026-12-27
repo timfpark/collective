@@ -28,6 +28,8 @@ Usage: collective <command> [arguments]
 Sessions on Linux and macOS:
   host                      Run a foreground host until Ctrl-C or stop
   join <public-link>        Verify a snapshot; attach to host or stay at reader>
+  open <public-link> <path> Read a file once without joining
+  open <alias>/<path>       Read a file from a joined snapshot
   serve <directory>         Review and share one frozen public snapshot
   unserve                   Withdraw the share without stopping a reader or host
   status                    Check this account's sessions
@@ -36,8 +38,9 @@ Sessions on Linux and macOS:
 No automatic start. Joining donates 0 B and never serves the reader cache.
 Disposable public data in memory, direct loopback only (this machine).
 Anyone on this machine could read a share. Serving stays in the foreground
-unless an explicit host owns it. No private or Tor-only access. File reads
-and listings are not yet available. Leave with 'leave <alias>' or end of input.
+unless an explicit host owns it. Open writes verified file bytes to stdout
+and diagnostics to stderr. No private or Tor-only access or listings.
+Leave the prompt with 'leave <alias>' or end of input.
 ";
 
 enum Command {
@@ -60,6 +63,9 @@ const INVALID_LINK: CommandError = CommandError::Usage(
 );
 const JOIN_USAGE: CommandError =
     CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
+const OPEN_USAGE: CommandError = CommandError::Usage(
+    "Expected 'collective open <public-link> <path>' or 'collective open <alias>/<path>'. No connection attempted.",
+);
 
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
@@ -117,13 +123,18 @@ fn parse_reader(
     action: &str,
     mut args: impl ExactSizeIterator<Item = OsString>,
 ) -> Result<Command, CommandError> {
-    let target = args.next().ok_or(if action == "join" {
-        JOIN_USAGE
-    } else {
-        UNAVAILABLE
-    })?;
+    let usage = match action {
+        "join" => JOIN_USAGE,
+        "open" => OPEN_USAGE,
+        _ => UNAVAILABLE,
+    };
+    let target = args.next().ok_or(usage)?;
     let remaining = args.len();
-    if target == "--tor-only" || args.any(|arg| arg == "--tor-only") {
+    let path = args.next();
+    if target == "--tor-only"
+        || path.as_ref().is_some_and(|arg| arg == "--tor-only")
+        || args.any(|arg| arg == "--tor-only")
+    {
         return Err(TOR_ONLY);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -138,6 +149,17 @@ fn parse_reader(
                 Err(LinkError::UnsupportedCid) => Err(CommandError::UnsupportedCid),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Ok(link) if action == "join" => Ok(Command::Local(Operation::Join(link))),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Ok(link) => {
+                    let path = path
+                        .and_then(|path| path.into_string().ok())
+                        .filter(|path| collective_fs::draft::path_components(path).is_ok())
+                        .ok_or(CommandError::Usage(
+                            "Invalid relative file path. No connection attempted.",
+                        ))?;
+                    Ok(Command::Local(Operation::OneShot(link, path)))
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 Ok(_) => Err(UNAVAILABLE),
             }
         }
@@ -147,9 +169,12 @@ fn parse_reader(
             let action = target
                 .to_str()
                 .and_then(|target| Action::parse(action, target))
-                .ok_or(CommandError::Usage("Invalid reader command."))?;
+                .ok_or(CommandError::Usage(
+                    "Invalid reader command. No connection attempted.",
+                ))?;
             Ok(Command::Local(Operation::Reader(action)))
         }
+        ("open", _) => Err(OPEN_USAGE),
         _ => Err(UNAVAILABLE),
     }
 }
@@ -193,9 +218,14 @@ fn finish_session(result: Result<Option<Vec<u8>>, session::Error>) -> io::Result
     Ok(ExitCode::from(code))
 }
 
-fn write_output(bytes: &[u8]) -> io::Result<ExitCode> {
+fn write_stdout(bytes: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    if let Err(error) = out.write_all(bytes).and_then(|()| out.flush()) {
+    out.write_all(bytes)?;
+    out.flush()
+}
+
+fn write_output(bytes: &[u8]) -> io::Result<ExitCode> {
+    if let Err(error) = write_stdout(bytes) {
         writeln!(
             io::stderr(),
             "error: Cannot write output ({error}). Check the destination."
