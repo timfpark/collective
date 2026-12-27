@@ -44,6 +44,16 @@ explicit peer pulls on direct and Tor links, including rollback, proof relay,
 rotation and private-pool admission. They audit request and reply bytes
 without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
 
+## Follow a filesystem read
+
+[`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)
+outside the scenario runner. Only the publisher registers a handler. The
+`collective-fs` reader asks `Host::fetch_object_bytes` for bare CIDs.
+`ReadLog` checks those lookups separately from the decoded requests seen
+by a pass-through simulator hook. With one reader and no background work,
+reader telemetry deltas isolate each operation. The [process test](../../tests/sim_cli_e2e/filesystem_read.rs)
+rebuilds the snapshot from the report and checks both profiles against it.
+
 ## Follow a shard experiment
 
 - [`experiment`](../../src/experiment/mod.rs) uses the suite loader and
