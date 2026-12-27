@@ -50,6 +50,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     assert!(help.contains("DRAFT PUBLIC"));
     assert!(help.contains("loopback only"));
     assert!(help.contains("foreground host"));
+    assert!(help.contains("serve <directory>"));
+    assert!(help.contains("unserve"));
     assert_eq!(run("help"), help);
     assert_eq!(run("-h"), help);
     for arg in ["--version", "-V", "version"] {
@@ -82,7 +84,7 @@ fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
     assert_rejected(&["--help", "not-for-display"], "additional arguments");
     assert_rejected(&["--version", "--tor-only"], "additional arguments");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    for command in ["host", "status", "stop"] {
+    for command in ["host", "status", "stop", "unserve"] {
         assert_rejected(&[command, "not-for-display"], "additional arguments");
         assert_rejected(&[command, "--tor-only"], "additional arguments");
     }
@@ -108,20 +110,30 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
 #[test]
 fn unavailable_commands_never_report_a_session_or_print_a_link() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    for command in ["host", "status", "stop"] {
+    for command in ["host", "status", "stop", "serve", "unserve"] {
         assert_rejected(&[command], "Not available in draft preview");
     }
     for command in ["storage", "pin", "donation"] {
         assert_rejected(&[command], "Not available in draft preview");
     }
     assert_rejected(
-        &["serve", "not-for-display"],
-        "Not available in draft preview",
-    );
-    assert_rejected(
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn serve_requires_one_directory_and_rejects_tor_only_before_session_setup() {
+    for args in [
+        &["serve"][..],
+        &["serve", "--not-for-display"],
+        &["serve", "not-for-display", "another"],
+    ] {
+        assert_rejected(args, "serve <directory>");
+    }
+    assert_rejected(&["serve", "--tor-only", "not-for-display"], "Tor-only");
+    assert_rejected(&["serve", "not-for-display", "--tor-only"], "Tor-only");
 }
 
 #[test]

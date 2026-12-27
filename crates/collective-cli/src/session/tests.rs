@@ -2,6 +2,7 @@
 //! accepts a fixture, and every case uses a new private IPC namespace.
 
 mod join;
+mod serve;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -38,7 +39,13 @@ impl Handlers for Fixtures {
         }
         let host = engine(parent, None)?;
         let bytes = fixture(role, input, &host).await?;
-        Ok((Session { host, reader: None }, bytes))
+        Ok((
+            Session {
+                host,
+                binding: Binding::Fixture,
+            },
+            bytes,
+        ))
     }
 
     async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply {
@@ -123,7 +130,7 @@ fn process_entry() {
             }
         }
     };
-    let root = env::current_dir().unwrap().join("a");
+    let root = PathBuf::from(env::var_os("COLLECTIVE_TEST_ROOT").unwrap());
     exit(crate::finish_session(run_in(&root, operation, Fixtures)).unwrap());
 }
 
@@ -155,13 +162,41 @@ impl Running {
         self.0.as_mut().unwrap().try_wait().unwrap().is_some()
     }
 
-    fn finish(mut self, expected: i32) -> (String, String) {
+    fn notice(&mut self, suffix: &'static [u8]) -> String {
+        let child = self.0.as_mut().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut notice = Vec::new();
+            while !notice.ends_with(suffix) && notice.len() < 4096 {
+                let mut buf = [0; 256];
+                let n = stderr.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                notice.extend_from_slice(&buf[..n]);
+            }
+            send.send((stderr, String::from_utf8(notice).unwrap()))
+                .unwrap();
+        });
+        let (stderr, notice) = receive.recv_timeout(WAIT).unwrap();
+        child.stderr = Some(stderr);
+        assert!(notice.as_bytes().ends_with(suffix), "{notice}");
+        notice
+    }
+
+    fn collect(mut self, expected: i32) -> (String, String) {
         wait_until(|| self.exited());
         let out = self.0.take().unwrap().wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        let (_, stdout) = stdout.split_once("--command--\n").unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
+        (stdout, stderr)
+    }
+
+    fn finish(self, expected: i32) -> (String, String) {
+        let (stdout, stderr) = self.collect(expected);
+        let (_, stdout) = stdout.split_once("--command--\n").unwrap();
         for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
             assert!(!stderr.contains(marker));
             assert!(!stdout.contains(marker));
@@ -185,6 +220,10 @@ impl PrivateDir {
     }
 
     fn spawn_with_policy(&self, operation: &str, tor_only: bool) -> Running {
+        self.spawn_in(operation, &self.0, tor_only)
+    }
+
+    fn spawn_in(&self, operation: &str, cwd: &Path, tor_only: bool) -> Running {
         let mut command = Command::new(env::current_exe().unwrap());
         command.env_remove("COLLECTIVE_TOR_ONLY");
         if tor_only {
@@ -198,7 +237,8 @@ impl PrivateDir {
                 "--nocapture",
             ])
             .env("COLLECTIVE_TEST_OPERATION", operation)
-            .current_dir(&self.0)
+            .env("COLLECTIVE_TEST_ROOT", self.0.join("a"))
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())

@@ -4,6 +4,7 @@
 //! Only READY -> COMMIT + EOF can promote that work to owner state.
 
 mod endpoint;
+mod offer;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub(super) type Reply = Result<Vec<u8>, Rejection>;
 pub(super) enum Request<'a> {
     Command(u8, &'a [u8]),
     Stage(u8, &'a [u8], Confirmation<'a>),
+    Offer(Confirmation<'a>),
 }
 
 pub(super) enum Response {
@@ -117,8 +119,11 @@ pub(super) async fn request(dir: &Path, operation: u8, body: &[u8]) -> io::Resul
 }
 
 async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
-    let frame = read_frame(stream).await?;
-    match decode(&frame) {
+    decode_reply(&read_frame(stream).await?)
+}
+
+fn decode_reply(frame: &[u8]) -> io::Result<Reply> {
+    match decode(frame) {
         Ok((0, data)) => Ok(Ok(data.to_vec())),
         Ok((1, [])) => Ok(Err(Rejection::Malformed)),
         Ok((2, [])) => Ok(Err(Rejection::Unsupported)),
@@ -166,10 +171,7 @@ impl Attachment {
     pub(super) async fn prepare(mut self, op: u8, body: &[u8]) -> io::Result<Prepared> {
         timeout_at(self.1, async {
             write_body(&mut self.0, STAGED, op, body).await?;
-            if self.0.read_u8().await? != READY {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            Ok(Prepared(self.0, self.1))
+            Prepared::ready(self.0, self.1).await
         })
         .await?
     }
@@ -178,6 +180,13 @@ impl Attachment {
 pub(super) struct Prepared(UnixStream, Instant);
 
 impl Prepared {
+    async fn ready(mut stream: UnixStream, deadline: Instant) -> io::Result<Self> {
+        if stream.read_u8().await? != READY {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Self(stream, deadline))
+    }
+
     pub(super) async fn commit(mut self) -> io::Result<Reply> {
         timeout_at(self.1, async {
             self.0.write_u8(COMMIT).await?;
@@ -190,17 +199,21 @@ impl Prepared {
 
 pub(super) struct Confirmation<'a>(&'a mut UnixStream);
 
+async fn connected<T>(stream: &mut UnixStream, work: impl Future<Output = T>) -> io::Result<T> {
+    tokio::select! {
+        biased;
+        _ = stream.read_u8() => Err(ErrorKind::ConnectionAborted.into()),
+        result = work => Ok(result),
+    }
+}
+
 impl Confirmation<'_> {
     /// Drop the provisional resources on disconnect, premature data, a
     /// malformed commit or cancellation. Never mutate shared state in `work`.
     pub(super) async fn run<T>(self, work: impl Future<Output = T>) -> io::Result<T> {
-        let result = tokio::select! {
-            biased;
-            _ = self.0.read_u8() => return Err(ErrorKind::ConnectionAborted.into()),
-            result = work => result,
-        };
+        let result = connected(self.0, work).await?;
         self.0.write_u8(READY).await?;
-        if read_frame(self.0).await? != [COMMIT] {
+        if timeout(DEADLINE, read_frame(self.0)).await?? != [COMMIT] {
             return Err(ErrorKind::InvalidData.into());
         }
         Ok(result)
@@ -228,13 +241,13 @@ impl Server {
         loop {
             tokio::select! {
                 Some(result) = exchanges.next(), if !exchanges.is_empty() => match result {
-                    Ok(Ok(Some(stop))) => return Ok(stop),
-                    Ok(Ok(None)) => {}
-                    _ => writeln!(io::stderr(), "Control error: exchange cancelled or lost.")?,
+                    Ok(Some(stop)) => return Ok(stop),
+                    Ok(None) => {}
+                    Err(_) => writeln!(io::stderr(), "Control error: exchange cancelled or lost.")?,
                 },
                 result = self.listener.accept(), if exchanges.len() < MAX_EXCHANGES => {
                     match result {
-                        Ok((stream, _)) => exchanges.push(timeout(DEADLINE, exchange(stream, &handle))),
+                        Ok((stream, _)) => exchanges.push(exchange(stream, &handle)),
                         Err(error) if error.kind() == ErrorKind::ConnectionAborted => continue,
                         Err(error) => return Err(error),
                     }
@@ -248,10 +261,24 @@ async fn exchange(
     mut stream: UnixStream,
     handle: &impl AsyncFn(Request<'_>) -> io::Result<Response>,
 ) -> io::Result<Option<StopReply>> {
+    let mut deadline = Instant::now() + DEADLINE;
     endpoint::check_peer(&stream)?;
     let mut frame = Vec::new();
-    (&mut stream).take(4).read_to_end(&mut frame).await?;
-    let response = if let [STAGED, op, hi, lo] = frame.as_slice() {
+    timeout_at(deadline, (&mut stream).take(4).read_to_end(&mut frame)).await??;
+    if frame == offer::HEADER {
+        deadline += offer::WINDOW;
+    }
+    timeout_at(deadline, dispatch(stream, frame, handle)).await?
+}
+
+async fn dispatch(
+    mut stream: UnixStream,
+    mut frame: Vec<u8>,
+    handle: &impl AsyncFn(Request<'_>) -> io::Result<Response>,
+) -> io::Result<Option<StopReply>> {
+    let response = if frame == offer::HEADER {
+        handle(Request::Offer(Confirmation(&mut stream))).await?
+    } else if let [STAGED, op, hi, lo] = frame.as_slice() {
         let length = usize::from(u16::from_be_bytes([*hi, *lo]));
         if length > MAX_BODY {
             Response::Reply(Err(Rejection::TooLarge))

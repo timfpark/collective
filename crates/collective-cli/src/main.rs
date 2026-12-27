@@ -28,13 +28,16 @@ Usage: collective <command> [arguments]
 Sessions on Linux and macOS:
   host                      Run a foreground host until Ctrl-C or stop
   join <public-link>        Verify a snapshot; attach to host or stay at reader>
+  serve <directory>         Review and share one frozen public snapshot
+  unserve                   Withdraw the share without stopping a reader or host
   status                    Check this account's sessions
   stop                      End this account's host or standalone sessions
 
 No automatic start. Joining donates 0 B and never serves the reader cache.
 Disposable public data in memory, direct loopback only (this machine).
-No private or Tor-only access. File reads, listings and sharing are not yet
-available. Leave the prompt with 'leave <alias>' or end of input.
+Anyone on this machine could read a share. Serving stays in the foreground
+unless an explicit host owns it. No private or Tor-only access. File reads
+and listings are not yet available. Leave with 'leave <alias>' or end of input.
 ";
 
 enum Command {
@@ -72,16 +75,32 @@ fn parse_command(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("host") => Command::Local(Operation::Start(Owner::Host, &[])),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("serve") => {
+            const USAGE: CommandError =
+                CommandError::Usage("Expected 'collective serve <directory>'.");
+            let path = args.next().ok_or(USAGE)?;
+            let remaining = args.len();
+            if session::tor_only() || path == "--tor-only" || args.any(|a| a == "--tor-only") {
+                return Err(TOR_ONLY);
+            }
+            if path.is_empty() || path.as_encoded_bytes().starts_with(b"-") || remaining != 0 {
+                return Err(USAGE);
+            }
+            Command::Local(Operation::Serve(path.into()))
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("unserve") => Command::Local(Operation::Unserve),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("status") => Command::Local(Operation::Status),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("stop") => Command::Local(Operation::Stop),
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Some("host" | "status" | "stop") => return Err(UNAVAILABLE),
+        Some("host" | "serve" | "unserve" | "status" | "stop") => return Err(UNAVAILABLE),
         Some("--tor-only") => return Err(TOR_ONLY),
         Some(action @ ("join" | "open" | "ls" | "leave")) => {
             return parse_reader(action, args);
         }
-        Some("serve" | "unserve" | "storage" | "pin" | "donation") => {
+        Some("storage" | "pin" | "donation") => {
             return Err(UNAVAILABLE);
         }
         _ => return Err(CommandError::Usage("Unknown command or option.")),

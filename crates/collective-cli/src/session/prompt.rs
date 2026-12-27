@@ -1,4 +1,4 @@
-//! Standalone `join` owns the terminal. Only the owner task sees session state.
+//! Bounded terminal input for the reader prompt and the calling `serve` process.
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -25,7 +25,7 @@ fn read_line(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
 // Tokio waits for blocking stdin reads on runtime shutdown. Instead, give
 // this process's stdin to a thread holding only a bounded sender. A stop or
 // signal can then drain the owner and exit even with an open, idle terminal.
-fn stdin_lines() -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
+fn stdin_lines(once: bool) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
     let (send, receive) = mpsc::channel(1);
     std::thread::Builder::new()
         .spawn(move || {
@@ -33,7 +33,7 @@ fn stdin_lines() -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
             loop {
                 let line = read_line(&mut input);
                 let done = !matches!(&line, Ok(bytes) if !bytes.is_empty());
-                if send.blocking_send(line).is_err() || done {
+                if send.blocking_send(line).is_err() || done || once {
                     break;
                 }
             }
@@ -42,8 +42,21 @@ fn stdin_lines() -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
     Ok(receive)
 }
 
+pub(super) async fn confirmed() -> Result<bool, Error> {
+    let line = stdin_lines(true)?
+        .recv()
+        .await
+        .ok_or(Error::Input)?
+        .map_err(|_| Error::Input)?;
+    Ok(line.len() <= MAX_LINE
+        && str::from_utf8(&line).is_ok_and(|text| {
+            let answer = text.trim_ascii();
+            answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+        }))
+}
+
 pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Result<(), Error> {
-    let mut lines = stdin_lines()?;
+    let mut lines = stdin_lines(false)?;
     loop {
         write!(io::stderr(), "reader> ")?;
         io::stderr().flush()?;

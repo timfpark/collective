@@ -1,9 +1,9 @@
 # Trying the experimental `collective` command
 
-On Linux and macOS you can join a snapshot from a compatible publisher
-on this machine. Verify its root directory in one terminal or keep the
-reader in a foreground host. **This build cannot open files, list folders
-or publish a snapshot yet.** No command installs or starts a service.
+On Linux and macOS you can share one directory snapshot or join a snapshot
+on this machine. Run either command on its own or keep both sessions in a
+foreground host. **This build cannot open files or list folders yet.**
+No command installs or starts a background service.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 is for disposable public data in memory only. Loopback limits connections
@@ -44,13 +44,17 @@ mkdir "$HOME/collective-preview" &&
 - `host` (Linux and macOS): keep a host running in this terminal.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep one temporary reader.
+- `serve <directory>` (Linux and macOS): review one snapshot and decide
+  whether to share it.
+- `unserve` (Linux and macOS): withdraw the share, not the reader or host.
 - `status` (Linux and macOS): check this account's sessions.
 - `stop` (Linux and macOS): close this account's sessions.
 
-Help, version, status and stop write results to standard output. Prompts,
-join details and diagnostics go to standard error. Normal completion
-exits `0`. Invalid input and unavailable commands exit `2`. If writing a
-result fails, check the destination and retry (exit `1`).
+Help, version, status, unserve and stop write results to standard output.
+`serve` writes only the public link there. Prompts, join details and
+diagnostics go to standard error. Normal completion exits `0`. Invalid
+arguments and unavailable commands exit `2`. If writing a result fails
+(exit `1`), check the destination and `collective status` before retrying.
 
 ## Try the foreground host
 
@@ -77,6 +81,37 @@ A second host reports a conflict (exit `1`). If control is unsafe, stale
 or lost, expect `UNKNOWN: check the owning terminal` (exit `1`), **not**
 confirmation that the host stopped. Check that terminal before retrying.
 The command will not take over a stale socket or replay a request.
+
+## Share a directory and withdraw it
+
+Run `collective serve ./town` from the directory containing `town`. Check
+the full path, every name **including hidden files**, and the size in the
+calling terminal. **Anyone on this machine could read the snapshot.**
+Direct loopback is not anonymous. Press Enter to decline, or type `y`
+to confirm. Only then does the owner listen on `127.0.0.1` with a port
+chosen by the operating system. Copy the single public link for `join`.
+If the directory name is not a valid link name, the suggestion is `snapshot`.
+
+- **Without a host**, keep the `serve` terminal open. Ctrl-C there ends
+  the share. A separate reader stays open.
+- **With a host**, confirm in the calling tab within five minutes. The
+  command returns to the shell. **Closing this tab will NOT stop sharing.**
+  Keep the foreground host terminal open.
+
+Run `collective unserve` from another shell of the same account to close
+the peer listener and its connections and discard the snapshot. A running
+host and any reader stay open. This cannot remove copies already fetched.
+Edits never change a running share. Withdraw it and confirm a new snapshot
+to share changes. Serving does not publish an edition, announce holdings,
+donate space or promise a durable copy.
+
+Use a quiet directory of regular files and directories. The preview allows
+up to 256 entries per directory and 4,096 in all. The files together
+must fit in 16 MiB before deduplication. The encoded snapshot must also
+fit in 16 MiB. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
+also apply. Declining, an unreadable entry, a symbolic link, a detected
+change during import or a limit violation leaves nothing shared (exit `1`).
+A second `serve` fails without replacing the first share.
 
 ## Join a draft public snapshot
 
