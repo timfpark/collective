@@ -128,9 +128,11 @@ the account lock. Prompt leave and end of input exit the owner directly.
   at reporting time. Distinguish a pending request from a confirmed share
   without copying the share's link, name or root into the join notice.
   Failed ownership checks mean unknown, not absent.
-- Only the [standalone prompt](../../src/session/prompt.rs) expands bare
-  `ls` and root-relative `ls` and `open` paths. Use the checked receipt's
-  alias once, before shared `Action::parse` validation and owner dispatch.
+- The [standalone prompt](../../src/session/prompt.rs) uses the checked
+  receipt's alias and optional first file for `help`. Keep the hint,
+  help and usage errors on stderr, without dispatch or cache lookups.
+  Only the prompt expands bare `ls` and root-relative `ls` and `open`
+  paths. Qualify once before shared `Action::parse` validation and dispatch.
   Never retry a failed path as a different one. Shell and IPC actions
   still require an alias, as does `leave` at the prompt.
   A bounded input channel keeps blocking stdin off the runtime so `stop`

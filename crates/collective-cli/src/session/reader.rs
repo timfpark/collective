@@ -143,12 +143,12 @@ impl Listing {
     }
 }
 
-/// Check the join receipt before displaying or using its bound alias.
+/// Check the join receipt before using its alias and optional file suggestion.
 pub(super) fn report<'a>(
     link: &PublicLink,
     receipt: &'a [u8],
     standalone_share: Option<u8>,
-) -> Result<&'a str, Error> {
+) -> Result<(&'a str, Option<&'a str>), Error> {
     let [share @ 0..=2, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
@@ -157,7 +157,10 @@ pub(super) fn report<'a>(
         .and_then(|bytes| str::from_utf8(bytes).ok())
         .and_then(|path| path.split_once('/'))
         .ok_or(Error::Unknown)?;
-    if alias != link.available_alias(&[]) || (!name.is_empty() && validate_name(name).is_err()) {
+    let first_file = (!name.is_empty()).then_some(name);
+    if alias != link.available_alias(&[])
+        || first_file.is_some_and(|name| validate_name(name).is_err())
+    {
         return Err(Error::Unknown);
     }
     let (mode, prefix, sharing) = match standalone_share {
@@ -190,10 +193,10 @@ pub(super) fn report<'a>(
     } else {
         writeln!(err, "{}", status::sharing(sharing))?;
     }
-    if !name.is_empty() {
+    if let Some(name) = first_file {
         writeln!(err, "Try: {prefix}open {alias}/{name}")?;
     }
-    Ok(alias)
+    Ok((alias, first_file))
 }
 
 pub(super) fn left(alias: &str) -> String {

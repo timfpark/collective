@@ -369,8 +369,8 @@ impl<F: Handlers> Sessions<F> {
             let receipt = self.activate(role, input, None).await??;
             if let Operation::Join(link) = operation {
                 let status = Status::for_reader(root, self).await?;
-                let alias = reader::report(link, &receipt, Some(status.share))?;
-                return prompt::run(root, self, alias).await;
+                let (alias, first_file) = reader::report(link, &receipt, Some(status.share))?;
+                return prompt::run(root, self, alias, first_file).await;
             }
         }
         std::future::pending().await

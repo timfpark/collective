@@ -59,6 +59,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "loopback only",
         "Only your account controls it",
         "foreground host",
+        "At reader>, type 'help'",
         "ls <alias[/path]>",
         "open <public-link> <path>",
         "open <alias>/<path>",
