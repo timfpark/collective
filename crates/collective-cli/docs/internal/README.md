@@ -20,21 +20,35 @@ when adding commands.
 
 ## Account-only control
 
-On Linux and macOS, [local control](../../src/control.rs) uses a filesystem
-Unix socket, never TCP or the [HTTP peer protocol](../../../collective-http/README.md).
-Other platforms have no control channel or network fallback. No command
-uses it yet.
+On Linux and macOS, [local control](../../src/control.rs) uses filesystem
+Unix sockets, never TCP or the [HTTP peer protocol](../../../collective-http/README.md).
+Other platforms have no control channel or network fallback.
 
-- Supply an existing, dedicated `0700` directory on a local filesystem.
-  The [endpoint checks](../../src/control/endpoint.rs) require an absolute
-  path without symlinks, a `0600` socket and the same effective user on
-  both ends. Only `Server::bind` can reclaim a stale socket, under an
-  exclusive directory lock after connection refusal and an identity check.
-- Call `request` once per operation. Distinguish a rejection from lost
-  contact: an I/O failure does not mean the owner stopped. Never replay
-  the operation standalone.
-- Pass a handler and a shutdown signal to `Server::serve`. Validate the
-  operation and body before changing state. Keep the handler cancellable:
-  each exchange has a two-second deadline and each body is limited to
-  16 KiB. The [test handler](../../src/control/tests.rs) shows how separate
-  connections share state without exposing a command.
+- The [registry](../../src/session/registry.rs) locks one directory per
+  effective user while choosing an owner. Bind a standalone role only on
+  confirmed host absence. Connect to an existing host under the lock and
+  keep that stream; never look up a replacement or replay a command.
+- [Endpoints](../../src/control/endpoint.rs) require checked ancestors,
+  private `0700` directories, `0600` sockets and matching user IDs on
+  both ends. Owners lock their subdirectories through cleanup. Session
+  commands never enable stale socket recovery. Empty lock directories
+  can remain; they contain no session records.
+- Control requests require a complete frame and end of input. A staged
+  request keeps the client connected during preparation. Commit only
+  after its final confirmation. Exchanges run concurrently, bounded to
+  16 at once, two seconds each and 16 KiB per body.
+
+## Session lifetime
+
+The [session runner](../../src/session.rs) starts a `Host` only for
+`host`, with no transport backends or replication. Each reader and share
+gets its own task group and 16 MiB in-memory store. Reserve the role
+before preparation; a disconnect drops just the provisional work. Log
+only activity and counts to stderr, never inputs or object identifiers.
+On stop, cancel work and close the control socket **before** replying.
+The client requires both acknowledgement and endpoint release.
+
+The [process fixtures](../../src/session/tests.rs) inject isolated control
+directories and test operations, including a live loopback transfer.
+The installed command rejects role setup until verified reader and
+confirmed snapshot workflows exist.

@@ -1,8 +1,9 @@
 # Trying the experimental `collective` command
 
-This build prints help and its version. It cannot read or share files.
-It needs no account, settings, database or running host. It creates no
-session, starts no service, opens no listener and contacts no peers.
+This build prints help and its version. On Linux and macOS you can also
+run, check and stop a foreground host. **It cannot read or share files
+yet.** No command installs a service, starts one automatically or contacts
+peers.
 
 **DRAFT PUBLIC** means the [planned preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 is for disposable public data in memory only. Loopback limits connections
@@ -40,13 +41,43 @@ mkdir "$HOME/collective-preview" &&
 
 - `help`, `-h`, `--help`: show usage and preview limits.
 - `version`, `-V`, `--version`: print the executable name and version.
+- `host` (Linux and macOS): keep a host running in this terminal.
+- `status` (Linux and macOS): check this account's sessions.
+- `stop` (Linux and macOS): close this account's sessions.
 
-Help and version take no other arguments. Success writes to standard
-output and exits `0`. Invalid input and unavailable commands (including
-`host`, `serve` and `join`) write only to standard error and exit `2`.
+These commands take no other arguments. Help, version, status and stop
+write results to standard output. Normal completion exits `0`.
+Invalid input and unavailable commands (including `serve` and `join`)
+write only to standard error and exit `2`.
 An unrecognized identifier version or hash in an otherwise valid link
 requires a compatible build (exit `5`). If writing the result fails,
 check the destination and retry (exit `1`).
+
+## Try the foreground host
+
+Run `collective host` in one terminal. It stays there and writes activity
+only to standard error. It starts empty: **0 B donated**, no peer
+listener, no announcements and no permission to serve. Only local commands
+from your operating system account can control it.
+
+In another terminal under the same account:
+
+```sh
+collective status
+collective stop
+collective status
+```
+
+`stop` waits for work to end and connections to close. If nothing is
+running, `status` and `stop` both report `Stopped` without starting a host.
+Ctrl-C in the owning terminal, termination (`SIGTERM`) or terminal loss
+(`SIGHUP`) also ends the host (interruption exits `130`). Starting again
+restores no data or permissions.
+
+A second host reports a conflict (exit `1`). If control is unsafe, stale
+or lost, expect `UNKNOWN: check the owning terminal` (exit `1`), **not**
+confirmation that the host stopped. Check that terminal before retrying.
+The command will not take over a stale socket or replay a request.
 
 ## Draft public links
 
@@ -73,7 +104,8 @@ Private, Tor-only and living collection links are unsupported.
 
 ## Remove
 
-Remove just the executable and its empty directory:
+Stop the host first. Removing the executable does not stop a running
+process. Then remove the executable and its empty installation directory:
 
 ```sh
 rm "$HOME/collective-preview/collective"

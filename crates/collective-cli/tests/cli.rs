@@ -49,6 +49,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     assert!(help.contains("Usage: collective"));
     assert!(help.contains("DRAFT PUBLIC"));
     assert!(help.contains("loopback only"));
+    assert!(help.contains("foreground host"));
     assert_eq!(run("help"), help);
     assert_eq!(run("-h"), help);
     for arg in ["--version", "-V", "version"] {
@@ -80,6 +81,11 @@ fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
     assert_rejected(&["not-for-display", "--help"], "Unknown");
     assert_rejected(&["--help", "not-for-display"], "additional arguments");
     assert_rejected(&["--version", "--tor-only"], "additional arguments");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for command in ["host", "status", "stop"] {
+        assert_rejected(&[command, "not-for-display"], "additional arguments");
+        assert_rejected(&[command, "--tor-only"], "additional arguments");
+    }
 }
 
 #[cfg(unix)]
@@ -101,7 +107,11 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
 
 #[test]
 fn unavailable_commands_never_report_a_session_or_print_a_link() {
-    for command in ["host", "status", "stop", "storage", "pin", "donation"] {
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    for command in ["host", "status", "stop"] {
+        assert_rejected(&[command], "Not available in draft preview");
+    }
+    for command in ["storage", "pin", "donation"] {
         assert_rejected(&[command], "Not available in draft preview");
     }
     assert_rejected(
