@@ -112,6 +112,18 @@ impl Comparison {
     }
 }
 
+/// The hard gate shared by small diagnostic trees and streaming catalogs.
+/// Compare the actual reachable bytes, never a digest or just the roots.
+pub(super) fn exact<P: PartialEq>(
+    left: &Graph<P>,
+    right: &Graph<P>,
+) -> Result<(bool, bool), Error> {
+    if left.profile != right.profile {
+        return Err("different public policies are not an identity comparison".into());
+    }
+    Ok((left.root == right.root, left.objects == right.objects))
+}
+
 /// Check each layer independently, even when an earlier layer already
 /// differs. Name a differing part or interior node before its changed ancestors.
 pub(super) fn compare(
@@ -119,9 +131,7 @@ pub(super) fn compare(
     (left_name, left): (&str, &Graph),
     (right_name, right): (&str, &Graph),
 ) -> Result<Comparison, Error> {
-    if left.profile != right.profile {
-        return Err("different public policies are not an identity comparison".into());
-    }
+    let (root_equal, reachable_equal) = exact(left, right)?;
     let inspect = |name: &str, graph: &Graph| {
         Nodes::read(graph).map_err(|e| format!(
             "{} seed {DATA_SEED} {} {name} {}: invalid snapshot: {e}; comparison-only, ineligible",
@@ -135,8 +145,6 @@ pub(super) fn compare(
     let files_equal = a.files == b.files && indexes_equal;
     let pages_equal = a.pages == b.pages;
     let directories_equal = a.directories == b.directories && pages_equal;
-    let root_equal = left.root == right.root;
-    let reachable_equal = left.objects == right.objects;
 
     let first = if parts_equal && files_equal && directories_equal && root_equal && reachable_equal
     {

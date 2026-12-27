@@ -163,11 +163,11 @@ pub(super) struct Inventory {
     pub largest: (String, usize),
 }
 
-fn split(path: &str) -> (&str, &str) {
+pub(super) fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-fn hash_name(hash: &mut Sha256, name: &str, directory: bool) {
+pub(super) fn hash_name(hash: &mut Sha256, name: &str, directory: bool) {
     hash.update((name.len() as u64).to_be_bytes());
     hash.update(name.as_bytes());
     hash.update(if directory { b"d" } else { b"f" });

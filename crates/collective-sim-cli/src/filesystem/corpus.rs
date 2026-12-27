@@ -2,6 +2,7 @@
 //! The flat control, history checks and edit measurements are local, not scorecards.
 
 mod chunks;
+pub(crate) mod directories;
 mod fill;
 mod flat;
 mod graph;

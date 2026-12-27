@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use collective_fs::draft::catalog::Layout;
+
 use crate::bootstrap::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::Case;
@@ -39,6 +41,12 @@ pub enum CliCommand {
     },
     FilesystemExperiment {
         case: Case,
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
+    DirectoryExperiment {
+        case: Case,
+        layout: Option<Layout>,
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
@@ -192,6 +200,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|trees>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|trees>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -224,6 +233,8 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
+       directory-experiment       Compare flat and ordered directory proofs, listings and edits\n  \
+       --layout <name>            Isolate flat or ordered for memory measurements (default: both)\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        reconnect-experiment       Compare fixed contacts and scoped updates on direct, Tor and mixed hosts\n  \
        --audit                    Check all scoped emissions and shared-host roles (reconnect-experiment only)\n  \
@@ -301,6 +312,7 @@ where
         cmd @ ("filesystem-read"
         | "filesystem-corpus"
         | "filesystem-experiment"
+        | "directory-experiment"
         | "bootstrap-experiment"
         | "reconnect-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
@@ -309,7 +321,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -318,6 +330,7 @@ where
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
     let mut case = None;
+    let mut layout = None;
     let mut output = None;
     let mut pipeline = false;
     let mut audit = false;
@@ -328,22 +341,43 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
-            "--case" if matches!(command, "filesystem-corpus" | "filesystem-experiment") => {
+            "--case"
+                if matches!(
+                    command,
+                    "filesystem-corpus" | "filesystem-experiment" | "directory-experiment"
+                ) =>
+            {
                 if case.is_some() {
                     return Err(CliError::new("duplicate --case"));
                 }
                 let name = take_flag_value(items, &mut idx, inline, flag)?;
                 case = Some(match name.as_str() {
                     "quick" => Case::Quick,
-                    "edits" => Case::Edits,
-                    "parts" => Case::Parts,
-                    "trees" => Case::Trees,
+                    "edits" if command != "directory-experiment" => Case::Edits,
+                    "parts" if command != "directory-experiment" => Case::Parts,
+                    "trees" if command != "directory-experiment" => Case::Trees,
                     "million" => Case::Million,
                     "history" if command == "filesystem-corpus" => Case::History,
                     "fill" if command == "filesystem-corpus" => Case::Fill,
                     "chunks" if command == "filesystem-corpus" => Case::Chunks,
                     _ => return Err(CliError::new(format!("unknown corpus case '{name}'"))),
                 });
+            }
+            "--layout" if command == "directory-experiment" => {
+                if layout.is_some() {
+                    return Err(CliError::new("duplicate --layout"));
+                }
+                layout = Some(
+                    match take_flag_value(items, &mut idx, inline, flag)?.as_str() {
+                        "flat" => Layout::Flat,
+                        "ordered" => Layout::Ordered,
+                        name => {
+                            return Err(CliError::new(format!(
+                                "unknown directory layout '{name}'"
+                            )));
+                        }
+                    },
+                );
             }
             "--seeds" if command == "filesystem-corpus" => {
                 return Err(CliError::new("filesystem-corpus uses fixed seeds"));
@@ -403,6 +437,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
         "filesystem-experiment" => CliCommand::FilesystemExperiment {
             case: case.unwrap_or(Case::Quick),
+            seeds,
+            output,
+        },
+        "directory-experiment" => CliCommand::DirectoryExperiment {
+            case: case.unwrap_or(Case::Quick),
+            layout,
             seeds,
             output,
         },

@@ -22,6 +22,13 @@
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad
   entry later in the list.
+- The simulation-only [catalog](../../src/draft/catalog.rs) shares the
+  flat entry rules. Keep the [ordered page codec](../../src/draft/catalog/page.rs)
+  and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)
+  aligned with the [byte rules](../../../../spec/formats/draft-ordered-directory-v0.md).
+  Verify a child against its parent's range before using it. Carry collision
+  checks across windows and rebuild edited directories from the left.
+  Neither new type belongs in the preview decoders.
 - The [path reader](../../src/draft/reader.rs) validates the entire request
   before fetching. Use the shared `path_components` rules for nonempty
   paths. Check each parent before choosing a child and its declared kind

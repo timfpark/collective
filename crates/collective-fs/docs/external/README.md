@@ -78,3 +78,20 @@ objects as well as `nodes()`. Use `Reader::read_indexed` with the same
 [grouping policy](../../../../spec/formats/draft-file-index-v0.md) and a
 range or `None` for the whole file. Ordinary reads, snapshots and the
 preview still use `file` v1 with its 256-part limit.
+
+## Directory experiments
+
+For the [simulator comparison](../../../collective-sim-cli/docs/external/directory-experiment.md)
+only, choose `Flat` or `Ordered` explicitly in
+[`draft::catalog`](../../src/draft/catalog.rs). `Layout::encode` accepts
+one directory's entries and returns the encoded pages, root last. The
+public reader takes an immutable root and the same bare-CID fetch
+boundary as the path reader above.
+
+- `lookup` verifies a path to a named reference, **not** its target.
+  A final-name miss requires a checked proof, never a failed fetch.
+- `list` starts a cursor. Consume `next` through `Ok(None)` to verify
+  the entire directory. A first window is not proof of completeness.
+- `edit` stages an insertion, deletion or rename against that edition.
+  Keep the new pages and their referenced children to reopen the new root.
+  No operation publishes data or reads a file body.

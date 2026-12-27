@@ -135,17 +135,22 @@ impl Directory {
     }
 }
 
-fn validate_entries(entries: &[DirectoryEntry]) -> Result<(), ObjectError> {
+pub(super) fn check_collision(names: &mut BTreeSet<String>, name: &str) -> Result<(), ObjectError> {
+    // Case variants need not be adjacent in byte order.
+    if !names.insert(name.to_ascii_lowercase()) {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "duplicate or case-colliding directory names",
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_entries(entries: &[DirectoryEntry]) -> Result<(), ObjectError> {
     let mut names = BTreeSet::new();
     let mut children = BTreeMap::new();
     for entry in entries {
         validate_name(&entry.name)?;
-        // Case variants need not be adjacent in byte order.
-        if !names.insert(entry.name.to_ascii_lowercase()) {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "duplicate or case-colliding directory names",
-            });
-        }
+        check_collision(&mut names, &entry.name)?;
         let child = (entry.kind, &entry.child);
         if let Some(previous) = children.insert(entry.child.cid(), child)
             && previous != child
@@ -172,8 +177,7 @@ impl EncodeEntity for Directory {
     fn encode_fields(&self, out: &mut Vec<u8>) -> Result<(), ObjectError> {
         encode_uvarint(self.entries.len() as u64, out);
         for entry in &self.entries {
-            encode_uvarint(entry.name.len() as u64, out);
-            out.extend_from_slice(entry.name.as_bytes());
+            encode_name(&entry.name, out);
             out.push(match entry.kind {
                 EntryKind::File => FILE,
                 EntryKind::Directory => DIRECTORY,
@@ -184,12 +188,39 @@ impl EncodeEntity for Directory {
     }
 }
 
+pub(super) fn encode_name(name: &str, out: &mut Vec<u8>) {
+    encode_uvarint(name.len() as u64, out);
+    out.extend_from_slice(name.as_bytes());
+}
+
+pub(super) fn decode_name(bytes: &[u8]) -> Result<(&str, &[u8]), ObjectError> {
+    let (len, tail) = decode_uvarint(bytes)?;
+    if !(1..=MAX_NAME_BYTES as u64).contains(&len) {
+        return Err(INVALID_NAME_LENGTH);
+    }
+    let (name, tail) =
+        tail.split_at_checked(len as usize)
+            .ok_or(ObjectError::MalformedEncoding {
+                detail: "truncated directory name",
+            })?;
+    let name = str::from_utf8(name).map_err(|_| ObjectError::MalformedEncoding {
+        detail: "directory name is not UTF-8",
+    })?;
+    Ok((name, tail))
+}
+
 fn decode_fields(bytes: &[u8]) -> Result<(Directory, &[u8]), ObjectError> {
-    let (count, mut rest) = decode_uvarint(bytes)?;
+    let (count, rest) = decode_uvarint(bytes)?;
     if count > MAX_ENTRIES as u64 {
         return Err(TOO_MANY_ENTRIES);
     }
-    let count = count as usize;
+    decode_entries(count as usize, rest)
+}
+
+pub(super) fn decode_entries(
+    count: usize,
+    mut rest: &[u8],
+) -> Result<(Directory, &[u8]), ObjectError> {
     if count > rest.len() / MIN_ENTRY_BYTES {
         return Err(ObjectError::MalformedEncoding {
             detail: "truncated directory entries",
@@ -197,18 +228,7 @@ fn decode_fields(bytes: &[u8]) -> Result<(Directory, &[u8]), ObjectError> {
     }
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
-        let (len, tail) = decode_uvarint(rest)?;
-        if !(1..=MAX_NAME_BYTES as u64).contains(&len) {
-            return Err(INVALID_NAME_LENGTH);
-        }
-        let (name, tail) =
-            tail.split_at_checked(len as usize)
-                .ok_or(ObjectError::MalformedEncoding {
-                    detail: "truncated directory name",
-                })?;
-        let name = str::from_utf8(name).map_err(|_| ObjectError::MalformedEncoding {
-            detail: "directory name is not UTF-8",
-        })?;
+        let (name, tail) = decode_name(rest)?;
         let (kind, tail) = match tail {
             [FILE, tail @ ..] => (EntryKind::File, tail),
             [DIRECTORY, tail @ ..] => (EntryKind::Directory, tail),
