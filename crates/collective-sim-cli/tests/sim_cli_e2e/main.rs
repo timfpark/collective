@@ -15,6 +15,7 @@
 //! - `committed_scenarios`: committed Full ADR, Stage 2 smoke, and Holdout
 //!   manifest validation, isolation, and determinism tests.
 //! - `filesystem_read`: independent snapshot reconstruction and paired replay.
+//! - `transfer`: public shard reconstruction and paired source-loss accounting.
 
 #[allow(dead_code)]
 #[path = "../../src/config/mod.rs"]
@@ -37,3 +38,4 @@ mod shard_experiment;
 mod smoke_and_compare;
 mod stage1_library;
 mod stage2_dag;
+mod transfer;

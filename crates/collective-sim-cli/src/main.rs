@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `compare`, `record`, and `history`.
+//!   `filesystem-read`, `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
@@ -37,6 +37,7 @@
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
 //! - `filesystem`: supplemental verified directory and file reads outside the scorecard.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
+//! - `transfer`: paired point and single-stream shard admissions under source loss.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
@@ -83,6 +84,7 @@ mod runner;
 mod scorecard;
 mod stage2;
 mod suite;
+mod transfer;
 
 use std::env;
 use std::fs;
@@ -115,6 +117,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
         Ok(CliCommand::FilesystemRead { seeds, output }) => {
             finish_experiment(filesystem::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::TransferExperiment { seeds, output }) => {
+            finish_experiment(transfer::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),

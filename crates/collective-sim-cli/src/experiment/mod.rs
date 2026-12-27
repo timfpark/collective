@@ -31,7 +31,7 @@ pub(crate) use args::ExperimentArgs;
 pub(crate) use placement::Placement;
 use report::Totals;
 pub(crate) use report::object;
-pub(crate) use transfer::{Node, PullError};
+pub(crate) use transfer::{Node, PointPull, PullError};
 pub(crate) use wire::peer;
 
 /// Ideal provider discovery is held constant across arms. A host enters
