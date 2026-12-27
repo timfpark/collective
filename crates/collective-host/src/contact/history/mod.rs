@@ -243,9 +243,11 @@ impl ContactHistory<'_> {
             .values()
             .find_map(|identity| match &identity.status {
                 KeyStatus::Rotated {
-                    competing: Some(other),
-                    ..
-                } if other == peer => identity.record.as_ref(),
+                    successor,
+                    competing,
+                } if successor == peer || competing.as_ref() == Some(peer) => {
+                    identity.record.as_ref().filter(|r| r.conflicting.is_some())
+                }
                 _ => None,
             })
     }

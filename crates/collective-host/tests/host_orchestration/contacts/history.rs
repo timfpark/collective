@@ -1063,3 +1063,390 @@ fn a_flushed_but_stale_backup_cannot_reset_the_issuer_counter() {
         }
     });
 }
+
+#[test]
+fn cross_purpose_same_revision_conflicts_freeze_active_keys_and_rotated_lineages_across_restart() {
+    block_on_ready(async {
+        // 1a. Active Contact at rev 8, then valid Withdrawal at rev 8 -> Frozen across restart.
+        {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let mut witness = Recovery::New;
+            let cedar = peer(1);
+            let first = host(&net, &store);
+            let mut book = proof.open(&first, &cedar, &mut witness).await;
+            proof.start(&mut book, &cedar, 10).await;
+            let moved = proof.contact(&cedar, 8, 12, b"addr-8");
+            book.receive(&cedar, &moved, time(12)).await.unwrap();
+            let route = book.resolve(&cedar, time(13)).await.unwrap();
+
+            let mut forged = proof.signed(body(&cedar, 8, 13, ContactPurpose::Withdrawal));
+            if let SignedUpdate::Owner { signature, .. } = &mut forged {
+                *signature = Bytes::from_static(b"bad-sig");
+            }
+            assert_eq!(
+                book.receive(&cedar, &forged, time(13)).await,
+                Err(ContactError::InvalidSignature.into())
+            );
+            assert!(!route.cancellation().is_cancelled());
+
+            let withdrawal = proof.signed(body(&cedar, 8, 13, ContactPurpose::Withdrawal));
+            assert_eq!(
+                book.receive(&cedar, &withdrawal, time(14)).await,
+                Err(ContactError::Frozen.into())
+            );
+            assert!(route.cancellation().is_cancelled());
+            assert_eq!(
+                book.resolve(&cedar, time(14)).await.err(),
+                Some(ContactError::Frozen.into())
+            );
+            let conflict = book.identity(&cedar).unwrap().record.clone().unwrap();
+            assert_eq!(conflict.accepted.revision, 8);
+            assert_eq!(conflict.conflicting.as_ref().unwrap().revision, 8);
+            assert_ne!(
+                conflict.conflicting.as_ref().unwrap().body_id,
+                conflict.accepted.body_id
+            );
+            let newer = proof.contact(&cedar, 9, 15, b"confirmed-9");
+            assert_eq!(
+                book.receive(&cedar, &newer, time(15)).await,
+                Err(ContactError::Frozen.into())
+            );
+            drop(book);
+            store.simulate_crash();
+
+            let second = host(&net, &store);
+            let mut book = proof.open(&second, &cedar, &mut witness).await;
+            assert_eq!(
+                book.identity(&cedar).unwrap().record.as_ref(),
+                Some(&conflict)
+            );
+            assert_eq!(
+                book.resolve(&cedar, time(16)).await.err(),
+                Some(ContactError::Frozen.into())
+            );
+            for candidate in [&moved, &withdrawal, &newer] {
+                assert_eq!(
+                    book.receive(&cedar, candidate, time(16)).await,
+                    Err(ContactError::Frozen.into())
+                );
+            }
+            let SignedUpdate::Owner { body, signature } = &newer else {
+                unreachable!()
+            };
+            let revision = ContactRevision {
+                revision: 9,
+                body_id: proof.verify_owner(body, signature).unwrap(),
+            };
+            *proof.replacement.lock().unwrap() = Some((cedar.clone(), conflict, revision.clone()));
+            book.receive(&cedar, &newer, time(16)).await.unwrap();
+            assert_eq!(
+                book.resolve(&cedar, time(16)).await.unwrap().revision,
+                revision
+            );
+        }
+
+        // 1b. Withdrawal at rev 8 first, then Contact at rev 8 -> stays permanently retired.
+        {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let mut witness = Recovery::New;
+            let cedar = peer(1);
+            let first = host(&net, &store);
+            let mut book = proof.open(&first, &cedar, &mut witness).await;
+            let route = proof.start(&mut book, &cedar, 10).await;
+            let withdrawal = proof.signed(body(&cedar, 8, 12, ContactPurpose::Withdrawal));
+            assert_eq!(
+                book.receive(&cedar, &withdrawal, time(12)).await,
+                Ok(Decision::Withdrawn)
+            );
+            assert!(route.cancellation().is_cancelled());
+            let contact_8 = proof.contact(&cedar, 8, 12, b"addr-8");
+            assert_eq!(
+                book.receive(&cedar, &contact_8, time(13)).await,
+                Err(HistoryError::Retired)
+            );
+            drop(book);
+            store.simulate_crash();
+
+            let second = host(&net, &store);
+            let mut book = proof.open(&second, &cedar, &mut witness).await;
+            assert_eq!(book.identity(&cedar).unwrap().status, KeyStatus::Withdrawn);
+            assert_eq!(
+                book.resolve(&cedar, time(14)).await.err(),
+                Some(HistoryError::Retired)
+            );
+            assert_eq!(
+                book.receive(&cedar, &contact_8, time(14)).await,
+                Err(HistoryError::Retired)
+            );
+        }
+
+        // 2a. Active Contact at rev 8, then Rotation at rev 8 -> cancels live route & freezes.
+        {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let mut witness = Recovery::New;
+            let (a, b) = (peer(1), peer(2));
+            let first = host(&net, &store);
+            let mut book = proof.open(&first, &a, &mut witness).await;
+            proof.start(&mut book, &a, 10).await;
+            let moved = proof.contact(&a, 8, 12, b"addr-8");
+            book.receive(&a, &moved, time(12)).await.unwrap();
+            let route = book.resolve(&a, time(13)).await.unwrap();
+            let rotation = proof.rotate(&a, &b, 8, 14);
+            assert_eq!(
+                book.receive(&a, &rotation, time(14)).await,
+                Err(ContactError::Frozen.into())
+            );
+            assert!(route.cancellation().is_cancelled());
+            let conflict = book.identity(&a).unwrap().record.clone().unwrap();
+            assert!(conflict.conflicting.is_some());
+            assert_eq!(
+                book.identity(&b).err(),
+                Some(HistoryError::ConfirmationRequired)
+            );
+            assert_eq!(
+                book.resolve(&a, time(14)).await.err(),
+                Some(ContactError::Frozen.into())
+            );
+            drop(book);
+            store.simulate_crash();
+
+            let second = host(&net, &store);
+            let mut book = proof.open(&second, &a, &mut witness).await;
+            assert_eq!(book.identity(&a).unwrap().record.as_ref(), Some(&conflict));
+            assert_eq!(
+                book.resolve(&a, time(15)).await.err(),
+                Some(ContactError::Frozen.into())
+            );
+            let newer = proof.contact(&a, 9, 15, b"confirmed-9");
+            assert_eq!(
+                book.receive(&a, &newer, time(15)).await,
+                Err(ContactError::Frozen.into())
+            );
+            let SignedUpdate::Owner { body, signature } = &newer else {
+                unreachable!()
+            };
+            let revision = ContactRevision {
+                revision: 9,
+                body_id: proof.verify_owner(body, signature).unwrap(),
+            };
+            *proof.replacement.lock().unwrap() = Some((a.clone(), conflict, revision.clone()));
+            book.receive(&a, &newer, time(15)).await.unwrap();
+            assert_eq!(book.resolve(&a, time(15)).await.unwrap().revision, revision);
+        }
+
+        // Pre-interruption cross-purpose conflict at rev 8 still freezes before `fresh_from`.
+        {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let mut witness = Recovery::New;
+            let (a, b) = (peer(1), peer(2));
+            let first = host(&net, &store);
+            let mut book = proof.open(&first, &a, &mut witness).await;
+            proof.start(&mut book, &a, 10).await;
+            book.receive(&a, &proof.contact(&a, 8, 12, b"addr-8"), time(12))
+                .await
+                .unwrap();
+            assert_eq!(
+                book.observe_time(Freshness::Unavailable).await,
+                Err(ContactError::UntrustedTime.into())
+            );
+            book.observe_time(time(20)).await.unwrap();
+            assert_eq!(
+                book.receive(&a, &proof.rotate(&a, &b, 8, 15), time(21))
+                    .await,
+                Err(ContactError::Frozen.into())
+            );
+            assert!(
+                book.identity(&a)
+                    .unwrap()
+                    .record
+                    .as_ref()
+                    .unwrap()
+                    .conflicting
+                    .is_some()
+            );
+            assert_eq!(
+                book.resolve(&a, time(21)).await.err(),
+                Some(ContactError::Frozen.into())
+            );
+        }
+
+        // 2b & 3. Rotated at rev 8, then valid Contact or Withdrawal at rev 8 -> suspends live tip.
+        for rival_is_contact in [true, false] {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let mut witness = Recovery::New;
+            let (a, b, c) = (peer(1), peer(2), peer(3));
+            let first = host(&net, &store);
+            let mut book = proof.open(&first, &a, &mut witness).await;
+            proof.start(&mut book, &a, 10).await;
+            book.receive(&a, &proof.rotate(&a, &b, 8, 11), time(11))
+                .await
+                .unwrap();
+            book.receive(&b, &proof.contact(&b, 1, 12, b"b"), time(12))
+                .await
+                .unwrap();
+            book.receive(&b, &proof.rotate(&b, &c, 2, 13), time(13))
+                .await
+                .unwrap();
+            let contact_c = proof.contact(&c, 1, 14, b"c");
+            book.receive(&c, &contact_c, time(14)).await.unwrap();
+            let tip = book.resolve(&c, time(15)).await.unwrap();
+            book.record_service(&tip, &Session::new(&tip), time(15))
+                .await
+                .unwrap();
+            // Even after the rotated predecessor is marked inactive, its signature suspends the tip.
+            *proof.retired.lock().unwrap() = Some(a.clone());
+
+            let mut bad_contact = proof.contact(&a, 8, 11, b"bad");
+            if let SignedUpdate::Owner { signature, .. } = &mut bad_contact {
+                *signature = Bytes::from_static(b"invalid");
+            }
+            assert_eq!(
+                book.receive(&a, &bad_contact, time(16)).await,
+                Err(ContactError::InvalidSignature.into())
+            );
+            assert!(!tip.cancellation().is_cancelled());
+
+            let rival = if rival_is_contact {
+                proof.contact(&a, 8, 11, b"stale-backup")
+            } else {
+                proof.signed(body(&a, 8, 11, ContactPurpose::Withdrawal))
+            };
+            assert_eq!(
+                book.receive(&a, &rival, time(16)).await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+            assert!(tip.cancellation().is_cancelled());
+            let dispute = book.identity(&a).unwrap().record.clone().unwrap();
+            assert!(dispute.conflicting.is_some());
+            assert_eq!(
+                book.identity(&c).unwrap().status,
+                KeyStatus::Disputed {
+                    predecessor: a.peer_id.clone(),
+                }
+            );
+            assert_eq!(book.identity(&c).unwrap().last_service, None);
+            drop(book);
+            store.simulate_crash();
+
+            let second = host(&net, &store);
+            let mut book = proof.open(&second, &a, &mut witness).await;
+            assert_eq!(book.identity(&a).unwrap().record.as_ref(), Some(&dispute));
+            assert_eq!(
+                book.resolve(&c, time(17)).await.err(),
+                Some(HistoryError::ConfirmationRequired)
+            );
+            assert_eq!(
+                book.receive(&c, &proof.contact(&c, 2, 17, b"unconfirmed"), time(17))
+                    .await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+            *proof.introduction.lock().unwrap() = Some((c.clone(), None));
+            assert_eq!(
+                book.introduce(&c, key(&c), Owner::Remote, time(17)).await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+            *proof.introduction.lock().unwrap() = Some((c.clone(), Some(dispute)));
+            book.introduce(&c, key(&c), Owner::Remote, time(18))
+                .await
+                .unwrap();
+            assert_eq!(
+                book.receive(&c, &proof.contact(&c, 2, 17, b"pre-confirm"), time(18))
+                    .await,
+                Err(ContactError::FreshEvidenceRequired.into())
+            );
+            book.receive(&c, &proof.contact(&c, 2, 18, b"fresh"), time(18))
+                .await
+                .unwrap();
+            assert!(book.resolve(&c, time(18)).await.is_ok());
+        }
+    });
+}
+
+#[test]
+fn a_disputed_uninserted_successor_still_requires_conflict_confirmation_after_reopen() {
+    block_on_ready(async {
+        for rival_is_rotation in [true, false] {
+            let net = TestNet::new();
+            let store = Arc::new(MemoryLocalStore::unlimited());
+            let proof = Arc::new(Evidence::default());
+            let (a, b, d, x) = (peer(1), peer(2), peer(4), peer(5));
+            let mut witness = Recovery::New;
+            let first = host(&net, &store);
+            let tight = HistoryLimits {
+                max_keys: 1,
+                ..LIMITS
+            };
+            let mut book = first
+                .contact_history(a.scope, a.role, tight, proof.clone(), &mut witness)
+                .await
+                .unwrap();
+            let route = proof.start(&mut book, &a, 10).await;
+            assert_eq!(
+                book.receive(&a, &proof.rotate(&a, &b, 8, 11), time(11))
+                    .await,
+                Err(HistoryError::Full)
+            );
+            assert!(route.cancellation().is_cancelled());
+            let rival = if rival_is_rotation {
+                proof.rotate(&a, &d, 8, 11)
+            } else {
+                proof.contact(&a, 8, 11, b"stale-contact")
+            };
+            assert_eq!(
+                book.receive(&a, &rival, time(12)).await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+            let dispute = book.identity(&a).unwrap().record.clone().unwrap();
+            assert!(dispute.conflicting.is_some());
+            drop(book);
+            store.simulate_crash();
+
+            let second = host(&net, &store);
+            let mut book = proof.open(&second, &a, &mut witness).await;
+            assert_eq!(
+                book.identity(&b).err(),
+                Some(HistoryError::ConfirmationRequired)
+            );
+            // Another peer cannot bypass the dispute guard by rotating to `b`.
+            proof.start(&mut book, &x, 13).await;
+            assert_eq!(
+                book.receive(&x, &proof.rotate(&x, &b, 8, 14), time(14))
+                    .await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+            assert!(book.resolve(&x, time(14)).await.is_ok());
+
+            // Introducing `b` without the recorded conflict fails.
+            *proof.introduction.lock().unwrap() = Some((b.clone(), None));
+            assert_eq!(
+                book.introduce(&b, key(&b), Owner::Remote, time(15)).await,
+                Err(HistoryError::ConfirmationRequired)
+            );
+
+            // Confirming `b` with the dispute succeeds and requires fresh post-confirmation evidence.
+            *proof.introduction.lock().unwrap() = Some((b.clone(), Some(dispute)));
+            book.introduce(&b, key(&b), Owner::Remote, time(16))
+                .await
+                .unwrap();
+            assert_eq!(
+                book.receive(&b, &proof.contact(&b, 1, 15, b"pre-dispute"), time(16))
+                    .await,
+                Err(ContactError::FreshEvidenceRequired.into())
+            );
+            book.receive(&b, &proof.contact(&b, 1, 16, b"fresh-b"), time(16))
+                .await
+                .unwrap();
+            assert!(book.resolve(&b, time(16)).await.is_ok());
+        }
+    });
+}

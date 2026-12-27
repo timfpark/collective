@@ -103,17 +103,28 @@ impl ContactHistory<'_> {
             return Err(ContactError::InactiveKey.into());
         }
         // The sole use of a rotated key is to detect conflicting evidence
-        // at its final revision. It can never install another successor.
+        // at its final revision. It can never install a route or successor.
         let rival = owner == Owner::Remote
             && matches!(known.status, KeyStatus::Rotated { .. })
-            && matches!(update, SignedUpdate::Rotation { .. })
             && known
                 .record
                 .as_ref()
                 .is_some_and(|r| r.accepted.revision == body.revision);
-        if !rival {
-            self.active(peer, owner)?;
+        if rival {
+            // For a rival, the stored binding is authoritative: the old key
+            // is already retired. Its signature can suspend, never grant, trust.
+            let record = match update {
+                SignedUpdate::Owner { signature, .. }
+                    if body.purpose == ContactPurpose::Contact =>
+                {
+                    self.routes
+                        .verify_for_conflict(peer, body, signature, now)?
+                }
+                _ => self.verify_final(update, now)?,
+            };
+            return self.check_rival(peer, update, record.accepted);
         }
+        self.active(peer, owner)?;
         if owner == Owner::Local {
             if body.purpose != ContactPurpose::Withdrawal && !self.consent(peer) {
                 return Err(HistoryError::NoConsent);
@@ -155,14 +166,27 @@ impl ContactHistory<'_> {
             return Ok(Decision::Contact(change));
         }
 
-        // For a rival, the stored binding is authoritative: the old key
-        // is already retired. Its signature can suspend, never grant, trust.
-        if !rival && !self.verifier.active_key(peer, &body.verification_key) {
+        if !self.verifier.active_key(peer, &body.verification_key) {
             return Err(ContactError::InactiveKey.into());
         }
         let record = self.verify_final(update, now)?;
-        if rival {
-            return self.check_rival(peer, update, record.accepted);
+        // Pre-interruption evidence can still prove a same-revision conflict,
+        // even across statement purposes, before checking `fresh_from`.
+        if known
+            .record
+            .as_ref()
+            .is_some_and(|r| r.accepted.revision == body.revision)
+        {
+            return match self.routes.record_conflict(peer, record.accepted) {
+                Ok(ContactUpdate::Frozen { .. }) | Err(ContactError::Frozen) => {
+                    self.identities.get_mut(&peer.peer_id).unwrap().record =
+                        self.routes.record(peer).cloned();
+                    self.invalidate(peer);
+                    Err(ContactError::Frozen.into())
+                }
+                Ok(_) => Err(ContactError::InvalidSignature.into()),
+                Err(error) => Err(error.into()),
+            };
         }
         if body.issued_at < self.routes.clock().fresh_from {
             return Err(ContactError::FreshEvidenceRequired.into());
@@ -179,7 +203,7 @@ impl ContactHistory<'_> {
                 if known
                     .record
                     .as_ref()
-                    .is_some_and(|r| body.revision <= r.accepted.revision)
+                    .is_some_and(|r| body.revision < r.accepted.revision)
                 {
                     return Err(ContactError::OlderRevision.into());
                 }
@@ -321,12 +345,12 @@ impl ContactHistory<'_> {
         if record.conflicting.is_some() {
             return Err(HistoryError::ConfirmationRequired);
         }
-        let (KeyStatus::Rotated { competing, .. }, SignedUpdate::Rotation { transition, .. }) =
-            (&mut old.status, update)
-        else {
+        let KeyStatus::Rotated { competing, .. } = &mut old.status else {
             return Err(HistoryError::Retired);
         };
-        *competing = Some(transition.successor.peer_id.clone());
+        if let SignedUpdate::Rotation { transition, .. } = update {
+            *competing = Some(transition.successor.peer_id.clone());
+        }
         record.conflicting = Some(candidate);
         let lineage = old.lineage.clone();
         // A late proof can arrive after another rotation. Suspend the live

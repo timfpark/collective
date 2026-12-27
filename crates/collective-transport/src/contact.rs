@@ -439,6 +439,54 @@ impl ContactRoutes {
         })
     }
 
+    /// Record a verified conflicting statement at the same revision (such as a
+    /// withdrawal or rotation) so routing stays frozen until an independently
+    /// confirmed higher contact revision arrives.
+    pub fn record_conflict(
+        &mut self,
+        peer: &ScopedPeer,
+        candidate: ContactRevision,
+    ) -> Result<ContactUpdate, ContactError> {
+        if candidate.body_id.is_empty() || candidate.body_id.len() > self.limits.max_bytes {
+            return Err(ContactError::InvalidBounds);
+        }
+        let entry = self
+            .entries
+            .get_mut(peer)
+            .ok_or(ContactError::UnknownPeer)?;
+        let record = &mut entry.record;
+        if candidate.revision < record.accepted.revision {
+            return Err(ContactError::OlderRevision);
+        }
+        if candidate.revision != record.accepted.revision {
+            return Err(ContactError::InvalidBounds);
+        }
+        if record.conflicting.is_some() {
+            return Err(ContactError::Frozen);
+        }
+        if candidate == record.accepted {
+            return Ok(ContactUpdate::Unchanged);
+        }
+        entry.body = None;
+        record.conflicting = Some(candidate);
+        Ok(ContactUpdate::Frozen {
+            invalidated: record.accepted.clone(),
+        })
+    }
+
+    /// Verify a contact statement against a previously trusted key binding
+    /// without requiring `active_key` or updating routes, for detecting
+    /// equivocation by a retired key at its final revision.
+    pub fn verify_for_conflict(
+        &self,
+        expected: &ScopedPeer,
+        body: &ContactBody,
+        signature: &[u8],
+        now: ContactTimeNs,
+    ) -> Result<ContactRecord, ContactError> {
+        self.verify_body(expected, body, signature, now, false)
+    }
+
     /// Return the exact signed routes, without consulting configured peers.
     pub fn resolve(
         &mut self,
@@ -460,7 +508,7 @@ impl ContactRoutes {
         if body.issued_at < self.clock.fresh_from {
             return Err(ContactError::FreshEvidenceRequired);
         }
-        self.check_bindings(body)?;
+        self.check_bindings(body, true)?;
         Ok(ResolvedContact {
             record: &entry.record,
             endpoints: &body.endpoints,
@@ -473,6 +521,17 @@ impl ContactRoutes {
         body: &ContactBody,
         signature: &[u8],
         now: ContactTimeNs,
+    ) -> Result<ContactRecord, ContactError> {
+        self.verify_body(expected, body, signature, now, true)
+    }
+
+    fn verify_body(
+        &self,
+        expected: &ScopedPeer,
+        body: &ContactBody,
+        signature: &[u8],
+        now: ContactTimeNs,
+        check_active: bool,
     ) -> Result<ContactRecord, ContactError> {
         if body.purpose != ContactPurpose::Contact {
             return Err(ContactError::WrongPurpose);
@@ -507,7 +566,7 @@ impl ContactRoutes {
             }
         }
         let valid_until = self.limits.deadline(body, now)?;
-        self.check_bindings(body)?;
+        self.check_bindings(body, check_active)?;
         let body_id = self
             .verifier
             .verify_owner(body, signature)
@@ -525,10 +584,11 @@ impl ContactRoutes {
         })
     }
 
-    fn check_bindings(&self, body: &ContactBody) -> Result<(), ContactError> {
-        if !self
-            .verifier
-            .active_key(&body.subject, &body.verification_key)
+    fn check_bindings(&self, body: &ContactBody, check_active: bool) -> Result<(), ContactError> {
+        if check_active
+            && !self
+                .verifier
+                .active_key(&body.subject, &body.verification_key)
         {
             return Err(ContactError::InactiveKey);
         }

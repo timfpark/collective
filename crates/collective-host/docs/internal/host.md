@@ -58,8 +58,10 @@ timeout leaves the original order intact.
   uncertain. The digest is local, never an edition or a peer message.
 - [`changes`](../../src/contact/history/changes.rs) delegates moves to
   [the transport verifier](../../../collective-transport/src/contact.rs).
-  Check both signatures on the same next step. A competing successor
-  freezes the live end of the chain, even after another rotation.
+  Check both signatures on the same next step. Any valid conflicting
+  statement at the same revision—across contact, withdrawal and rotation
+  purposes—freezes the active key or suspends the live end of a rotated
+  lineage, even after another rotation.
 - [`history`](../../src/contact/history/mod.rs) cancels attempts on
   invalidation. Only the time of verified service follows a proven
   rotation. Never copy sessions, permissions, balances or replica claims.

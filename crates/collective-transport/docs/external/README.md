@@ -36,7 +36,9 @@ and lookup, not the process clock or display time.
 `from_history` accepts the trusted clock state and active key records
 from [host recovery](../../../collective-host/docs/external/host.md#remember-a-serving-key).
 It installs no routes. Even an identical statement must pass `update`
-again and cannot extend its old deadline.
+again and cannot extend its old deadline. `record_conflict` and
+`verify_for_conflict` let the host freeze an accepted revision or verify a
+retired key's conflicting contact without installing endpoints.
 
 Use `record` for the revision and body identity, not for dialing. Invalidate
 work on replacement, conflict, expiry or loss of trusted time. The router's
