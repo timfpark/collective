@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
-pub(super) use endpoint::{Server, directory, occupied};
+pub(super) use endpoint::{Lease, Server, directory, occupied};
 pub(super) use file::FileRead;
 
 const VERSION: u8 = 1;

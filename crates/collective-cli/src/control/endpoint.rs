@@ -60,17 +60,46 @@ pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<Option<File>> {
     Err(ErrorKind::InvalidInput.into())
 }
 
+/// Exclusive directory lock that explicitly unlocks on release so a concurrent
+/// fork briefly retaining a copy of the descriptor cannot hold the lock open.
+pub(crate) struct Lease(Option<File>);
+
+impl Lease {
+    pub(crate) fn try_lock(file: File) -> Result<Self, (File, TryLockError)> {
+        match file.try_lock() {
+            Ok(()) => Ok(Self(Some(file))),
+            Err(error) => Err((file, error)),
+        }
+    }
+
+    fn unlock(&mut self) -> io::Result<()> {
+        match self.0.take() {
+            Some(file) => file.unlock(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// Called under the account lock. A lease without its socket, or a socket
 /// without its lease (including after a crash), is not proof of absence.
 pub(crate) fn occupied(dir: &Path) -> io::Result<bool> {
-    let Some(lease) = directory(dir, false)? else {
+    let Some(file) = directory(dir, false)? else {
         return Ok(false);
     };
-    let locked = match lease.try_lock() {
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(error)) => return Err(error),
+    let lease = match Lease::try_lock(file) {
+        Ok(lease) => Some(lease),
+        Err((_, TryLockError::WouldBlock)) => None,
+        Err((_, TryLockError::Error(error))) => return Err(error),
     };
+    let locked = lease.is_none();
     match private_socket(&dir.join(NAME)) {
         Ok(_) if locked => Ok(true),
         Err(error) if !locked && error.kind() == ErrorKind::NotFound => Ok(false),
@@ -124,7 +153,7 @@ pub(crate) async fn connect(dir: &Path) -> io::Result<UnixStream> {
 
 pub(crate) struct Server {
     pub(super) listener: UnixListener,
-    lease: File,
+    lease: Lease,
     path: PathBuf,
     bound: Option<(u64, u64)>,
 }
@@ -133,13 +162,13 @@ impl Server {
     /// Hold the directory lock from before stale-socket inspection until
     /// after cleanup. A refused connection alone never authorizes takeover.
     pub(crate) async fn bind(dir: &Path, recover_stale: bool) -> io::Result<Self> {
-        let lease = directory(dir, true)?.ok_or(ErrorKind::NotFound)?;
+        let file = directory(dir, true)?.ok_or(ErrorKind::NotFound)?;
+        let lease = match Lease::try_lock(file) {
+            Ok(lease) => lease,
+            Err((_, TryLockError::WouldBlock)) => return Err(ErrorKind::AddrInUse.into()),
+            Err((_, TryLockError::Error(error))) => return Err(error),
+        };
         let path = dir.join(NAME);
-        match lease.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(ErrorKind::AddrInUse.into()),
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
         match private_socket(&path) {
             Ok(_) if !recover_stale => return Err(ErrorKind::AddrInUse.into()),
             Ok(stale) => {

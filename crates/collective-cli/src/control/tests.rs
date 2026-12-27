@@ -291,3 +291,19 @@ async fn shutdown_never_unlinks_a_replacement_socket() {
     assert!(stopped.is_err());
     assert!(path.exists());
 }
+
+#[test]
+fn lease_unlocks_explicitly_even_when_a_duplicate_descriptor_outlives_it() {
+    let dir = PrivateDir::new();
+    let file = directory(&dir.0, false).unwrap().unwrap();
+    let inherited = file.try_clone().unwrap();
+    let lease = Lease::try_lock(file).unwrap();
+    assert!(matches!(
+        Lease::try_lock(directory(&dir.0, false).unwrap().unwrap()),
+        Err((_, fs::TryLockError::WouldBlock))
+    ));
+    drop(lease);
+    let reacquired = Lease::try_lock(directory(&dir.0, false).unwrap().unwrap()).unwrap();
+    drop(reacquired);
+    drop(inherited);
+}
