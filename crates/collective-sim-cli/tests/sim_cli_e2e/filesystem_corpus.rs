@@ -309,6 +309,91 @@ fn fill_pairs_measure_real_edits_and_charge_publication_separately() {
 }
 
 #[test]
+#[ignore = "opt-in FSX-05 paired file chunking and history trials"]
+fn chunks_compare_matched_bounds_and_positional_suffix_reuse() {
+    let text = run(&["--case=chunks"]);
+    assert_eq!(text, run(&["--case", "chunks"]));
+    let report = pinned(
+        &text,
+        "5c93e258dd062c34445732ce8c790624633ab1b0dd5d848a8912d873a991c255",
+    );
+    let experiment = report.obj()["chunking"].obj();
+    assert!(experiment["expectations_met"].as_bool());
+    let profiles = experiment["profiles"].arr();
+    assert_eq!(profiles.len(), 3);
+    let size = 8_u64 << 20;
+    for (name, count, first_cut) in [
+        ("fixed", 32, 262_144),
+        ("fastcdc-gear", 30, 81_521),
+        ("rabin64", 29, 187_080),
+    ] {
+        let profile = profiles
+            .iter()
+            .find(|p| p.obj()["algorithm"].as_str() == name)
+            .unwrap();
+        let policy = profile.obj();
+        assert!(policy["eligible"].as_bool() && policy["history_independent"].as_bool());
+        assert_eq!(policy["min_bytes"].as_u64(), 65_536);
+        assert_eq!(policy["target_bytes"].as_u64(), 262_144);
+        assert_eq!(policy["max_bytes"].as_u64(), 1 << 20);
+        let row = |id| checkpoint(profile, id);
+        let original = row("original");
+        assert_eq!(original["part_count"].as_u64(), count);
+        assert_eq!(
+            original["mean_part_bytes"].as_f64(),
+            size as f64 / count as f64
+        );
+        assert_eq!(
+            original["parts"].arr()[0].obj()["length"].as_u64(),
+            first_cut
+        );
+        for (left, right) in [
+            ("fresh:repeat", "repeat"),
+            ("original", "undo"),
+            ("original", "middle-undo"),
+            ("original", "end-undo"),
+            ("overwrite", "overwrite-via-insert"),
+        ] {
+            let pair = comparison(policy, left, right);
+            assert_eq!(pair["left_root"], pair["right_root"]);
+            assert!(pair["reachable_bytes_equal"].as_bool());
+        }
+        let insert = row("insert");
+        assert_eq!(insert["bytes_scanned"].as_u64(), size + 64);
+        assert_eq!(insert["new_unique_metadata_objects"].as_u64(), 2);
+        let suffix = insert["suffix"].obj();
+        let delta = insert["delta"].obj();
+        assert_eq!(suffix["unchanged_bytes"].as_u64(), size - 64);
+        if name == "fixed" {
+            assert!(suffix["bytes_until_resync"].is_null());
+            assert_eq!(insert["new_unique_data_objects"].as_u64(), count + 1);
+            assert_eq!(delta["retained_bytes"].as_u64(), 0);
+        } else {
+            assert_eq!(suffix["bytes_until_resync"].as_u64(), first_cut - 64);
+            assert_eq!(suffix["reused_bytes"].as_u64(), size - first_cut);
+            assert_eq!(suffix["reused_parts"].as_u64(), count - 1);
+            assert_eq!(insert["new_unique_data_objects"].as_u64(), 1);
+            assert_eq!(delta["new_unique_data_bytes"].as_u64(), first_cut + 64 + 31);
+            assert_eq!(row("constant")["forced_cuts"].as_u64(), 2);
+        }
+        assert_eq!(row("end")["suffix"].obj()["status"].as_str(), "no_resync");
+        assert_eq!(
+            row("append")["suffix"].obj()["status"].as_str(),
+            "no_suffix"
+        );
+        let zeros = row("zeroes");
+        if name == "rabin64" {
+            assert_eq!(zeros["status"].as_str(), "unsupported");
+            assert_eq!(zeros["required"].as_u64(), 257);
+            assert_eq!(zeros["maximum"].as_u64(), 256);
+            assert!(!zeros.contains_key("root_cid"));
+        } else {
+            assert_eq!(zeros["status"].as_str(), "verified");
+        }
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-01 edit, file and catalog scaling inputs"]
 fn larger_cases_keep_original_ranges_and_do_not_shrink_unsupported_inputs() {
     let edits = pinned(

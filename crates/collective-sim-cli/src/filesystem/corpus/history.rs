@@ -286,8 +286,8 @@ pub(super) fn check_fresh(graph: &Graph) -> Result<(), Error> {
             let file = graph.file(&entry.child)?;
             let length = usize::try_from(file.byte_len())?;
             let target = graph.profile.target();
-            let expected =
-                (0..graph.profile.parts(length)).map(|i| (length - i * target).min(target) as u64);
+            let expected = (0..graph.profile.fixed_parts(length))
+                .map(|i| (length - i * target).min(target) as u64);
             if !file.parts().iter().map(|p| p.length).eq(expected) {
                 return Err(format!("unexpected fresh cuts at '{}'", entry.name).into());
             }

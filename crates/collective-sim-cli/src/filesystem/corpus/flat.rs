@@ -68,8 +68,8 @@ pub(super) fn unsupported(profile: Profile, inventory: &Inventory) -> Option<Lim
             required: *width,
             maximum: MAX_ENTRIES,
         })
-    } else if profile.parts(*length) > MAX_FILE_PARTS {
-        Some(Limit::parts(file, profile.parts(*length)))
+    } else if profile.fixed_parts(*length) > MAX_FILE_PARTS {
+        Some(Limit::parts(file, profile.fixed_parts(*length)))
     } else {
         None
     }
@@ -88,7 +88,7 @@ where
     Ok(match op {
         Op::Lookup => match reader.resolve(path).await {
             Ok(Resolved::File(file)) => {
-                if file.parts().len() != profile.parts(usize::try_from(file.byte_len())?) {
+                if file.parts().len() != profile.fixed_parts(usize::try_from(file.byte_len())?) {
                     return Err(format!("unexpected flat part count at {path}").into());
                 }
                 Answer::File(file.byte_len())

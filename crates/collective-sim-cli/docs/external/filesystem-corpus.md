@@ -19,6 +19,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `million` | One million names in one directory, including a hit, a miss, the first 32 names, the full listing and a read of the last file. |
 | `history` | [Compare equivalent histories](#testing-history-independence) from different starting directories and scans, including two deliberately history-dependent writers. |
 | `fill` | [Measure file edits](#measuring-file-edits) at four initial fills, including a 64-byte prepend, overwrite and insertion, repeated edits, deletion, undo and publication. |
+| `chunks` | [Compare fixed, Gear and Rabin cuts](#comparing-content-defined-cuts) after repeated insertions near the beginning, middle and end of the same scan. |
 | `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
@@ -29,8 +30,8 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 ## Shared case format
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
-`control`, `history_independence` for `history`, `fill_factors` for `fill`
-or `file_trees` for `trees`.
+`control`, `history_independence` for `history`, `fill_factors` for `fill`,
+`chunking` for `chunks` or `file_trees` for `trees`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
@@ -171,3 +172,59 @@ count with `fixed_part_count` to separate fragmentation from initial fill.
   root). `total_work` sums both passes; imports have no edit work.
   Graph verification and read checks are separate. These local counts
   are not network costs, a scorecard or a recommendation.
+
+## Comparing content-defined cuts
+
+```sh
+cargo run --locked --release -q -p collective-sim-cli -- filesystem-corpus \
+  --case chunks --output "$TMPDIR/chunks.json"
+```
+
+Does inserting 64 bytes change the rest of an 8 MiB file? Pair
+`chunking.profiles` by checkpoint. Only the cuts in the byte stream
+vary, not shard boundaries, file or directory grouping, the 4,096-byte
+inline limit or the public encoding. The writer always scans from zero.
+Previous cuts are not needed to reproduce a file.
+
+`public-flat-v0-<algorithm>-65536-262144-1048576-v1` records the minimum,
+target and maximum in bytes. Start with zero state. Include the current
+byte before testing, first at the minimum. Cut at the maximum even without
+a match. Reset the length, fingerprint and window after each cut, never
+between input buffers. Keep a nonempty final remainder even below the
+minimum. Empty input produces no parts.
+
+| Algorithm | Boundary test |
+| --- | --- |
+| `fixed` | Cut every 262,144 bytes. |
+| `fastcdc-gear` | Update `h = (2h + table[byte]) mod 2^64` on every byte. Use the first 256 SplitMix64 outputs from state zero, [generated here](../../src/filesystem/corpus/chunks/cutter.rs). Require 19 leading zero bits before the target, 17 from the target onward. |
+| `rabin64` | Treat the last 64 bytes as a polynomial, most significant bit first, initially padded on the left with zeros. Divide over GF(2) by `0x3da3358b4dc173`. Cut when the remainder's low 18 bits are zero. |
+
+The [exact vectors](../../src/filesystem/corpus/chunks/tests.rs) use the
+first 2 MiB + 17 bytes of `original`. Each supported checkpoint checks
+one-shot cuts against 64 KiB input buffers, decodes the whole file and
+applies the [same identity gate](#comparing-histories) to clean imports,
+edits and every `same_as` pair. A mismatch fails the command.
+
+For `insert` at offset 64, all three scanned 8,388,672 bytes. Part counts
+and means below describe the **original** file, including its last part.
+
+| Cuts | Parts | Mean bytes | Bytes to realign | Suffix bytes reused | New raw data / metadata bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 32 | 262,144.0 | Never | 0 | 8,389,693 / 2,832 |
+| Gear | 30 | 279,620.3 | 81,457 | 8,307,087 | 81,616 / 2,612 |
+| Rabin | 29 | 289,262.3 | 187,016 | 8,201,528 | 187,175 / 2,538 |
+
+`suffix.bytes_until_resync` counts unchanged bytes after the patch up to
+the first shared boundary, accounting for the shift. Count only complete,
+matching parts from there to EOF. EOF alone is not a match: `no_resync`
+and `no_suffix` (append) both report `null`. On `constant-insert` all
+three reuse old CIDs without realigning. `bytes_scanned` counts one
+cutting pass over `scan.bin`, not replay or verification. `delta` counts
+new raw bytes once per CID against the parent, not all encoder work.
+`parts` lists every occurrence. `part_bytes` gives the range and nearest
+rank median and p95; `forced_cuts` counts cuts without a fingerprint hit.
+
+On 16 MiB + 1 zero bytes Rabin cuts at every minimum. Even with repeated
+CIDs, 257 parts exceed the flat limit of 256. That row is `unsupported`,
+not a smaller successful trial. Fixed and Gear need 65 and 17 parts.
+These local measurements select no winner or default.
