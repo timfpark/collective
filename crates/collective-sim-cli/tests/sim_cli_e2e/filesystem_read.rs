@@ -168,7 +168,7 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
             "{flag}"
         );
     }
-    for flag in ["--case=parts", "--layout=unknown"] {
+    for flag in ["--case=parts", "--case=sizes", "--layout=unknown"] {
         assert_eq!(
             run_cli(&["directory-experiment", flag]).status.code(),
             Some(2)
@@ -508,6 +508,165 @@ fn filesystem_experiment_measures_only_the_intersecting_parts() {
             assert_eq!(costs["metadata_objects"].as_u64(), 2);
             assert!(costs["wire_bytes_per_useful_byte"].as_f64() > 16.0);
         }
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-07 paired sizing sweeps and incremental history checks"]
+fn filesystem_sizes_pair_only_eligible_reads_and_distinguish_payload_from_wire() {
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=sizes"],
+    ));
+    let text = run_report("filesystem-experiment", &["--case=sizes", "--seeds=1000"]);
+    let result = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = result.obj();
+    assert_eq!(report["workload"], local.obj()["workload"]);
+    assert_eq!(
+        report["fixture_sha256"].as_str(),
+        "be370b577dfcb252a8eccf1e5d52e228b5b690beafe5881aecf2ce84108cdf67"
+    );
+    let layouts = report["layouts"].arr();
+    let controls = local.obj()["file_sizes"].obj()["layouts"].arr();
+    assert_eq!(layouts.len(), controls.len());
+    let inputs = report["combined_inputs"].obj();
+    assert_eq!(inputs.len(), layouts.len());
+    let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut thresholds = BTreeSet::new();
+    let mut chunk_profile = None;
+    for (index, (layout, control)) in layouts.iter().zip(controls).enumerate() {
+        let layout = layout.obj();
+        assert_eq!(&layout["control"], control);
+        let c = control.obj();
+        assert!(c["eligible"].as_bool() && c["history_independent"].as_bool());
+        let input = inputs[c["profile"].as_str()].obj();
+        assert_eq!(input["layout_index"].as_u64(), index as u64);
+        let supported = c["checkpoints"]
+            .arr()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.obj()["status"].as_str() == "verified")
+            .map(|(i, _)| i as u64);
+        assert!(
+            input["checkpoint_indices"]
+                .arr()
+                .iter()
+                .map(TestJson::as_u64)
+                .eq(supported)
+        );
+        let algorithm = c["algorithm"].as_str();
+        let fixed = algorithm == "fixed";
+        let target = c["target_bytes"].as_u64();
+        let cutoff = c["encoding"].obj()["inline_limit_bytes"].as_u64();
+        if cutoff == 4096 {
+            assert!(targets.entry(algorithm).or_default().insert(target));
+        }
+        if fixed && target == 1 << 20 {
+            assert_eq!(
+                *chunk_profile.get_or_insert(&c["chunk_profile"]),
+                &c["chunk_profile"]
+            );
+            assert!(thresholds.insert(cutoff));
+        }
+        let row = |name: &str| {
+            c["checkpoints"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .find(|r| r["id"].as_str() == name)
+                .unwrap()
+        };
+        assert_eq!(
+            row("overwrite")["root_cid"],
+            row("overwrite-via-insert")["root_cid"]
+        );
+        assert_eq!(
+            row("original")["reachable_sha256"],
+            row("undo")["reachable_sha256"]
+        );
+        let insert = row("insert");
+        assert_eq!(insert["delta"].obj()["retained_bytes"].as_u64() == 0, fixed);
+        assert_eq!(
+            insert["publication_scan_bytes"].as_u64()
+                + insert["suffix"].obj()["reused_bytes"].as_u64(),
+            (8 << 20) + 64
+        );
+        let limited = (fixed && target == 65536) || algorithm == "rabin64";
+        if limited {
+            assert_eq!(row("capacity")["part_count"].as_u64(), 256);
+            let over = row("over-capacity");
+            assert_eq!(over["status"].as_str(), "unsupported");
+            assert_eq!(over["required"].as_u64(), 257);
+            assert!(!over.contains_key("root_cid"));
+        }
+        for network in ["direct", "tor"] {
+            let profile = layout["profiles"].obj()[network].obj();
+            let stats = |op: &str, phase: &str| {
+                profile["summary"]
+                    .arr()
+                    .iter()
+                    .map(TestJson::obj)
+                    .find(|s| s["operation"].as_str() == op && s["phase"].as_str() == phase)
+                    .unwrap()
+            };
+            for phase in ["one_shot", "after_listing"] {
+                for op in [
+                    "first_64_kib",
+                    "random_range",
+                    "aligned_range",
+                    "cross_boundary_range",
+                    "sequential_read",
+                ] {
+                    let s = stats(op, phase);
+                    assert_eq!(s["verified_successes"], s["scheduled"]);
+                    assert!(
+                        s["p50_ns"].as_u64() > 0 && s["p95_ns"].as_u64() >= s["p50_ns"].as_u64()
+                    );
+                    let costs = s["costs"].obj();
+                    assert!(costs["useful_bytes_per_second"].as_f64() > 0.0);
+                    assert_eq!(
+                        costs["wire_bytes"].as_u64(),
+                        costs["wire_overhead_bytes"].as_u64() + costs["remote_body_bytes"].as_u64()
+                    );
+                    if fixed && matches!(op, "aligned_range" | "cross_boundary_range") {
+                        let leaves = if op == "aligned_range" { 1 } else { 2 };
+                        let ratio = (leaves * target) as f64 / 65536.0;
+                        assert_eq!(costs["leaf_payload_bytes_per_useful_byte"].as_f64(), ratio);
+                        assert!(costs["wire_bytes_per_useful_byte"].as_f64() > ratio);
+                    }
+                }
+                for n in [1023, 1024, 1025, 4095, 4096, 4097, 16383, 16384, 16385] {
+                    let id = format!("page_{n}");
+                    let page = stats(&id, phase);
+                    assert_eq!(page["verified_successes"].as_u64(), 1);
+                    assert_eq!(row(&id)["inline"].as_bool(), n <= cutoff);
+                    let costs = page["costs"].obj();
+                    assert_eq!(
+                        costs["inline_payload_bytes"].as_u64(),
+                        if n <= cutoff { n } else { 0 }
+                    );
+                    assert_eq!(costs["data_requests"].as_u64(), u64::from(n > cutoff));
+                }
+                let over = stats("over-capacity", phase);
+                assert_eq!(over["eligible_attempts"].as_u64(), u64::from(!limited));
+                assert_eq!(over["costs"].is_null(), limited);
+            }
+            assert_eq!(
+                stats("sequential_read", "repeat")["costs"].obj()["wire_bytes"].as_u64(),
+                0
+            );
+            assert!(
+                stats("empty_file", "one_shot")["costs"].obj()["wire_bytes_per_useful_byte"]
+                    .is_null()
+            );
+        }
+    }
+    assert_eq!(thresholds, BTreeSet::from([1024, 4096, 16384]));
+    for method in ["fixed", "fastcdc-gear", "rabin64"] {
+        assert_eq!(
+            targets[method],
+            BTreeSet::from([65536, 262144, 524288, 1048576])
+        );
     }
 }
 

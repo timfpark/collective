@@ -69,6 +69,15 @@ first. Publication is up to the caller. An error returns neither part.
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
 
+## Experimental inline cutoffs
+
+For the [sizing comparison](../../../collective-sim-cli/docs/external/filesystem-sizes.md)
+only, use `FileSchema::Inline1KiB` or `FileSchema::Inline16KiB` to build
+and decode [separate file versions](../../../../spec/formats/draft-file-cutoffs-v0.md).
+Select that same schema with `Reader::with_file_schema`. The ordinary
+`File` constructors, `File::decode`, path reader and snapshot builder
+still use v1. They do not try another cutoff when a file fails to decode.
+
 ## Experimental file indexes
 
 For simulation only, pass ordered public data references and lengths to

@@ -149,6 +149,12 @@ compares skipped bytes with the suffix reconstructed from stored parts.
 See the [negative tests](../../src/filesystem/corpus/hybrid/tests.rs)
 and [paired results](../external/filesystem-corpus.md#incremental-rechunking).
 
+The [sizing trial](../../src/filesystem/corpus/sizes.rs) shares the chunk
+preflight and history gate. Resume multipart edits from the previous
+publication. Rebuild the edited file on an inline transition. Keep
+the file version in the profile, not the cutter or the host. Only gated
+graphs feed the [network measurements and combined inputs](../external/filesystem-sizes.md).
+
 The [tree trial](../../src/filesystem/corpus/trees.rs) shares one ordered
 leaf sequence across policies and keeps each prior index for splices.
 [Measure](../../src/filesystem/corpus/trees/measure.rs) actual encodes
@@ -159,8 +165,9 @@ state. Only the opt-in reader sees the new schema. See the
 
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
-out of `Session::fetch`: derive them from directory entries and fixed
-offsets, then check the host lookups, simulated calls and flushed cache.
+out of `Session::fetch`: intersect the range with the complete ordered
+part lengths, not a nominal stride. Check the host lookups, simulated
+calls and flushed cache. Charge a shared leaf once per read.
 The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
 priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
 and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)

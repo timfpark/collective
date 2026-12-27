@@ -6,13 +6,11 @@ use std::ops::Range;
 
 use collective_fs::draft::EncodeEntity;
 use collective_fs::draft::directory::{Directory, EntryKind};
-use collective_fs::draft::file::{
-    File, FilePart, MAX_DATA_BYTES, MAX_FILE_PARTS, MAX_INLINE_BYTES,
-};
+use collective_fs::draft::file::{FilePart, MAX_DATA_BYTES, MAX_FILE_PARTS};
 use collective_object::ObjectRef;
 
 use super::super::chunks::{Policy, Scan};
-use super::super::graph::{self, Graph, Objects, Profile};
+use super::super::graph::{self, Graph, Objects};
 use super::super::{Edit, Error, SCAN};
 use crate::filesystem::DRAFT;
 
@@ -191,7 +189,8 @@ pub(in crate::filesystem::corpus) fn rewrite(old: &Graph, pass: Pass) -> Result<
     if edit.end > length {
         return Err("splice outside scan".into());
     }
-    if file.parts().is_empty() || length - edit.len() + patch.len() <= MAX_INLINE_BYTES {
+    let schema = old.profile.file_schema();
+    if file.parts().is_empty() || length - edit.len() + patch.len() <= schema.inline_limit() {
         return Err("fill comparisons require multipart inputs and outputs".into());
     }
 
@@ -237,8 +236,8 @@ pub(in crate::filesystem::corpus) fn rewrite(old: &Graph, pass: Pass) -> Result<
     let pos = edit.start - cuts[window.start];
     bytes.splice(pos..pos, patch);
 
-    let scan = match (pass, old.profile) {
-        (Pass::Incremental(_), Profile::Chunks(policy)) => Some(resume_cuts(
+    let scan = match (pass, old.profile.chunk_policy()) {
+        (Pass::Incremental(_), Some(policy)) => Some(resume_cuts(
             policy,
             old,
             parts,
@@ -246,9 +245,7 @@ pub(in crate::filesystem::corpus) fn rewrite(old: &Graph, pass: Pass) -> Result<
             &mut bytes,
             &mut work,
         )?),
-        (Pass::Hybrid(_), Profile::Chunks(policy)) => {
-            (size > policy.max).then(|| policy.scan([&bytes]))
-        }
+        (Pass::Hybrid(_), Some(policy)) => (size > policy.max).then(|| policy.scan([&bytes])),
         (Pass::Incremental(_) | Pass::Hybrid(_), _) => {
             return Err("rechunking requires a versioned chunk policy".into());
         }
@@ -290,7 +287,7 @@ pub(in crate::filesystem::corpus) fn rewrite(old: &Graph, pass: Pass) -> Result<
         return Err("incomplete edit window scan".into());
     }
     updated.extend_from_slice(&parts[window.end..]);
-    entry.child = work.ancestor(&mut store, &File::from_parts(updated)?)?;
+    entry.child = work.ancestor(&mut store, &schema.multipart(updated)?)?;
     let root = work.ancestor(&mut store, &Directory::new(entries)?)?;
     Ok(Output::Written(Layout {
         graph: Graph::reachable(old.profile, root, store)?,

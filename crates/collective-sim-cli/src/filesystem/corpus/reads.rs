@@ -15,7 +15,7 @@ use collective_sim::{HostConfig, Simulator, TraceFingerprint};
 use collective_storage::LocalStore;
 use collective_transport::TransportKind;
 
-use super::graph::{Graph, Objects};
+use super::graph::{Graph, Objects, Profile};
 use super::{Answer, Error, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
@@ -86,6 +86,7 @@ impl Plan {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Sample {
+    profile: Profile,
     start_ns: u64,
     elapsed_ns: u64,
     failure: Option<String>,
@@ -97,7 +98,12 @@ struct Sample {
     corrupt_rejections: u64,
     metadata_objects: u64,
     metadata_bytes: u64,
+    metadata_requests: u64,
+    metadata_request_bytes: u64,
     metadata_reply_bytes: u64,
+    inline_payload_bytes: u64,
+    leaf_payload_bytes: u64,
+    remote_body_bytes: u64,
     request_bytes: u64,
     reply_bytes: u64,
     useful_bytes: u64,

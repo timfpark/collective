@@ -88,7 +88,9 @@ where
     Ok(match op {
         Op::Lookup => match reader.resolve(path).await {
             Ok(Resolved::File(file)) => {
-                if file.parts().len() != profile.fixed_parts(usize::try_from(file.byte_len())?) {
+                if profile.chunk_policy().is_none()
+                    && file.parts().len() != profile.fixed_parts(usize::try_from(file.byte_len())?)
+                {
                     return Err(format!("unexpected flat part count at {path}").into());
                 }
                 Answer::File(file.byte_len())

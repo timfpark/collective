@@ -1,6 +1,8 @@
 use super::*;
+use crate::filesystem::corpus::chunks::{Algorithm, Policy};
 use crate::filesystem::corpus::{Case, Origin, PUBLISHER_BUDGET, Source, Workload, flat, ready};
 use crate::json::JsonValue as Json;
+use collective_fs::draft::file::FileSchema;
 use collective_host::{GetObjectRequest, OP_GET_OBJECT};
 use collective_sim::SimFaultAction;
 use collective_transport::Bytes;
@@ -30,6 +32,88 @@ fn group<'a>(report: &'a Json, phase: &str, kind: &str) -> &'a BTreeMap<String, 
         .map(|g| g.as_object().unwrap())
         .find(|g| g["phase"].as_str() == Some(phase) && g["operation"].as_str() == Some(kind))
         .unwrap()
+}
+
+#[test]
+fn sizing_counts_real_intersecting_leaves_not_target_strides_or_siblings() {
+    use crate::filesystem::corpus::{MIB, SCAN};
+
+    let mut w = Workload::default();
+    w.add(
+        "scan",
+        Origin::Import(vec![
+            (SCAN, Source::Binary(2 * MIB)),
+            ("sibling", Source::Text("not requested", 1)),
+        ]),
+    )
+    .unwrap();
+    w.schedule(Case::Sizes).unwrap();
+    let mut requests = w.requests;
+    requests.retain(|r| matches!(r.op, Op::List(_) | Op::Range(_, "cross_boundary_range")));
+    for (algorithm, target, leaves, payload) in [
+        (Algorithm::Fixed, MIB, 2, 2 * MIB as u64),
+        // The sixth Gear part covers the whole window across the 1 MiB mark.
+        (Algorithm::Gear, MIB / 4, 1, 253_957),
+    ] {
+        let policy = Policy::new(algorithm, WINDOW, target, MIB).unwrap();
+        let profile = Profile::Sizes(policy, FileSchema::V1);
+        let graph = profile.import(w.checkpoints[0].image.entries()).unwrap();
+        let plan = Arc::new(Plan::new(requests.clone(), vec![Some(graph)]).unwrap());
+        let run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+        let read = &run.visits[1];
+        for (sample, metadata) in [
+            (read.one_shot.as_ref().unwrap(), 2),
+            (read.after_listing.as_ref().unwrap(), 1),
+        ] {
+            assert_eq!(sample.useful_bytes, WINDOW as u64);
+            assert_eq!(sample.requests.len(), metadata + leaves);
+            assert_eq!(sample.remote_body_bytes, payload);
+            assert_eq!(sample.leaf_payload_bytes, payload);
+            assert_eq!(sample.metadata_requests, metadata as u64);
+            assert_eq!(
+                sample.reply_bytes - sample.metadata_reply_bytes,
+                payload + 31 * leaves as u64
+            );
+        }
+        let repeat = read.repeat.as_ref().unwrap();
+        assert_eq!(repeat.leaf_payload_bytes, payload);
+        assert_eq!(repeat.remote_body_bytes, 0);
+        assert!(repeat.requests.is_empty());
+    }
+}
+
+#[test]
+fn a_cutoff_changes_the_fetch_not_the_name_or_verified_content() {
+    use crate::filesystem::corpus::{MIB, SCAN};
+
+    let mut w = Workload::default();
+    w.add(
+        "page_4097",
+        Origin::Import(vec![
+            (SCAN, Source::Fill(1, 4097)),
+            ("sibling", Source::Fill(2, 4097)),
+        ]),
+    )
+    .unwrap();
+    w.schedule(Case::Sizes).unwrap();
+    let policy = Policy::new(Algorithm::Fixed, WINDOW, MIB, MIB).unwrap();
+    for (schema, inline) in [(FileSchema::V1, 0), (FileSchema::Inline16KiB, 4097)] {
+        let profile = Profile::Sizes(policy, schema);
+        let graph = profile.import(w.checkpoints[0].image.entries()).unwrap();
+        let plan = Arc::new(Plan::new(w.requests.clone(), vec![Some(graph)]).unwrap());
+        let run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+        let lookup = run.visits[1].one_shot.as_ref().unwrap();
+        assert_eq!(lookup.remote_body_bytes, inline);
+        assert_eq!(lookup.useful_bytes, 0);
+        let read = run.visits[2].one_shot.as_ref().unwrap();
+        assert_eq!(read.metadata_bytes + inline, read.metadata_reply_bytes);
+        assert_eq!(read.inline_payload_bytes, inline);
+        assert_eq!(read.leaf_payload_bytes, 4097 - inline);
+        assert_eq!(read.remote_body_bytes, 4097);
+        assert_eq!(read.useful_bytes, 4097);
+        assert_eq!(read.requests.len(), if inline == 0 { 3 } else { 2 });
+        assert_eq!(read.metadata_requests, 2);
+    }
 }
 
 #[test]

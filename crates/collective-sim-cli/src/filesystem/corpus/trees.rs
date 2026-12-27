@@ -363,14 +363,3 @@ pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {
     }
     Ok(controls)
 }
-
-pub(super) fn local(controls: Vec<Control>) -> Report {
-    let passed = controls.iter().all(|c| c.report.passed);
-    let summary = controls.iter().map(|c| c.report.summary.as_str()).collect();
-    let layouts = controls.into_iter().map(|c| c.report.json).collect();
-    Report {
-        summary,
-        passed,
-        json: object([("layouts", Json::Array(layouts))]),
-    }
-}
