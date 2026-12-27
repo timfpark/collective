@@ -24,12 +24,12 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use super::*;
 use crate::control::Attachment;
 
-const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
+pub(super) const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const LOCAL: &str = "Local cache; 0 peer requests";
 const DIRECT: &str = "Network: Direct (loopback only; not anonymous)";
 const ROOT_NAMES: &str = "archive/\npage-07.txt\nshelves/\n";
 const ARCHIVE_NAMES: &str = ".index\nA-2.txt\nempty/\nother.txt\n";
-type Objects = BTreeMap<Cid, Bytes>;
+pub(super) type Objects = BTreeMap<Cid, Bytes>;
 
 fn snapshot() -> (Cid, Objects) {
     let (root, objects) = build_snapshot(
@@ -118,11 +118,11 @@ impl PeerHandler for Publisher {
         _: OperationId,
         _: Bytes,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        panic!("reading a directory must not open a bulk stream")
+        panic!("reader must not open a bulk stream")
     }
 }
 
-async fn publish(
+pub(super) async fn publish(
     objects: Objects,
     clients: impl FnOnce(SocketAddr) + Send + 'static,
 ) -> (usize, Vec<Cid>) {
@@ -161,7 +161,7 @@ async fn publish(
     (dials, publisher.requests.into_inner().unwrap())
 }
 
-fn join(root: &Cid, name: &str, peer: SocketAddr) -> String {
+pub(super) fn join(root: &Cid, name: &str, peer: SocketAddr) -> String {
     format!(
         "join {}",
         PublicLink::new(root.clone(), name, peer).unwrap()
@@ -169,7 +169,7 @@ fn join(root: &Cid, name: &str, peer: SocketAddr) -> String {
 }
 
 impl Running {
-    fn prompt(&mut self) -> String {
+    pub(super) fn prompt(&mut self) -> String {
         let child = self.0.as_mut().unwrap();
         let mut stderr = child.stderr.take().unwrap();
         let (send, receive) = std::sync::mpsc::channel();
@@ -235,14 +235,14 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
 #[tokio::test]
 async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
     let (root, objects) = snapshot();
-    let expected = root.clone();
+    let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let mut reader = dir.spawn(&join(&root, "town", peer));
         check_notice(&reader.prompt(), &root, false, false);
         dir.conflict(&join(&root, "Town", peer));
         dir.listing("ls town", ROOT_NAMES, LOCAL);
-        let (_, failure) = dir.spawn("open town/no.txt").finish(4);
+        let (_, failure) = dir.spawn("open town/no.txt").finish(3);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
         input
             .write_all(b"open town/no.txt\nleave not-for-display\n\xff\n")
@@ -252,9 +252,9 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
             .write_all(b"leave town\nopen town/page-07.txt\nleave town\n")
             .unwrap();
         let (out, log) = reader.finish(0);
-        assert_eq!(out, "opened\n");
+        assert_eq!(out, "1890\n");
         assert!(
-            log.contains(&format!("{} (exit 4)", failure.trim())),
+            log.contains(&format!("{} (exit 3)", failure.trim())),
             "{log}"
         );
         assert!(log.contains("Not joined") && log.contains("exit 1"));
@@ -268,13 +268,13 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
         );
     })
     .await;
-    assert_eq!(recorded, (1, vec![expected]));
+    assert_eq!(recorded, (1, expected));
 }
 
 #[tokio::test]
 async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_reader() {
     let (root, objects) = snapshot();
-    let expected = root.clone();
+    let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let host = dir.spawn("host");
@@ -295,7 +295,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         dir.conflict(&join(&root, "other", peer));
         assert!(dir.spawn("ls other").finish(1).1.contains("Not joined"));
         dir.listing("ls town", ROOT_NAMES, LOCAL);
-        assert_eq!(dir.ok("open town/page-07.txt"), "opened\n");
+        assert_eq!(dir.spawn("open town/page-07.txt").finish(0).0, "1890\n");
         assert!(
             dir.ok("status")
                 .contains("Reader: joined | Serving: 1 snapshot")
@@ -312,7 +312,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         assert!(fs::read_dir(dir.0.join("a/host")).unwrap().next().is_none());
     })
     .await;
-    assert_eq!(recorded, (1, vec![expected]));
+    assert_eq!(recorded, (1, expected));
 }
 
 #[tokio::test]
@@ -487,8 +487,10 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
             "not-for-display.collective-grant".into(),
             "not-for-display.collective-bundle".into(),
         ] {
-            let (out, err) = dir.spawn(&format!("join {input}")).finish(2);
-            assert!(out.is_empty() && err.contains("No connection attempted"));
+            for command in [format!("join {input}"), format!("open {input} page")] {
+                let (out, err) = dir.spawn(&command).finish(2);
+                assert!(out.is_empty() && err.contains("No connection attempted"));
+            }
             if attached {
                 let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
                 let staged = client
@@ -496,12 +498,33 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
                     .await
                     .unwrap();
                 assert_eq!(staged.commit().await.unwrap(), Err(Rejection::InvalidLink));
+                let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
+                assert!(matches!(
+                    client
+                        .open(format!("{input} page").as_bytes())
+                        .await
+                        .unwrap(),
+                    Err(Rejection::InvalidLink)
+                ));
             }
         }
         dir.spawn(&format!("join {public} --tor-only")).finish(2);
         dir.spawn_with_policy(&format!("join {public}"), true)
             .finish(2);
+        dir.spawn_with_policy(&format!("open {public} page"), true)
+            .finish(2);
+        dir.spawn(&format!("open {public} page --tor-only"))
+            .finish(2);
+        dir.spawn(&format!("open {public} dir/../page")).finish(2);
         if let Some(host) = host {
+            let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
+            assert!(matches!(
+                client
+                    .open(format!("{public} dir/../page").as_bytes())
+                    .await
+                    .unwrap(),
+                Err(Rejection::InvalidPath)
+            ));
             assert!(dir.ok("status").contains("Reader: none"));
             dir.ok("stop");
             host.finish(0);
@@ -514,6 +537,12 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
     dir.wait_status("Foreground host");
     assert!(
         dir.spawn(&format!("join {public}"))
+            .finish(2)
+            .1
+            .contains("Tor-only")
+    );
+    assert!(
+        dir.spawn(&format!("open {public} page"))
             .finish(2)
             .1
             .contains("Tor-only")

@@ -17,6 +17,6 @@ a crate.
 | [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Sends and serves bounded HTTP/1.1 peer requests over supplied streams and provides loopback TCP connections. |
 | [`collective-sim`](./collective-sim/README.md) | `implementation` | `deterministic` | Simulates time, task scheduling, storage, and peer traffic for repeatable experiments. |
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
-| [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Joins public snapshots over loopback, lists verified directories from the `collective` reader prompt or an account-local foreground host, and includes an internal directory importer. |
+| [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Joins public snapshots over loopback, lists verified directories and opens verified files from links or a joined reader at the `collective` prompt or through account-local control, and includes an internal directory importer. |
 | [`collective-parity`](./collective-parity/README.md) | `binary` | `io` | Checks verified object exchange between two in-memory hosts over real loopback TCP. Not shipped. |
 | [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Runs simulated host workloads and scorecard comparisons, with separate experiments for filesystem reads, sharding, and recovery. |

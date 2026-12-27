@@ -1,6 +1,7 @@
 //! Foreground ownership (ADR 0019). The host and each provisional or
 //! accepted role have separate volatile stores and cancellable task groups.
 
+mod open;
 mod prompt;
 mod reader;
 mod registry;
@@ -57,6 +58,7 @@ impl Owner {
 pub(super) enum Operation<'a> {
     Start(Owner, &'a [u8]),
     Join(PublicLink),
+    OneShot(PublicLink, String),
     Reader(Action),
     Status,
     Stop,
@@ -67,6 +69,7 @@ pub(super) enum Error {
     Unknown,
     Interrupted,
     Input,
+    Output,
     Rejected(Rejection),
 }
 
@@ -88,6 +91,7 @@ impl Error {
             Self::Unknown => (1, "UNKNOWN: check the owning terminal"),
             Self::Interrupted => (130, "Interrupted."),
             Self::Input => (1, "Cannot read reader commands."),
+            Self::Output => (1, "Cannot write output. Check the destination."),
             Self::Rejected(reason) => reader::diagnostic(*reason),
         }
     }
@@ -149,6 +153,11 @@ fn run_in(
         };
         let (server, owner, input) = match selection {
             Selection::Output(output) => return Ok(Some(output)),
+            Selection::Open(client) => return tokio::select! {
+                biased;
+                () = interrupt.received() => Err(Error::Interrupted),
+                result = open::run(&operation, client) => result.map(|()| None),
+            },
             Selection::Prepared(client) => {
                 // Past this point we must await the outcome or report
                 // uncertainty, not mistake a late interrupt for cancellation.
@@ -268,7 +277,13 @@ impl Handlers for Preview {
                 let path = target.split_once('/').map_or("", |(_, path)| path);
                 Response::Listing(reader.list(host, path).await)
             }
-            _ => Response::Reply(Err(Rejection::Unavailable)),
+            Action::Open(target) => {
+                let Some((_, path)) = target.split_once('/') else {
+                    return Response::Reply(Err(Rejection::InvalidPath));
+                };
+                Response::File(open::read(host, &reader.root, path).await)
+            }
+            Action::Leave(_) => Response::Reply(Err(Rejection::Unavailable)),
         }
     }
 }
@@ -336,9 +351,10 @@ impl<F: Handlers> Sessions<F> {
             }
             Request::Command(STATUS | STOP, _) => Err(Rejection::Malformed),
             Request::Command(READER_ACTION, input) => match Action::decode(input) {
+                Some(Action::Open(_)) | None => Err(Rejection::Malformed),
                 Some(action) => return Ok(self.dispatch(&action).await),
-                None => Err(Rejection::Malformed),
             },
+            Request::Open(input) => return self.open(input).await,
             Request::Stage(op, input, confirm) if self.owner == Owner::Host => {
                 let role = match op {
                     1 => Role::Reader,

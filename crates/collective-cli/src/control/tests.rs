@@ -185,6 +185,29 @@ async fn only_a_complete_listing_reply_can_report_an_empty_directory() {
 }
 
 #[tokio::test]
+async fn file_bytes_require_a_bounded_length_and_a_complete_success_receipt() {
+    use collective_fs::draft::file::MAX_FILE_BYTES;
+    use collective_object::Cid;
+
+    let mut receipt = vec![1];
+    receipt.extend_from_slice(Cid::from_draft_sha256(b"root").as_canonical_bytes());
+    for (length, bytes, tag, metadata) in [
+        (MAX_FILE_BYTES as u32 + 1, &b""[..], 0, receipt.as_slice()),
+        (4, b"abc", 0, &receipt),
+        (3, b"abc", Rejection::Integrity as u8, &receipt),
+        (3, b"abc", 0, &receipt[..4]),
+        (0, b"", 0, &[]),
+    ] {
+        let (client, mut owner) = UnixStream::pair().unwrap();
+        owner.write_u32(length).await.unwrap();
+        owner.write_all(bytes).await.unwrap();
+        write_frame(&mut owner, tag, metadata).await.unwrap();
+        let client = Attachment(client, Instant::now() + DEADLINE);
+        assert!(client.open(b"town/page").await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
     let dir = PrivateDir::new();
     let server = Server::bind(&dir.0, false).await.unwrap();
