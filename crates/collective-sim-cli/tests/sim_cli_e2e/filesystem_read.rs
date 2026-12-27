@@ -453,3 +453,95 @@ fn filesystem_experiment_measures_only_the_intersecting_parts() {
         }
     }
 }
+
+#[test]
+#[ignore = "opt-in FSX-08 file indexes, large-file seeks and sequential reads"]
+fn filesystem_trees_pair_verified_reads_and_compare_only_representable_flat_inputs() {
+    let text = run_report("filesystem-experiment", &["--case=trees", "--seeds=1000"]);
+    let result = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = result.obj();
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=trees"],
+    ));
+    assert_eq!(report["workload"], local.obj()["workload"]);
+    assert_eq!(
+        report["fixture_sha256"].as_str(),
+        "cfac2eeb403aeed59f50a9960e87d8156b131e30c7b185466dc249cb6aa902aa"
+    );
+    let layouts = report["layouts"].arr();
+    let controls = local.obj()["file_trees"].obj()["layouts"].arr();
+    assert_eq!(layouts.len(), 3);
+    assert_eq!(controls.len(), layouts.len());
+    let mut data = BTreeMap::new();
+    for (layout, control) in layouts.iter().zip(controls) {
+        let layout = layout.obj();
+        assert_eq!(&layout["control"], control);
+        let control = control.obj();
+        let flat = control["policy"].as_str().starts_with("public-flat");
+        assert!(control["eligible"].as_bool());
+        for pair in control["comparisons"].arr() {
+            for key in [
+                "root_equal",
+                "ordered_parts_equal",
+                "file_index_levels_equal",
+                "file_nodes_equal",
+                "directory_nodes_equal",
+                "reachable_bytes_equal",
+            ] {
+                assert!(pair.obj()[key].as_bool());
+            }
+        }
+        let rows = control["checkpoints"].arr();
+        let mut unsupported = BTreeSet::new();
+        for row in rows.iter().map(TestJson::obj) {
+            let id = row["id"].as_str();
+            if flat && matches!(id, "grow" | "large") {
+                assert_eq!(row["status"].as_str(), "unsupported");
+                assert_eq!(
+                    row["required"].as_u64(),
+                    if id == "grow" { 257 } else { 4112 }
+                );
+                assert!(!row.contains_key("root_cid"));
+                unsupported.insert(id);
+            } else {
+                assert_eq!(row["status"].as_str(), "verified");
+                let digest = row["ordered_parts_sha256"].as_str();
+                assert_eq!(*data.entry(id).or_insert(digest), digest);
+            }
+        }
+        assert_eq!(unsupported.len(), if flat { 2 } else { 0 });
+        let depth = rows[0].obj()["file_level_widths"].arr().len() as u64;
+        for profile in ["direct", "tor"] {
+            let p = layout["profiles"].obj()[profile].obj();
+            let requests = report["workload"].obj()["requests"].arr();
+            let ops = p["runs"].arr()[0].obj()["operations"].arr();
+            assert_eq!(ops.len(), 4 * requests.len());
+            for (request, visit) in requests.iter().zip(ops.as_chunks::<4>().0) {
+                let id = request.obj()["checkpoint"].as_str();
+                if unsupported.contains(id) {
+                    assert!(visit.iter().all(|row| !row.obj()["eligible"].as_bool()
+                        && row.obj()["observation"].is_null()));
+                    continue;
+                }
+                assert!(visit.iter().all(|r| r.obj()["verified"].as_bool()));
+                let costs = |phase: usize| visit[phase].obj()["observation"].obj()["costs"].obj();
+                assert_eq!(costs(3)["wire_bytes"].as_u64(), 0);
+                let operation = visit[0].obj()["operation"].as_str();
+                if id == "original" && operation == "first_64_kib" {
+                    assert_eq!(costs(0)["metadata_objects"].as_u64(), depth + 2);
+                    assert_eq!(costs(0)["object_requests"].as_u64(), depth + 3);
+                    assert_eq!(costs(2)["object_requests"].as_u64(), depth + 1);
+                }
+                if operation == "sequential_read" {
+                    assert_eq!(costs(0)["useful_bytes"].as_u64(), 255 * 65536);
+                    assert!(costs(0)["useful_bytes_per_second"].as_f64() > 0.0);
+                }
+                if operation == "large_tail" {
+                    assert_eq!(costs(0)["useful_bytes"].as_u64(), 65536);
+                    assert!(costs(0)["object_requests"].as_u64() <= 7);
+                }
+            }
+        }
+    }
+}

@@ -13,8 +13,10 @@ The [reader](./src/draft/reader.rs) resolves relative paths from one
 directory, lists names without opening children and reads whole files or
 byte ranges using caller-supplied object bytes. The writer builds
 reproducible public snapshots in memory. Neither performs operating system I/O.
-The simulator can also [compare directory layouts](./docs/external/README.md#directory-experiments)
-without changing the preview's reader or writer.
+The simulator can also opt into
+[bounded file indexes](./docs/external/README.md#experimental-file-indexes)
+and [directory layout comparisons](./docs/external/README.md#directory-experiments)
+without changing the preview's reader, writer or file format.
 
 - [Public interface](./docs/external/README.md)
 - [Internal modules and tests](./docs/internal/README.md)

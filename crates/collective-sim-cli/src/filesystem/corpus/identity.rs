@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::file::FilePart;
+use collective_fs::draft::file_index::IndexEntry;
 use collective_object::Cid;
 
 use super::graph::Graph;
@@ -14,6 +15,7 @@ use super::{Case, DATA_SEED, Error, Json, object};
 #[derive(Default)]
 struct Nodes {
     parts: BTreeMap<String, Vec<FilePart>>,
+    indexes: BTreeMap<String, Vec<Vec<IndexEntry>>>,
     files: BTreeMap<String, Cid>,
     directories: BTreeMap<String, Cid>,
     pages: Vec<Cid>,
@@ -41,8 +43,9 @@ impl Nodes {
                 let child = &entry.child;
                 match entry.kind {
                     EntryKind::File => {
-                        let file = graph.file(child)?;
-                        nodes.parts.insert(path.clone(), file.parts().to_vec());
+                        let file = graph.file_layout(child)?;
+                        nodes.parts.insert(path.clone(), file.parts);
+                        nodes.indexes.insert(path.clone(), file.levels);
                         nodes.files.insert(path, child.cid().clone());
                     }
                     EntryKind::Directory => {
@@ -138,7 +141,8 @@ pub(super) fn compare(
     let a = inspect(left_name, left)?;
     let b = inspect(right_name, right)?;
     let parts_equal = a.parts == b.parts;
-    let files_equal = a.files == b.files;
+    let indexes_equal = a.indexes == b.indexes;
+    let files_equal = a.files == b.files && indexes_equal;
     let pages_equal = a.pages == b.pages;
     let directories_equal = a.directories == b.directories && pages_equal;
 
@@ -153,6 +157,19 @@ pub(super) fn compare(
             format!("part[{}]", first_index(x, y)),
             parts_json(x),
             parts_json(y),
+        ))
+    } else if let Some(path) = first_key(&a.indexes, &b.indexes)
+        && let (Some(x), Some(y)) = (a.indexes.get(path), b.indexes.get(path))
+    {
+        let level = first_index(x, y);
+        let left = x.get(level).map_or(&[][..], Vec::as_slice);
+        let right = y.get(level).map_or(&[][..], Vec::as_slice);
+        let index = first_index(left, right);
+        Some((
+            path.as_str(),
+            format!("file_index[{}][{index}]", level + 1),
+            cid_json(left.get(index).map(|e| e.child.cid())),
+            cid_json(right.get(index).map(|e| e.child.cid())),
         ))
     } else if let Some(path) = first_key(&a.files, &b.files) {
         Some((
@@ -213,7 +230,7 @@ pub(super) fn compare(
     });
     let bytes =
         |graph: &Graph| Json::uint(graph.objects.values().map(|raw| raw.len() as u64).sum());
-    let evidence = object([
+    let mut evidence = object([
         ("left_history", Json::string(left_name)),
         ("right_history", Json::string(right_name)),
         ("left_root", Json::string(left_root)),
@@ -227,5 +244,10 @@ pub(super) fn compare(
         ("reachable_bytes_equal", Json::Bool(reachable_equal)),
         ("first_difference", difference),
     ]);
+    if case == Case::Trees
+        && let Json::Object(fields) = &mut evidence
+    {
+        fields.insert("file_index_levels_equal".into(), Json::Bool(indexes_equal));
+    }
     Ok(Comparison { failure, evidence })
 }

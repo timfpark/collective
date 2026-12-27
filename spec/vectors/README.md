@@ -13,6 +13,7 @@ crates and independent decoders verify against these vectors
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for CIDs, envelopes, codecs, `ObjectRef`, and `AccessEnvelope` |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-file-v0/`](./draft-file-v0/README.md) | [`draft-file-v0.md`](../formats/draft-file-v0.md) | Inline and referenced files, repeated data, size limits, malformed fields and link mismatches |
+| [`draft-file-index-v0/`](./draft-file-index-v0/README.md) | [`draft-file-index-v0.md`](../formats/draft-file-index-v0.md) | Experimental file tree heights, cuts, repetitions, malformed nodes and parent disagreements |
 | [`draft-directory-v0/`](./draft-directory-v0/README.md) | [`draft-directory-v0.md`](../formats/draft-directory-v0.md) | Canonical directory listings, shared children, name and count limits, invalid fields, link differences and unsupported schemas |
 | [`draft-ordered-directory-v0/`](./draft-ordered-directory-v0/README.md) | [`draft-ordered-directory-v0.md`](../formats/draft-ordered-directory-v0.md) | Ordered leaf and index bytes, height and range proofs, cross-page collisions and conflicting aliases |
 | [`draft-commit-v0/`](./draft-commit-v0/README.md) | [`draft-commit-v0.md`](../formats/draft-commit-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` transcripts, and `HistoryIndex` |
@@ -23,8 +24,8 @@ crates and independent decoders verify against these vectors
 
 ## Status
 
-`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-directory-v0`,
-`draft-ordered-directory-v0`, `draft-commit-v0`, `draft-collection-v0`,
-`draft-collection-conflict-v0`,
+`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-file-index-v0`,
+`draft-directory-v0`, `draft-ordered-directory-v0`, `draft-commit-v0`,
+`draft-collection-v0`, `draft-collection-conflict-v0`,
 `draft-shard-v0`, and `draft-recovery-v0` simulation test vectors are committed
 and verified in CI. No frozen durable format vectors are committed yet.

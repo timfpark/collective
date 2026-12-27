@@ -8,6 +8,7 @@ use std::task::{Context, Poll, Waker};
 use collective_fs::EntityError;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind as Kind};
 use collective_fs::draft::file::{Data, File, FilePart};
+use collective_fs::draft::file_index::{FileIndex, Grouping, IndexNode};
 use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, FS_NAMESPACE_UUID, encode_entity};
 use collective_object::{
@@ -89,6 +90,161 @@ fn part(child: &ObjectRef, length: u64) -> FilePart {
     FilePart {
         child: child.clone(),
         length,
+    }
+}
+
+fn indexed(source: &mut Source, tree: &FileIndex) -> ObjectRef {
+    for object in tree.nodes() {
+        source.store(object.clone());
+    }
+    source.add(&directory(&[("scan", Kind::File, tree.root())]))
+}
+
+#[test]
+fn an_empty_index_is_a_file_but_not_a_data_leaf() {
+    let mut source = Source::default();
+    let empty = FileIndex::build(Grouping::Fixed, &[], DRAFT).unwrap();
+    let root = indexed(&mut source, &empty);
+    assert_eq!(
+        ready(
+            source
+                .reader(&root)
+                .read_indexed("scan", Grouping::Fixed, None)
+        ),
+        Ok(vec![])
+    );
+    source.fetched(&[&root, empty.root()]);
+
+    let broken = FileIndex::build(Grouping::Fixed, &[part(empty.root(), 1)], DRAFT).unwrap();
+    let root = indexed(&mut source, &broken);
+    assert!(matches!(
+        ready(source.reader(&root).read_indexed("scan", Grouping::Fixed, None)),
+        Err(ReadError::Entity { cid, source: EntityError::Object(ObjectError::MalformedEncoding { .. }) })
+            if &cid == empty.root().cid()
+    ));
+}
+
+#[test]
+fn indexed_seeks_fetch_only_intersecting_nodes_and_data_and_preserve_the_old_root() {
+    let mut source = Source::default();
+    let leaves: Vec<_> = (0..257_u16)
+        .map(|n| source.add(&Data::new(&n.to_be_bytes()).unwrap()))
+        .collect();
+    let parts: Vec<_> = leaves.iter().map(|r| part(r, 2)).collect();
+    let tree = FileIndex::build(Grouping::Fixed, &parts, DRAFT).unwrap();
+    let root = indexed(&mut source, &tree);
+    let file = tree.root();
+    let raw = |r: &ObjectRef| source.objects[r.cid()].as_ref().unwrap().clone();
+    let top = IndexNode::decode_root(file, &raw(file), Grouping::Fixed, DRAFT).unwrap();
+    let branch = |i: usize| &top.entries()[i].child;
+    let left = top.decode_child(0, &raw(branch(0)), DRAFT).unwrap();
+    let right = top.decode_child(1, &raw(branch(1)), DRAFT).unwrap();
+    let page = |i: usize| &left.entries()[i].child;
+    let tail = &right.entries()[0].child;
+    let read = |s: &mut Source, r| {
+        ready(
+            s.reader(&root)
+                .read_indexed("scan", Grouping::Fixed, Some(r)),
+        )
+    };
+
+    assert_eq!(read(&mut source, 0..1), Ok(vec![0]));
+    source.fetched(&[&root, file, branch(0), page(0), &leaves[0]]);
+    assert_eq!(read(&mut source, 247..248), Ok(vec![123]));
+    source.fetched(&[&root, file, branch(0), page(7), &leaves[123]]);
+    assert_eq!(read(&mut source, 512..512), Ok(vec![]));
+    source.fetched(&[&root, file]);
+    assert!(matches!(
+        read(&mut source, 514..515),
+        Err(ReadError::InvalidRange { .. })
+    ));
+    source.fetched(&[&root, file]);
+    assert_eq!(read(&mut source, 511..513), Ok(vec![255, 1]));
+    source.fetched(&[
+        &root,
+        file,
+        branch(0),
+        branch(1),
+        page(15),
+        tail,
+        &leaves[255],
+        &leaves[256],
+    ]);
+    let shorter = tree.splice(256..257, &[], DRAFT).unwrap();
+    let changed = indexed(&mut source, &shorter);
+    assert_eq!(
+        ready(
+            source
+                .reader(&changed)
+                .read_indexed("scan", Grouping::Fixed, Some(511..512))
+        ),
+        Ok(vec![255])
+    );
+    source.requests.clear();
+    let missing = source.objects.remove(branch(0).cid()).unwrap();
+    assert_eq!(read(&mut source, 513..514), Ok(vec![0]));
+    source.fetched(&[&root, file, branch(1), tail, &leaves[256]]);
+    assert_eq!(
+        read(&mut source, 1..2),
+        Err(ReadError::Fetch {
+            cid: branch(0).cid().clone(),
+            source: FetchError::UnavailableLocally
+        })
+    );
+    source.fetched(&[&root, file, branch(0)]);
+    source
+        .objects
+        .insert(branch(0).cid().clone(), Ok(Arc::from([0])));
+    assert!(matches!(
+        read(&mut source, 1..2),
+        Err(ReadError::Entity {
+            source: EntityError::Object(ObjectError::CidMismatch { .. }),
+            ..
+        })
+    ));
+    source.objects.insert(branch(0).cid().clone(), missing);
+    assert_eq!(read(&mut source, 1..2), Ok(vec![0]));
+}
+
+#[test]
+fn repeated_index_groups_and_data_are_fetched_once_but_counted_every_time() {
+    let mut source = Source::default();
+    let a = source.add(&Data::new(b"abc").unwrap());
+    let b = source.add(&Data::new(b"x").unwrap());
+    let parts: Vec<_> = [part(&a, 3), part(&b, 1)]
+        .into_iter()
+        .cycle()
+        .take(64)
+        .collect();
+    for grouping in [Grouping::Fixed, Grouping::Anchored] {
+        let tree = FileIndex::build(grouping, &parts, DRAFT).unwrap();
+        let root = indexed(&mut source, &tree);
+        let bytes = ready(source.reader(&root).read_indexed("scan", grouping, None)).unwrap();
+        assert_eq!(bytes, b"abcx".repeat(32));
+        assert_eq!(source.requests.len(), tree.nodes().count() + 3);
+        source.requests.clear();
+        assert!(matches!(
+            ready(source.reader(&root).read_file("scan")),
+            Err(ReadError::Entity {
+                source: EntityError::UnsupportedSchema { .. },
+                ..
+            })
+        ));
+        source.requests.clear();
+        let broken = FileIndex::build(grouping, &[part(&a, 2)], DRAFT).unwrap();
+        let root = indexed(&mut source, &broken);
+        assert!(matches!(
+            ready(
+                source
+                    .reader(&root)
+                    .read_indexed("scan", grouping, Some(0..1))
+            ),
+            Err(ReadError::Entity {
+                source: EntityError::Object(ObjectError::MalformedEncoding { .. }),
+                ..
+            })
+        ));
+        source.requests.clear();
     }
 }
 

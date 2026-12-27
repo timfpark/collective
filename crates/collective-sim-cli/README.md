@@ -29,9 +29,11 @@ The [public archive corpus](./docs/external/filesystem-corpus.md) generates
 shared filesystem inputs, checks the draft reader, measures file edits and
 tests whether different histories publish the same snapshot as a clean import.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
-those reads before and after browsing and with the data retained.
-The [directory experiment](./docs/external/directory-experiment.md)
-compares flat and ordered catalogs without opening any files.
+those reads before and after browsing and with the data retained. Its
+[file index comparison](./docs/external/filesystem-trees.md) keeps the
+data leaves fixed across layouts. The
+[directory experiment](./docs/external/directory-experiment.md) compares
+flat and ordered catalogs without opening any files.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

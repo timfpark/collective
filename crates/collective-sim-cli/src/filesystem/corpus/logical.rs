@@ -312,7 +312,7 @@ impl Image {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Op {
     Lookup,
     List(Option<usize>),

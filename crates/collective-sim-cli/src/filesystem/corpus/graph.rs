@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
 use collective_fs::draft::file::{Data, File, FilePart, MAX_DATA_BYTES, MAX_INLINE_BYTES};
+use collective_fs::draft::file_index::{Grouping, IndexEntry, IndexNode};
 use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, encode_entity};
 use collective_object::{
@@ -18,7 +19,7 @@ use collective_object::{
 use collective_storage::LocalStoreError;
 use sha2::{Digest, Sha256};
 
-use super::{Answer, Edit, Error, Node, Op, flat};
+use super::{Answer, Edit, Error, Node, Op, flat, trees};
 use crate::filesystem::DRAFT;
 
 pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
@@ -32,6 +33,7 @@ pub(super) enum Profile {
     SplitPage,
     Fixed(u8),
     Local(u8),
+    Trees(Option<Grouping>),
 }
 
 impl Profile {
@@ -43,6 +45,11 @@ impl Profile {
             Self::SplitPage => "public-pages3-local-split-768kib-v1".into(),
             Self::Fixed(p) => format!("public-flat-v0-fixed-{p}pct-v1"),
             Self::Local(p) => format!("public-flat-v0-local-{p}pct-recut-v1"),
+            Self::Trees(None) => "public-flat-v0-fixed-64kib-v1".into(),
+            Self::Trees(Some(Grouping::Fixed)) => "public-file-index-fixed16-64kib-v1".into(),
+            Self::Trees(Some(Grouping::Anchored)) => {
+                "public-file-index-anchored8-16-64kib-v1".into()
+            }
         }
     }
 
@@ -50,13 +57,14 @@ impl Profile {
         match self {
             Self::Flat => MAX_DATA_BYTES,
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
+            Self::Trees(_) => trees::LEAF_BYTES,
             _ => pages::TARGET,
         }
     }
 
     pub fn page_capacity(self) -> Option<usize> {
         match self {
-            Self::Flat | Self::Fixed(_) | Self::Local(_) => None,
+            Self::Flat | Self::Fixed(_) | Self::Local(_) | Self::Trees(_) => None,
             Self::Packed | Self::GrowPart | Self::SplitPage => Some(pages::CAPACITY),
         }
     }
@@ -72,6 +80,9 @@ impl Profile {
     pub fn import(self, rows: impl Iterator<Item = (String, Node)>) -> Result<Graph, Error> {
         if self == Self::Flat {
             return flat::build(rows);
+        }
+        if matches!(self, Self::Trees(_)) {
+            return Err("tree comparisons require the shared ordered leaf input".into());
         }
         let mut store = Objects::new();
         let entries = rows
@@ -146,6 +157,36 @@ pub(super) struct Graph<P = Profile> {
     pub objects: Objects,
 }
 
+/// Reconstruct the ordered occurrences from stored bytes, not the editor's
+/// memo table. `levels[0]` holds height-one nodes below the file root.
+#[derive(Default)]
+pub(super) struct FileLayout {
+    pub length: u64,
+    pub inline_bytes: usize,
+    pub parts: Vec<FilePart>,
+    pub levels: Vec<Vec<IndexEntry>>,
+}
+
+impl FileLayout {
+    fn visit(&mut self, graph: &Graph, node: IndexNode) -> Result<(), Error> {
+        for (i, entry) in node.entries().iter().enumerate() {
+            if node.height() == 1 {
+                self.parts.push(FilePart {
+                    child: entry.child.clone(),
+                    length: entry.length,
+                });
+            } else {
+                self.levels[usize::from(node.height() - 2)].push(entry.clone());
+                self.visit(
+                    graph,
+                    node.decode_child(i, graph.raw(&entry.child)?, DRAFT)?,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl<P> Graph<P> {
     /// Follow only verified links, not the writer's allocation list. Old roots
     /// and temporary batches can share the store without entering the comparison.
@@ -214,6 +255,27 @@ impl Graph {
 
     pub fn file(&self, reference: &ObjectRef) -> Result<File, Error> {
         Ok(File::decode(reference, self.raw(reference)?, DRAFT)?)
+    }
+
+    pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {
+        if let Profile::Trees(Some(grouping)) = self.profile {
+            let root = IndexNode::decode_root(reference, self.raw(reference)?, grouping, DRAFT)?;
+            let mut layout = FileLayout {
+                length: root.byte_len(),
+                levels: vec![Vec::new(); usize::from(root.height() - 1)],
+                ..FileLayout::default()
+            };
+            layout.visit(self, root)?;
+            Ok(layout)
+        } else {
+            let file = self.file(reference)?;
+            Ok(FileLayout {
+                length: file.byte_len(),
+                inline_bytes: file.inline_bytes().map_or(0, <[u8]>::len),
+                parts: file.parts().to_vec(),
+                levels: Vec::new(),
+            })
+        }
     }
 
     pub fn listing(&self) -> Result<Directory, Error> {
@@ -315,6 +377,9 @@ impl Graph {
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
         let mut reader = self.reader(path)?;
+        if matches!(self.profile, Profile::Trees(_)) {
+            return reader_answer(&mut reader, self.profile, path, op).await;
+        }
         Ok(match op {
             Op::Lookup => match reader.resolve(path).await {
                 Ok(Resolved::File(file)) => {
@@ -350,4 +415,30 @@ impl Graph {
             ),
         })
     }
+}
+
+/// Use exactly the same application reader locally and over simulated links.
+pub(super) async fn reader_answer<F, E>(
+    reader: &mut Reader<F>,
+    profile: Profile,
+    path: &str,
+    op: &Op,
+) -> Result<Answer, Error>
+where
+    F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    if let Profile::Trees(Some(grouping)) = profile
+        && matches!(op, Op::Read | Op::Range(..))
+    {
+        let range = if let Op::Range(r, _) = op {
+            Some(r.start as u64..r.end as u64)
+        } else {
+            None
+        };
+        return Ok(Answer::Bytes(
+            reader.read_indexed(path, grouping, range).await?,
+        ));
+    }
+    flat::answer(reader, profile, path, op).await
 }

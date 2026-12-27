@@ -17,6 +17,7 @@ use crate::{EntityError, RequiredRefs, Schema};
 pub mod catalog;
 pub mod directory;
 pub mod file;
+pub mod file_index;
 pub mod reader;
 pub mod snapshot;
 
@@ -129,12 +130,28 @@ pub fn decode_entity<T: RequiredRefs>(
     decoders: &[Decoder<T>],
     policy: FormatPolicy,
 ) -> Result<T, EntityError> {
+    decode_bounded(
+        reference,
+        raw_bytes,
+        decoders,
+        &ObjectBounds::DRAFT_DEFAULT,
+        policy,
+    )
+}
+
+fn decode_bounded<T: RequiredRefs>(
+    reference: &ObjectRef,
+    raw_bytes: &[u8],
+    decoders: &[Decoder<T>],
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<T, EntityError> {
     let decoded = decode_object_with_serialization(
         reference.cid(),
         raw_bytes,
         reference.key(),
         SERIALIZATION,
-        &ObjectBounds::DRAFT_DEFAULT,
+        bounds,
         policy,
     )?;
     let (envelope, header, bytes) = decoded.into_parts();
