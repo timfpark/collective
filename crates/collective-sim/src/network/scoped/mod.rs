@@ -223,7 +223,11 @@ impl SimNetwork {
         let id = scoped.next_session;
         scoped.next_session = id.checked_add(1).expect("sim session id exhausted");
         let endpoint = &target.endpoint.descriptor;
-        let service = scoped.services.get(endpoint).cloned();
+        let service = scoped
+            .services
+            .get(endpoint)
+            .filter(|s| s.listener.validity().is_current())
+            .cloned();
         let next_label = scoped.endpoint_labels.len() as u64;
         let label = *scoped
             .endpoint_labels
@@ -361,6 +365,36 @@ impl SimNetwork {
     }
 }
 
+async fn guard_local<T>(
+    host_cancel: &CancellationToken,
+    cancel: &CancellationToken,
+    work: impl Future<Output = Result<T, TransportError>>,
+) -> Result<T, TransportError> {
+    let result = select_biased! {
+        _ = host_cancel.cancelled() => return Err(TransportError::Cancelled),
+        _ = cancel.cancelled() => return Err(TransportError::Cancelled),
+        result = work => result,
+    };
+    if host_cancel.is_cancelled() || cancel.is_cancelled() {
+        return Err(TransportError::Cancelled);
+    }
+    result
+}
+
+async fn guard_remote<T>(
+    validity: &SessionValidity,
+    work: impl Future<Output = Result<T, TransportError>>,
+) -> Result<T, TransportError> {
+    let result = select_biased! {
+        _ = validity.invalidated() => return Err(TransportError::Unreachable),
+        result = work => result,
+    };
+    if !validity.is_current() {
+        return Err(TransportError::Unreachable);
+    }
+    result
+}
+
 struct Dialer<F> {
     transport: SimPeerTransport,
     kind: TransportKind,
@@ -379,21 +413,26 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Box<dyn SessionChannel>, TransportError>> {
         Box::pin(async move {
+            let host_cancel = &self.transport.host_cancel;
+            if host_cancel.is_cancelled() || cancel.is_cancelled() {
+                return Err(TransportError::Cancelled);
+            }
             let network = &self.transport.network;
             let from = self.transport.host_id();
             let link = network.begin_session(from, target, client)?;
             let listener = &link.service.listener;
-            let attempt = listener.validity().clone().cancelled_by(cancel);
-            let proofs = attempt
-                .guard(async {
-                    let call = network.prepare_call(
-                        from,
-                        self.transport.boot_generation(),
-                        Destination::Channel(&link),
-                        HANDSHAKE,
-                        None,
-                        None,
-                    )?;
+            let call = network.prepare_call(
+                from,
+                self.transport.boot_generation(),
+                Destination::Channel(&link),
+                HANDSHAKE,
+                None,
+                None,
+            )?;
+            let proofs = guard_local(
+                host_cancel,
+                &cancel,
+                guard_remote(listener.validity(), async {
                     let circuit = network.ensure_tor_circuit(&call).await?;
                     let mut transcript = SessionBinding {
                         target: target.clone(),
@@ -405,22 +444,32 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
                     network
                         .deliver_forward_leg(&call, circuit.as_ref(), bytes as u64, true)
                         .await?;
-                    attempt.check()?;
+                    if !listener.validity().is_current() {
+                        return Err(TransportError::Unreachable);
+                    }
                     transcript.target = listener.target().clone();
                     let proofs = SessionProofs {
                         server_proof: (link.service.prove)(&transcript),
                         caller_proof,
                     };
-                    let ctx = listener.accept(
-                        client.clone(),
-                        &link.binding,
-                        &proofs,
-                        link.binding.disconnected.clone(),
-                    )?;
+                    let ctx = listener
+                        .accept(
+                            client.clone(),
+                            &link.binding,
+                            &proofs,
+                            link.binding.disconnected.clone(),
+                        )
+                        .map_err(|err| {
+                            if err == TransportError::Cancelled {
+                                TransportError::Unreachable
+                            } else {
+                                err
+                            }
+                        })?;
                     let session = ctx.admitted_by(listener)?;
-                    session
-                        .validity()
-                        .guard(network.deliver_return_leg(
+                    guard_remote(
+                        session.validity(),
+                        network.deliver_return_leg(
                             call.transfer_id,
                             from,
                             call.to_host,
@@ -435,15 +484,19 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
                             proofs.server_proof.len() as u64,
                             false,
                             true,
-                        ))
-                        .await?;
-                    ctx.check()?;
+                        ),
+                    )
+                    .await?;
+                    if ctx.check().is_err() {
+                        return Err(TransportError::Unreachable);
+                    }
                     link.accepted
                         .set(ctx)
                         .expect("one handshake per connection");
                     Ok(proofs)
-                })
-                .await?;
+                }),
+            )
+            .await?;
             Ok(Box::new(Channel {
                 transport: self.transport.clone(),
                 link,

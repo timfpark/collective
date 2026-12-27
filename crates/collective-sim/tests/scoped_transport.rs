@@ -883,11 +883,198 @@ fn dropping_one_channel_leaves_other_setup_alive_until_the_machine_crashes() {
     assert_eq!(sim.active_tor_circuit_count(), 1);
     sim.crash_and_restart_host(cedar.host_id()).unwrap();
     assert_eq!(sim.active_tor_circuit_count(), 0);
-    assert!(sim.block_on(building).unwrap().unwrap().is_err());
+    assert_eq!(
+        sim.block_on(building).unwrap().unwrap().err(),
+        Some(TransportError::Unreachable)
+    );
     for (service, window) in [(&direct, reader), (&tor, writer)] {
         assert_eq!(
             sim.block_on(client.dial(service, &window)).unwrap().err(),
             Some(TransportError::Unreachable)
         );
     }
+}
+
+#[test]
+fn dialing_withdrawn_service_before_cleanup_is_unreachable_with_no_target() {
+    let mut sim = Simulator::new(SimConfig::new(61).with_trace_mode(TraceMode::Full));
+    let f = Fixture::new(&sim);
+    let pine = sim.add_host(dual()).unwrap();
+    let cedar = sim.add_host(dual()).unwrap();
+    let service = f.serve(&cedar, TOR, ServingRole::Server, b"books");
+
+    // Client holds its own independent ContactRoutes that remains valid after
+    // the server withdraws its listener.
+    let body = ContactBody {
+        purpose: ContactPurpose::Contact,
+        subject: service.route.peer().clone(),
+        verification_key: Bytes::from_static(b"key:books"),
+        revision: 7,
+        issued_at: ContactTimeNs(0),
+        expires_at: ContactTimeNs(LIFE.0),
+        endpoints: vec![ContactEndpoint {
+            descriptor: EndpointDescriptor::new(TransportKind::Tor, b"address:books".to_vec()),
+            adapter_id: Some(Bytes::from_static(b"adapter:books")),
+        }],
+    };
+    let mut client_contacts = ContactRoutes::new(
+        RoutingPolicy::dual_prefer_direct(),
+        ContactLimits {
+            max_endpoints: 1,
+            max_bytes: 512,
+            max_lifetime: LIFE,
+        },
+        Arc::new(Owner(body.clone())),
+    );
+    let now = Freshness::Trusted(ContactTimeNs(f.clock.now().0));
+    let _ = client_contacts
+        .update(service.route.peer(), body, b"signed", now)
+        .unwrap();
+    let client_route = client_contacts
+        .session_route(service.route.peer(), now, f.clock.clone())
+        .unwrap();
+
+    sim.run_until_stalled().unwrap();
+
+    let client = f.client(&pine);
+    let mut owner = f.windows(&pine, "reader");
+    let window = owner.reader(b"books", client_route.peer());
+    let listener = service.probe.listener.clone();
+    let router = client.router.clone();
+    let policy = client.policy.clone();
+
+    // Withdraw and dial within the same task so begin_session runs before the
+    // asynchronous listener monitor removes the service entry.
+    let result = sim
+        .block_on(async move {
+            listener.withdraw();
+            router
+                .open_session(
+                    &client_route,
+                    0,
+                    &window,
+                    &policy,
+                    InstantNs::MAX,
+                    &CancellationToken::new(),
+                )
+                .await
+        })
+        .unwrap();
+    assert_eq!(result.err(), Some(TransportError::Unreachable));
+    assert_eq!(sim.active_tor_circuit_count(), 0);
+
+    let events = sim.scoped_events();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        events[0].kind,
+        ScopedEventKind::Dial { to: None, .. }
+    ));
+    assert!(matches!(events[1].kind, ScopedEventKind::Closed));
+}
+
+#[test]
+fn mid_dial_remote_invalidation_is_unreachable_while_local_cancel_is_cancelled() {
+    let mut sim = Simulator::new(SimConfig::new(73).with_trace_mode(TraceMode::Full));
+    let f = Fixture::new(&sim);
+    let slow_direct = LinkProfile::ideal()
+        .with_base_rtt(DurationNs::from_millis(20))
+        .with_max_jitter(DurationNs::ZERO);
+    let tor = TorCircuitProfile::standard()
+        .with_circuit_setup_delay(DurationNs::from_millis(20))
+        .with_circuit_setup_jitter(DurationNs::ZERO)
+        .with_base_rtt(DurationNs::from_millis(2))
+        .with_max_jitter(DurationNs::ZERO)
+        .with_per_circuit_bps(0);
+    let cfg = || HostConfig::new(4096).with_dual_profile(slow_direct, tor, false);
+    let pine = sim.add_host(cfg()).unwrap();
+    let cedar = sim.add_host(cfg()).unwrap();
+
+    let tor_service = f.serve(&cedar, TOR, ServingRole::Server, b"tor-withdraw");
+    let direct_service = f.serve(
+        &cedar,
+        ContactScope::PublicDirect,
+        ServingRole::Server,
+        b"direct-return",
+    );
+    let live_service = f.serve(&cedar, TOR, ServingRole::Server, b"live");
+    let client = f.client(&pine);
+    let mut owner = f.windows(&pine, "client");
+
+    // 1. Remote listener withdrawal during Tor circuit setup -> Unreachable.
+    let w_tor = owner.publication(b"books", tor_service.route.peer());
+    let dial_tor = sim
+        .spawn_scenario(client.dial(&tor_service, &w_tor))
+        .unwrap();
+    sim.run_for(DurationNs::from_millis(5)).unwrap();
+    tor_service.probe.listener.withdraw();
+    assert_eq!(
+        sim.block_on(dial_tor).unwrap().unwrap().err(),
+        Some(TransportError::Unreachable)
+    );
+    assert_eq!(sim.active_tor_circuit_count(), 0);
+
+    // 2. Remote listener/session invalidation during return leg -> Unreachable.
+    let w_direct = owner.publication(b"books", direct_service.route.peer());
+    let dial_direct = sim
+        .spawn_scenario(client.dial(&direct_service, &w_direct))
+        .unwrap();
+    sim.run_for(DurationNs::from_millis(15)).unwrap();
+    assert!(cedar.transport().telemetry().tx_bytes > 0);
+    direct_service.probe.listener.withdraw();
+    assert_eq!(
+        sim.block_on(dial_direct).unwrap().unwrap().err(),
+        Some(TransportError::Unreachable)
+    );
+
+    // 3. Local caller cancellation mid-dial -> Cancelled.
+    let w_cancel = owner.publication(b"books", live_service.route.peer());
+    let cancel = CancellationToken::new();
+    let router = client.router.clone();
+    let policy = client.policy.clone();
+    let route = live_service.route.clone();
+    let cancel_for_task = cancel.clone();
+    let dial_cancel = sim
+        .spawn_scenario(async move {
+            router
+                .open_session(
+                    &route,
+                    0,
+                    &w_cancel,
+                    &policy,
+                    InstantNs::MAX,
+                    &cancel_for_task,
+                )
+                .await
+        })
+        .unwrap();
+    sim.run_for(DurationNs::from_millis(5)).unwrap();
+    cancel.cancel();
+    assert_eq!(
+        sim.block_on(dial_cancel).unwrap().unwrap().err(),
+        Some(TransportError::Cancelled)
+    );
+    assert_eq!(sim.active_tor_circuit_count(), 0);
+
+    // 4. Local caller host crash mid-dial and stale-boot dial -> Cancelled.
+    let w_crash = owner.publication(b"books", live_service.route.peer());
+    let dial_crash = sim
+        .spawn_scenario(client.dial(&live_service, &w_crash))
+        .unwrap();
+    sim.run_for(DurationNs::from_millis(5)).unwrap();
+    sim.crash_and_restart_host(pine.host_id()).unwrap();
+    assert_eq!(
+        sim.block_on(dial_crash).unwrap().unwrap().err(),
+        Some(TransportError::Cancelled)
+    );
+    assert_eq!(
+        sim.block_on(client.dial(&live_service, &w_crash))
+            .unwrap()
+            .err(),
+        Some(TransportError::Cancelled)
+    );
+    assert!(
+        !sim.scoped_events()
+            .iter()
+            .any(|event| matches!(event.kind, ScopedEventKind::Established { .. }))
+    );
 }

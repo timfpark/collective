@@ -45,7 +45,7 @@ pub struct SimPeerTransport {
     host_id: HostId,
     boot_generation: u64,
     clock: SimClock,
-    host_cancel: CancellationToken,
+    pub(super) host_cancel: CancellationToken,
     pub(super) network: Arc<SimNetwork>,
 }
 
