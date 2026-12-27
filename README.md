@@ -76,10 +76,11 @@ You can [install and remove the experimental `collective` command](./crates/coll
 without administrator access. On Linux and macOS, `collective join <link>`
 verifies a public snapshot's root directory over loopback and keeps it in
 memory. It stays at a reader prompt unless you already started a foreground
-`collective host`. Check either session with `collective status` and end it
-with `collective stop` or Ctrl-C in the owning terminal. Joining donates
-no space and serves nothing. Opening files and sharing snapshots are not
-available yet.
+`collective host`. Use `ls town` at the prompt or `collective ls town` in
+another shell to list a joined snapshot named `town` without fetching its
+files. Check either session with `collective status` and end it with
+`collective stop` or Ctrl-C in the owning terminal. Joining donates no space
+and serves nothing. Opening files and sharing snapshots are not available yet.
 
 ## Repository layout
 

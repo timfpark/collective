@@ -2,21 +2,57 @@
 //! The reader's host retains the verified raw bytes and its sole peer route.
 
 use std::io::{self, Write};
+use std::time::Duration;
 
 use collective_fs::EntityError;
-use collective_fs::draft::directory::{Directory, EntryKind, validate_name};
+use collective_fs::draft::directory::{Directory, EntryKind, MAX_ENTRIES, validate_name};
+use collective_fs::draft::reader::{ReadError as PathError, Reader};
 use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
 use collective_host::{Host, PeerClientError, ReadError};
 use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use collective_transport::TransportError;
+use tokio::time::timeout;
 
 use super::{Error, Rejection, Session, engine, registry};
+use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
 pub(super) struct Joined {
     pub(super) alias: String,
     pub(super) root: Cid,
     first_file: Option<String>,
+}
+
+/// The same root-relative walk verifies a join (`""`) and a later listing.
+/// Count only bytes fetched from the peer, not lookups satisfied from RAM.
+async fn read_directory(host: &Host, root: &Cid, path: &str) -> Reply<(Directory, u64)> {
+    let mut transferred = 0;
+    let mut reader = Reader::new(
+        ObjectRef::public(root.clone()),
+        FormatPolicy::AllowDraft,
+        async |cid| {
+            let fetched = host.fetch_object_bytes(cid).await?;
+            transferred += fetched.telemetry.bytes_fetched;
+            Ok::<_, ReadError>(fetched.raw_bytes)
+        },
+    )
+    .map_err(object_error)?;
+    // Leave time to report a timeout even when several hops were slow.
+    let directory = timeout(DEADLINE - Duration::from_millis(250), reader.list(path))
+        .await
+        .map_err(|_| Rejection::TimedOut)?
+        .map_err(|error| match error {
+            PathError::InvalidPath(_) | PathError::InvalidRange { .. } => Rejection::InvalidPath,
+            PathError::NameAbsent { .. } => Rejection::NameAbsent,
+            PathError::WrongKind { .. } => Rejection::NotDirectory,
+            PathError::Fetch { source, .. } => fetch_error(source),
+            PathError::Entity { source, .. } => match source {
+                EntityError::UnsupportedSchema { .. } => Rejection::UnsupportedFormat,
+                EntityError::Object(source) => object_error(source),
+                EntityError::ConflictingDecoders { .. } => Rejection::Failed,
+            },
+        })?;
+    Ok((directory, transferred))
 }
 
 pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session, u64), Rejection> {
@@ -29,24 +65,11 @@ pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session
             LinkError::UnsupportedCid => Rejection::UnsupportedCid,
         })?;
     let host = engine(parent, Some(&link))?;
-    let fetched = host
-        .fetch_object_bytes(link.root())
-        .await
-        .map_err(fetch_error)?;
-    let directory = Directory::decode(
-        &ObjectRef::public(link.root().clone()),
-        fetched.raw_bytes(),
-        FormatPolicy::AllowDraft,
-    )
-    .map_err(|error| match error {
-        EntityError::UnsupportedSchema { .. } => Rejection::UnsupportedFormat,
-        EntityError::Object(source) => object_error(source),
-        EntityError::ConflictingDecoders { .. } => Rejection::Failed,
-    })?;
+    let (directory, transferred) = read_directory(&host, link.root(), "").await?;
     let reader = Joined {
         // The exclusive reader reservation rules out every occupied alias.
         alias: link.available_alias(&[]),
-        root: fetched.cid,
+        root: link.root().clone(),
         first_file: directory
             .entries()
             .iter()
@@ -58,11 +81,27 @@ pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session
             host,
             reader: Some(reader),
         },
-        fetched.telemetry.bytes_fetched,
+        transferred,
     ))
 }
 
 impl Joined {
+    pub(super) async fn list(&self, host: &Host, path: &str) -> Reply<Listing> {
+        let (directory, transferred) = read_directory(host, &self.root, path).await?;
+        let mut lines = Vec::new();
+        for entry in directory.entries() {
+            lines.extend_from_slice(entry.name.as_bytes());
+            if entry.kind == EntryKind::Directory {
+                lines.push(b'/');
+            }
+            lines.push(b'\n');
+        }
+        Ok(Listing {
+            from_peer: transferred != 0,
+            lines,
+        })
+    }
+
     /// A private control reply, not a log message or a public link. Send no
     /// endpoint, file contents, other names or arbitrary terminal text.
     pub(super) fn receipt(&self, share: u8) -> Vec<u8> {
@@ -74,6 +113,30 @@ impl Joined {
             reply.extend_from_slice(name.as_bytes());
         }
         reply
+    }
+}
+
+impl Listing {
+    /// Check the complete control reply before sending any names to a terminal.
+    pub(super) fn output(self) -> Result<Vec<u8>, Error> {
+        let text = str::from_utf8(&self.lines).map_err(|_| Error::Unknown)?;
+        if (!text.is_empty() && !text.ends_with('\n'))
+            || text.split_terminator('\n').enumerate().any(|(i, line)| {
+                i >= MAX_ENTRIES || validate_name(line.strip_suffix('/').unwrap_or(line)).is_err()
+            })
+        {
+            return Err(Error::Unknown);
+        }
+        let source = if self.from_peer {
+            "Network: Direct (loopback only; not anonymous)"
+        } else {
+            "Local cache; 0 peer requests"
+        };
+        writeln!(io::stderr(), "DRAFT PUBLIC | {source}")?;
+        if text.is_empty() {
+            writeln!(io::stderr(), "Verified empty directory.")?;
+        }
+        Ok(self.lines)
     }
 }
 
@@ -209,21 +272,27 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
     match reason {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
         Rejection::Failed => (1, "Cannot start this session."),
-        Rejection::NotJoined => (1, "Not joined. Check 'collective status'."),
+        Rejection::NotJoined => (
+            1,
+            "Not joined. Check 'collective status' or use 'collective join <public-link>'.",
+        ),
         Rejection::InvalidLink => (2, "Invalid link. No connection attempted."),
+        Rejection::InvalidPath => (2, crate::LS_USAGE),
         Rejection::TorOnly => (2, "Tor-only policy unsupported. No connection attempted."),
         Rejection::Unavailable => (
             2,
             "Not available in draft preview. No connection attempted.",
         ),
+        Rejection::NameAbsent => (
+            3,
+            "No such name in the verified directory. Check spelling and case.",
+        ),
+        Rejection::NotDirectory => (3, "Not a directory. A path component names a file."),
         Rejection::Unreachable => (4, "Unavailable from peers: unreachable."),
         Rejection::NotHeld => (4, "Unavailable from peers: not held."),
         Rejection::TimedOut => (4, "Unavailable from peers: timed out."),
         Rejection::PeerFailure => (4, "Unavailable from peers: request failed."),
-        Rejection::UnsupportedCid => (
-            5,
-            "Unsupported CID format; update required. No connection attempted.",
-        ),
+        Rejection::UnsupportedCid => (5, "Unsupported CID format; update required."),
         Rejection::UnsupportedFormat => {
             (5, "Bytes intact; cannot read this format. Update required.")
         }

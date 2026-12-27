@@ -244,7 +244,7 @@ trait Handlers {
         input: &[u8],
         parent: Option<&Host>,
     ) -> Result<(Session, u64), Rejection>;
-    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply;
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response;
 }
 
 struct Preview;
@@ -262,8 +262,14 @@ impl Handlers for Preview {
         }
     }
 
-    async fn read(&self, _: &Host, _: &reader::Joined, _: &Action) -> Reply {
-        Err(Rejection::Unavailable)
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
+        match action {
+            Action::List(target) => {
+                let path = target.split_once('/').map_or("", |(_, path)| path);
+                Response::Listing(reader.list(host, path).await)
+            }
+            _ => Response::Reply(Err(Rejection::Unavailable)),
+        }
     }
 }
 
@@ -366,7 +372,7 @@ impl<F: Handlers> Sessions<F> {
         if matches!(action, Action::Leave(_)) && self.owner == Owner::Standalone(Role::Reader) {
             return Response::Stop;
         }
-        Response::Reply(self.handlers.read(host, reader, action).await)
+        self.handlers.read(host, reader, action).await
     }
 
     async fn activate(

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 
-use super::{Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP};
+use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP};
 use crate::control::{self, Attachment, Rejection, Server};
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
@@ -98,7 +98,14 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             };
             let client = Attachment::connect(&root.join(owner.directory())).await?;
             drop(gate);
-            let reply = client.command(READER_ACTION, &action.encode()).await??;
+            let reply = if matches!(action, Action::List(_)) {
+                client
+                    .listing(READER_ACTION, &action.encode())
+                    .await??
+                    .output()?
+            } else {
+                client.command(READER_ACTION, &action.encode()).await??
+            };
             return Ok(Selection::Output(reply));
         }
         Operation::Status => return Ok(Selection::Output(status.display().into_bytes())),

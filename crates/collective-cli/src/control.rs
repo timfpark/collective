@@ -1,5 +1,7 @@
 //! One account-local exchange per Unix stream. Ordinary commands and replies
 //! are version, operation (reply: status), big-endian u16 length, body and EOF.
+//! A successful listing uses LISTING, peer-use flag, big-endian u32 length,
+//! lines and EOF: 256 names with directory markers can exceed even u16::MAX.
 //! A staged operation instead holds the client's write half open during work.
 //! Only READY -> COMMIT + EOF can promote that work to owner state.
 
@@ -13,6 +15,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use collective_fs::draft::directory::{MAX_ENTRIES, MAX_NAME_BYTES};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -22,9 +25,11 @@ pub(super) use endpoint::{Server, directory, occupied};
 
 const VERSION: u8 = 1;
 const STAGED: u8 = 2;
+const LISTING: u8 = 3;
 const READY: u8 = b'R';
 const COMMIT: u8 = b'C';
 const MAX_BODY: usize = 16 * 1024;
+const MAX_LISTING_BYTES: usize = MAX_ENTRIES * (MAX_NAME_BYTES + 2);
 const MAX_EXCHANGES: usize = 16;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 
@@ -48,9 +53,17 @@ pub(super) enum Rejection {
     LinkMismatch = 16,
     NotJoined = 17,
     Unavailable = 18,
+    InvalidPath = 19,
+    NameAbsent = 20,
+    NotDirectory = 21,
 }
 
-pub(super) type Reply = Result<Vec<u8>, Rejection>;
+pub(super) type Reply<T = Vec<u8>> = Result<T, Rejection>;
+
+pub(super) struct Listing {
+    pub(super) from_peer: bool,
+    pub(super) lines: Vec<u8>,
+}
 
 pub(super) enum Request<'a> {
     Command(u8, &'a [u8]),
@@ -59,6 +72,7 @@ pub(super) enum Request<'a> {
 
 pub(super) enum Response {
     Reply(Reply),
+    Listing(Reply<Listing>),
     Stop,
 }
 
@@ -78,10 +92,14 @@ async fn write_frame(stream: &mut UnixStream, tag: u8, body: &[u8]) -> io::Resul
 }
 
 async fn read_frame(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+    read_bounded(stream, 4 + MAX_BODY).await
+}
+
+async fn read_bounded(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
     let mut frame = Vec::new();
     // Read one byte beyond the largest valid frame, never an unbounded EOF.
     stream
-        .take((4 + MAX_BODY + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut frame)
         .await?;
     Ok(frame)
@@ -117,8 +135,11 @@ pub(super) async fn request(dir: &Path, operation: u8, body: &[u8]) -> io::Resul
 }
 
 async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
-    let frame = read_frame(stream).await?;
-    match decode(&frame) {
+    decode_reply(&read_frame(stream).await?)
+}
+
+fn decode_reply(frame: &[u8]) -> io::Result<Reply> {
+    match decode(frame) {
         Ok((0, data)) => Ok(Ok(data.to_vec())),
         Ok((1, [])) => Ok(Err(Rejection::Malformed)),
         Ok((2, [])) => Ok(Err(Rejection::Unsupported)),
@@ -138,6 +159,9 @@ async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
         Ok((16, [])) => Ok(Err(Rejection::LinkMismatch)),
         Ok((17, [])) => Ok(Err(Rejection::NotJoined)),
         Ok((18, [])) => Ok(Err(Rejection::Unavailable)),
+        Ok((19, [])) => Ok(Err(Rejection::InvalidPath)),
+        Ok((20, [])) => Ok(Err(Rejection::NameAbsent)),
+        Ok((21, [])) => Ok(Err(Rejection::NotDirectory)),
         _ => Err(ErrorKind::InvalidData.into()),
     }
 }
@@ -159,6 +183,29 @@ impl Attachment {
         timeout_at(self.1, async {
             write_frame(&mut self.0, op, body).await?;
             read_reply(&mut self.0).await
+        })
+        .await?
+    }
+
+    pub(super) async fn listing(mut self, op: u8, body: &[u8]) -> io::Result<Reply<Listing>> {
+        timeout_at(self.1, async {
+            write_frame(&mut self.0, op, body).await?;
+            let frame = read_bounded(&mut self.0, 6 + MAX_LISTING_BYTES).await?;
+            match frame.as_slice() {
+                [LISTING, peer @ 0..=1, a, b, c, d, lines @ ..]
+                    if lines.len() <= MAX_LISTING_BYTES
+                        && lines.len() == u32::from_be_bytes([*a, *b, *c, *d]) as usize =>
+                {
+                    Ok(Ok(Listing {
+                        from_peer: *peer == 1,
+                        lines: lines.to_vec(),
+                    }))
+                }
+                _ => match decode_reply(&frame)? {
+                    Err(reason) => Ok(Err(reason)),
+                    Ok(_) => Err(ErrorKind::InvalidData.into()),
+                },
+            }
         })
         .await?
     }
@@ -276,8 +323,17 @@ async fn exchange(
             write_frame(&mut stream, 0, &data).await?;
             return Ok(None);
         }
-        Response::Reply(Ok(_)) => Rejection::TooLarge,
-        Response::Reply(Err(reason)) => reason,
+        Response::Listing(Ok(listing)) if listing.lines.len() <= MAX_LISTING_BYTES => {
+            stream
+                .write_all(&[LISTING, u8::from(listing.from_peer)])
+                .await?;
+            stream.write_u32(listing.lines.len() as u32).await?;
+            stream.write_all(&listing.lines).await?;
+            stream.shutdown().await?;
+            return Ok(None);
+        }
+        Response::Reply(Ok(_)) | Response::Listing(Ok(_)) => Rejection::TooLarge,
+        Response::Reply(Err(reason)) | Response::Listing(Err(reason)) => reason,
     };
     writeln!(io::stderr(), "Control error: request rejected.")?;
     write_frame(&mut stream, rejection as u8, &[]).await?;

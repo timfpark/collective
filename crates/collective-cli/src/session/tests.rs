@@ -41,18 +41,21 @@ impl Handlers for Fixtures {
         Ok((Session { host, reader: None }, bytes))
     }
 
-    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply {
-        // Stand in for file operations without fetching any file objects.
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
+        let Action::Open(path) = action else {
+            return Preview.read(host, reader, action).await;
+        };
+        // Stand in only for the upcoming open command.
         let cached = host.fetch_object_bytes(&reader.root).await.unwrap();
         assert_eq!(cached.telemetry.local_hits, 1);
         assert_eq!(host.known_peers().len(), 1);
         assert!(host.config().replication.is_none());
         assert!(host.config().shard_replication.is_none());
-        match action {
-            Action::Open(path) if path.ends_with("/page-07.txt") => Ok(b"opened\n".to_vec()),
-            Action::List(_) => Ok(format!("cached {}\n", cached.cid).into_bytes()),
-            _ => Err(Rejection::NotHeld),
-        }
+        Response::Reply(if path.ends_with("/page-07.txt") {
+            Ok(b"opened\n".to_vec())
+        } else {
+            Err(Rejection::NotHeld)
+        })
     }
 }
 

@@ -1,9 +1,8 @@
 # Trying the experimental `collective` command
 
 On Linux and macOS you can join a snapshot from a compatible publisher
-on this machine. Verify its root directory in one terminal or keep the
-reader in a foreground host. **This build cannot open files, list folders
-or publish a snapshot yet.** No command installs or starts a service.
+on this machine and browse its directories. **This build cannot open
+files or publish a snapshot yet.** No command installs or starts a service.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 is for disposable public data in memory only. Loopback limits connections
@@ -44,13 +43,14 @@ mkdir "$HOME/collective-preview" &&
 - `host` (Linux and macOS): keep a host running in this terminal.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep one temporary reader.
+- `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
 - `status` (Linux and macOS): check this account's sessions.
 - `stop` (Linux and macOS): close this account's sessions.
 
-Help, version, status and stop write results to standard output. Prompts,
-join details and diagnostics go to standard error. Normal completion
-exits `0`. Invalid input and unavailable commands exit `2`. If writing a
-result fails, check the destination and retry (exit `1`).
+Help, version, listings, status and stop write results to standard output.
+Prompts, join details and diagnostics go to standard error. Normal
+completion exits `0`. Invalid input and unavailable commands exit `2`.
+If writing a result fails, check the destination and retry (exit `1`).
 
 ## Try the foreground host
 
@@ -90,8 +90,8 @@ collective join 'collective://public/<cid>?draft=1&name=town&peer=127.0.0.1:4915
 `<cid>` stands for the full lowercase hexadecimal content identifier of
 the snapshot root. `join` checks that the received bytes match it and
 that the directory agrees with its list of children. That does not prove
-the publisher's identity or that the files are available. Only the root
-is fetched. No files, subdirectories or peer addresses are saved to disk.
+the publisher's identity or that the files are available. Joining fetches
+only the root. No files, subdirectories or peer addresses are saved to disk.
 
 - **Without a host**, `join` stays at `reader>`. Type `status` to check
   participation. A failed command shows its exit code and leaves the
@@ -122,6 +122,38 @@ or object format requires a compatible build (exit `5`). Mismatched
 bytes are discarded (exit `6`). Intact bytes that do not describe a
 valid public directory, including mismatched child links, exit `7`.
 None of these failures establishes a reader.
+
+## List a joined directory
+
+At `reader>`, type `ls town` for the root or `ls town/archive` for a
+subdirectory. From another shell on the same account, use the full command
+with either a standalone reader or a foreground host:
+
+```text
+$ collective ls town
+DRAFT PUBLIC | Local cache; 0 peer requests
+archive/
+page-07.txt
+```
+
+Standard output contains one name per line in byte order, including names
+starting with a dot. A final `/` marks a directory; omit it when typing
+the path. Match case exactly. Use single `/` separators, never `.` or `..`
+components. The [draft name rules](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement)
+also exclude spaces, escapes and control characters.
+
+`ls` checks the directories along the path, asking the peer only for
+metadata missing from memory. It never opens the listed children. A name
+does not guarantee the file is available. The source notice and confirmation
+of an empty directory go to standard error. A verified empty directory
+prints no names and succeeds.
+
+An unknown or inactive alias reports `Not joined` (exit `1`). Invalid
+paths fail before lookup (`2`). A verified directory can show that a name
+is absent or that a file was used as a directory (`3`, distinct messages).
+Unavailable metadata (`4`) proves neither. Unsupported formats, corrupt
+bytes and invalid directories use the same codes as `join` (`5` to `7`).
+A failed lookup or verification prints no names.
 
 ## Remove
 

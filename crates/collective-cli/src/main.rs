@@ -26,13 +26,14 @@ Usage: collective <command> [arguments]
 Sessions on Linux and macOS:
   host                      Run a foreground host until Ctrl-C or stop
   join <public-link>        Verify a snapshot; attach to host or stay at reader>
+  ls <alias[/path]>         List a joined directory without opening its children
   status                    Check this account's sessions
   stop                      End this account's host or standalone sessions
 
 No automatic start. Joining donates 0 B and never serves the reader cache.
 Disposable public data in memory, direct loopback only (this machine).
-No private or Tor-only access. File reads, listings and sharing are not yet
-available. Leave the prompt with 'leave <alias>' or end of input.
+No private or Tor-only access. File reads and sharing are not yet available.
+Use 'ls' at the prompt too. Leave with 'leave <alias>' or end of input.
 ";
 
 enum Command {
@@ -55,6 +56,9 @@ const INVALID_LINK: CommandError = CommandError::Usage(
 );
 const JOIN_USAGE: CommandError =
     CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const LS_USAGE: &str =
+    "Invalid or unsafe path. Expected 'ls <alias[/path]>'. No connection attempted.";
 
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
@@ -96,11 +100,15 @@ fn parse_reader(
     action: &str,
     mut args: impl ExactSizeIterator<Item = OsString>,
 ) -> Result<Command, CommandError> {
-    let target = args.next().ok_or(if action == "join" {
-        JOIN_USAGE
-    } else {
-        UNAVAILABLE
-    })?;
+    let usage = match action {
+        "join" => JOIN_USAGE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "ls" => CommandError::Usage(LS_USAGE),
+        _ => UNAVAILABLE,
+    };
+    let Some(target) = args.next() else {
+        return Err(usage);
+    };
     let remaining = args.len();
     if target == "--tor-only" || args.any(|arg| arg == "--tor-only") {
         return Err(TOR_ONLY);
@@ -120,16 +128,19 @@ fn parse_reader(
                 Ok(_) => Err(UNAVAILABLE),
             }
         }
-        ("join", _) => Err(JOIN_USAGE),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (_, 0) => {
             let action = target
                 .to_str()
                 .and_then(|target| Action::parse(action, target))
-                .ok_or(CommandError::Usage("Invalid reader command."))?;
+                .ok_or(if action == "ls" {
+                    usage
+                } else {
+                    CommandError::Usage("Invalid reader command.")
+                })?;
             Ok(Command::Local(Operation::Reader(action)))
         }
-        _ => Err(UNAVAILABLE),
+        _ => Err(usage),
     }
 }
 

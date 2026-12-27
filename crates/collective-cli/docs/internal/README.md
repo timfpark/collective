@@ -36,7 +36,9 @@ Other platforms have no control channel or network fallback.
 - Control requests require a complete frame and end of input. A staged
   request keeps the client connected during preparation. Commit only
   after its final confirmation. Exchanges run concurrently, bounded to
-  16 at once, two seconds each and 16 KiB per body.
+  16 at once and two seconds each. Requests and ordinary replies have
+  a 16 KiB limit. A successful listing has a separate bounded reply for
+  up to 256 names, each with an optional directory marker and a newline.
 
 ## Session lifetime
 
@@ -53,16 +55,20 @@ and endpoint release.
 - The [reader](../../src/session/reader.rs) checks the link again in the
   owner. Only this role gets a direct, outbound-only loopback HTTP client,
   with one peer, no retries and a deadline shorter than the control exchange.
-  Fetch by bare CID, then check the public directory schema and links with
-  `collective-fs`. Suggest the first declared file without following a child.
+  Both `join` and `ls` use the [filesystem reader](../../../collective-fs/src/draft/reader.rs)
+  with local-first fetches by bare CID. Join lists only the root to suggest
+  the first declared file. Listing checks the requested directories, not
+  their children. Only a verified parent can establish an absent name.
 - Commit the binding only after verification and, when attached, client
   confirmation. Check the receipt against the requested root and alias
   before printing it in the calling terminal. A standalone reader checks
   the independent share when reporting participation.
 - The [prompt](../../src/session/prompt.rs) and shell use the same alias
-  checks and owner dispatch. A bounded input channel keeps blocking stdin
-  off the runtime so `stop` and signals work at an idle prompt.
+  checks and owner dispatch. Both check the complete listing before
+  printing names on stdout and the cache or loopback notice on stderr.
+  A bounded input channel keeps blocking stdin off the runtime so `stop`
+  and signals work at an idle prompt.
 - [Process fixtures](../../src/session/tests.rs) inject private control
   directories and test handlers for pending commands. The
-  [join tests](../../src/session/tests/join.rs) record real HTTP requests
-  at an independent loopback publisher. The installed command cannot serve.
+  [join and listing tests](../../src/session/tests/join.rs) record real HTTP
+  requests at an independent loopback publisher. The installed command cannot serve.
