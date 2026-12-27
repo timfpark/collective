@@ -36,3 +36,21 @@ transport. `start` runs configured background work; `shutdown` cancels it.
   callback before caching. `fetch_dag_subtree_bytes` follows visible links
   alone, without read keys. The `_with_cancel` variants accept a caller
   cancellation token.
+
+## Find a first peer
+
+For [ADR 0020](../../../../docs/adrs/0020-joining-bootstrap-and-network-membership.md)
+experiments, create a separate [`Host::contact_policy`](../../src/contact/search.rs)
+for each reader and pool. Supply local, link and invitation restrictions,
+explicit budgets and [admission and session doubles](../../src/contact/mod.rs).
+After a local miss, call `search` with hints grouped by independent source
+and the number of neighbors wanted. Keep the policy to try still-valid
+contacts on return. Cancel its withdrawal token to leave.
+
+`SearchReport` distinguishes no contact, denied admission, cancellation
+and a verified session. A neighbor is a lead, not permission to fetch,
+evidence of holdings or a successful join. Neither `known_peers` nor
+`ReadPeerHints` changes. Reading starts no listener, donation or sharing.
+[`Host::introducer`](../../src/contact/incoming.rs) is a separate opt-in
+role for answering requests about willing peers. Neither role adds a
+transport or changes the loopback preview.

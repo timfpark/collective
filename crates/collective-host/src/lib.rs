@@ -45,6 +45,8 @@
 //!   readable-head promotion, local petnames, explicit [`Host::publish_head`],
 //!   quarantine, [`Host::prepare_head_resolution`], [`Host::audit_conflict_resolution`]
 //!   and scoped read-only [`collection::wire`] exchange.
+//! - [`contact`]: opt-in, pool-local first-peer searches and bounded
+//!   introductions with injected admission and session checks (ADR 0020).
 //! - [`retire`]: local-first edition unpinning, opt-in history pins, active
 //!   read-cache reservations, and deterministic blind mark-and-sweep garbage
 //!   collection ([`Host::unpin_root`], [`Host::retire_root`],
@@ -92,6 +94,7 @@
 
 pub mod collection;
 pub mod commit;
+pub mod contact;
 pub mod dag;
 pub mod edit;
 pub mod host;
