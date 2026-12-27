@@ -82,6 +82,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     for field in [
         "DRAFT PUBLIC | Standalone reader | Network: Direct (loopback only",
         &format!("\nJoined town at {root} (root verified).\n"),
+        "Reader only: never serves its temporary RAM cache",
         "Donated: 0 B | Announcing: no",
         "Peer listener: none | Serving: nothing",
     ] {
@@ -124,6 +125,92 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     peer::assert_closed(address);
     visitor.uninstall("reader");
     librarian.uninstall("share");
+}
+
+#[test]
+fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_share() {
+    let (mut publisher, mut source) = publish("d");
+    let (root, upstream) = published_link(&publisher.copy_link(&mut source));
+    let observer = peer::Observer::bind();
+    for attached in [false, true] {
+        let mut account = Account::new("a");
+        account.install();
+        let mut host = attached.then(|| account.run(&["host"]));
+        if let Some(host) = &mut host {
+            read_through(&mut host.stderr, "Serving: nothing\n");
+        }
+        let town = account.home.join("town");
+        fs::create_dir(&town).unwrap();
+        fs::write(town.join("local.txt"), OTHER).unwrap();
+        let mut serve = account.run(&["serve", "town"]);
+        read_through(&mut serve.stderr, "[y/N] ");
+        account.enter(&mut serve, "y");
+        let link = read_through(&mut serve.stdout, "\n");
+        let link = link.strip_suffix('\n').unwrap();
+        let (shared, address) = published_link(link);
+        assert_ne!(shared, root);
+        let mut owner = if let Some(host) = host {
+            serve.finish();
+            host
+        } else {
+            serve
+        };
+        let before = account.run(&["status"]).finish().0;
+        assert_eq!(peer::network_sockets(owner.child.id()), 1);
+
+        let mut join = account.run(&["join", &observer.link(&root)]);
+        observer.forward(upstream, &root);
+        let (notice, reader) = if attached {
+            let (out, notice) = join.finish();
+            assert!(out.is_empty());
+            (notice, None)
+        } else {
+            let (out, notice) = join.prompt();
+            assert!(out.is_empty());
+            assert_eq!(peer::network_sockets(join.child.id()), 0);
+            (notice, Some(join))
+        };
+        assert!(notice.contains("already serving a separately confirmed snapshot"));
+        for hidden in [
+            "local.txt",
+            "unrelated",
+            "collective://",
+            "127.0.0.1",
+            &shared.to_text(),
+        ] {
+            assert!(!notice.contains(hidden), "{notice}");
+        }
+        let (status, _) = account.run(&["status"]).finish();
+        assert!(status.contains(&format!("Joined town at {root}")));
+        assert!(status.contains(&format!("Snapshot: town at {shared}")));
+        assert!(status.contains(&format!("Peer listener: {address}")));
+        assert_eq!(peer::network_sockets(owner.child.id()), 1);
+        owner.expect_reads(0);
+        observer.expect_no_dials();
+
+        // A peer knowing the cached root still cannot fetch it from this share.
+        let probe = link.replace(&shared.to_text(), &root.to_text());
+        publisher
+            .run(&["open", &probe, "local.txt"])
+            .fails(4, "not held");
+        owner.expect_reads(0);
+        account.run(&["leave", "town"]).finish();
+        if let Some(reader) = reader {
+            assert!(reader.finish().0.is_empty());
+        }
+        assert_eq!(account.run(&["status"]).finish().0, before);
+        let (out, _) = publisher.run(&["open", link, "local.txt"]).finish();
+        assert_eq!(out.as_bytes(), OTHER);
+        account.run(&["unserve"]).finish();
+        peer::assert_closed(address);
+        if attached {
+            account.stop_command();
+        }
+        owner.finish();
+        observer.expect_no_dials();
+    }
+    source.expect_reads(2);
+    publisher.stop("share", source);
 }
 
 #[test]
@@ -311,7 +398,8 @@ fn check_reader(status: &str, root: &Cid, used: usize, join: &Running) {
     assert!((1..=CACHE_LIMIT).contains(&used));
     for field in [
         "Owner: Standalone reader",
-        "Reader: joined | Peer listener: none | Serving: nothing",
+        "Reader: joined (cache never served)",
+        "Peer listener: none | Serving: nothing",
         &format!("Joined town at {root}"),
         &format!("Cache: evictable RAM only | {used} B used / {CACHE_LIMIT} B limit per reader"),
         "Offline copies: none | Donated: 0 B | Announcing: no",

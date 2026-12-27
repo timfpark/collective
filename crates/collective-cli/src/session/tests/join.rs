@@ -193,7 +193,7 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     for required in [
         "DRAFT PUBLIC",
         "Direct (loopback only",
-        "temporary RAM",
+        "Reader only: never serves its temporary RAM cache",
         "Donated: 0 B",
         "Announcing: no",
     ] {
@@ -203,14 +203,36 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     let prefix = if attached { "collective " } else { "" };
     assert!(notice.contains(&format!("Try: {prefix}open town/page-07.txt")));
     assert_eq!(notice.contains("reader>"), !attached);
-    assert_eq!(notice.contains("Serving: 1 snapshot"), serving);
+    if serving {
+        check_existing_share(notice, attached);
+    } else {
+        assert!(!notice.contains("confirmed") && !notice.contains("unserve"));
+    }
     assert_eq!(
         notice.contains("Peer listener: none | Serving: nothing"),
         !serving
     );
-    for hidden in ["archive", "1890", "127.0.0.1", "collective://"] {
+    for hidden in ["archive", "1890", "fixture", "127.0.0.1", "collective://"] {
         assert!(!notice.contains(hidden));
     }
+}
+
+pub(super) fn check_existing_share(notice: &str, attached: bool) {
+    let (owner, prefix) = if attached {
+        ("the same foreground host", "collective ")
+    } else {
+        ("'collective serve' in another terminal", "")
+    };
+    for field in [
+        "This account is already serving a separately confirmed snapshot.",
+        "It may not be the one you joined.",
+        &format!("Share owner: {owner}. Check with '{prefix}status'."),
+        &format!("'{prefix}leave town' closes the reader, not the share."),
+        "run 'collective unserve' in a shell",
+    ] {
+        assert!(notice.contains(field), "{notice}");
+    }
+    assert!(!notice.contains("Peer listener: none") && !notice.contains("Serving: 1 snapshot"));
 }
 
 #[tokio::test]
@@ -295,13 +317,12 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         assert!(dir.spawn("ls other").finish(1).1.contains("Not joined"));
         dir.listing("ls town", ROOT_NAMES, LOCAL);
         assert_eq!(dir.spawn("open town/page-07.txt").finish(0).0, "1890\n");
-        assert!(
-            dir.ok("status")
-                .contains("Reader: joined | Serving: 1 snapshot")
-        );
+        let status = dir.ok("status");
+        assert!(status.contains("Reader: joined (cache never served)"));
+        assert!(status.contains("Serving: 1 snapshot (separately confirmed on this account)"));
         dir.ok("leave town");
         let status = dir.ok("status");
-        assert!(status.contains("Reader: none | Serving: 1 snapshot"));
+        assert!(status.contains("Reader: none") && status.contains("Serving: 1 snapshot"));
         assert!(!status.contains("town") && !status.contains(&root.to_text()));
         dir.spawn(&again).finish(0);
         assert_eq!(dir.ok("status"), cold);
@@ -315,6 +336,44 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         }
         assert!(dir.spawn("ls town").finish(1).1.contains("Not joined"));
         assert!(fs::read_dir(dir.0.join("a/host")).unwrap().next().is_none());
+    })
+    .await;
+    assert_eq!(recorded, (2, expected));
+}
+
+#[tokio::test]
+async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absent() {
+    let (root, objects) = snapshot();
+    let expected = vec![root.clone(); 2];
+    let recorded = publish(objects, move |peer| {
+        let command = join(&root, "town", peer);
+        for attached in [false, true] {
+            let dir = PrivateDir::new();
+            let host = attached.then(|| dir.spawn("host"));
+            if attached {
+                dir.wait_status("Foreground host");
+            }
+            fs::create_dir(dir.0.join("not-for-display")).unwrap();
+            let mut offer = dir.spawn("serve not-for-display");
+            offer.notice(b"[y/N] ");
+            let mut client = dir.spawn(&command);
+            drop(client.0.as_mut().unwrap().stdin.take());
+            let (out, notice) = client.finish(0);
+            assert!(out.is_empty());
+            assert!(notice.contains("Reader only: never serves its temporary RAM cache"));
+            for report in [notice, dir.ok("status")] {
+                assert!(
+                    report.contains("Peer listener: none | Serving: pending (separate 'serve'")
+                );
+                assert!(!report.contains("confirmed") && !report.contains("Serving: nothing"));
+            }
+
+            // An abrupt owner exit leaves a stale control socket, not proof of absence.
+            drop(offer);
+            drop(host);
+            unknown(dir.spawn("status"));
+            unknown(dir.spawn(&command));
+        }
     })
     .await;
     assert_eq!(recorded, (2, expected));
@@ -461,10 +520,8 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
             assert!(out.is_empty());
             if end != "stop" {
                 assert!(!share.exited());
-                assert!(
-                    dir.ok("status")
-                        .contains("Reader: none | Serving: 1 snapshot")
-                );
+                let status = dir.ok("status");
+                assert!(status.contains("Reader: none") && status.contains("Serving: 1 snapshot"));
             }
         }
         share.finish(0);
