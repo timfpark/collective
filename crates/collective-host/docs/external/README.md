@@ -6,6 +6,7 @@ Start at the [crate root](../../src/lib.rs) for re-exports. The linked Rust
 | Task | Entry point |
 | --- | --- |
 | [Set up a host, publish objects, or traverse a DAG](./host.md) | `Host` |
+| [Find a first peer in one pool (experiment)](./host.md#find-a-first-peer) | `Host::contact_policy` and `ContactPolicy::search` |
 | [Rewrite paths in a new edition](./edit.md) | `Host::edit_dag` or the draft `DagNode` helpers |
 | [Save commits, walk history, or enroll readers](./commit.md) | `Host::commit_edition` |
 | [Follow or publish a living collection](./collection.md) | `Host::accept_policy_chain`, `Host::accept_head`, `Host::publish_head` |

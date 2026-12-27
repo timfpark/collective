@@ -32,3 +32,18 @@ Optional `ReadPeerHints` run only after a local miss. Keep their block cache
 scoped to one traversal, and sort eligible peers stably after normal peer
 ordering and taint exclusion. Cancellation ends the lookup; an advice
 timeout leaves the original order intact.
+
+## Contact policy
+
+- [`contact`](../../src/contact/mod.rs) fixes one pool before consulting
+  contacts. Route safety, owner consent and admission are local checks.
+  Keep this experiment out of host startup, reads and replication.
+- [`search`](../../src/contact/search.rs) mixes supplied and saved contacts.
+  Descendants inherit the original source's limits. Reserve bytes, queue
+  slots and time before each [round](../../src/contact/search/attempt.rs).
+  Check the live binding and admission before asking for referrals and
+  again before accepting them. Cache reachability, never a session.
+- [`incoming`](../../src/contact/incoming.rs) admits and charges each request
+  before sampling volunteers. Bound work per caller and overall, keeping room for
+  anonymous public readers. Withdrawal cancels only that role; host
+  shutdown cancels both.

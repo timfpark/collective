@@ -16,6 +16,8 @@ and lets authorized editors reconcile and audit competing heads. `Host`
 uses injected runtime, storage, and transport capabilities, so the same
 protocol runs in simulation without depending on the simulator
 ([ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).
+Experiments can [find a first peer](./docs/external/host.md#find-a-first-peer)
+without changing the host's configured peers or volunteering to serve.
 
 The host is schema-agnostic. Readers interpret application payloads. When
 serving peers, replicating objects or shards, repairing replicas, or
