@@ -1,12 +1,17 @@
-//! FSX-01: freeze the public workload and its answers before running any writer.
-//! Inputs are shared across policies; the flat control is not a scorecard.
+//! Freeze the public workload and its answers before running any writer.
+//! The flat control and history checks are local, not scorecards.
 
 mod flat;
+mod graph;
+mod history;
+mod identity;
 mod logical;
 pub(crate) mod reads;
 
 use std::fs;
 use std::path::Path;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
@@ -33,6 +38,7 @@ pub(crate) enum Case {
     Edits,
     Parts,
     Million,
+    History,
 }
 
 impl Case {
@@ -42,6 +48,7 @@ impl Case {
             Self::Edits => "edits",
             Self::Parts => "parts",
             Self::Million => "million",
+            Self::History => "history",
         }
     }
 }
@@ -108,6 +115,7 @@ impl Workload {
             offset,
             remove,
             insert,
+            copies: 1,
         };
         let mut w = Self::default();
         match case {
@@ -180,12 +188,13 @@ impl Workload {
             Case::Million => {
                 w.add("names-1000000", Catalog(1_000_000))?;
             }
+            Case::History => history::populate(&mut w)?,
         }
-        w.schedule()?;
+        w.schedule(case)?;
         Ok(w)
     }
 
-    fn schedule(&mut self) -> Result<(), Error> {
+    fn schedule(&mut self, case: Case) -> Result<(), Error> {
         let mut rng = ChaCha20Rng::from_seed_u64(REQUEST_SEED);
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
             let mut ask = |path: &str, op: Op| -> Result<(), Error> {
@@ -226,7 +235,14 @@ impl Workload {
                                     ask(path, Op::Range(start..start + WINDOW, label))?;
                                 }
                             }
-                            Node::File(_) => ask(path, Op::Read)?,
+                            Node::File(file) => {
+                                ask(path, Op::Read)?;
+                                if case == Case::History && path == SCAN {
+                                    for range in history::ranges(file.len()) {
+                                        ask(path, Op::Range(range, "history_range"))?;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -303,19 +319,37 @@ impl Workload {
     }
 }
 
+struct Report {
+    summary: String,
+    json: Json,
+    passed: bool,
+}
+
+fn ready<T>(run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    let Poll::Ready(result) = pin!(run).poll(&mut Context::from_waker(Waker::noop())) else {
+        return Err("in-memory corpus reader unexpectedly blocked".into());
+    };
+    result
+}
+
 struct Corpus {
     inputs: Json,
     fingerprint: String,
     requests: Vec<Request>,
-    control: flat::Report,
+    control: flat::Control,
 }
 
 impl Corpus {
     fn checked(case: Case) -> Result<Self, Error> {
+        if case == Case::History {
+            return Err(
+                "history is a local identity gate; run filesystem-corpus --case history".into(),
+            );
+        }
         let workload = Workload::generate(case)?;
         let inputs = workload.json(case);
         let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
-        let control = flat::check(&workload)?;
+        let control = ready(flat::check(case, &workload))?;
         Ok(Self {
             inputs,
             fingerprint,
@@ -326,19 +360,32 @@ impl Corpus {
 }
 
 pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
-    let Corpus {
-        inputs,
-        fingerprint,
-        control,
-        ..
-    } = Corpus::checked(case)?;
+    let (inputs, fingerprint, section, control) = if case == Case::History {
+        let workload = Workload::generate(case)?;
+        let inputs = workload.json(case);
+        let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+        (
+            inputs,
+            fingerprint,
+            "history_independence",
+            ready(history::check(&workload))?,
+        )
+    } else {
+        let corpus = Corpus::checked(case)?;
+        (
+            corpus.inputs,
+            corpus.fingerprint,
+            "control",
+            corpus.control.report,
+        )
+    };
     if let Some(path) = output {
         let report = object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("filesystem_corpus")),
             ("fixture_sha256", Json::string(&fingerprint)),
             ("workload", inputs),
-            ("control", control.json),
+            (section, control.json),
         ]);
         fs::write(path, report.to_canonical_pretty()?)
             .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
@@ -348,5 +395,8 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         case.name()
     );
     print!("{}", control.summary);
+    if !control.passed {
+        return Err("filesystem identity gate failed; see history comparison diagnostics".into());
+    }
     Ok(())
 }

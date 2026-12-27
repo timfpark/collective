@@ -283,7 +283,7 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
             ("fixture_sha256", Json::string(fingerprint)),
             ("workload", inputs),
-            ("control", control.json),
+            ("control", control.report.json),
             ("cohort", Json::string(COHORT)),
             ("providers", Json::uint(1)),
             ("cache_policy", Json::string("opportunistic_durable")),

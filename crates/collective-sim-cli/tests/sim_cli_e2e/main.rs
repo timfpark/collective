@@ -15,7 +15,7 @@
 //! - `committed_scenarios`: committed Full ADR, Stage 2 smoke, and Holdout
 //!   manifest validation, isolation, and determinism tests.
 //! - `filesystem_read`: independent snapshot reconstruction and paired replay.
-//! - `filesystem_corpus`: frozen logical histories and the public flat control.
+//! - `filesystem_corpus`: frozen logical histories, reads and public identity controls.
 //! - `bootstrap`: first-peer reachability, path verification and wire audit.
 //! - `reconnect`: scoped identity, return deadlines and update accounting.
 //! - `transfer`: public shard reconstruction and paired source-loss accounting.

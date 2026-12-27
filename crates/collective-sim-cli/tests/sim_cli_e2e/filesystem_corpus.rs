@@ -130,6 +130,90 @@ fn corpus_rejects_unpinned_inputs() {
     }
 }
 
+fn comparison<'a>(profile: &'a Row, left: &str, right: &str) -> &'a Row {
+    profile["comparisons"]
+        .arr()
+        .iter()
+        .map(TestJson::obj)
+        .find(|row| row["left_history"].as_str() == left && row["right_history"].as_str() == right)
+        .unwrap_or_else(|| panic!("missing {left} vs {right}"))
+}
+
+#[test]
+fn history_gate_distinguishes_valid_reads_from_identical_editions() {
+    let report = pinned(
+        &run(&["--case", "history"]),
+        "fd7bd9aa6ed1453a937ea98392c34024ba90779fb1199c55f1f10e9420d2ccdc",
+    );
+    let gate = report.obj()["history_independence"].obj();
+    for check in ["safety_passed", "replay_passed", "expectations_met"] {
+        assert!(gate[check].as_bool());
+    }
+    let profiles: BTreeMap<_, _> = gate["profiles"]
+        .arr()
+        .iter()
+        .map(TestJson::obj)
+        .map(|p| (p["profile"].as_str(), p))
+        .collect();
+    for name in [
+        "public-flat-v0-fixed-1mib-v1",
+        "public-pages3-fixed-768kib-v1",
+    ] {
+        let good = profiles[name];
+        assert!(good["eligible"].as_bool() && good["history_independent"].as_bool());
+        for row in good["comparisons"].arr().iter().map(TestJson::obj) {
+            assert_eq!(row["left_root"], row["right_root"]);
+            assert!(row["ordered_parts_equal"].as_bool());
+            assert!(row["file_nodes_equal"].as_bool());
+            assert!(row["directory_nodes_equal"].as_bool());
+            assert!(row["reachable_bytes_equal"].as_bool());
+            assert!(row["first_difference"].is_null());
+        }
+        for (left, right) in [
+            ("fresh:shelf", "permuted:shelf"),
+            ("fresh:split", "batched:split"),
+            ("import:shelf", "edit:merged"),
+            ("edit:split", "edit:renamed"),
+            ("import:original", "edit:undone"),
+            ("edit:grown", "edit:overwritten"),
+        ] {
+            comparison(good, left, right);
+        }
+    }
+    let grow = profiles["public-pages3-grow-part-768kib-v1"];
+    let split = profiles["public-pages3-local-split-768kib-v1"];
+    for bad in [grow, split] {
+        assert!(bad["negative_control"].as_bool());
+        assert!(!bad["eligible"].as_bool() && !bad["history_independent"].as_bool());
+        assert_eq!(bad["requests_checked"].as_u64(), 152);
+    }
+    let cuts = comparison(grow, "fresh:grown", "edit:grown");
+    assert_ne!(cuts["left_root"], cuts["right_root"]);
+    assert!(!cuts["ordered_parts_equal"].as_bool());
+    assert!(!cuts["reachable_bytes_equal"].as_bool());
+    let diff = cuts["first_difference"].obj();
+    assert_eq!(diff["path"].as_str(), "scan.bin");
+    assert_eq!(diff["node"].as_str(), "part[0]");
+    let lengths = |key: &str| {
+        diff[key]
+            .arr()
+            .iter()
+            .map(|p| p.obj()["length"].as_u64())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lengths("left"), [768 << 10, 612 << 10]);
+    assert_eq!(lengths("right"), [868 << 10, 512 << 10]);
+    let pages = comparison(split, "fresh:split", "edit:split");
+    assert_ne!(pages["left_root"], pages["right_root"]);
+    assert!(pages["ordered_parts_equal"].as_bool() && pages["file_nodes_equal"].as_bool());
+    assert!(!pages["directory_nodes_equal"].as_bool());
+    assert!(!pages["reachable_bytes_equal"].as_bool());
+    assert_eq!(
+        pages["first_difference"].obj()["node"].as_str(),
+        "directory_page[0]"
+    );
+}
+
 #[test]
 #[ignore = "opt-in FSX-01 edit, file and catalog scaling inputs"]
 fn larger_cases_keep_original_ranges_and_do_not_shrink_unsupported_inputs() {

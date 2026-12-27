@@ -15,7 +15,7 @@ use collective_sim::{HostConfig, Simulator, TraceFingerprint};
 use collective_storage::LocalStore;
 use collective_transport::TransportKind;
 
-use super::flat::{Graph, Objects};
+use super::graph::{Graph, Objects};
 use super::{Answer, Error, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;

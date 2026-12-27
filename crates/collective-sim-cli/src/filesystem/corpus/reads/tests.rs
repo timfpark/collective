@@ -1,5 +1,5 @@
 use super::*;
-use crate::filesystem::corpus::{Origin, PUBLISHER_BUDGET, Source, Workload, flat};
+use crate::filesystem::corpus::{Case, Origin, PUBLISHER_BUDGET, Source, Workload, flat, ready};
 use crate::json::JsonValue as Json;
 use collective_host::{GetObjectRequest, OP_GET_OBJECT};
 use collective_sim::SimFaultAction;
@@ -8,8 +8,8 @@ use collective_transport::Bytes;
 fn plan(origin: Origin) -> Plan {
     let mut workload = Workload::default();
     workload.add("test", origin).unwrap();
-    workload.schedule().unwrap();
-    let control = flat::check(&workload).unwrap();
+    workload.schedule(Case::Quick).unwrap();
+    let control = ready(flat::check(Case::Quick, &workload)).unwrap();
     Plan::new(workload.requests, control.graphs).unwrap()
 }
 
@@ -41,9 +41,9 @@ fn a_lost_attempt_and_a_corrupt_last_part_both_cost_wire_but_only_one_page_compl
             Origin::Import(vec![("page", Source::Fill(7, 4097))]),
         )
         .unwrap();
-    workload.schedule().unwrap();
+    workload.schedule(Case::Quick).unwrap();
     workload.requests.reverse(); // Fault the open, not the listing.
-    let control = flat::check(&workload).unwrap();
+    let control = ready(flat::check(Case::Quick, &workload)).unwrap();
     let plan = Arc::new(Plan::new(workload.requests, control.graphs).unwrap());
     let mut sim = Simulator::with_seed(1000);
     sim.inject_next_fault(None, None, Some(OP_GET_OBJECT), SimFaultAction::SilentDrop);

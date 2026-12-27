@@ -60,7 +60,8 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
-  edit histories and expected answers, then checks the flat draft locally.
+  edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
+  to check public snapshot identity independently of read correctness.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
   retained.

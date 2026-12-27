@@ -26,8 +26,9 @@ baselines, and records scorecard milestones. Opt-in
 [paired recovery experiments](./docs/external/recovery-experiments.md)
 use the same simulator but produce separate, non-scorecard reports.
 The [public archive corpus](./docs/external/filesystem-corpus.md) generates
-shared filesystem inputs and checks the draft writer and reader locally.
-The [archive experiment](./docs/external/filesystem-experiment.md) measures
+shared filesystem inputs, checks the draft reader and tests whether different
+edits produce the same public snapshot as a clean import. The
+[archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)

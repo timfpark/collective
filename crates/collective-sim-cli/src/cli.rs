@@ -190,7 +190,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
@@ -219,8 +219,8 @@ pub fn usage_text() -> &'static str {
        --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (outside the scorecard):\n  \
-       filesystem-corpus          Generate logical editions and check the flat draft control locally\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names)\n\n\
+       filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
+       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), history (filesystem-corpus identity gate)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
@@ -338,6 +338,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "edits" => Case::Edits,
                     "parts" => Case::Parts,
                     "million" => Case::Million,
+                    "history" if command == "filesystem-corpus" => Case::History,
                     _ => return Err(CliError::new(format!("unknown corpus case '{name}'"))),
                 });
             }
