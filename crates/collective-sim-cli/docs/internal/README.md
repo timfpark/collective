@@ -44,6 +44,24 @@ explicit peer pulls on direct and Tor links, including rollback, proof relay,
 rotation and private-pool admission. They audit request and reply bytes
 without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
 
+## Follow a first-peer search
+
+The [bootstrap driver](../../src/bootstrap/mod.rs) alone places the
+[library fixture](../../src/fixture.rs), schedules losses and knows the
+expected path. Never pass that state or the shard `Catalog` to the
+[reader](../../src/bootstrap/reader.rs). On a local miss it uses
+[`ContactPolicy`](../../../collective-host/src/contact/search.rs), then
+queries only rechecked neighbors. Keep the policy across visits, not
+sessions or provider lists.
+
+The [session doubles](../../src/bootstrap/session.rs) frame introductions
+and host requests over the simulator. A simulator slot binds a channel;
+it cannot supply private admission. The [audit](../../src/bootstrap/audit.rs)
+matches pre-dispatch attempts, network hooks, replies and sender totals.
+The [report](../../src/bootstrap/report.rs) checks both trace and
+observations on fresh runs. See the [experiment guide](../external/bootstrap-experiment.md)
+and [cross-process tests](../../tests/sim_cli_e2e/bootstrap.rs).
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)
