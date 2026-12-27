@@ -1,0 +1,429 @@
+//! Run each owner and client in its own process. Only this test executable
+//! accepts a fixture, and every case uses a new private IPC namespace.
+
+use std::env;
+use std::fs::{self, Permissions};
+use std::future::pending;
+use std::io::Read;
+use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::{self, Child, Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+use collective_object::Cid;
+use rustix::process::{Pid, Signal, kill_process};
+use tokio::io::AsyncWriteExt;
+
+use super::*;
+use crate::control::PrivateDir;
+
+const WAIT: Duration = Duration::from_secs(6);
+const PRIVATE: &[u8] = b"not-for-display/path collective://public/cid?peer=127.0.0.1:1234";
+const REJECT: &[u8] = b"not-for-display: unconfirmed";
+
+async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Rejection> {
+    let usage = session.store().storage_usage().await.unwrap();
+    assert_eq!(usage.live_bytes(), 0);
+    assert_eq!(usage.budget_bytes, STORE_BYTES);
+    assert!(session.known_peers().is_empty());
+    assert!(session.config().replication.is_none());
+    assert!(session.config().shard_replication.is_none());
+    let cid = Cid::from_draft_sha256(PRIVATE);
+    session
+        .store()
+        .put_object(&cid, PRIVATE.into())
+        .await
+        .unwrap();
+    match input {
+        REJECT => return Err(Rejection::Failed),
+        b"wait" => return pending().await,
+        b"listener" if role == Role::Share => {
+            // A real loopback listener and an in-flight connection, scoped to
+            // the share. Give the test the port out of band, never in logs.
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            UnixStream::connect("notice")
+                .unwrap()
+                .write_all(&port.to_be_bytes())
+                .unwrap();
+            drop(
+                session
+                    .spawn_background(async move {
+                        let (mut connection, _) = listener.accept().await.unwrap();
+                        connection.write_u8(1).await.unwrap();
+                        pending::<()>().await;
+                    })
+                    .unwrap(),
+            );
+        }
+        PRIVATE => {}
+        _ => return Err(Rejection::Malformed),
+    }
+    Ok(PRIVATE.len() as u64)
+}
+
+#[test]
+#[ignore = "invoked by the isolated process tests"]
+fn process_entry() {
+    let operation = match env::var("COLLECTIVE_TEST_OPERATION").unwrap().as_str() {
+        name @ ("host" | "status" | "stop") => {
+            let Ok(crate::Command::Local(command)) =
+                crate::parse_command([name.into()].into_iter())
+            else {
+                panic!("expected local control command");
+            };
+            command
+        }
+        "reader" => Operation::Start(Owner::Standalone(Role::Reader), PRIVATE),
+        "failed-join" => Operation::Start(Owner::Standalone(Role::Reader), REJECT),
+        "share" => Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
+        "reject" => Operation::Start(Owner::Standalone(Role::Share), REJECT),
+        "listener" => Operation::Start(Owner::Standalone(Role::Share), b"listener"),
+        "wait" => Operation::Start(Owner::Standalone(Role::Share), b"wait"),
+        _ => unreachable!(),
+    };
+    // Delimit the test harness's own preamble from actual command stdout.
+    println!("--command--");
+    let root = env::current_dir().unwrap().join("a");
+    let code = crate::finish_session(run_in(&root, operation, fixture)).unwrap();
+    process::exit(if code == ExitCode::SUCCESS {
+        0
+    } else if code == ExitCode::from(130) {
+        130
+    } else {
+        assert_eq!(code, ExitCode::FAILURE);
+        1
+    });
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < WAIT, "child did not reach expected state");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+struct Running(Option<Child>);
+
+impl Running {
+    fn signal(&self, signal: Signal) {
+        let pid = self.0.as_ref().unwrap().id().try_into().unwrap();
+        kill_process(Pid::from_raw(pid).unwrap(), signal).unwrap();
+    }
+
+    fn exited(&mut self) -> bool {
+        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
+    }
+
+    fn finish(mut self, expected: i32) -> (String, String) {
+        wait_until(|| self.exited());
+        let out = self.0.take().unwrap().wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let (_, stdout) = stdout.split_once("--command--\n").unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
+            assert!(!stderr.contains(marker));
+            assert!(!stdout.contains(marker));
+        }
+        (stdout.into(), stderr)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+    }
+}
+
+impl PrivateDir {
+    fn spawn(&self, operation: &str) -> Running {
+        let child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "session::tests::process_entry",
+                "--nocapture",
+            ])
+            .env("COLLECTIVE_TEST_OPERATION", operation)
+            .current_dir(&self.0)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running(Some(child))
+    }
+
+    fn ok(&self, operation: &str) -> String {
+        let (stdout, stderr) = self.spawn(operation).finish(0);
+        assert!(stderr.is_empty(), "{stderr}");
+        stdout
+    }
+
+    fn wait_status(&self, text: &str) {
+        wait_until(|| self.ok("status").contains(text));
+    }
+
+    fn conflict(&self, operation: &str) {
+        let (stdout, stderr) = self.spawn(operation).finish(1);
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("conflict"), "{stderr}");
+    }
+}
+
+fn unknown(client: Running) {
+    let (stdout, stderr) = client.finish(1);
+    assert!(stdout.is_empty());
+    assert_eq!(stderr.trim(), "UNKNOWN: check the owning terminal");
+}
+
+#[test]
+fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
+    let dir = PrivateDir::new();
+    for command in ["status", "stop"] {
+        assert!(dir.ok(command).starts_with("Stopped."));
+        assert!(!dir.0.join("a").exists());
+    }
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    let idle = dir.ok("status");
+    for field in [
+        "Donated: 0 B",
+        "Peer listener: none",
+        "Serving: nothing",
+        "Announcing: no",
+        "Reader: none",
+    ] {
+        assert!(idle.contains(field), "{idle}");
+    }
+    dir.conflict("host");
+    for operation in ["reject", "failed-join"] {
+        assert!(dir.spawn(operation).finish(1).1.contains("Cannot start"));
+    }
+    assert_eq!(dir.ok("status"), idle);
+    assert!(dir.ok("reader").is_empty());
+    dir.conflict("reader");
+    let notice = UnixListener::bind(dir.0.join("notice")).unwrap();
+    assert!(dir.ok("listener").is_empty());
+    let mut port = [0; 2];
+    notice.accept().unwrap().0.read_exact(&mut port).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, u16::from_be_bytes(port));
+    let mut connection = TcpStream::connect(address).unwrap();
+    connection.set_read_timeout(Some(WAIT)).unwrap();
+    connection.read_exact(&mut [0]).unwrap();
+    dir.conflict("share");
+    let status = dir.ok("status");
+    assert!(status.contains("Reader: joined"));
+    assert!(status.contains("Serving: 1 snapshot"));
+
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    assert!(!dir.0.join("a/host/control.sock").exists());
+    assert!(TcpStream::connect(address).is_err());
+    assert_eq!(connection.read(&mut [0]).unwrap(), 0);
+    let (stdout, log) = host.finish(0);
+    assert!(stdout.is_empty());
+    for event in [
+        "Foreground host",
+        "Donated: 0 B",
+        "Reader joined",
+        "Sharing confirmed",
+        "Transferred:",
+        "Control error",
+        "Sessions discarded: 2",
+    ] {
+        assert!(log.contains(event), "{log}");
+    }
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    let fresh = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    assert_eq!(dir.ok("status"), idle);
+    fresh.signal(Signal::TERM);
+    fresh.finish(130);
+    assert!(dir.ok("status").starts_with("Stopped."));
+}
+
+#[test]
+fn interrupting_a_client_drops_only_its_pending_operation() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    dir.ok("reader");
+    let client = dir.spawn("wait");
+    dir.wait_status("Serving: pending");
+    dir.conflict("share");
+    client.signal(Signal::INT);
+    client.finish(130);
+    dir.wait_status("Serving: nothing");
+    assert!(dir.ok("status").contains("Reader: joined"));
+    dir.ok("share");
+    host.signal(Signal::INT);
+    let (_, log) = host.finish(130);
+    assert!(log.contains("Sessions discarded: 2"));
+    assert!(dir.ok("status").starts_with("Stopped."));
+}
+
+#[test]
+fn losing_the_owner_during_attachment_does_not_replay_the_operation() {
+    for stop in [false, true] {
+        let dir = PrivateDir::new();
+        let host = dir.spawn("host");
+        dir.wait_status("Foreground host");
+        let client = dir.spawn("wait");
+        dir.wait_status("Serving: pending");
+        if stop {
+            dir.ok("stop");
+            host.finish(0);
+        } else {
+            host.signal(Signal::HUP);
+            host.finish(130);
+        }
+        unknown(client);
+        assert!(!dir.0.join("a/share").exists());
+        assert!(dir.ok("status").starts_with("Stopped."));
+    }
+}
+
+#[test]
+fn standalone_owners_have_separate_lifetimes_and_stop_reaches_both() {
+    let dir = PrivateDir::new();
+    let other = PrivateDir::new();
+    let separate = other.spawn("host");
+    other.wait_status("Foreground host");
+    let mut share = dir.spawn("share");
+    dir.wait_status("Standalone");
+    for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
+        let reader = dir.spawn("reader");
+        dir.wait_status("Reader: joined");
+        dir.conflict("host");
+        dir.conflict("reader");
+        dir.conflict("share");
+        reader.signal(signal);
+        reader.finish(130);
+        assert!(!share.exited());
+        let status = dir.ok("status");
+        assert!(status.contains("Reader: none"));
+        assert!(status.contains("Serving: 1 snapshot"));
+    }
+    let reader = dir.spawn("reader");
+    dir.wait_status("Reader: joined");
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    assert!(!dir.0.join("a/share/control.sock").exists());
+    assert!(!dir.0.join("a/reader/control.sock").exists());
+    reader.finish(0);
+    share.finish(0);
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    assert!(other.ok("status").contains("Foreground host"));
+    other.ok("stop");
+    separate.finish(0);
+}
+
+#[test]
+fn racing_starts_get_one_owner_and_one_conflict() {
+    for operation in ["host", "reader", "share"] {
+        let dir = PrivateDir::new();
+        let mut first = dir.spawn(operation);
+        let mut second = dir.spawn(operation);
+        wait_until(|| first.exited() || second.exited());
+        let (owner, loser) = if first.exited() {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        assert!(loser.finish(1).1.contains("conflict"));
+        dir.ok("stop");
+        owner.finish(0);
+    }
+}
+
+#[test]
+fn racing_a_host_and_reader_never_splits_ownership() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    let reader = dir.spawn("reader");
+    dir.wait_status("Reader: joined");
+    if dir.ok("status").contains("Foreground host") {
+        reader.finish(0);
+        dir.ok("stop");
+        host.finish(0);
+    } else {
+        assert!(host.finish(1).1.contains("conflict"));
+        dir.ok("stop");
+        reader.finish(0);
+    }
+}
+
+#[tokio::test]
+async fn stop_requires_both_an_acknowledgement_and_endpoint_release() {
+    for reply_only in [false, true] {
+        let dir = PrivateDir::new();
+        let root = dir.0.join("a");
+        crate::control::directory(&root, true).unwrap().unwrap();
+        let server = crate::control::Server::bind(&root.join("host"), false)
+            .await
+            .unwrap();
+        let client = dir.spawn("stop");
+        let reply = tokio::time::timeout(
+            WAIT,
+            server.serve(async |request| {
+                assert!(matches!(request, Request::Command(STOP, [0])));
+                Ok(Response::Stop)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if reply_only {
+            reply.acknowledge().await.unwrap();
+            unknown(client);
+            server.close().unwrap();
+        } else {
+            server.close().unwrap();
+            drop(reply);
+            unknown(client);
+        }
+    }
+}
+
+#[test]
+fn a_stale_reader_cannot_prevent_stopping_a_reachable_share() {
+    let dir = PrivateDir::new();
+    let reader = dir.spawn("reader");
+    dir.wait_status("Reader: joined");
+    let share = dir.spawn("share");
+    dir.wait_status("Serving: 1 snapshot");
+    drop(reader);
+    unknown(dir.spawn("stop"));
+    share.finish(0);
+}
+
+#[test]
+fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    let path = dir.0.join("a/host/control.sock");
+    fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
+    let uncertain = || {
+        for command in ["host", "status", "stop", "reader", "share"] {
+            unknown(dir.spawn(command));
+        }
+    };
+    uncertain();
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&path, dir.0.join("saved")).unwrap();
+    uncertain();
+    fs::rename(dir.0.join("saved"), &path).unwrap();
+    drop(host); // abrupt exit, leaving a refused socket but no lease
+    uncertain();
+    assert!(path.exists());
+    assert!(!dir.0.join("a/reader").exists());
+    assert!(!dir.0.join("a/share").exists());
+}

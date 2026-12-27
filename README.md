@@ -73,9 +73,10 @@ yet built. The
 make, the alternatives we consider, and the trade-offs we accept along the way.
 
 You can [install and remove the experimental `collective` command](./crates/collective-cli/docs/external/README.md)
-without administrator access. **Only help and version work today.** Neither
-starts a service or contacts peers. The planned preview is limited to
-disposable public data in memory on one machine (loopback only).
+without administrator access. On Linux and macOS, `collective host` runs
+in the foreground. Check it with `collective status` and end it with
+`collective stop` or Ctrl-C. It donates no space and contacts no peers.
+Reading and sharing files are not available yet.
 
 ## Repository layout
 

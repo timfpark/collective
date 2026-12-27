@@ -1,41 +1,66 @@
-//! Account-local control, independent of the peer protocol. Each Unix stream
-//! carries one request and one reply. Each side writes version, operation
-//! (reply: status), big-endian u16 body length and body, then half-closes.
-//! Require EOF before dispatch so a truncated or concatenated command cannot
-//! have effects. Status zero carries data; rejections never echo input.
+//! One account-local exchange per Unix stream. Ordinary commands and replies
+//! are version, operation (reply: status), big-endian u16 length, body and EOF.
+//! A staged operation instead holds the client's write half open during work.
+//! Only READY -> COMMIT + EOF can promote that work to owner state.
 
 mod endpoint;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::PrivateDir;
 
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
-pub(super) use endpoint::Server;
+pub(super) use endpoint::{Server, directory, occupied};
 
 const VERSION: u8 = 1;
+const STAGED: u8 = 2;
+const READY: u8 = b'R';
+const COMMIT: u8 = b'C';
 const MAX_BODY: usize = 16 * 1024;
-const DEADLINE: Duration = Duration::from_secs(2);
+const MAX_EXCHANGES: usize = 16;
+pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Rejection {
     Malformed = 1,
     Unsupported = 2,
     TooLarge = 3,
+    Conflict = 4,
+    Failed = 5,
 }
 
 pub(super) type Reply = Result<Vec<u8>, Rejection>;
 
-async fn write_frame(stream: &mut UnixStream, tag: u8, body: &[u8]) -> io::Result<()> {
+pub(super) enum Request<'a> {
+    Command(u8, &'a [u8]),
+    Stage(u8, &'a [u8], Confirmation<'a>),
+}
+
+pub(super) enum Response {
+    Reply(Reply),
+    Stop,
+}
+
+async fn write_body(stream: &mut UnixStream, version: u8, tag: u8, body: &[u8]) -> io::Result<()> {
+    if body.len() > MAX_BODY {
+        return Err(ErrorKind::InvalidInput.into());
+    }
     let length = u16::try_from(body.len()).map_err(|_| ErrorKind::InvalidInput)?;
     let [hi, lo] = length.to_be_bytes();
-    stream.write_all(&[VERSION, tag, hi, lo]).await?;
-    stream.write_all(body).await?;
+    stream.write_all(&[version, tag, hi, lo]).await?;
+    stream.write_all(body).await
+}
+
+async fn write_frame(stream: &mut UnixStream, tag: u8, body: &[u8]) -> io::Result<()> {
+    write_body(stream, VERSION, tag, body).await?;
     stream.shutdown().await
 }
 
@@ -75,53 +100,109 @@ pub(super) async fn request(dir: &Path, operation: u8, body: &[u8]) -> io::Resul
     timeout(DEADLINE, async {
         let mut stream = endpoint::connect(dir).await?;
         write_frame(&mut stream, operation, body).await?;
-        let frame = read_frame(&mut stream).await?;
-        match decode(&frame) {
-            Ok((0, data)) => Ok(Ok(data.to_vec())),
-            Ok((1, [])) => Ok(Err(Rejection::Malformed)),
-            Ok((2, [])) => Ok(Err(Rejection::Unsupported)),
-            Ok((3, [])) => Ok(Err(Rejection::TooLarge)),
-            _ => Err(ErrorKind::InvalidData.into()),
-        }
+        read_reply(&mut stream).await
     })
     .await?
 }
 
-impl Server {
-    /// Serve one bounded exchange at a time, without spawning tasks. The
-    /// handler must reject unknown operations and validate the entire body
-    /// before acting. It must yield and be safe to cancel on timeout or stop.
-    pub(super) async fn serve(
-        mut self,
-        mut handle: impl AsyncFnMut(u8, &[u8]) -> Reply,
-        stop: impl Future<Output = ()>,
-    ) -> io::Result<()> {
-        let result = tokio::select! {
-            biased;
-            () = stop => Ok(()),
-            result = self.run(&mut handle) => result,
-        };
-        self.cleanup()?;
-        result
+async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
+    let frame = read_frame(stream).await?;
+    match decode(&frame) {
+        Ok((0, data)) => Ok(Ok(data.to_vec())),
+        Ok((1, [])) => Ok(Err(Rejection::Malformed)),
+        Ok((2, [])) => Ok(Err(Rejection::Unsupported)),
+        Ok((3, [])) => Ok(Err(Rejection::TooLarge)),
+        Ok((4, [])) => Ok(Err(Rejection::Conflict)),
+        Ok((5, [])) => Ok(Err(Rejection::Failed)),
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Connect under the account lock. Never resolve the name again after the
+/// user has selected an owner, even if another host starts at the same path.
+pub(super) struct Attachment(UnixStream);
+
+impl Attachment {
+    pub(super) async fn connect(dir: &Path) -> io::Result<Self> {
+        timeout(DEADLINE, endpoint::connect(dir)).await?.map(Self)
     }
 
-    async fn run(&self, handle: &mut impl AsyncFnMut(u8, &[u8]) -> Reply) -> io::Result<()> {
+    pub(super) async fn prepare(mut self, op: u8, body: &[u8]) -> io::Result<Prepared> {
+        let deadline = Instant::now() + DEADLINE;
+        timeout_at(deadline, async {
+            write_body(&mut self.0, STAGED, op, body).await?;
+            if self.0.read_u8().await? != READY {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            Ok(Prepared(self.0, deadline))
+        })
+        .await?
+    }
+}
+
+pub(super) struct Prepared(UnixStream, Instant);
+
+impl Prepared {
+    pub(super) async fn commit(mut self) -> io::Result<Reply> {
+        timeout_at(self.1, async {
+            self.0.write_u8(COMMIT).await?;
+            self.0.shutdown().await?;
+            read_reply(&mut self.0).await
+        })
+        .await?
+    }
+}
+
+pub(super) struct Confirmation<'a>(&'a mut UnixStream);
+
+impl Confirmation<'_> {
+    /// Drop the provisional resources on disconnect, premature data, a
+    /// malformed commit or cancellation. Never mutate shared state in `work`.
+    pub(super) async fn run<T>(self, work: impl Future<Output = T>) -> io::Result<T> {
+        let result = tokio::select! {
+            biased;
+            _ = self.0.read_u8() => return Err(ErrorKind::ConnectionAborted.into()),
+            result = work => result,
+        };
+        self.0.write_u8(READY).await?;
+        if read_frame(self.0).await? != [COMMIT] {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(result)
+    }
+}
+
+/// The final reply stays pending until the owner has shut down and
+/// successfully removed its listening socket.
+pub(super) struct StopReply(UnixStream);
+
+impl StopReply {
+    pub(super) async fn acknowledge(mut self) -> io::Result<()> {
+        timeout(DEADLINE, write_frame(&mut self.0, 0, &[])).await?
+    }
+}
+
+impl Server {
+    /// Keep control responsive during an operation. All exchanges are owned
+    /// by this future: returning or dropping it cancels every other client.
+    pub(super) async fn serve(
+        &self,
+        handle: impl AsyncFn(Request<'_>) -> io::Result<Response>,
+    ) -> io::Result<StopReply> {
+        let mut exchanges = FuturesUnordered::new();
         loop {
-            let stream = match self.listener.accept().await {
-                Ok((stream, _)) => stream,
-                Err(error) if error.kind() == ErrorKind::ConnectionAborted => continue,
-                Err(error) => return Err(error),
-            };
-            // One absolute deadline includes the handler and reply. A slow,
-            // disconnected or unauthorized client loses only its own stream.
-            if let Ok(Err(error)) = timeout(DEADLINE, exchange(stream, handle)).await {
-                match error.kind() {
-                    ErrorKind::BrokenPipe
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::NotConnected
-                    | ErrorKind::PermissionDenied => continue,
-                    _ => return Err(error),
+            tokio::select! {
+                Some(result) = exchanges.next(), if !exchanges.is_empty() => match result {
+                    Ok(Ok(Some(stop))) => return Ok(stop),
+                    Ok(Ok(None)) => {}
+                    _ => writeln!(io::stderr(), "Control error: exchange cancelled or lost.")?,
+                },
+                result = self.listener.accept(), if exchanges.len() < MAX_EXCHANGES => {
+                    match result {
+                        Ok((stream, _)) => exchanges.push(timeout(DEADLINE, exchange(stream, &handle))),
+                        Err(error) if error.kind() == ErrorKind::ConnectionAborted => continue,
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -130,17 +211,40 @@ impl Server {
 
 async fn exchange(
     mut stream: UnixStream,
-    handle: &mut impl AsyncFnMut(u8, &[u8]) -> Reply,
-) -> io::Result<()> {
+    handle: &impl AsyncFn(Request<'_>) -> io::Result<Response>,
+) -> io::Result<Option<StopReply>> {
     endpoint::check_peer(&stream)?;
-    let frame = read_frame(&mut stream).await?;
-    let reply = match decode(&frame) {
-        Ok((op, body)) => handle(op, body).await,
-        Err(reason) => Err(reason),
+    let mut frame = Vec::new();
+    (&mut stream).take(4).read_to_end(&mut frame).await?;
+    let response = if let [STAGED, op, hi, lo] = frame.as_slice() {
+        let length = usize::from(u16::from_be_bytes([*hi, *lo]));
+        if length > MAX_BODY {
+            Response::Reply(Err(Rejection::TooLarge))
+        } else {
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).await?;
+            handle(Request::Stage(*op, &body, Confirmation(&mut stream))).await?
+        }
+    } else {
+        (&mut stream)
+            .take((MAX_BODY + 1) as u64)
+            .read_to_end(&mut frame)
+            .await?;
+        match decode(&frame) {
+            Ok((op, body)) => handle(Request::Command(op, body)).await?,
+            Err(reason) => Response::Reply(Err(reason)),
+        }
     };
-    match reply {
-        Ok(data) if data.len() <= MAX_BODY => write_frame(&mut stream, 0, &data).await,
-        Ok(_) => write_frame(&mut stream, Rejection::TooLarge as u8, &[]).await,
-        Err(reason) => write_frame(&mut stream, reason as u8, &[]).await,
-    }
+    let rejection = match response {
+        Response::Stop => return Ok(Some(StopReply(stream))),
+        Response::Reply(Ok(data)) if data.len() <= MAX_BODY => {
+            write_frame(&mut stream, 0, &data).await?;
+            return Ok(None);
+        }
+        Response::Reply(Ok(_)) => Rejection::TooLarge,
+        Response::Reply(Err(reason)) => reason,
+    };
+    writeln!(io::stderr(), "Control error: request rejected.")?;
+    write_frame(&mut stream, rejection as u8, &[]).await?;
+    Ok(None)
 }

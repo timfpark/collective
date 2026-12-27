@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -9,10 +10,10 @@ use tokio::sync::oneshot;
 use super::*;
 use endpoint::NAME;
 
-struct PrivateDir(PathBuf);
+pub(crate) struct PrivateDir(pub(crate) PathBuf);
 
 impl PrivateDir {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir()
@@ -34,31 +35,47 @@ const PROBE: u8 = 7;
 
 async fn with_server(clients: impl AsyncFnOnce(&Path)) {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0).await.unwrap();
-    let (stop, stopped) = oneshot::channel();
-    let mut calls = 0;
-    let probe = async |op: u8, body: &[u8]| {
-        if op != PROBE {
-            return Err(Rejection::Unsupported);
-        }
-        calls += 1;
-        let mut reply = vec![calls];
+    let server = Server::bind(&dir.0, false).await.unwrap();
+    let calls = Cell::new(0);
+    let probe = async |request: Request<'_>| {
+        let body = match request {
+            Request::Command(PROBE, body) => body,
+            Request::Stage(PROBE, body, confirmation) => {
+                confirmation.run(std::future::ready(body)).await?
+            }
+            _ => return Ok(Response::Reply(Err(Rejection::Unsupported))),
+        };
+        calls.set(calls.get() + 1);
+        let mut reply = vec![calls.get()];
         reply.extend_from_slice(body);
-        Ok(reply)
+        Ok(Response::Reply(Ok(reply)))
     };
-    let (result, ()) = timeout(DEADLINE * 3, async {
-        tokio::join!(
-            server.serve(probe, async { stopped.await.unwrap() }),
-            async {
-                clients(&dir.0).await;
-                stop.send(()).unwrap();
-            },
-        )
+    timeout(DEADLINE * 3, async {
+        tokio::select! {
+            _ = server.serve(probe) => panic!("unexpected shutdown"),
+            () = clients(&dir.0) => {}
+        }
     })
     .await
     .unwrap();
-    result.unwrap();
+    server.close().unwrap();
     assert!(fs::read_dir(&dir.0).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn prepared_work_requires_one_complete_commit_before_taking_effect() {
+    with_server(async |dir| {
+        for bytes in [&[][..], &[COMMIT, COMMIT], &[0]] {
+            let mut stream = endpoint::connect(dir).await.unwrap();
+            write_body(&mut stream, STAGED, PROBE, &[]).await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), READY);
+            stream.write_all(bytes).await.unwrap();
+            stream.shutdown().await.unwrap();
+            assert!(read_reply(&mut stream).await.is_err());
+        }
+        assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![1]));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -72,7 +89,9 @@ async fn independent_connections_reach_one_private_owner_until_shutdown() {
             request(dir, PROBE, &[0, 255]).await.unwrap(),
             Ok(vec![1, 0, 255])
         );
-        assert!(matches!(Server::bind(dir).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+        assert!(
+            matches!(Server::bind(dir, false).await, Err(e) if e.kind() == ErrorKind::AddrInUse)
+        );
         assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![2]));
     })
     .await;
@@ -85,7 +104,7 @@ async fn rejects_bad_frames_before_dispatch_and_bounds_both_directions() {
             (vec![1], Rejection::Malformed),
             (vec![1, PROBE, 0, 1], Rejection::Malformed),
             (vec![1, PROBE, 0, 0, 9], Rejection::Malformed),
-            (vec![2, PROBE, 0, 0], Rejection::Unsupported),
+            (vec![3, PROBE, 0, 0], Rejection::Unsupported),
             (vec![1, PROBE, 255, 255], Rejection::TooLarge),
         ] {
             let mut stream = UnixStream::connect(dir.join(NAME)).await.unwrap();
@@ -124,8 +143,9 @@ async fn disconnect_and_incomplete_request_do_not_strand_the_listener() {
         drop(UnixStream::connect(&path).await.unwrap());
         let mut stalled = UnixStream::connect(&path).await.unwrap();
         stalled.write_all(&[1]).await.unwrap();
-        assert_eq!(stalled.read(&mut [0]).await.unwrap(), 0);
         assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![1]));
+        assert_eq!(stalled.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![2]));
     })
     .await;
 }
@@ -133,7 +153,7 @@ async fn disconnect_and_incomplete_request_do_not_strand_the_listener() {
 #[tokio::test]
 async fn missing_or_invalid_reply_is_not_success() {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0).await.unwrap();
+    let server = Server::bind(&dir.0, false).await.unwrap();
     let bad_reply = async {
         let (mut stream, _) = server.listener.accept().await.unwrap();
         read_frame(&mut stream).await.unwrap();
@@ -148,25 +168,36 @@ async fn missing_or_invalid_reply_is_not_success() {
 #[tokio::test]
 async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0).await.unwrap();
+    let server = Server::bind(&dir.0, false).await.unwrap();
     let (stop, stopped) = oneshot::channel();
-    let mut stop = Some(stop);
-    let handler = async |_, _: &[u8]| {
-        stop.take().unwrap().send(()).unwrap();
-        std::future::pending().await
+    let stop = Cell::new(Some(stop));
+    let handler = async |request: Request<'_>| {
+        if matches!(request, Request::Command(PROBE, [])) {
+            stop.take().unwrap().send(()).unwrap();
+            return std::future::pending().await;
+        }
+        Ok(Response::Stop)
     };
-    let (served, reply) = timeout(DEADLINE, async {
+    let ((), reply, stopped) = timeout(DEADLINE, async {
         tokio::join!(
-            server.serve(handler, async { stopped.await.unwrap() }),
+            async {
+                let ack = server.serve(handler).await.unwrap();
+                server.close().unwrap();
+                ack.acknowledge().await.unwrap();
+            },
             request(&dir.0, PROBE, &[]),
+            async {
+                stopped.await.unwrap();
+                request(&dir.0, 0, &[]).await
+            }
         )
     })
     .await
     .unwrap();
-    served.unwrap();
+    assert_eq!(stopped.unwrap(), Ok(vec![]));
     assert!(reply.is_err());
     assert!(!dir.0.join(NAME).exists());
-    drop(Server::bind(&dir.0).await.unwrap());
+    drop(Server::bind(&dir.0, false).await.unwrap());
     assert!(!dir.0.join(NAME).exists());
 }
 
@@ -176,15 +207,17 @@ async fn only_an_exclusive_binder_can_recover_a_refused_private_socket() {
     let path = dir.0.join(NAME);
     let other = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(Server::bind(&dir.0).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+    assert!(matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
     drop(other);
     assert!(request(&dir.0, PROBE, &[]).await.is_err());
     let lease = fs::File::open(&dir.0).unwrap();
     lease.try_lock().unwrap();
-    assert!(matches!(Server::bind(&dir.0).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+    assert!(matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
     assert!(path.exists());
-    drop(lease);
-    drop(Server::bind(&dir.0).await.unwrap());
+    lease.unlock().unwrap();
+    assert!(Server::bind(&dir.0, false).await.is_err());
+    assert!(path.exists());
+    drop(Server::bind(&dir.0, true).await.unwrap());
     assert!(!path.exists());
 }
 
@@ -192,7 +225,7 @@ async fn only_an_exclusive_binder_can_recover_a_refused_private_socket() {
 async fn both_sides_refuse_unsafe_locations_without_repairing_or_removing_them() {
     async fn denied(dir: &Path) {
         assert!(
-            matches!(Server::bind(dir).await, Err(e) if e.kind() == ErrorKind::PermissionDenied)
+            matches!(Server::bind(dir, false).await, Err(e) if e.kind() == ErrorKind::PermissionDenied)
         );
         assert_eq!(
             request(dir, PROBE, &[]).await.unwrap_err().kind(),
@@ -227,13 +260,11 @@ async fn both_sides_refuse_unsafe_locations_without_repairing_or_removing_them()
 async fn shutdown_never_unlinks_a_replacement_socket() {
     let dir = PrivateDir::new();
     let path = dir.0.join(NAME);
-    let server = Server::bind(&dir.0).await.unwrap();
+    let server = Server::bind(&dir.0, false).await.unwrap();
     fs::rename(&path, dir.0.join("original")).unwrap();
     let _other = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    let stopped = server
-        .serve(async |_, _| unreachable!(), std::future::ready(()))
-        .await;
+    let stopped = server.close();
     assert!(stopped.is_err());
     assert!(path.exists());
 }

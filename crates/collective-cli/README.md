@@ -2,15 +2,19 @@
 
 - **Kind:** `binary`
 - **Runtime:** `io`
-- **Workspace dependencies:** [`collective-object`](../collective-object/README.md)
+- **Workspace dependencies:** [`collective-object`](../collective-object/README.md);
+  on Linux and macOS, [`collective-host`](../collective-host/README.md),
+  [`collective-runtime`](../collective-runtime/README.md),
+  [`collective-storage`](../collective-storage/README.md),
+  [`collective-tokio`](../collective-tokio/README.md) and
+  [`collective-transport`](../collective-transport/README.md)
 
 `collective-cli` builds the single user-facing `collective` executable.
-This experimental build supports only help and version. It encodes and
-validates draft public snapshot links and suggests safe local names. On
-Linux and macOS it also implements an account-only control channel for
-the sessions in
+It handles help, version and draft public snapshot links. On Linux and
+macOS it runs an optional foreground host and coordinates standalone
+or attached sessions over private local control per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
-Only tests use the channel today. No command starts or attaches to a host.
+Only tests supply reader and share operations. No command contacts peers.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)
