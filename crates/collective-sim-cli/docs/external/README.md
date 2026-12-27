@@ -49,8 +49,10 @@ ledger, see [`record` and `history`](./milestones.md).
 
 These commands produce separate reports, never inputs to `compare`:
 
-- [`bootstrap-experiment`](./bootstrap-experiment.md) checks whether a
-  reader can find and verify a cited page after the publisher leaves.
+- [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
+  readers verify a page after publisher loss. Its separate
+  [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
+  requires a frozen Full result before running Holdout.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and

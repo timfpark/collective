@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::process::Command;
 
@@ -43,8 +43,10 @@ fn check_traffic(row: &Row, limits: &Row, direct: bool, exchange: bool) {
     let mut wire = 0;
     let mut control = 0;
     let mut messages = 0;
+    let mut peers = BTreeSet::new();
     for event in row["events"].arr() {
         let e = event.obj();
+        peers.insert(e["peer"].as_str());
         let tx = e["request_bytes"].as_u64();
         let rx = e["reply_bytes"].as_u64();
         wire += tx + rx;
@@ -71,6 +73,7 @@ fn check_traffic(row: &Row, limits: &Row, direct: bool, exchange: bool) {
             messages += u64::from(tx > 0) + u64::from(rx > 0);
         }
     }
+    assert_eq!(peers.len() as u64, row["peers_tried"].as_u64());
     assert_eq!(wire, row["wire_bytes"].as_u64());
     assert_eq!(control, row["control_bytes"].as_u64());
     assert_eq!(messages, row["control_messages"].as_u64());
@@ -156,6 +159,10 @@ fn check_replacement(visits: &[TestJson], path: &[TestJson]) {
         assert!(v["search"].obj()["charged_bytes"].as_u64() > 0);
     }
     assert_eq!(supplied.obj()["verified_path"].arr(), path);
+    let sources = supplied.obj()["sources"].obj();
+    assert_eq!(sources["distinct_sources"].as_u64(), 2);
+    assert_eq!(sources["accepted_contacts"].as_u64(), 3);
+    assert_eq!(sources["largest_source_share"].as_f64(), 2.0 / 3.0);
     assert_eq!(
         supplied.obj()["search"].obj()["neighbors"].arr()[0].obj()["source"].as_u64(),
         2
@@ -183,6 +190,73 @@ fn check_replacement(visits: &[TestJson], path: &[TestJson]) {
     assert_eq!(retained["wire_bytes"].as_u64(), 0);
 }
 
+// Two seeds, one cold start per case. Neither the successful replacement nor
+// the two later successes with a warm cache belong in the primary sample.
+fn check_scores(profile: &Row, private: bool) {
+    let cases = profile["cases"].obj();
+    let scores = profile["cold_start"].obj();
+    let n = if private { 12 } else { 11 };
+    for (arm, pages) in [("hints_only", 0), ("bounded_exchange", 1)] {
+        let cold: Vec<_> = cases
+            .values()
+            .flat_map(TestJson::arr)
+            .map(|p| p.obj()[arm].obj()["visits"].arr()[0].obj())
+            .collect();
+        let pooled = scores[arm].obj();
+        let metrics = profile["across_seeds"].obj()[arm].obj();
+        assert_eq!(pooled["eligible_attempts"].as_u64(), 2 * n);
+        for (metric, numerator) in [
+            ("eligible_peer_rate", 8),
+            ("verified_root_rate", 3 + pages),
+            ("verified_page_rate", pages),
+        ] {
+            assert_eq!(pooled[metric].as_f64(), numerator as f64 / n as f64);
+            let pairs = metrics[metric].obj()["per_seed_counts"].arr();
+            assert_eq!(pairs.len(), 2);
+            for counts in pairs {
+                assert_eq!(counts.arr()[0].as_u64(), numerator);
+                assert_eq!(counts.arr()[1].as_u64(), n);
+            }
+        }
+        assert_eq!(pooled["failed_attempts"].as_u64(), 2 * (n - pages));
+        assert_eq!(pooled["failures"].obj()["bad_bytes"].as_u64(), 4);
+        for field in [
+            "peers_tried",
+            "wire_bytes",
+            "control_messages",
+            "control_bytes",
+        ] {
+            let total: u64 = cold.iter().map(|visit| visit[field].as_u64()).sum();
+            assert_eq!(pooled[field].as_u64(), total);
+        }
+        assert!(pooled["dials"].as_u64() > pooled["peers_tried"].as_u64());
+        assert!(pooled["search_retries"].as_u64() > 0);
+        let none =
+            cases["no_hints"].arr()[0].obj()[arm].obj()["visits"].arr()[0].obj()["sources"].obj();
+        assert_eq!(none["distinct_sources"].as_u64(), 0);
+        assert!(none["largest_source_share"].is_null());
+        assert!(pooled["p50_censored"].as_bool() && pooled["p95_censored"].as_bool());
+        assert_eq!(pooled["latency_unmeasurable"].as_bool(), pages == 0);
+        if pages == 0 {
+            assert!(pooled["p50_ns"].is_null() && pooled["p95_ns"].is_null());
+        } else {
+            let mut times: Vec<_> = cold
+                .iter()
+                .filter(|v| v["outcome"].as_str() == "verified_page")
+                .map(|v| v["verified_page_ns"].as_u64())
+                .collect();
+            assert_eq!(times.len(), 2);
+            times.sort_unstable();
+            assert_eq!(pooled["p50_ns"].as_u64(), times[0]);
+            assert_eq!(pooled["p95_ns"].as_u64(), times[1]);
+        }
+    }
+    let change = scores["paired_verified_page_rate"].obj();
+    assert_eq!(change["classification"].as_str(), "INSUFFICIENT_SEEDS");
+    assert_eq!(change["median_pp"].as_f64(), 100.0 / n as f64);
+    assert_eq!(change["wilcoxon_p_two_sided"].as_f64(), 0.5);
+}
+
 #[test]
 fn bootstrap_replays_observable_introductions_and_verified_reads_across_processes() {
     let temp = TempTestDir::new("bootstrap");
@@ -208,6 +282,7 @@ fn bootstrap_replays_observable_introductions_and_verified_reads_across_processe
             profile["link_profile_sha256"].as_str(),
             sha256_hex_file(&repo_root().join(format!("scenarios/profiles/{name}.json")))
         );
+        check_scores(profile, name == "dual");
         let cases = profile["cases"].obj();
         for case in ["surviving_anchor", "replacement", "biased_cycle"] {
             assert!(cases.contains_key(case));

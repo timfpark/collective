@@ -1,6 +1,7 @@
-//! Raw paired observations for B3, not a scorecard or an adoption decision.
+//! Replay-checked observations and paired cold starts, separate from the
+//! scorecard. The acceptance gate keeps only summaries and hashes of raw runs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -11,16 +12,19 @@ use collective_transport::PeerId;
 
 use super::audit::Event;
 use super::reader::Outcome;
+use super::scoring::{self, Arm};
 use super::{
     BOOK, CASES, Case, Error, GOAL, LIMITS, Network, REQUEST_TIMEOUT, RETRIES, Run, STORAGE_BYTES,
     Sample, VISIT_TIMEOUT, run,
 };
+use crate::compare::StatisticalClassification;
 use crate::config::{LoadedLinkProfile, sha256_hex};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
 use crate::scorecard::SIMULATOR_VERSION;
+use crate::suite::SuiteTier;
 
-fn conditions() -> Json {
+pub(super) fn conditions() -> Json {
     object([
         ("book", Json::string(BOOK)),
         (
@@ -58,7 +62,42 @@ fn conditions() -> Json {
         ("max_per_source", Json::uint(LIMITS.max_per_source as u64)),
         ("max_pending", Json::uint(LIMITS.max_pending as u64)),
         ("max_concurrent", Json::uint(LIMITS.max_concurrent as u64)),
+        ("hints_only_depth", Json::uint(0)),
         ("exchange_depth", Json::uint(LIMITS.max_depth as u64)),
+    ])
+}
+
+pub(super) fn workload() -> Json {
+    object([
+        ("name", Json::string("adr-0020-b2-publisher-loss")),
+        (
+            "cases",
+            Json::Array(CASES.iter().map(|(name, _)| Json::string(*name)).collect()),
+        ),
+        (
+            "driver_sha256",
+            Json::string(sha256_hex(include_bytes!("mod.rs"))),
+        ),
+        (
+            "fixture_sha256",
+            Json::string(sha256_hex(include_bytes!("../fixture.rs"))),
+        ),
+        (
+            "reader_sha256",
+            Json::string(sha256_hex(include_bytes!("reader.rs"))),
+        ),
+        (
+            "sessions_sha256",
+            Json::string(sha256_hex(include_bytes!("session.rs"))),
+        ),
+        (
+            "audit_sha256",
+            Json::string(sha256_hex(include_bytes!("audit.rs"))),
+        ),
+        (
+            "scoring_sha256",
+            Json::string(sha256_hex(include_bytes!("scoring.rs"))),
+        ),
     ])
 }
 
@@ -130,11 +169,6 @@ impl Sample {
     fn to_json(&self) -> Json {
         let r = &self.read;
         let t = &self.traffic;
-        let peers: BTreeSet<_> = t.events.iter().map(|e| &e.peer).collect();
-        let reached = r
-            .search
-            .as_ref()
-            .and_then(|s| s.neighbors.iter().map(|n| n.verified_at).min());
         let latency = |time: Option<collective_runtime::InstantNs>| {
             Json::opt_uint(time.map(|at| at.saturating_duration_since(self.visit.at).as_nanos()))
         };
@@ -159,15 +193,12 @@ impl Sample {
             ("supplied", Json::Array(hints.collect())),
             ("outcome", Json::string(r.label())),
             ("elapsed_ns", Json::uint(self.elapsed_ns)),
-            ("eligible_neighbor_ns", latency(reached)),
+            ("eligible_neighbor_ns", latency(self.reached())),
             (
                 "verified_root_ns",
                 latency(r.checked.first().map(|(_, at)| *at)),
             ),
-            (
-                "verified_page_ns",
-                latency(r.checked.get(2).map(|(_, at)| *at)),
-            ),
+            ("verified_page_ns", Json::opt_uint(self.page_ns())),
             ("verified_path", Json::Array(path.collect())),
             ("page_sha256", digest),
             ("local_hits", Json::uint(r.telemetry.local_hits)),
@@ -176,7 +207,8 @@ impl Sample {
                 Json::uint(r.telemetry.corrupt_rejections),
             ),
             ("search", r.search.as_ref().map_or(Json::Null, search)),
-            ("peers_tried", Json::uint(peers.len() as u64)),
+            ("sources", self.sources()),
+            ("peers_tried", Json::uint(self.peers_tried())),
             ("wire_bytes", Json::uint(t.wire_bytes)),
             ("control_bytes", Json::uint(t.control_bytes)),
             ("control_messages", Json::uint(t.control_messages)),
@@ -197,12 +229,58 @@ impl Run {
     }
 }
 
-pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+fn pair(
+    name: &str,
+    label: &str,
+    seed: u64,
+    network: &Network,
+    case: Case,
+) -> Result<(Run, Run), Error> {
+    let checked = |depth| -> Result<Run, Error> {
+        let context = format!("{name} / {label} / seed {seed} / depth {depth}");
+        let trial = || {
+            run(Simulator::with_seed(seed), network, case, depth)
+                .map_err(|e| format!("{context}: {e}"))
+        };
+        let first = trial()?;
+        if first != trial()? {
+            return Err(format!("{context}: bootstrap replay mismatch").into());
+        }
+        Ok(first)
+    };
+    let control = checked(0)?;
+    let exchange = checked(LIMITS.max_depth)?;
+    if control.root != exchange.root
+        || control
+            .samples
+            .iter()
+            .map(|s| &s.visit)
+            .ne(exchange.samples.iter().map(|s| &s.visit))
+    {
+        return Err("unpaired bootstrap inputs".into());
+    }
+    Ok((control, exchange))
+}
+
+pub(super) struct Report {
+    pub raw: String,
+    pub snapshot: Json,
+    pub classes: BTreeMap<&'static str, StatisticalClassification>,
+    pub summary: String,
+}
+
+pub(super) fn measure(
+    tier: SuiteTier,
+    seed_set_id: &str,
+    seeds: &[u64],
+    revision: Option<&str>,
+) -> Result<Report, Error> {
     let mut profiles = BTreeMap::new();
-    let mut summary = String::from(
-        "Bootstrap (simulated, replay checked; not a scorecard)\n\
-         profile case seed visit hints_only bytes bounded_exchange bytes\n",
-    );
+    let mut snapshots = BTreeMap::new();
+    let mut classes = BTreeMap::new();
+    let mut summary =
+        format!("Bootstrap {seed_set_id} (simulated, replay checked; not a scorecard)\n");
+    let mut visits = String::new();
     for (name, cohort, pool) in [
         ("direct", "broadband", Pool::Public),
         ("tor", "broadband", Pool::TorOnly),
@@ -215,45 +293,29 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
         }
         let network = Network::new(&profile, pool, cohort)?;
         let mut cases = BTreeMap::new();
+        let mut hints = Arm::new(seeds.len());
+        let mut bounded = Arm::new(seeds.len());
         for &(label, case) in CASES {
             if case == Case::Denied && !matches!(pool, Pool::Private(_)) {
                 continue;
             }
             let mut pairs = Vec::new();
-            for &seed in seeds {
-                let checked = |depth| -> Result<Run, Error> {
-                    let context = format!("{name} / {label} / seed {seed} / depth {depth}");
-                    let trial = || {
-                        run(Simulator::with_seed(seed), &network, case, depth)
-                            .map_err(|e| format!("{context}: {e}"))
-                    };
-                    let first = trial()?;
-                    if first != trial()? {
-                        return Err(format!("{context}: bootstrap replay mismatch").into());
-                    }
-                    Ok(first)
-                };
-                let control = checked(0)?;
-                let exchange = checked(LIMITS.max_depth)?;
-                if control.root != exchange.root
-                    || control
-                        .samples
-                        .iter()
-                        .map(|s| &s.visit)
-                        .ne(exchange.samples.iter().map(|s| &s.visit))
-                {
-                    return Err("unpaired bootstrap inputs".into());
-                }
+            for (index, &seed) in seeds.iter().enumerate() {
+                let (control, exchange) = pair(name, label, seed, &network, case)?;
                 for (a, b) in control.samples.iter().zip(&exchange.samples) {
-                    writeln!(
-                        summary,
-                        "{name} {label} {seed} {} {} {} {} {}",
-                        a.visit.phase.name(),
-                        a.read.label(),
-                        a.traffic.wire_bytes,
-                        b.read.label(),
-                        b.traffic.wire_bytes
-                    )?;
+                    hints.record(label, index, a);
+                    bounded.record(label, index, b);
+                    if tier == SuiteTier::Smoke {
+                        writeln!(
+                            visits,
+                            "{name} {label} {seed} {} {} {} {} {}",
+                            a.visit.phase.name(),
+                            a.read.label(),
+                            a.traffic.wire_bytes,
+                            b.read.label(),
+                            b.traffic.wire_bytes
+                        )?;
+                    }
                 }
                 pairs.push(object([
                     ("seed", Json::uint(seed)),
@@ -264,32 +326,75 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
             }
             cases.insert(label.to_owned(), Json::Array(pairs));
         }
-        profiles.insert(
-            name.to_owned(),
+        let (cold_start, class) = scoring::compare(name, &hints, &bounded, &mut summary)?;
+        classes.insert(name, class);
+        let mut entry = BTreeMap::from([
+            (
+                "link_profile_sha256".to_owned(),
+                Json::string(profile.sha256),
+            ),
+            ("cohort".to_owned(), Json::string(cohort)),
+            (
+                "private".to_owned(),
+                Json::Bool(matches!(pool, Pool::Private(_))),
+            ),
+            ("cold_start".to_owned(), cold_start),
+        ]);
+        snapshots.insert(name.to_owned(), Json::Object(entry.clone()));
+        entry.insert("cases".into(), Json::Object(cases));
+        entry.insert(
+            "across_seeds".into(),
             object([
-                ("link_profile_sha256", Json::string(profile.sha256)),
-                ("cohort", Json::string(cohort)),
-                ("private", Json::Bool(matches!(pool, Pool::Private(_)))),
-                ("cases", Json::Object(cases)),
+                ("hints_only", hints.across_seeds()),
+                ("bounded_exchange", bounded.across_seeds()),
             ]),
         );
+        profiles.insert(name.to_owned(), Json::Object(entry));
     }
+    if !visits.is_empty() {
+        writeln!(
+            summary,
+            "\nprofile case seed visit hints_only bytes bounded_exchange bytes"
+        )?;
+        summary.push_str(&visits);
+    }
+    let seeds = Json::Array(seeds.iter().copied().map(Json::uint).collect());
+    let raw = object([
+        ("schema_version", Json::uint(1)),
+        ("kind", Json::string("bootstrap_experiment")),
+        ("simulator_version", Json::string(SIMULATOR_VERSION)),
+        ("git_commit", revision.map_or(Json::Null, Json::string)),
+        ("suite", Json::string(tier.suite_name())),
+        ("seed_set_id", Json::string(seed_set_id)),
+        ("seeds", seeds.clone()),
+        ("workload", workload()),
+        ("conditions", conditions()),
+        ("analysis", scoring::analysis()),
+        ("duplicate_seed_trace_check", Json::Bool(true)),
+        ("profiles", Json::Object(profiles)),
+    ])
+    .to_canonical_pretty()?;
+    let snapshot = object([
+        ("seed_set_id", Json::string(seed_set_id)),
+        ("seeds", seeds),
+        ("source_sha256", Json::string(sha256_hex(raw.as_bytes()))),
+        ("profiles", Json::Object(snapshots)),
+    ]);
+    Ok(Report {
+        raw,
+        snapshot,
+        classes,
+        summary,
+    })
+}
+
+pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+    let tier = SuiteTier::Smoke;
+    let report = measure(tier, tier.default_seed_set_id(), seeds, None)?;
     if let Some(path) = output {
-        let report = object([
-            ("schema_version", Json::uint(1)),
-            ("kind", Json::string("bootstrap_experiment")),
-            ("simulator_version", Json::string(SIMULATOR_VERSION)),
-            (
-                "seeds",
-                Json::Array(seeds.iter().copied().map(Json::uint).collect()),
-            ),
-            ("conditions", conditions()),
-            ("duplicate_seed_trace_check", Json::Bool(true)),
-            ("profiles", Json::Object(profiles)),
-        ]);
-        fs::write(path, report.to_canonical_pretty()?)
+        fs::write(path, &report.raw)
             .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     }
-    print!("{summary}");
+    print!("{}", report.summary);
     Ok(())
 }

@@ -11,7 +11,7 @@ use super::exact::{
     DecimalBound, ExactNonNegRational, ExactPairedDelta, build_exact_paired_deltas,
     exact_baseline_median,
 };
-use super::report_parser::ParsedMetricData;
+use super::report_parser::{ParsedMetricData, RawPerSeedValues};
 use super::thresholds::MetricThreshold;
 use super::{FULL_ADR_MIN_SEEDS, MetricDirection, MetricUnit, RawMetricKind, WILCOXON_ALPHA};
 
@@ -146,46 +146,82 @@ pub(super) fn compute_paired_statistics(
         return (None, None, StatisticalClassification::NotApplicable);
     }
 
-    let Some(exact_deltas) =
-        build_exact_paired_deltas(&baseline.raw_per_seed, &candidate.raw_per_seed)
-    else {
-        return (None, None, StatisticalClassification::NotApplicable);
-    };
-
-    let Some((paired_delta, median_exact, ci95_low_exact, ci95_high_exact)) =
-        compute_paired_delta_from_exact(
-            &exact_deltas,
-            baseline.raw_kind,
-            threshold.unit,
+    paired_raw_statistics(
+        &baseline.raw_per_seed,
+        &candidate.raw_per_seed,
+        PairedTest {
+            raw_kind: baseline.raw_kind,
+            unit: threshold.unit,
+            direction: threshold.direction,
+            min_abs: threshold.min_practical_effect_abs.as_ref(),
+            min_rel: threshold.min_practical_effect_rel.as_ref(),
             resamples,
             bootstrap_seed,
             scenario,
             profile,
             dimension,
             metric,
+        },
+    )
+}
+
+/// The statistical test is independent of floor and target governance.
+/// Supplemental workloads can use it without inventing scorecard thresholds.
+pub(crate) struct PairedTest<'a> {
+    pub raw_kind: RawMetricKind,
+    pub unit: MetricUnit,
+    pub direction: MetricDirection,
+    pub min_abs: Option<&'a DecimalBound>,
+    pub min_rel: Option<&'a DecimalBound>,
+    pub resamples: usize,
+    pub bootstrap_seed: u64,
+    pub scenario: &'a str,
+    pub profile: &'a str,
+    pub dimension: &'a str,
+    pub metric: &'a str,
+}
+
+pub(crate) fn paired_raw_statistics(
+    baseline: &RawPerSeedValues,
+    candidate: &RawPerSeedValues,
+    test: PairedTest<'_>,
+) -> (
+    Option<PairedDeltaSummary>,
+    Option<PairedStatisticalChecks>,
+    StatisticalClassification,
+) {
+    let Some(exact_deltas) = build_exact_paired_deltas(baseline, candidate) else {
+        return (None, None, StatisticalClassification::NotApplicable);
+    };
+
+    let Some((paired_delta, median_exact, ci95_low_exact, ci95_high_exact)) =
+        compute_paired_delta_from_exact(
+            &exact_deltas,
+            test.raw_kind,
+            test.unit,
+            test.resamples,
+            test.bootstrap_seed,
+            test.scenario,
+            test.profile,
+            test.dimension,
+            test.metric,
         )
     else {
         return (None, None, StatisticalClassification::NotApplicable);
     };
 
     let n = exact_deltas.len();
-    let median_delta_raw = median_exact.to_f64_raw(baseline.raw_kind);
+    let median_delta_raw = median_exact.to_f64_raw(test.raw_kind);
 
     let wilcoxon = compute_wilcoxon_from_exact(&exact_deltas);
     let sign_test = compute_sign_test_from_exact(&exact_deltas);
 
-    let abs_median_exact = median_exact.abs_exact_raw(baseline.raw_kind);
-    let base_median_exact = exact_baseline_median(&baseline.raw_per_seed, baseline.raw_kind)
-        .unwrap_or_else(ExactNonNegRational::zero);
+    let abs_median_exact = median_exact.abs_exact_raw(test.raw_kind);
+    let base_median_exact =
+        exact_baseline_median(baseline, test.raw_kind).unwrap_or_else(ExactNonNegRational::zero);
 
-    let abs_bound_exact = threshold
-        .min_practical_effect_abs
-        .as_ref()
-        .map(|b| &b.exact);
-    let rel_bound_exact = threshold
-        .min_practical_effect_rel
-        .as_ref()
-        .map(|b| b.exact.mul(&base_median_exact));
+    let abs_bound_exact = test.min_abs.map(|b| &b.exact);
+    let rel_bound_exact = test.min_rel.map(|b| b.exact.mul(&base_median_exact));
 
     let effective_threshold_exact = match (abs_bound_exact, rel_bound_exact) {
         (Some(abs), Some(rel)) => {
@@ -207,7 +243,7 @@ pub(super) fn compute_paired_statistics(
         abs_median_exact.cmp_val(&effective_threshold_exact).is_ge()
     };
 
-    let (ci_excludes_zero_improving, ci_excludes_zero_regressing) = match threshold.direction {
+    let (ci_excludes_zero_improving, ci_excludes_zero_regressing) = match test.direction {
         MetricDirection::LowerIsBetter => {
             (ci95_high_exact.is_negative(), ci95_low_exact.is_positive())
         }
@@ -219,7 +255,7 @@ pub(super) fn compute_paired_statistics(
     // Require Wilcoxon rank-sum direction (`W-` vs `W+`) to agree with the
     // claimed direction so skewed distributions with opposite-sign Wilcoxon
     // significance never misclassify a regression as an improvement.
-    let (wilcoxon_improving, wilcoxon_regressing) = match threshold.direction {
+    let (wilcoxon_improving, wilcoxon_regressing) = match test.direction {
         MetricDirection::LowerIsBetter => (
             wilcoxon.significant && wilcoxon.w_minus > wilcoxon.w_plus,
             wilcoxon.significant && wilcoxon.w_plus > wilcoxon.w_minus,
@@ -243,14 +279,8 @@ pub(super) fn compute_paired_statistics(
     let checks = PairedStatisticalChecks {
         paired_seed_count: n,
         median_delta_raw,
-        min_practical_effect_abs: threshold
-            .min_practical_effect_abs
-            .as_ref()
-            .map(DecimalBound::as_f64),
-        min_practical_effect_rel: threshold
-            .min_practical_effect_rel
-            .as_ref()
-            .map(DecimalBound::as_f64),
+        min_practical_effect_abs: test.min_abs.map(DecimalBound::as_f64),
+        min_practical_effect_rel: test.min_rel.map(DecimalBound::as_f64),
         practical_effect_threshold_raw,
         ci_excludes_zero_improving,
         ci_excludes_zero_regressing,

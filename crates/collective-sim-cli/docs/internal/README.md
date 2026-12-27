@@ -59,7 +59,10 @@ and host requests over the simulator. A simulator slot binds a channel;
 it cannot supply private admission. The [audit](../../src/bootstrap/audit.rs)
 matches pre-dispatch attempts, network hooks, replies and sender totals.
 The [report](../../src/bootstrap/report.rs) checks both trace and
-observations on fresh runs. See the [experiment guide](../external/bootstrap-experiment.md)
+observations on fresh runs. [Scoring](../../src/bootstrap/scoring.rs)
+keeps cold starts apart from returning readers. Only the explicit
+[gate](../../src/bootstrap/gate.rs) can advance a frozen Full report
+to Holdout. See the [experiment guide](../external/bootstrap-experiment.md)
 and [cross-process tests](../../tests/sim_cli_e2e/bootstrap.rs).
 
 ## Follow a filesystem read

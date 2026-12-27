@@ -353,7 +353,6 @@ impl DecimalBound {
         })
     }
 
-    #[cfg(test)]
     pub fn from_f64(value: f64) -> Result<Self, CompareError> {
         if !value.is_finite() {
             return Err(CompareError::invalid("decimal bound must be finite"));

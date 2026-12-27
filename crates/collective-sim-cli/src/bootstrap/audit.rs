@@ -14,7 +14,7 @@ use collective_object::{Cid, ObjectError};
 use collective_runtime::{Clock, InstantNs};
 use collective_sim::{
     FaultCallContext, FaultDecision, HostContext, HostId, NetworkFaultHook, OutboundWireCounter,
-    SimFaultAction, SimPeerTransport, Simulator, TraceEventKind,
+    SimFaultAction, SimLocalStore, SimPeerTransport, Simulator, TraceEventKind,
 };
 use collective_transport::{
     Bytes, CallKind, CallOptions, OperationId, PeerId, TransportError, TransportKind,
@@ -289,6 +289,12 @@ impl<'a> Audit<'a> {
         if self.case == Case::InvalidLinks && !matches!(read.outcome, Outcome::InvalidLinks) {
             return Err("did not reject the CID-valid root with missing links".into());
         }
+        if let Some(bad) = &self.tap.corrupt
+            && (!matches!(read.outcome, Outcome::BadBytes)
+                || read.checked.iter().any(|(cid, _)| cid == bad))
+        {
+            return Err("accepted corrupt bootstrap bytes".into());
+        }
         let missing: Vec<_> = expected
             .into_iter()
             .filter(|c| !self.cached.contains(*c))
@@ -474,18 +480,21 @@ impl<'a> Audit<'a> {
                     || n.streams_received + n.streams_opened + n.streams_open_failed != 0
             })
             || sim.trace_events().iter().any(|e| {
-                e.event_kind == TraceEventKind::StoreUnpinObject
-                    || (e.host_id == Some(id)
-                        && matches!(
-                            e.event_kind,
-                            TraceEventKind::NetHandlerRegistered | TraceEventKind::StorePinObject
-                        ))
+                matches!(
+                    e.event_kind,
+                    TraceEventKind::StoreUnpinObject | TraceEventKind::StoreDeleteObject
+                ) || (e.host_id == Some(id)
+                    && matches!(
+                        e.event_kind,
+                        TraceEventKind::NetHandlerRegistered | TraceEventKind::StorePinObject
+                    ))
             })
         {
             return Err("unaccounted traffic, unsolicited serving or pin change".into());
         }
         let store = sim.host_store(id)?;
         if store.live_object_cids() != self.cached
+            || !store.durable_object_cids().is_subset(&self.cached)
             || (matches!(read.outcome, Outcome::Verified(_))
                 && store.durable_object_cids() != self.cached)
         {
@@ -495,23 +504,35 @@ impl<'a> Audit<'a> {
         if self.case == Case::Outbound && sim.host_accepts_inbound(branch)? {
             return Err("outbound-only branch admits incoming calls".into());
         }
-        if self.case != Case::NoHolder
-            && !sim
-                .host_store(branch)?
-                .durable_pinned_cids()
-                .contains(self.edition.root_ref.cid())
-        {
-            return Err("branch lost its root pin".into());
-        }
         for host in sim.host_ids() {
-            if !sim.host_state(host)?.is_departed()
-                && !sim.host_store(host)?.usage_snapshot().is_within_budget()
-            {
-                return Err("bootstrap store over budget".into());
+            if !sim.host_state(host)?.is_departed() {
+                let pin = (host == branch && self.case != Case::NoHolder)
+                    .then_some(self.edition.root_ref.cid());
+                check_store(&sim.host_store(host)?, pin)?;
             }
         }
         Ok(())
     }
+}
+
+pub(super) fn check_store(store: &SimLocalStore, pin: Option<&Cid>) -> Result<(), Error> {
+    if !store.usage_snapshot().is_within_budget() {
+        return Err("bootstrap store over live or durable budget".into());
+    }
+    if let Some(root) = pin
+        && (!store.durable_pinned_cids().contains(root)
+            || !store.contains_durable_object(root)
+            || !store.live_object_cids().contains(root))
+    {
+        return Err("bootstrap host lost its pin or pinned bytes".into());
+    }
+    for cid in store.durable_object_cids() {
+        let raw = store
+            .get_durable_object(&cid)
+            .ok_or("missing durable bootstrap bytes")?;
+        cid.verify_raw_bytes(&raw)?;
+    }
+    Ok(())
 }
 
 fn check_attempt(
@@ -537,7 +558,32 @@ mod tests {
     use crate::bootstrap::session::Dialer;
     use collective_host::OP_ANNOUNCE_ROOT;
     use collective_sim::HostConfig;
+    use collective_storage::LocalStore;
     use collective_transport::PeerTransport;
+
+    #[test]
+    fn storage_audit_requires_the_pin_and_rechecks_the_stored_bytes() {
+        let mut sim = Simulator::with_seed(1000);
+        let ctx = sim.add_host(HostConfig::new(1024)).unwrap();
+        let store = ctx.store().clone();
+        let cid = sim
+            .block_on(async move {
+                let cid = Cid::from_draft_sha256(b"root");
+                store
+                    .put_object(&cid, Arc::from(&b"root"[..]))
+                    .await
+                    .unwrap();
+                store.flush().await.unwrap();
+                assert!(check_store(&store, Some(&cid)).is_err());
+                store.pin_object(&cid).await.unwrap();
+                store.flush().await.unwrap();
+                cid
+            })
+            .unwrap();
+        check_store(ctx.store(), Some(&cid)).unwrap();
+        assert!(ctx.store().corrupt_stored_object(&cid));
+        assert!(check_store(ctx.store(), Some(&cid)).is_err());
+    }
 
     #[test]
     fn rejected_reader_offer_is_visible_even_without_a_wire_emission() {

@@ -28,6 +28,15 @@ and ratios before converting to display units.
   same direction (`p < 0.05`), and a change meeting the practical-effect
   threshold. The sign test is diagnostic only.
 
+The [bootstrap comparison](../../src/bootstrap/scoring.rs) uses the same
+`paired_raw_statistics` on exact completed/attempted counts, without
+inventing scorecard thresholds for B2. The [gate](../../src/bootstrap/gate.rs)
+replays the frozen Full observations before any protected run. Never
+pool profiles, add retries to the denominator or treat a censored
+latency as evidence of improvement. Check the
+[predeclared effect](../external/bootstrap-experiment.md#freeze-and-check-the-candidate)
+separately from `compare_scorecards` on the ordinary suites.
+
 ## Follow a metric across milestones
 
 [`milestone`](../../src/milestone/mod.rs) defines series identity.
