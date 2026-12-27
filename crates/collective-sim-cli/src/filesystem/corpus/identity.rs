@@ -1,0 +1,223 @@
+//! Compare only histories of the same public logical image and policy. Decode
+//! ordered references for diagnosis; hashes of the inventory are not evidence
+//! of byte equality.
+
+use std::collections::BTreeMap;
+
+use collective_fs::draft::directory::EntryKind;
+use collective_fs::draft::file::FilePart;
+use collective_object::Cid;
+
+use super::graph::{Graph, Profile};
+use super::{Case, DATA_SEED, Error, Json, object};
+
+#[derive(Default)]
+struct Nodes {
+    parts: BTreeMap<String, Vec<FilePart>>,
+    files: BTreeMap<String, Cid>,
+    directories: BTreeMap<String, Cid>,
+    pages: Vec<Cid>,
+}
+
+impl Nodes {
+    fn read(graph: &Graph) -> Result<Self, Error> {
+        let mut nodes = Self::default();
+        if graph.profile != Profile::Flat {
+            let index = graph.directory(&graph.root)?;
+            nodes.pages = index
+                .entries()
+                .iter()
+                .map(|e| e.child.cid().clone())
+                .collect();
+        }
+        let mut pending = vec![(String::new(), graph.listing()?)];
+        while let Some((parent, directory)) = pending.pop() {
+            for entry in directory.entries() {
+                let path = if parent.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{parent}/{}", entry.name)
+                };
+                let child = &entry.child;
+                match entry.kind {
+                    EntryKind::File => {
+                        let file = graph.file(child)?;
+                        nodes.parts.insert(path.clone(), file.parts().to_vec());
+                        nodes.files.insert(path, child.cid().clone());
+                    }
+                    EntryKind::Directory => {
+                        nodes.directories.insert(path.clone(), child.cid().clone());
+                        pending.push((path, graph.directory(child)?));
+                    }
+                }
+            }
+        }
+        Ok(nodes)
+    }
+}
+
+fn first_key<'a, K: Ord, V: PartialEq>(
+    left: &'a BTreeMap<K, V>,
+    right: &'a BTreeMap<K, V>,
+) -> Option<&'a K> {
+    left.keys()
+        .chain(right.keys())
+        .filter(|k| left.get(k) != right.get(k))
+        .min()
+}
+
+fn first_index<T: PartialEq>(left: &[T], right: &[T]) -> usize {
+    left.iter().zip(right).take_while(|(a, b)| a == b).count()
+}
+
+fn cid_json(cid: Option<&Cid>) -> Json {
+    cid.map_or(Json::Null, |v| Json::string(v.to_text()))
+}
+
+fn parts_json(parts: &[FilePart]) -> Json {
+    Json::Array(
+        parts
+            .iter()
+            .map(|part| {
+                object([
+                    ("length", Json::uint(part.length)),
+                    ("cid", Json::string(part.child.cid().to_text())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Difference {
+    FileParts,
+    DirectoryPages,
+    Other,
+}
+
+pub(super) struct Comparison {
+    pub failure: Option<(Difference, String)>,
+    pub evidence: Json,
+}
+
+impl Comparison {
+    pub fn require_match(self) -> Result<(), Error> {
+        match self.failure {
+            None => Ok(()),
+            Some((_, reason)) => Err(format!("{reason}; comparison-only, ineligible").into()),
+        }
+    }
+}
+
+/// Check each layer independently, even when an earlier layer already
+/// differs. Name a differing part or interior node before its changed ancestors.
+pub(super) fn compare(
+    case: Case,
+    (left_name, left): (&str, &Graph),
+    (right_name, right): (&str, &Graph),
+) -> Result<Comparison, Error> {
+    if left.profile != right.profile {
+        return Err("different public policies are not an identity comparison".into());
+    }
+    let inspect = |name: &str, graph: &Graph| {
+        Nodes::read(graph).map_err(|e| format!(
+            "{} seed {DATA_SEED} {} {name} {}: invalid snapshot: {e}; comparison-only, ineligible",
+            case.name(), graph.profile.id(), graph.root.cid()
+        ))
+    };
+    let a = inspect(left_name, left)?;
+    let b = inspect(right_name, right)?;
+    let parts_equal = a.parts == b.parts;
+    let files_equal = a.files == b.files;
+    let pages_equal = a.pages == b.pages;
+    let directories_equal = a.directories == b.directories && pages_equal;
+    let root_equal = left.root == right.root;
+    let reachable_equal = left.objects == right.objects;
+
+    let first = if parts_equal && files_equal && directories_equal && root_equal && reachable_equal
+    {
+        None
+    } else if let Some(path) = first_key(&a.parts, &b.parts)
+        && let (Some(x), Some(y)) = (a.parts.get(path), b.parts.get(path))
+    {
+        Some((
+            path.as_str(),
+            format!("part[{}]", first_index(x, y)),
+            parts_json(x),
+            parts_json(y),
+        ))
+    } else if let Some(path) = first_key(&a.files, &b.files) {
+        Some((
+            path.as_str(),
+            "file".into(),
+            cid_json(a.files.get(path)),
+            cid_json(b.files.get(path)),
+        ))
+    } else if let Some(path) = first_key(&a.directories, &b.directories) {
+        Some((
+            path.as_str(),
+            "directory".into(),
+            cid_json(a.directories.get(path)),
+            cid_json(b.directories.get(path)),
+        ))
+    } else if !pages_equal {
+        let i = first_index(&a.pages, &b.pages);
+        Some((
+            "",
+            format!("directory_page[{i}]"),
+            cid_json(a.pages.get(i)),
+            cid_json(b.pages.get(i)),
+        ))
+    } else if !root_equal {
+        Some(("", "root".into(), Json::Null, Json::Null))
+    } else {
+        let cid =
+            first_key(&left.objects, &right.objects).ok_or("unexplained identity mismatch")?;
+        Some(("", format!("raw[{cid}]"), Json::Null, Json::Null))
+    };
+    let profile = left.profile.id();
+    let left_root = left.root.cid().to_text();
+    let right_root = right.root.cid().to_text();
+    let failure = first.as_ref().map(|(path, node, ..)| {
+        let kind = if !root_equal && !reachable_equal && !parts_equal && !files_equal {
+            Difference::FileParts
+        } else if !root_equal && !reachable_equal && !pages_equal && parts_equal && files_equal
+            && a.directories == b.directories
+        {
+            Difference::DirectoryPages
+        } else {
+            Difference::Other
+        };
+        let location = if path.is_empty() { "root" } else { path };
+        let reason = format!(
+            "{} seed {DATA_SEED} {profile}: {left_name} {left_root} vs {right_name} {right_root}: first difference at {location} {node}",
+            case.name(),
+        );
+        (kind, reason)
+    });
+    let difference = first.map_or(Json::Null, |(path, node, x, y)| {
+        object([
+            ("path", Json::string(path)),
+            ("node", Json::string(node)),
+            ("left", x),
+            ("right", y),
+        ])
+    });
+    let bytes =
+        |graph: &Graph| Json::uint(graph.objects.values().map(|raw| raw.len() as u64).sum());
+    let evidence = object([
+        ("left_history", Json::string(left_name)),
+        ("right_history", Json::string(right_name)),
+        ("left_root", Json::string(left_root)),
+        ("right_root", Json::string(right_root)),
+        ("left_raw_bytes", bytes(left)),
+        ("right_raw_bytes", bytes(right)),
+        ("root_equal", Json::Bool(root_equal)),
+        ("ordered_parts_equal", Json::Bool(parts_equal)),
+        ("file_nodes_equal", Json::Bool(files_equal)),
+        ("directory_nodes_equal", Json::Bool(directories_equal)),
+        ("reachable_bytes_equal", Json::Bool(reachable_equal)),
+        ("first_difference", difference),
+    ]);
+    Ok(Comparison { failure, evidence })
+}

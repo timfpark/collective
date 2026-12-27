@@ -111,9 +111,18 @@ snapshot inputs, not the network harness. The [logical model](../../src/filesyst
 establishes equivalent editions and request answers before any writer
 runs. Keep layout choices out of the [workload fingerprint](../external/filesystem-corpus.md).
 The [flat control](../../src/filesystem/corpus/flat.rs) checks limits before
-materializing inputs, replays edits against retained objects and compares
-the entire reachable graph with a fresh build. The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs)
-pin all four cases. Run the larger cases explicitly:
+materializing inputs. [Graphs](../../src/filesystem/corpus/graph.rs) follow
+verified links from one public root, excluding temporary and retired objects.
+The [identity check](../../src/filesystem/corpus/identity.rs) compares ordered
+parts, file and directory nodes, roots and the exact reachable bytes.
+
+The [history case](../../src/filesystem/corpus/history.rs) derives required
+pairs from the workload, not successful builds. Give the fresh writer only
+the final rows and the editor only the prior graph and operation. Check every
+retained root against the oracle and compare duplicate runs before judging
+identity. The [page fixture](../../src/filesystem/corpus/graph/pages.rs)
+keeps the two failing controls out of production writers. The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs)
+pin all five cases. Run the larger cases explicitly:
 
 ```sh
 cargo test --locked --release -p collective-sim-cli \

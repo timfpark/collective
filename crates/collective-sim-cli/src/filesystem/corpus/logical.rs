@@ -20,6 +20,13 @@ pub(super) enum Source {
     Fill(u8, usize),
 }
 
+fn repeated_text(text: &str, copies: usize) -> Json {
+    object([
+        ("text", Json::string(text)),
+        ("copies", Json::uint(copies as u64)),
+    ])
+}
+
 impl Source {
     pub fn node(self) -> Node {
         match self {
@@ -37,10 +44,7 @@ impl Source {
     pub fn json(self, path: &str) -> Json {
         let source = match self {
             Self::Directory => Json::string("directory"),
-            Self::Text(text, copies) => object([
-                ("text", Json::string(text)),
-                ("copies", Json::uint(copies as u64)),
-            ]),
+            Self::Text(text, copies) => repeated_text(text, copies),
             Self::Binary(length) => object([("chacha20_bytes", Json::uint(length as u64))]),
             Self::Fill(byte, length) => object([
                 ("byte", Json::uint(byte.into())),
@@ -111,6 +115,7 @@ pub(super) enum Edit {
         offset: usize,
         remove: usize,
         insert: &'static str,
+        copies: usize,
     },
 }
 
@@ -127,11 +132,19 @@ impl Edit {
                 offset,
                 remove,
                 insert,
+                copies,
             } => object([
                 ("splice", Json::string(path)),
                 ("offset", Json::uint(offset as u64)),
                 ("remove_bytes", Json::uint(remove as u64)),
-                ("insert_text", Json::string(insert)),
+                (
+                    "insert_text",
+                    if copies == 1 {
+                        Json::string(insert)
+                    } else {
+                        repeated_text(insert, copies)
+                    },
+                ),
             ]),
         }
     }
@@ -200,6 +213,7 @@ impl Image {
                 offset,
                 remove,
                 insert,
+                copies,
             } => {
                 let Some(Node::File(file)) = rows.remove(path) else {
                     return Err(format!("not a file: {path}").into());
@@ -209,7 +223,9 @@ impl Image {
                     .filter(|&n| n <= file.len())
                     .ok_or("splice outside file")?;
                 let mut bytes = file.range(0..offset).into_owned();
-                bytes.extend_from_slice(insert.as_bytes());
+                for _ in 0..copies {
+                    bytes.extend_from_slice(insert.as_bytes());
+                }
                 bytes.extend_from_slice(&file.range(end..file.len()));
                 (path, Node::file(bytes))
             }
