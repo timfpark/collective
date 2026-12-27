@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use collective_fs::draft::MAX_PATH_BYTES;
 use tokio::sync::mpsc;
 
-use super::{Action, Error, Handlers, Rejection, Response, Sessions, open, registry};
+use super::{Action, Error, Handlers, Rejection, Response, Sessions, Status, open};
 use crate::control::Listing;
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
@@ -75,12 +75,11 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
             .map(|text| text.split_ascii_whitespace().take(3).collect::<Vec<_>>());
         let result = match words.as_deref() {
             Some([]) => continue,
-            Some(["leave"]) => return Ok(()),
-            Some(["status"]) => registry::Status::for_reader(root)
+            Some(["status"]) => Status::for_reader(root, sessions)
                 .await
                 .map(|status| status.display().into_bytes()),
             Some([verb, target]) if let Some(action) = Action::parse(verb, target) => {
-                match sessions.dispatch(&action).await {
+                match sessions.dispatch(&action).await? {
                     Response::Stop => return Ok(()),
                     Response::File(read) => {
                         match open::output(read, target, "Standalone reader").await {

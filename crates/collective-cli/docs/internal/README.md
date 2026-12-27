@@ -75,6 +75,18 @@ counts in the host terminal. On stop, cancel work and close the control
 socket **before** replying. The client requires both acknowledgement
 and endpoint release.
 
+The [status reply](../../src/session/status.rs) reports the joined alias,
+root and live reader store usage separately from the confirmed share's
+link. Never count the share as cache or expose the reader's peer. Reject
+missing or inconsistent details as unknown. The prompt uses its own
+reader and checks the independent share under the same account lock.
+
+`leave` checks the alias before cancelling operations borrowing the reader
+slot. In a host, drain and discard only that slot before acknowledging;
+one-shot reads and sharing are independent. For standalone `join`, use
+the owner's shutdown acknowledgement and verify endpoint release under
+the account lock. Prompt leave and end of input exit the owner directly.
+
 ## Sharing and withdrawal
 
 - [Sharing](../../src/session/share.rs) reserves one role before review.

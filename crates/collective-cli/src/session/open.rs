@@ -69,7 +69,7 @@ impl<F: Handlers> Sessions<F> {
                 Err(reason) => Response::Reply(Err(reason)),
             }
         } else if let Some(action) = Action::parse("open", input) {
-            self.dispatch(&action).await
+            self.dispatch(&action).await?
         } else {
             Response::Reply(Err(Rejection::InvalidPath))
         };

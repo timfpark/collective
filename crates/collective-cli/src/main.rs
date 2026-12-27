@@ -31,17 +31,19 @@ Sessions on Linux and macOS:
   ls <alias[/path]>         List a joined directory without opening its children
   open <public-link> <path> Read a file once without joining
   open <alias>/<path>       Read a file from a joined snapshot
+  leave <alias>             Close the reader and discard its cache, not a share
   serve <directory>         Review and share one frozen public snapshot
   unserve                   Withdraw the share without stopping a reader or host
-  status                    Check this account's sessions
+  status                    Show owners, reader cache and what others can fetch
   stop                      End this account's host or standalone sessions
 
 No automatic start. Joining donates 0 B and never serves the reader cache.
 Disposable public data in memory, direct loopback only (this machine).
 Anyone on this machine could read a share. Serving stays in the foreground
 unless an explicit host owns it. Open writes verified file bytes to stdout
-and diagnostics to stderr. No private or Tor-only access. Use 'ls' and
-'open' at the prompt too. Leave with 'leave <alias>' or end of input.
+and diagnostics to stderr. No private or Tor-only access. At reader>,
+use 'ls', 'open', 'status' or 'leave <alias>'; end of input also leaves.
+Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
 ";
 
 enum Command {
@@ -64,6 +66,8 @@ const INVALID_LINK: CommandError = CommandError::Usage(
 );
 const JOIN_USAGE: CommandError =
     CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const LEAVE_USAGE: CommandError = CommandError::Usage("Expected 'collective leave <alias>'.");
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const LS_USAGE: &str =
     "Invalid or unsafe path. Expected 'ls <alias[/path]>'. No connection attempted.";
@@ -132,6 +136,8 @@ fn parse_reader(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "ls" => CommandError::Usage(LS_USAGE),
         "open" => OPEN_USAGE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "leave" => LEAVE_USAGE,
         _ => UNAVAILABLE,
     };
     let Some(target) = args.next() else {
@@ -171,18 +177,21 @@ fn parse_reader(
                 Ok(_) => Err(UNAVAILABLE),
             }
         }
+        ("join", _) => Err(usage),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (_, 0) => {
+            let invalid = match action {
+                "leave" | "ls" => usage,
+                _ => CommandError::Usage("Invalid reader command. No connection attempted."),
+            };
             let action = target
                 .to_str()
                 .and_then(|target| Action::parse(action, target))
-                .ok_or(if action == "ls" {
-                    usage
-                } else {
-                    CommandError::Usage("Invalid reader command. No connection attempted.")
-                })?;
+                .ok_or(invalid)?;
             Ok(Command::Local(Operation::Reader(action)))
         }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        (_, 0) => Err(UNAVAILABLE),
         _ => Err(usage),
     }
 }

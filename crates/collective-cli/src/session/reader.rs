@@ -13,14 +13,14 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use collective_transport::TransportError;
 use tokio::time::timeout;
 
-use super::{Binding, Error, Rejection, Session, engine, registry};
+use super::{Binding, Error, Rejection, Session, engine, status};
 use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
 pub(super) struct Joined {
     pub(super) alias: String,
     pub(super) root: Cid,
-    first_file: Option<String>,
+    pub(super) first_file: Option<String>,
 }
 
 /// The same root-relative walk verifies a join (`""`) and a later listing.
@@ -170,12 +170,16 @@ pub(super) fn report(
         Joined {alias} at {} (root verified).\n\
         Cache: temporary RAM only, never served | Donated: 0 B | Announcing: no\n{}",
         link.root(),
-        registry::sharing(sharing)
+        status::sharing(sharing)
     )?;
     if !name.is_empty() {
         writeln!(err, "Try: {prefix}open {alias}/{name}")?;
     }
     Ok(())
+}
+
+pub(super) fn left(alias: &str) -> String {
+    format!("Left {alias}. Reader closed; name, hints and cache discarded.")
 }
 
 /// Alias operations use one grammar in the shell, prompt and private IPC.

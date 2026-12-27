@@ -83,9 +83,11 @@ memory at a prompt (`ls <alias>`, `open <alias>/<path>`) or in an explicitly
 started foreground `collective host` (`collective ls <alias>`,
 `collective open <alias>/<path>`), listing directories without fetching their
 files. `join` and `serve` stay in the foreground unless you already started
-`collective host`. Check sessions with `collective status` and end them with
-`collective stop` or Ctrl-C in the owning terminal. Reading donates no space
-and serves nothing.
+`collective host`. `collective status` shows who owns each session and what
+others can fetch. `collective leave <alias>` closes just the reader, even if
+you are sharing the same snapshot. Ctrl-C ends what that terminal owns;
+`collective stop` ends all sessions for your account. Reading donates no
+space and serves nothing.
 
 ## Repository layout
 

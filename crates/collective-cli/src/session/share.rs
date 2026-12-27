@@ -171,14 +171,9 @@ impl<F: Handlers> Sessions<F> {
     }
 
     pub(super) async fn unserve(&self) -> io::Result<Reply> {
-        self.withdraw.notify_waiters();
-        let mut slot = self.share.write().await;
-        let Some(session) = slot.take() else {
+        if !Self::clear(&self.share, &self.withdraw).await {
             return Ok(Ok(vec![0]));
-        };
-        session.host.shutdown();
-        session.host.wait_idle().await;
-        drop(session);
+        }
         writeln!(
             io::stderr(),
             "Sharing withdrawn | Peer listener and connections closed."
