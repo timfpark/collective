@@ -233,10 +233,34 @@ fn object_framing_must_fit_even_when_the_content_fits_exactly() {
 fn bounds_width_and_depth_during_traversal() {
     let dir = PrivateDir::new();
     let deep = dir.0.join("a/".repeat(MAX_PATH_COMPONENTS));
+    let branch = dir.0.join("a/".repeat(MAX_PATH_COMPONENTS - 1)).join("b");
     fs::create_dir_all(&deep).unwrap();
-    import_directory(&dir.0).unwrap();
+    fs::create_dir_all(&branch).unwrap();
+    let deep_path = vec!["a"; MAX_PATH_COMPONENTS].join("/");
+    let mut branch_parts = vec!["a"; MAX_PATH_COMPONENTS - 1];
+    branch_parts.push("b");
+    let branch_path = branch_parts.join("/");
+    assert_eq!(
+        import_directory(&dir.0).unwrap(),
+        build_snapshot(
+            &[
+                SnapshotEntry::Directory { path: &deep_path },
+                SnapshotEntry::Directory { path: &branch_path },
+            ],
+            LIMITS,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap()
+    );
     fs::write(deep.join("page"), b"").unwrap();
     assert!(collect(&open_root(&dir.0).unwrap(), LIMITS).is_err());
+    // Remove the deep chain bottom-up so `PrivateDir::drop` does not open
+    // O(depth) descriptors via `fs::remove_dir_all` under tight FD limits.
+    fs::remove_file(deep.join("page")).unwrap();
+    fs::remove_dir(&branch).unwrap();
+    for depth in (1..=MAX_PATH_COMPONENTS).rev() {
+        fs::remove_dir(dir.0.join("a/".repeat(depth))).unwrap();
+    }
 
     let wide = PrivateDir::new();
     for i in 0..=MAX_ENTRIES {

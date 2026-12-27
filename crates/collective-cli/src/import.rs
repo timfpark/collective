@@ -102,9 +102,41 @@ struct Input {
     bytes: Option<Vec<u8>>,
 }
 
+struct DirNode {
+    parent: Option<usize>,
+    name: String,
+    stat: Stat,
+}
+
+struct PendingDir {
+    node: usize,
+    path: String,
+    depth: usize,
+}
+
+struct DirEntry {
+    name: String,
+    ino: u64,
+    path: String,
+}
+
+enum DirHandle<'a> {
+    Root(&'a File),
+    Owned(File),
+}
+
+impl DirHandle<'_> {
+    fn as_file(&self) -> &File {
+        match self {
+            Self::Root(file) => file,
+            Self::Owned(file) => file,
+        }
+    }
+}
+
 fn collect(root: &File, mut limits: SnapshotLimits) -> io::Result<BTreeMap<String, Input>> {
     let mut inputs = BTreeMap::new();
-    walk(root, "", 0, &mut limits, &mut |path, input| {
+    walk(root, &mut limits, &mut |path, input| {
         if inputs.insert(path, input).is_some() {
             return Err(changed());
         }
@@ -115,7 +147,7 @@ fn collect(root: &File, mut limits: SnapshotLimits) -> io::Result<BTreeMap<Strin
 
 fn verify(root: &File, mut inputs: BTreeMap<String, Input>) -> io::Result<()> {
     let mut remaining = LIMITS;
-    walk(root, "", 0, &mut remaining, &mut |path, input| {
+    walk(root, &mut remaining, &mut |path, input| {
         let previous = inputs.remove(&path).ok_or_else(changed)?;
         unchanged(&previous.stat, &input.stat)?;
         if previous.bytes != input.bytes {
@@ -130,14 +162,105 @@ fn verify(root: &File, mut inputs: BTreeMap<String, Input>) -> io::Result<()> {
 }
 
 fn walk(
+    root: &File,
+    remaining: &mut SnapshotLimits,
+    visit: &mut impl FnMut(String, Input) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut dirs: Vec<DirNode> = Vec::new();
+    let mut pending: Vec<PendingDir> = Vec::new();
+    let mut current = Some((None::<usize>, String::new(), 0usize, DirHandle::Root(root)));
+
+    while let Some((current_node, prefix, depth, parent)) = current.take() {
+        let directory = fstat(parent.as_file())?;
+        if let Some(node) = current_node {
+            unchanged(&dirs[node].stat, &directory)?;
+        }
+        // Drain and close the directory stream before opening children so deep
+        // trees keep a small constant number of open file descriptors.
+        let entries = read_entries(parent.as_file(), &prefix, depth, remaining)?;
+        let mut next_dir: Option<(PendingDir, File)> = None;
+
+        for entry in entries {
+            // The joined path is only for the builder. Ask the OS about one
+            // checked name at a time, relative to its already-open parent.
+            let stat = statat(parent.as_file(), &entry.name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if stat.st_dev != directory.st_dev {
+                return Err(ErrorKind::CrossesDevices.into());
+            }
+            if stat.st_ino != entry.ino {
+                return Err(changed());
+            }
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            let child = open_child(parent.as_file(), &entry.name, kind)?;
+            unchanged(&stat, &fstat(&child)?)?;
+            if kind.is_dir() {
+                unchanged(
+                    &stat,
+                    &statat(parent.as_file(), &entry.name, AtFlags::SYMLINK_NOFOLLOW)?,
+                )?;
+                let node = dirs.len();
+                dirs.push(DirNode {
+                    parent: current_node,
+                    name: entry.name,
+                    stat,
+                });
+                visit(entry.path.clone(), Input { stat, bytes: None })?;
+                let queued = PendingDir {
+                    node,
+                    path: entry.path,
+                    depth: depth + 1,
+                };
+                if let Some((previous, previous_file)) = next_dir.replace((queued, child)) {
+                    drop(previous_file);
+                    pending.push(previous);
+                }
+            } else {
+                let bytes = read_file(&child, stat.st_size, remaining)?;
+                drop(child);
+                unchanged(
+                    &stat,
+                    &statat(parent.as_file(), &entry.name, AtFlags::SYMLINK_NOFOLLOW)?,
+                )?;
+                visit(
+                    entry.path,
+                    Input {
+                        stat,
+                        bytes: Some(bytes),
+                    },
+                )?;
+            }
+        }
+
+        unchanged(&directory, &fstat(parent.as_file())?)?;
+        drop(parent);
+
+        if let Some((next, file)) = next_dir {
+            current = Some((
+                Some(next.node),
+                next.path,
+                next.depth,
+                DirHandle::Owned(file),
+            ));
+        } else if let Some(next) = pending.pop() {
+            let file = open_dir(root, &dirs, next.node)?;
+            current = Some((
+                Some(next.node),
+                next.path,
+                next.depth,
+                DirHandle::Owned(file),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_entries(
     parent: &File,
     prefix: &str,
     depth: usize,
     remaining: &mut SnapshotLimits,
-    visit: &mut impl FnMut(String, Input) -> io::Result<()>,
-) -> io::Result<()> {
-    let directory = fstat(parent)?;
-    let mut count = 0;
+) -> io::Result<Vec<DirEntry>> {
+    let mut entries = Vec::new();
     for entry in Dir::read_from(parent)? {
         let entry = entry?;
         let name = entry
@@ -147,10 +270,9 @@ fn walk(
         if matches!(name, "." | "..") {
             continue;
         }
-        if count == MAX_ENTRIES || remaining.max_entries == 0 {
+        if entries.len() == MAX_ENTRIES || remaining.max_entries == 0 {
             return Err(io::Error::new(ErrorKind::InvalidData, "too many entries"));
         }
-        count += 1;
         remaining.max_entries -= 1;
         validate_name(name).map_err(invalid)?;
         let path = if prefix.is_empty() {
@@ -164,29 +286,43 @@ fn walk(
                 "snapshot path too long",
             ));
         }
-
-        // The joined path is only for the builder. Ask the OS about one
-        // checked name at a time, relative to its already-open parent.
-        let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if stat.st_dev != directory.st_dev {
-            return Err(ErrorKind::CrossesDevices.into());
-        }
-        if stat.st_ino != entry.ino() {
-            return Err(changed());
-        }
-        let kind = FileType::from_raw_mode(stat.st_mode);
-        let child = open_child(parent, name, kind)?;
-        unchanged(&stat, &fstat(&child)?)?;
-        let bytes = if kind.is_dir() {
-            walk(&child, &path, depth + 1, remaining, visit)?;
-            None
-        } else {
-            Some(read_file(&child, stat.st_size, remaining)?)
-        };
-        unchanged(&stat, &statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?)?;
-        visit(path, Input { stat, bytes })?;
+        entries.push(DirEntry {
+            name: name.to_owned(),
+            ino: entry.ino(),
+            path,
+        });
     }
-    unchanged(&directory, &fstat(parent)?)
+    Ok(entries)
+}
+
+fn open_dir(root: &File, dirs: &[DirNode], mut node: usize) -> io::Result<File> {
+    let mut chain = Vec::new();
+    loop {
+        chain.push(node);
+        match dirs[node].parent {
+            Some(parent) => node = parent,
+            None => break,
+        }
+    }
+    let mut ids = chain.into_iter().rev();
+    let first = ids.next().ok_or_else(changed)?;
+    let mut cur = step_dir(root, &dirs[first])?;
+    for id in ids {
+        cur = step_dir(&cur, &dirs[id])?;
+    }
+    Ok(cur)
+}
+
+fn step_dir(parent: &File, entry: &DirNode) -> io::Result<File> {
+    let parent_dev = fstat(parent)?.st_dev;
+    let stat = statat(parent, &entry.name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if stat.st_dev != parent_dev {
+        return Err(ErrorKind::CrossesDevices.into());
+    }
+    unchanged(&entry.stat, &stat)?;
+    let child = open_child(parent, &entry.name, FileType::Directory)?;
+    unchanged(&entry.stat, &fstat(&child)?)?;
+    Ok(child)
 }
 
 fn read_file(file: &File, size: i64, remaining: &mut SnapshotLimits) -> io::Result<Vec<u8>> {
