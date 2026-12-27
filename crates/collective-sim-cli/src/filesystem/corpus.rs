@@ -1,0 +1,325 @@
+//! FSX-01: freeze the public workload and its answers before running any writer.
+//! Inputs are shared across policies; the flat control is not a scorecard.
+
+mod flat;
+mod logical;
+
+use std::fs;
+use std::path::Path;
+
+use collective_runtime::{ChaCha20Rng, DeterministicRng};
+
+use super::{Error, FIXTURE_ID, INPUTS};
+use crate::config::sha256_hex;
+use crate::experiment::object;
+use crate::json::JsonValue as Json;
+use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
+use logical::{Answer, Edit, Image, Inventory, Node, Op, Source};
+
+const VERSION: &str = "public-archive-v1";
+const DATA_SEED: u64 = 205;
+const REQUEST_SEED: u64 = 285;
+const MIB: usize = 1 << 20;
+const WINDOW: usize = 64 * 1024;
+const SCAN: &str = "scan.bin";
+const PATCH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Case {
+    Quick,
+    Edits,
+    Parts,
+    Million,
+}
+
+impl Case {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Edits => "edits",
+            Self::Parts => "parts",
+            Self::Million => "million",
+        }
+    }
+}
+
+enum Origin {
+    Import(Vec<(&'static str, Source)>),
+    Catalog(u32),
+    Change(usize, Edit),
+}
+
+struct Checkpoint {
+    id: &'static str,
+    origin: Origin,
+    image: Image,
+    inventory: Inventory,
+    same_as: Option<usize>,
+}
+
+struct Request {
+    target: usize,
+    path: String,
+    op: Op,
+    expected: Answer,
+}
+
+#[derive(Default)]
+struct Workload {
+    checkpoints: Vec<Checkpoint>,
+    requests: Vec<Request>,
+}
+
+impl Workload {
+    fn add(&mut self, id: &'static str, origin: Origin) -> Result<usize, Error> {
+        let image = match &origin {
+            Origin::Import(inputs) => Image::import(inputs)?,
+            Origin::Catalog(count) => Image::Catalog(*count),
+            Origin::Change(parent, edit) => self.checkpoints[*parent].image.edit(*edit)?,
+        };
+        let inventory = image.inventory();
+        // Neither matching hashes nor matching file lists establish equality.
+        let same_as = self.checkpoints.iter().position(|old| {
+            old.inventory.entries == inventory.entries
+                && old.inventory.bytes == inventory.bytes
+                && old.image.entries().eq(image.entries())
+        });
+        let index = self.checkpoints.len();
+        self.checkpoints.push(Checkpoint {
+            id,
+            origin,
+            image,
+            inventory,
+            same_as,
+        });
+        Ok(index)
+    }
+
+    fn generate(case: Case) -> Result<Self, Error> {
+        use Edit::{Create, Remove, Rename, Splice};
+        use Origin::{Catalog, Change, Import};
+        use Source::{Binary, Directory, Fill, Text};
+
+        let splice = |path, offset, remove, insert| Splice {
+            path,
+            offset,
+            remove,
+            insert,
+        };
+        let mut w = Self::default();
+        match case {
+            Case::Quick => {
+                let town = INPUTS.map(|(path, text, copies)| (path, Text(text, copies)));
+                w.add(FIXTURE_ID, Import(town.into()))?;
+                w.add(
+                    "pages",
+                    Import(vec![
+                        ("blank.txt", Text("", 1)),
+                        ("tiny.txt", Text("A", 1)),
+                        ("empty", Directory),
+                        ("pages/short.txt", Fill(b'a', 4095)),
+                        ("pages/exact.txt", Fill(b'b', 4096)),
+                        ("pages/long.txt", Fill(b'c', 4097)),
+                        ("copies/long.txt", Fill(b'c', 4097)),
+                        (
+                            "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/leaf.txt",
+                            Text("leaf\n", 1),
+                        ),
+                        ("ledger.txt", Text("Reading room 42\n", 131_073)),
+                        ("photo.bin", Binary(MIB + 17)),
+                    ]),
+                )?;
+                let start = w.add(
+                    "shelf",
+                    Import(vec![
+                        ("vacant", Directory),
+                        ("folio.txt", Fill(b'A', 4096)),
+                        ("copies/folio.txt", Fill(b'A', 4096)),
+                    ]),
+                )?;
+                let note = w.add("note", Change(start, splice("folio.txt", 64, 0, PATCH)))?;
+                w.add("note-undone", Change(note, splice("folio.txt", 64, 64, "")))?;
+                let a = Text("first\n", 1);
+                let b = Text("second\n", 1);
+                let first = w.add("a-first", Change(start, Create("a.txt", a)))?;
+                w.add("ordered", Change(first, Create("b.txt", b)))?;
+                let reverse = w.add("b-first", Change(start, Create("b.txt", b)))?;
+                let staged = w.add("staged", Change(reverse, Create("draft.txt", a)))?;
+                let renamed = w.add("renamed", Change(staged, Rename("draft.txt", "a.txt")))?;
+                let removed = w.add("without-empty", Change(renamed, Remove("vacant")))?;
+                w.add("restored", Change(removed, Create("vacant", Directory)))?;
+                w.add("names-255", Catalog(255))?;
+                w.add("names-256", Catalog(256))?;
+                w.add("names-257", Catalog(257))?;
+            }
+            Case::Edits => {
+                let base = w.add(
+                    "original",
+                    Import(vec![(SCAN, Binary(8 * MIB)), ("index/empty", Directory)]),
+                )?;
+                w.add("overwrite", Change(base, splice(SCAN, 64, 64, PATCH)))?;
+                let inserted = w.add("insert", Change(base, splice(SCAN, 64, 0, PATCH)))?;
+                w.add(
+                    "overwrite-via-insert",
+                    Change(inserted, splice(SCAN, 128, 64, "")),
+                )?;
+                let undo = w.add("undo", Change(inserted, splice(SCAN, 64, 64, "")))?;
+                let again = w.add("insert-again", Change(undo, splice(SCAN, 64, 0, PATCH)))?;
+                w.add("undo-again", Change(again, splice(SCAN, 64, 64, "")))?;
+                w.add("middle", Change(base, splice(SCAN, 4 * MIB, 64, PATCH)))?;
+                w.add("end", Change(base, splice(SCAN, 8 * MIB - 64, 64, PATCH)))?;
+            }
+            Case::Parts => {
+                for (id, size) in [("parts-255", 255), ("parts-256", 256), ("parts-257", 257)] {
+                    w.add(id, Import(vec![("reel.bin", Fill(0x5a, size * MIB))]))?;
+                }
+            }
+            Case::Million => {
+                w.add("names-1000000", Catalog(1_000_000))?;
+            }
+        }
+        w.schedule()?;
+        Ok(w)
+    }
+
+    fn schedule(&mut self) -> Result<(), Error> {
+        let mut rng = ChaCha20Rng::from_seed_u64(REQUEST_SEED);
+        for (target, checkpoint) in self.checkpoints.iter().enumerate() {
+            let mut ask = |path: &str, op: Op| -> Result<(), Error> {
+                let expected = checkpoint.image.answer(path, &op)?;
+                self.requests.push(Request {
+                    target,
+                    path: path.into(),
+                    op,
+                    expected,
+                });
+                Ok(())
+            };
+            match &checkpoint.image {
+                Image::Catalog(count) => {
+                    let hit = rng.gen_range_u64(0, u64::from(*count));
+                    ask(&format!("item-{hit:06}"), Op::Lookup)?;
+                    ask("item-missing", Op::Lookup)?;
+                    ask("", Op::List(Some(32)))?;
+                    ask("", Op::List(None))?;
+                    ask(&format!("item-{:06}", count - 1), Op::Read)?;
+                }
+                Image::Tree(rows) => {
+                    ask("", Op::List(None))?;
+                    for (path, node) in rows {
+                        match node {
+                            Node::Directory => ask(path, Op::List(None))?,
+                            Node::File(file) if file.len() >= 8 * MIB => {
+                                ask(path, Op::Lookup)?;
+                                let tail = file.len() - WINDOW;
+                                for start in [
+                                    0,
+                                    MIB,
+                                    MIB - WINDOW / 2,
+                                    4 * MIB,
+                                    tail,
+                                    rng.gen_range_usize(0, tail + 1),
+                                ] {
+                                    ask(path, Op::Range(start..start + WINDOW))?;
+                                }
+                            }
+                            Node::File(_) => ask(path, Op::Read)?,
+                        }
+                    }
+                }
+            }
+        }
+        // Cite the original again after visiting all descendants.
+        let original = &self.checkpoints[0];
+        if original.id == "original" {
+            self.requests.push(Request {
+                target: 0,
+                path: SCAN.into(),
+                op: Op::Read,
+                expected: original.image.answer(SCAN, &Op::Read)?,
+            });
+        }
+        Ok(())
+    }
+
+    fn json(&self, case: Case) -> Json {
+        let id = |index: usize| Json::string(self.checkpoints[index].id);
+        let checkpoints = self.checkpoints.iter().map(|c| {
+            let input = match &c.origin {
+                Origin::Import(paths) => object([(
+                    "import",
+                    Json::Array(
+                        paths
+                            .iter()
+                            .map(|(path, source)| source.json(path))
+                            .collect(),
+                    ),
+                )]),
+                Origin::Catalog(count) => object([("catalog", Json::uint((*count).into()))]),
+                Origin::Change(parent, edit) => {
+                    object([("from", id(*parent)), ("edit", edit.json())])
+                }
+            };
+            object([
+                ("id", Json::string(c.id)),
+                ("input", input),
+                ("entries", Json::uint(c.inventory.entries as u64)),
+                ("content_bytes", Json::uint(c.inventory.bytes)),
+                ("logical_sha256", Json::string(&c.inventory.sha256)),
+                ("same_as", c.same_as.map_or(Json::Null, id)),
+            ])
+        });
+        let requests = self.requests.iter().map(|r| {
+            object([
+                ("checkpoint", id(r.target)),
+                ("path", Json::string(&r.path)),
+                ("op", r.op.json()),
+                ("expected", r.expected.json()),
+            ])
+        });
+        object([
+            ("corpus", Json::string(VERSION)),
+            ("case", Json::string(case.name())),
+            ("data_seed", Json::uint(DATA_SEED)),
+            ("request_seed", Json::uint(REQUEST_SEED)),
+            (
+                "paired_seeds",
+                Json::Array(DEFAULT_PR_SMOKE_SEEDS.map(Json::uint).into()),
+            ),
+            (
+                "host_budgets_bytes",
+                object([
+                    ("publisher", Json::uint(1 << 30)),
+                    ("reader", Json::uint(64 << 20)),
+                ]),
+            ),
+            ("failure_schedule", Json::Array(vec![])),
+            ("checkpoints", Json::Array(checkpoints.collect())),
+            ("requests", Json::Array(requests.collect())),
+        ])
+    }
+}
+
+pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
+    let workload = Workload::generate(case)?;
+    let inputs = workload.json(case);
+    let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+    let control = flat::check(&workload)?;
+    if let Some(path) = output {
+        let report = object([
+            ("schema_version", Json::uint(1)),
+            ("kind", Json::string("filesystem_corpus")),
+            ("fixture_sha256", Json::string(&fingerprint)),
+            ("workload", inputs),
+            ("control", control.json),
+        ]);
+        fs::write(path, report.to_canonical_pretty()?)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    println!(
+        "{VERSION} {} {fingerprint} (local control only, not scored)",
+        case.name()
+    );
+    print!("{}", control.summary);
+    Ok(())
+}

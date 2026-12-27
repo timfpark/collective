@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `bootstrap-experiment`, `reconnect-experiment`,
+//!   `filesystem-read`, `filesystem-corpus`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
@@ -38,7 +38,7 @@
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
-//! - `filesystem`: supplemental verified directory and file reads outside the scorecard.
+//! - `filesystem`: supplemental verified reads and a layout-independent archive corpus.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
 //! - `fixture`: internal Stage 1 library workload fixture
@@ -122,6 +122,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
         Ok(CliCommand::FilesystemRead { seeds, output }) => {
             finish_experiment(filesystem::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::FilesystemCorpus { case, output }) => {
+            finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
         Ok(CliCommand::BootstrapExperiment { seeds, output }) => {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))

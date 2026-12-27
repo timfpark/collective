@@ -302,7 +302,6 @@ impl JsonValue {
     }
 
     /// Serialize this value as compact canonical sorted-key UTF-8 JSON.
-    #[cfg(test)]
     pub fn to_canonical_compact(&self) -> Result<String, JsonError> {
         let mut out = String::new();
         self.write_compact(&mut out)?;
@@ -370,7 +369,6 @@ impl JsonValue {
         Ok(())
     }
 
-    #[cfg(test)]
     fn write_compact(&self, out: &mut String) -> Result<(), JsonError> {
         match self {
             Self::Null => out.push_str("null"),

@@ -93,6 +93,22 @@ by a pass-through simulator hook. With one reader and no background work,
 reader telemetry deltas isolate each operation. The [process test](../../tests/sim_cli_e2e/filesystem_read.rs)
 rebuilds the snapshot from the report and checks both profiles against it.
 
+## Reuse the public archive inputs
+
+The [corpus generator](../../src/filesystem/corpus.rs) shares the small
+snapshot inputs, not the network harness. The [logical model](../../src/filesystem/corpus/logical.rs)
+establishes equivalent editions and request answers before any writer
+runs. Keep layout choices out of the [workload fingerprint](../external/filesystem-corpus.md).
+The [flat control](../../src/filesystem/corpus/flat.rs) checks limits before
+materializing inputs, replays edits against retained objects and compares
+the entire reachable graph with a fresh build. The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs)
+pin all four cases. Run the larger cases explicitly:
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --test sim_cli_e2e filesystem_corpus -- --ignored
+```
+
 ## Follow a shard experiment
 
 - [`experiment`](../../src/experiment/mod.rs) uses the suite loader and
