@@ -56,7 +56,29 @@ pub(super) async fn confirmed() -> Result<bool, Error> {
         }))
 }
 
-pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Result<(), Error> {
+/// Qualify once, before lookup. A failed explicit path must not be retried
+/// under a child that happens to have the same name as the reader.
+fn parse_action(alias: &str, words: &[&str]) -> Option<Action> {
+    match *words {
+        ["ls"] => Action::parse("ls", alias),
+        [verb @ ("ls" | "open"), path] => {
+            let qualified = path.split_once('/').is_some_and(|(name, _)| name == alias);
+            if qualified || (verb == "ls" && path == alias) {
+                Action::parse(verb, path)
+            } else {
+                Action::parse(verb, &format!("{alias}/{path}"))
+            }
+        }
+        ["leave", name] => Action::parse("leave", name),
+        _ => None,
+    }
+}
+
+pub(super) async fn run(
+    root: &Path,
+    sessions: &Sessions<impl Handlers>,
+    alias: &str,
+) -> Result<(), Error> {
     let mut lines = stdin_lines(false)?;
     loop {
         write!(io::stderr(), "reader> ")?;
@@ -78,11 +100,12 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
             Some(["status"]) => Status::for_reader(root, sessions)
                 .await
                 .map(|status| status.display().into_bytes()),
-            Some([verb, target]) if let Some(action) = Action::parse(verb, target) => {
+            Some(words) if words.contains(&"--tor-only") => Err(Rejection::TorOnly.into()),
+            Some(words) if let Some(action) = parse_action(alias, words) => {
                 match sessions.dispatch(&action).await? {
                     Response::Stop => return Ok(()),
                     Response::File(read) => {
-                        match open::output(read, target, "Standalone reader").await {
+                        match open::output(read, action.target(), "Standalone reader").await {
                             Ok(()) => continue,
                             Err(error) => Err(error),
                         }
