@@ -24,7 +24,7 @@ use super::{Answer, Edit, Error, FIXTURE_ID, Inventory, Json, Node, Op, Origin, 
 use crate::filesystem::{DRAFT, PATH_CIDS};
 
 const POLICY: &str = "public-flat-v0-fixed-1mib-v1";
-type Objects = BTreeMap<Cid, Arc<[u8]>>;
+pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
 type Fetch = Result<Arc<[u8]>, LocalStoreError>;
 
 fn parts(length: usize) -> usize {
@@ -64,9 +64,9 @@ fn unsupported(inventory: &Inventory) -> Option<Limit> {
     }
 }
 
-struct Graph {
-    root: ObjectRef,
-    objects: Objects,
+pub(super) struct Graph {
+    pub(super) root: ObjectRef,
+    pub(super) objects: Objects,
 }
 
 impl Graph {
@@ -205,42 +205,52 @@ impl Graph {
         }
         format!("{:x}", hash.finalize())
     }
+}
 
-    async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
-        let mut reader = self.reader()?;
-        Ok(match op {
-            Op::Lookup => match reader.resolve(path).await {
-                Ok(Resolved::File(file)) => {
-                    if file.parts().len() != parts(usize::try_from(file.byte_len())?) {
-                        return Err(format!("unexpected flat part count at {path}").into());
-                    }
-                    Answer::File(file.byte_len())
+pub(super) async fn answer<F, E>(
+    reader: &mut Reader<F>,
+    path: &str,
+    op: &Op,
+) -> Result<Answer, Error>
+where
+    F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    Ok(match op {
+        Op::Lookup => match reader.resolve(path).await {
+            Ok(Resolved::File(file)) => {
+                if file.parts().len() != parts(usize::try_from(file.byte_len())?) {
+                    return Err(format!("unexpected flat part count at {path}").into());
                 }
-                Ok(Resolved::Directory(_)) => Answer::Directory,
-                Err(ReadError::NameAbsent { .. }) => Answer::Absent,
-                Err(error) => return Err(error.into()),
-            },
-            Op::List(limit) => {
-                let listing = reader.list(path).await?;
-                let names = listing
-                    .entries()
-                    .iter()
-                    .map(|e| (&e.name, e.kind == EntryKind::Directory));
-                Answer::listing(names, *limit)
+                Answer::File(file.byte_len())
             }
-            Op::Read => Answer::Bytes(reader.read_file(path).await?),
-            Op::Range(r) => Answer::Bytes(
-                reader
-                    .read_range(path, r.start as u64..r.end as u64)
-                    .await?,
-            ),
-        })
-    }
+            Ok(Resolved::Directory(_)) => Answer::Directory,
+            Err(ReadError::NameAbsent { name, .. }) if path.rsplit('/').next() == Some(&name) => {
+                Answer::Absent
+            }
+            Err(error) => return Err(error.into()),
+        },
+        Op::List(limit) => {
+            let listing = reader.list(path).await?;
+            let names = listing
+                .entries()
+                .iter()
+                .map(|e| (&e.name, e.kind == EntryKind::Directory));
+            Answer::listing(names, *limit)
+        }
+        Op::Read => Answer::Bytes(reader.read_file(path).await?),
+        Op::Range(r, _) => Answer::Bytes(
+            reader
+                .read_range(path, r.start as u64..r.end as u64)
+                .await?,
+        ),
+    })
 }
 
 pub(super) struct Report {
     pub summary: String,
     pub json: Json,
+    pub graphs: Vec<Option<Graph>>,
 }
 
 pub(super) fn check(workload: &Workload) -> Result<Report, Error> {
@@ -286,7 +296,7 @@ async fn run(workload: &Workload) -> Result<Report, Error> {
     let mut checked = vec![0; editions.len()];
     for request in &workload.requests {
         if let Ok(graph) = &editions[request.target] {
-            let actual = graph.answer(&request.path, &request.op).await?;
+            let actual = answer(&mut graph.reader()?, &request.path, &request.op).await?;
             if actual != request.expected {
                 let id = workload.checkpoints[request.target].id;
                 return Err(
@@ -298,16 +308,17 @@ async fn run(workload: &Workload) -> Result<Report, Error> {
     }
     let mut summary = String::new();
     let mut rows = Vec::new();
+    let mut graphs = Vec::new();
     for ((checkpoint, edition), count) in workload.checkpoints.iter().zip(editions).zip(checked) {
         let id = checkpoint.id;
-        rows.push(match edition {
+        rows.push(match &edition {
             Err(Limit {
                 path,
                 unit,
                 required,
                 maximum,
             }) => {
-                let location = if path.is_empty() { "root" } else { &path };
+                let location = if path.is_empty() { "root" } else { path };
                 writeln!(
                     summary,
                     "{id}: unsupported {unit} {required} > {maximum} at {location}"
@@ -316,9 +327,9 @@ async fn run(workload: &Workload) -> Result<Report, Error> {
                     ("id", Json::string(id)),
                     ("status", Json::string("unsupported")),
                     ("path", Json::string(path)),
-                    ("limit", Json::string(unit)),
-                    ("required", Json::uint(required as u64)),
-                    ("maximum", Json::uint(maximum as u64)),
+                    ("limit", Json::string(*unit)),
+                    ("required", Json::uint(*required as u64)),
+                    ("maximum", Json::uint(*maximum as u64)),
                 ])
             }
             Ok(graph) => {
@@ -346,12 +357,17 @@ async fn run(workload: &Workload) -> Result<Report, Error> {
                 ])
             }
         });
+        graphs.push(edition.ok());
     }
     let json = object([
         ("policy", Json::string(POLICY)),
         ("checkpoints", Json::Array(rows)),
     ]);
-    Ok(Report { summary, json })
+    Ok(Report {
+        summary,
+        json,
+        graphs,
+    })
 }
 
 #[cfg(test)]

@@ -61,6 +61,9 @@ These commands produce separate reports, never inputs to `compare`:
   opening a file and reading it again from cache.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
   edit histories and expected answers, then checks the flat draft locally.
+- [`filesystem-experiment`](./filesystem-experiment.md) measures the same
+  requests from an empty cache, after listing and with all needed objects
+  retained.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

@@ -1,6 +1,6 @@
 //! Supplemental ADR 0018 path reads. Only the publisher starts with the
-//! snapshot. Each operation resolves from the root against the same reader
-//! store, with no background replication or competing traffic.
+//! snapshot. Each operation resolves from the root with no background
+//! replication or competing traffic.
 
 pub(crate) mod corpus;
 
@@ -14,12 +14,13 @@ use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::reader::Reader;
 use collective_fs::draft::snapshot::{Snapshot, SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_host::{
-    GetObjectRequest, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, ReadError, ReadTelemetry,
+    CachePolicy, GetObjectRequest, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, ReadError,
+    ReadTelemetry,
 };
 use collective_object::{Cid, FormatPolicy, ObjectRef};
 use collective_sim::{
-    FaultCallContext, FaultDecision, HostConfig as SimHostConfig, HostContext, NetworkFaultHook,
-    Simulator, TraceFingerprint,
+    FaultCallContext, FaultDecision, HostConfig as SimHostConfig, HostContext, HostId,
+    NetworkFaultHook, Simulator, TraceFingerprint,
 };
 use collective_transport::{CallKind, TransportKind};
 
@@ -32,6 +33,8 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const COHORT: &str = "broadband";
+const PROFILES: [(&str, TransportKind); 2] =
+    [("direct", TransportKind::Sim), ("tor", TransportKind::Tor)];
 const FIXTURE_ID: &str = "town-history-v1";
 const DIRECTORY: &str = "town-history";
 const FILE: &str = "town-history/page-07.txt";
@@ -111,11 +114,20 @@ impl Fixture {
     }
 }
 
-/// Record the application lookups and the actual outbound calls independently.
-#[derive(Default)]
+struct Lookup {
+    cid: Cid,
+    raw: Option<Arc<[u8]>>,
+    telemetry: ReadTelemetry,
+    attempts: u64,
+    failed_calls: u64,
+    reply_bytes: u64,
+}
+
+/// Record actual outbound calls independently of the application's lookups.
 struct ReadLog {
-    fetches: Mutex<Vec<(Cid, ReadTelemetry)>>,
+    publisher: HostId,
     calls: Mutex<Vec<FaultCallContext>>,
+    lookups: Mutex<Vec<Lookup>>,
 }
 
 impl NetworkFaultHook for ReadLog {
@@ -129,24 +141,88 @@ impl NetworkFaultHook for ReadLog {
 }
 
 impl ReadLog {
+    fn new(publisher: HostId) -> Self {
+        Self {
+            publisher,
+            calls: Mutex::default(),
+            lookups: Mutex::default(),
+        }
+    }
+
+    fn take_lookups(&self) -> Vec<Lookup> {
+        std::mem::take(&mut *self.lookups.lock().expect("lookup log poisoned"))
+    }
+
     fn take_requests(
         &self,
         reader: &HostContext,
         transport: TransportKind,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Cid>, Error> {
         let calls = std::mem::take(&mut *self.calls.lock().expect("call log poisoned"));
         let mut requests = Vec::new();
         for call in calls {
             if call.from_host != reader.host_id()
+                || call.to_host != self.publisher
                 || call.kind != CallKind::Request
                 || call.op != OP_GET_OBJECT
                 || call.transport != transport
             {
                 return Err(format!("unexpected call: {} over {}", call.op, call.transport).into());
             }
-            requests.push(GetObjectRequest::decode(&call.payload)?.cid().to_text());
+            requests.push(GetObjectRequest::decode(&call.payload)?.cid().clone());
         }
         Ok(requests)
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    ctx: HostContext,
+    reader: Arc<Host>,
+    log: Arc<ReadLog>,
+    transport: TransportKind,
+}
+
+impl Session {
+    fn new(
+        ctx: HostContext,
+        source: &HostContext,
+        log: &Arc<ReadLog>,
+        transport: TransportKind,
+        retries: u32,
+        cache: CachePolicy,
+    ) -> Result<Self, Error> {
+        let reader = Arc::new(host(&ctx, retries, cache)?);
+        reader.set_known_peers([source.peer_id().clone()]);
+        Ok(Self {
+            ctx,
+            reader,
+            log: Arc::clone(log),
+            transport,
+        })
+    }
+
+    async fn fetch(&self, cid: &Cid) -> Result<Arc<[u8]>, ReadError> {
+        let before = self.ctx.transport().telemetry();
+        let result = self.reader.fetch_object_bytes(cid).await;
+        let after = self.ctx.transport().telemetry();
+        let (raw, telemetry) = match &result {
+            Ok(object) => (Some(Arc::clone(&object.raw_bytes)), object.telemetry),
+            Err(error) => (None, *error.telemetry()),
+        };
+        self.log
+            .lookups
+            .lock()
+            .expect("lookup log poisoned")
+            .push(Lookup {
+                cid: cid.clone(),
+                raw,
+                telemetry,
+                attempts: after.requests_sent - before.requests_sent,
+                failed_calls: after.requests_failed - before.requests_failed,
+                reply_bytes: after.rx_bytes - before.rx_bytes,
+            });
+        result.map(|object| object.raw_bytes)
     }
 }
 
@@ -215,26 +291,17 @@ impl Observation {
 
 async fn measure(
     phase: Phase,
-    host: &Arc<Host>,
-    ctx: &HostContext,
-    log: &Arc<ReadLog>,
-    transport: TransportKind,
+    session: &Session,
     root: &ObjectRef,
     content: &[u8],
 ) -> Result<Observation, Error> {
-    let source = Arc::clone(host);
-    let recorder = Arc::clone(log);
+    let source = session.clone();
     let mut reader = Reader::new(root.clone(), DRAFT, async move |cid| {
-        let object = source.fetch_object_bytes(cid).await?;
-        recorder
-            .fetches
-            .lock()
-            .expect("fetch log poisoned")
-            .push((cid.clone(), object.telemetry));
-        Ok::<_, ReadError>(object.raw_bytes)
+        source.fetch(cid).await
     })?;
+    let ctx = &session.ctx;
     let before = ctx.transport().telemetry();
-    let start = host.clock().now();
+    let start = session.reader.clock().now();
     match phase {
         Phase::ColdList => {
             let listing = reader.list(DIRECTORY).await?;
@@ -259,36 +326,48 @@ async fn measure(
             }
         }
     }
-    let latency_ns = host.clock().now().as_nanos() - start.as_nanos();
+    let latency_ns = session.reader.clock().now().as_nanos() - start.as_nanos();
     let after = ctx.transport().telemetry();
     if phase == Phase::RepeatRead && before != after {
         return Err("fully cached read used the network".into());
     }
-    let fetches = std::mem::take(&mut *log.fetches.lock().expect("fetch log poisoned"));
-    if ctx.store().live_object_cids() != fetches.iter().map(|(cid, _)| cid.clone()).collect() {
+    let fetches = session.log.take_lookups();
+    if ctx.store().live_object_cids() != fetches.iter().map(|f| f.cid.clone()).collect() {
         return Err("reader cache does not match the verified path".into());
     }
     let observation = Observation {
         phase,
         latency_ns,
-        lookups: fetches.iter().map(|(cid, _)| cid.to_text()).collect(),
-        requests: log.take_requests(ctx, transport)?,
-        local_hits: fetches.iter().map(|(_, t)| t.local_hits).sum(),
+        lookups: fetches.iter().map(|f| f.cid.to_text()).collect(),
+        requests: session
+            .log
+            .take_requests(ctx, session.transport)?
+            .iter()
+            .map(Cid::to_text)
+            .collect(),
+        local_hits: fetches.iter().map(|f| f.telemetry.local_hits).sum(),
         tx_bytes: after.tx_bytes - before.tx_bytes,
         rx_bytes: after.rx_bytes - before.rx_bytes,
     };
     observation.check()?;
-    let remote_fetches = fetches.iter().map(|(_, t)| t.remote_fetches).sum::<u64>();
+    let remote_fetches = fetches
+        .iter()
+        .map(|f| f.telemetry.remote_fetches)
+        .sum::<u64>();
     if after.requests_sent - before.requests_sent != remote_fetches
         || observation.requests.len() as u64 != remote_fetches
-        || observation.rx_bytes != fetches.iter().map(|(_, t)| t.bytes_fetched).sum::<u64>()
+        || observation.rx_bytes
+            != fetches
+                .iter()
+                .map(|f| f.telemetry.bytes_fetched)
+                .sum::<u64>()
     {
         return Err("wire traffic disagrees with verified fetches".into());
     }
     Ok(observation)
 }
 
-fn host(ctx: &HostContext) -> Result<Host, Error> {
+fn host(ctx: &HostContext, retries: u32, cache: CachePolicy) -> Result<Host, Error> {
     let capabilities = HostCapabilities::new(
         ctx.clock_arc(),
         ctx.rng_source_arc(),
@@ -296,7 +375,9 @@ fn host(ctx: &HostContext) -> Result<Host, Error> {
         ctx.transport_arc(),
         ctx.store_arc(),
     );
-    let config = HostConfig::new(ctx.peer_id().clone()).with_max_retries_per_peer(0);
+    let config = HostConfig::new(ctx.peer_id().clone())
+        .with_max_retries_per_peer(retries)
+        .with_cache_policy(cache);
     let host = Host::new(config, capabilities);
     host.start()?;
     Ok(host)
@@ -310,14 +391,13 @@ fn run_seed(
 ) -> Result<(TraceFingerprint, Vec<Observation>), Error> {
     let source = sim.add_host(config.clone())?;
     let ctx = sim.add_host(config.clone())?;
-    let publisher = host(&source)?;
-    let reader = Arc::new(host(&ctx)?);
-    reader.set_known_peers([source.peer_id().clone()]);
+    let publisher = host(&source, 0, CachePolicy::Opportunistic)?;
+    let log = Arc::new(ReadLog::new(source.host_id()));
+    let session = Session::new(ctx, &source, &log, transport, 0, CachePolicy::Opportunistic)?;
     if !source.register_handler(publisher.peer_handler()) {
         return Err("could not register filesystem publisher".into());
     }
-    let log = Arc::new(ReadLog::default());
-    sim.add_fault_hook(log.clone());
+    sim.add_fault_hook(log);
     let (root, objects) = fixture.snapshot.clone().into_parts();
     let content = fixture.content.clone();
     let observations = sim.block_on(async move {
@@ -326,16 +406,29 @@ fn run_seed(
             .await?;
         let mut results = Vec::new();
         for phase in [Phase::ColdList, Phase::FirstOpen, Phase::RepeatRead] {
-            let sample = measure(phase, &reader, &ctx, &log, transport, &root, &content)
+            let sample = measure(phase, &session, &root, &content)
                 .await
                 .map_err(|e| format!("{}: {e}", phase.name()))?;
             results.push(sample);
         }
-        reader.shutdown();
+        session.reader.shutdown();
         publisher.shutdown();
         Ok::<_, Error>(results)
     })??;
     Ok((sim.trace_fingerprint(), observations))
+}
+
+fn broadband(name: &str, budget: u64) -> Result<(String, SimHostConfig), Error> {
+    let path = Path::new("scenarios/profiles").join(format!("{name}.json"));
+    let profile = LoadedLinkProfile::from_path(&path)?;
+    if profile.config.name != name {
+        return Err(format!("expected profile {name} in '{}'", path.display()).into());
+    }
+    let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
+    let config = SimHostConfig::new(budget)
+        .with_network_profile(link)
+        .with_reachability(reachability);
+    Ok((profile.sha256, config))
 }
 
 pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
@@ -346,16 +439,8 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
          profile seed operation verified latency_ms objects local remote tx_bytes rx_bytes\n",
         fixture.snapshot.root().cid()
     );
-    for (name, transport) in [("direct", TransportKind::Sim), ("tor", TransportKind::Tor)] {
-        let path = Path::new("scenarios/profiles").join(format!("{name}.json"));
-        let profile = LoadedLinkProfile::from_path(&path)?;
-        if profile.config.name != name {
-            return Err(format!("expected profile {name} in '{}'", path.display()).into());
-        }
-        let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
-        let config = SimHostConfig::new(1 << 20)
-            .with_network_profile(link)
-            .with_reachability(reachability);
+    for (name, transport) in PROFILES {
+        let (profile_sha256, config) = broadband(name, 1 << 20)?;
         let mut runs = Vec::new();
         for &seed in seeds {
             let run = || {
@@ -396,7 +481,7 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
         profiles.insert(
             name.to_owned(),
             object([
-                ("link_profile_sha256", Json::string(profile.sha256)),
+                ("link_profile_sha256", Json::string(profile_sha256)),
                 ("runs", Json::Array(runs)),
             ]),
         );

@@ -113,11 +113,20 @@ runs. Keep layout choices out of the [workload fingerprint](../external/filesyst
 The [flat control](../../src/filesystem/corpus/flat.rs) checks limits before
 materializing inputs, replays edits against retained objects and compares
 the entire reachable graph with a fresh build. The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs)
-pin all four cases. Run the larger cases explicitly:
+pin all four cases.
+
+The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
+publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
+out of `Session::fetch`: derive them from directory entries and fixed
+offsets, then check the host lookups, simulated calls and flushed cache.
+The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
+priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
+and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)
+with the small fixture. Run the larger cases explicitly:
 
 ```sh
 cargo test --locked --release -p collective-sim-cli \
-  --test sim_cli_e2e filesystem_corpus -- --ignored
+  --test sim_cli_e2e filesystem_ -- --ignored
 ```
 
 ## Follow a shard experiment

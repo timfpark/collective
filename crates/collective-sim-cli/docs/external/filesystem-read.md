@@ -71,3 +71,7 @@ raw replies (`rx_bytes`) once, excluding HTTP and TCP framing.
 `latency_ns` does not charge CPU or disk time, so a fully local read
 takes zero virtual time. These results measure neither live Tor nor
 human completion times.
+
+For a **one-shot open from an empty cache**, see the
+[paired archive experiment](./filesystem-experiment.md). It also repeats
+the three operations above on this same snapshot.

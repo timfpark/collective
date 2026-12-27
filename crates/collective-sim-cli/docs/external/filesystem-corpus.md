@@ -30,8 +30,8 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
 seeds 1000 through 1004, publisher and reader budgets (1 GiB and 64 MiB)
-and an empty failure schedule. These are inputs for later experiments;
-keep direct and simulated Tor results separate under
+and an empty failure schedule. The [paired read experiment](./filesystem-experiment.md)
+uses these same inputs and keeps direct and simulated Tor separate under
 [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md).
 
 1. Replay `checkpoints` in order, retaining each `id`. `input.import`
