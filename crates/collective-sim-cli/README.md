@@ -2,7 +2,7 @@
 
 - **Kind:** `binary`
 - **Runtime:** `io`
-- **Workspace dependencies:** `collective-object`, `collective-runtime`,
+- **Workspace dependencies:** `collective-fs`, `collective-object`, `collective-runtime`,
   `collective-storage`, `collective-transport`, `collective-host`,
   `collective-sim`
 
@@ -18,7 +18,8 @@ It runs library and Merkle DAG workloads, compares opening speed, durability,
 hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
 baselines, and records scorecard milestones. Opt-in
-[partition experiments](./docs/external/shard-experiments.md) and
+[filesystem reads](./docs/external/filesystem-read.md),
+[partition experiments](./docs/external/shard-experiments.md), and
 [paired recovery experiments](./docs/external/recovery-experiments.md)
 use the same simulator but produce separate, non-scorecard reports.
 

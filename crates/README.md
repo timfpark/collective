@@ -19,4 +19,4 @@ a crate.
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
 | [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Builds the experimental `collective` executable with a public snapshot link codec, an explicit foreground host and account-local session control. |
 | [`collective-parity`](./collective-parity/README.md) | `binary` | `io` | Checks verified object exchange between two in-memory hosts over real loopback TCP. Not shipped. |
-| [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Runs host workloads in the simulator and compares results against scorecard baselines. |
+| [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Runs simulated host workloads and scorecard comparisons, with separate experiments for filesystem reads, sharding, and recovery. |

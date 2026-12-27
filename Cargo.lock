@@ -122,6 +122,7 @@ dependencies = [
 name = "collective-sim-cli"
 version = "0.1.0"
 dependencies = [
+ "collective-fs",
  "collective-host",
  "collective-object",
  "collective-runtime",

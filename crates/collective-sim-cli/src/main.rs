@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `compare`, `record`, and `history`.
+//!   `filesystem-read`, `compare`, `record`, and `history`.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
@@ -35,6 +35,7 @@
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
+//! - `filesystem`: supplemental verified directory and file reads outside the scorecard.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
@@ -71,6 +72,7 @@ mod compare;
 mod config;
 mod dag_workload;
 mod experiment;
+mod filesystem;
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
@@ -111,19 +113,26 @@ fn main() -> ExitCode {
         Ok(CliCommand::Smoke(args)) => execute_smoke(&args),
         Ok(CliCommand::Full(args)) => execute_full(&args),
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
-        Ok(CliCommand::ShardExperiment(args)) => match experiment::execute(&args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::FAILURE
-            }
-        },
+        Ok(CliCommand::FilesystemRead { seeds, output }) => {
+            finish_experiment(filesystem::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::Record(args)) => execute_record(&args),
         Ok(CliCommand::History(args)) => execute_history(&args),
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn finish_experiment(result: Result<(), impl std::fmt::Display>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
         }
     }
 }
