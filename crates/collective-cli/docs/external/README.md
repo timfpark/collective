@@ -1,15 +1,27 @@
 # Trying the experimental `collective` command
 
-On Linux and macOS you can share one directory snapshot or open a file
-from a compatible publisher on this machine. Read once from a link, join
-a snapshot to browse its directories and open verified files repeatedly,
-or keep both sessions in a foreground host. No command installs or starts
-a background service.
+On Linux and macOS, you can read a **frozen public snapshot** on this
+machine. Open one file from a link or join to browse. You can also share
+a snapshot of an existing folder after you review and confirm it.
+It's not a live folder. You can edit your original files as usual without
+changing the snapshot.
+
+You can't create a living collection or edit one in place. This preview
+has no versioned commits, revision history, publishing or durable backup.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
-is for disposable public data in memory only. Loopback limits connections
-to this machine, not to your account. It offers no privacy, anonymity or
-durable storage. Private and Tor-only inputs are unsupported.
+keeps snapshots and the temporary reader cache in memory only. Reading
+donates 0 B and shares nothing. No command starts a background service.
+Connections stay on this machine (loopback). Anyone here could read your
+share, but only your account controls it. There is no privacy or anonymity.
+Private and Tor-only inputs are unsupported.
+
+**For publishers already sharing `town`:** Edit `town/page-07.txt` in
+your original folder. Open another terminal under the same account in
+the folder containing `town`. Run `collective unserve` to withdraw the
+old share, then `collective serve ./town`. Review the new snapshot and
+type `y` to confirm. Send the new link. Old links do not follow changes.
+Serving again is not a commit and saves no earlier versions to restore.
 
 ## Four-step quickstart
 
