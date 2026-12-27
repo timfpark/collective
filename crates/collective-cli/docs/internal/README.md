@@ -56,7 +56,7 @@ Other platforms have no control channel or network fallback.
   can remain; they contain no session records.
 - The default registry depends on the effective user ID, not `HOME` or
   `TMPDIR`. Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
-  The [four-step walkthrough](../../tests/walkthrough.rs) sets it separately
+  The [real-process walkthrough](../../tests/walkthrough.rs) sets it separately
   for each installation's children, including `stop`. Pass the path through
   the same checks without resolving symlinks or falling back to the real
   account. Keep the test and binary guards in sync.
@@ -137,3 +137,19 @@ the account lock. Prompt leave and end of input exit the owner directly.
   [join and listing](../../src/session/tests/join.rs) and
   [open](../../src/session/tests/open.rs) tests record real HTTP requests
   at an independent loopback publisher.
+
+## Walkthrough evidence
+
+The [four-step visit](../../tests/walkthrough.rs) uses the installed
+publisher's link unchanged. A second visit keeps its root but routes the
+reader through a [loopback observer](../../tests/walkthrough/peer.rs).
+It checks each `GetObject` and the end of each connection, forwards reads
+without caching, and stays up after the publisher exits to catch unexpected
+dials. Separate checks inject corrupt bytes, exceed the reader's cache
+limit and ask for a cached object back over an outbound connection.
+
+Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,
+with the confirmed share as a positive control. Check child process groups,
+private socket removal and lock release before deleting the executable.
+Only empty lock directories and the unchanged source tree may remain in
+the isolated homes. Check this before the test fixture removes them.

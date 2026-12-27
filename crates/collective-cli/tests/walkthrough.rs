@@ -2,29 +2,42 @@
 //! Match the binary's override guard: never exercise the real account registry.
 #![cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
 
+#[path = "walkthrough/peer.rs"]
+mod peer;
+
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use collective_object::Cid;
+use collective_fs::draft::directory::Directory;
+use collective_fs::draft::file::MAX_DATA_BYTES;
+use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
+use collective_object::{Cid, FormatPolicy, ObjectRef};
+use rustix::process::{Pid, test_kill_process_group};
 
 const WAIT: Duration = Duration::from_secs(6);
 const PAGE: &[u8] = b"1890\n";
+const OTHER: &[u8] = b"unrelated";
+const CACHE_LIMIT: usize = 16 * 1024 * 1024;
 
-#[test]
-fn visitor_opens_the_suggested_page_in_four_actions() {
-    let mut librarian = Account::new("p");
+// As in cli.rs, don't let a concurrent fork inherit a writable executable.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn publish(label: &str) -> (Account, Running) {
+    let mut librarian = Account::new(label);
     librarian.install();
     let town = librarian.home.join("town");
     fs::create_dir_all(town.join("archive")).unwrap();
     fs::write(town.join("page-07.txt"), PAGE).unwrap();
-    fs::write(town.join("archive/other.txt"), b"unrelated").unwrap();
+    fs::write(town.join("archive/other.txt"), OTHER).unwrap();
 
     let mut serve = librarian.run(&["serve", "./town"]);
     let review = read_through(&mut serve.stderr, "[y/N] ");
@@ -37,11 +50,12 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         assert!(review.contains(field), "{review}");
     }
     assert!(read_available(&mut serve.stdout).is_empty());
+    assert_eq!(peer::network_sockets(serve.child.id()), 0);
     librarian.enter(&mut serve, "y");
+    (librarian, serve)
+}
 
-    let mut visitor = Account::new("r");
-    visitor.install();
-    let link = visitor.copy_link(&mut serve);
+fn published_link(link: &str) -> (Cid, SocketAddr) {
     let (root, address) = link
         .strip_prefix("collective://public/")
         .unwrap()
@@ -51,9 +65,18 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let address: SocketAddr = address.parse().unwrap();
     assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(address.port(), 0);
+    (root, address)
+}
 
+#[test]
+fn visitor_opens_the_suggested_page_in_four_actions() {
+    let (mut librarian, mut serve) = publish("p");
+    let mut visitor = Account::new("r");
+    visitor.install();
+    let link = visitor.copy_link(&mut serve);
+    let (root, address) = published_link(&link);
     let mut join = visitor.run(&["join", &link]);
-    let joined = read_through(&mut join.stderr, "reader> ");
+    let (out, joined) = join.prompt();
     for field in [
         "DRAFT PUBLIC | Standalone reader | Network: Direct (loopback only",
         &format!("\nJoined town at {root} (root verified).\n"),
@@ -62,8 +85,8 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     ] {
         assert!(joined.contains(field), "{joined}");
     }
-    assert!(read_available(&mut join.stdout).is_empty());
-    serve.expect_one_read();
+    assert!(out.is_empty());
+    serve.expect_reads(1);
 
     let suggested = joined
         .lines()
@@ -71,7 +94,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         .expect("the verified root must suggest a file without a listing");
     let path = suggested.strip_prefix("open ").unwrap();
     visitor.enter(&mut join, suggested);
-    let receipt = read_through(&mut join.stderr, "reader> ");
+    let (out, receipt) = join.prompt();
     assert!(
         receipt.contains("Network: Direct (loopback only"),
         "{receipt}"
@@ -80,8 +103,8 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         receipt.contains(&format!("\nVERIFIED {path} against {root} (5 B)\n")),
         "{receipt}"
     );
-    assert_eq!(read_available(&mut join.stdout), PAGE);
-    serve.expect_one_read();
+    assert_eq!(out, PAGE);
+    serve.expect_reads(1);
     assert_eq!(
         visitor.actions,
         ["install", "copy link", "join", "open town/page-07.txt"]
@@ -96,7 +119,204 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         "{status}"
     );
     librarian.stop("share", serve);
-    assert!(TcpStream::connect_timeout(&address, WAIT).is_err());
+    peer::assert_closed(address);
+    visitor.uninstall("reader");
+    librarian.uninstall("share");
+}
+
+#[test]
+fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
+    let (mut librarian, mut serve) = publish("s");
+    let mut visitor = Account::new("v");
+    visitor.install();
+    let (root, address) = published_link(&visitor.copy_link(&mut serve));
+    // Keep the citation, but observe the single peer hop in this second visit.
+    let observer = peer::Observer::bind();
+    let mut join = visitor.run(&["join", &observer.link(&root)]);
+    let top = observer.forward(address, &root);
+    let (out, notice) = join.prompt();
+    assert!(
+        out.is_empty() && notice.contains("root verified"),
+        "{notice}"
+    );
+    visitor.private_socket("reader");
+    let (cold, _) = visitor.run(&["status"]).finish();
+    check_reader(&cold, &root, top.len(), &join);
+
+    visitor.enter(&mut join, "ls town");
+    assert_eq!(join.prompt().0, b"archive/\npage-07.txt\n");
+    observer.expect_no_dials();
+    visitor.enter(&mut join, "ls town/archive");
+    let archive = child(&root, &top, "archive");
+    let listing = observer.forward(address, &archive);
+    assert_eq!(join.prompt().0, b"other.txt\n");
+
+    let page = child(&root, &top, "page-07.txt");
+    let bad = visitor.run(&["open", "town/page-07.txt"]);
+    observer.supply(&page, b"corrupt");
+    bad.fails(
+        6,
+        "Integrity failure: peer bytes did not match the CID; discarded.",
+    );
+    let (after_failure, _) = visitor.run(&["status"]).finish();
+    check_reader(&after_failure, &root, top.len() + listing.len(), &join);
+
+    visitor.enter(&mut join, "open town/page-07.txt");
+    let file = observer.forward(address, &page);
+    let (out, receipt) = join.prompt();
+    let verified = format!("VERIFIED town/page-07.txt against {root} (5 B)");
+    assert_eq!(out, PAGE);
+    assert!(receipt.contains(&verified), "{receipt}");
+    visitor.enter(&mut join, "status");
+    let warm = String::from_utf8(join.prompt().0).unwrap();
+    check_reader(&warm, &root, top.len() + listing.len() + file.len(), &join);
+    observer.expect_no_dials();
+
+    serve.expect_reads(3);
+    librarian.stop("share", serve);
+    peer::assert_closed(address);
+    visitor.enter(&mut join, "open town/page-07.txt");
+    let (out, receipt) = join.prompt();
+    assert_eq!(out, PAGE);
+    assert!(receipt.contains(&verified), "{receipt}");
+    assert!(
+        receipt.contains("Local cache; 0 peer requests"),
+        "{receipt}"
+    );
+    observer.expect_no_dials();
+
+    let miss = visitor.run(&["open", "town/archive/other.txt"]);
+    observer.unavailable(address, &child(&archive, &listing, "other.txt"));
+    miss.fails(4, "Unavailable from peers: unreachable.");
+    visitor
+        .run(&["open", "town/archive/absent.txt"])
+        .fails(3, "No such name in the verified directory.");
+    visitor.enter(&mut join, "ls town/archive");
+    assert_eq!(join.prompt().0, b"other.txt\n");
+    assert_eq!(visitor.run(&["status"]).finish().0, warm);
+    observer.expect_no_dials();
+
+    visitor.enter(&mut join, "leave town");
+    let (out, log) = join.finish();
+    assert!(out.is_empty() && log.contains("Left town."), "{log}");
+    visitor.released("reader");
+    visitor
+        .run(&["open", "town/page-07.txt"])
+        .fails(1, "Not joined.");
+    visitor.uninstall("reader");
+    librarian.uninstall("share");
+    observer.expect_no_dials();
+}
+
+#[test]
+fn a_full_cache_still_needs_the_peer_and_never_answers_a_reverse_read() {
+    // The CLI publisher caps the whole encoded snapshot at 16 MiB. Supply
+    // a larger draft from the witness: distinct data alone fills that budget.
+    let mut contents = vec![0; CACHE_LIMIT];
+    for (i, part) in contents.chunks_mut(MAX_DATA_BYTES).enumerate() {
+        part[0] = u8::try_from(i).unwrap();
+    }
+    let snapshot = build_snapshot(
+        &[SnapshotEntry::File {
+            path: "book",
+            bytes: &contents,
+        }],
+        SnapshotLimits {
+            max_entries: 1,
+            max_content_bytes: CACHE_LIMIT as u64,
+        },
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    // One file, emitted after its distinct data leaves and before the root.
+    let (root, children) = snapshot.objects().split_last().unwrap();
+    let (file, data) = children.split_last().unwrap();
+    let (overflow, retained) = data.split_last().unwrap();
+    let used = root.raw_bytes().len()
+        + file.raw_bytes().len()
+        + retained
+            .iter()
+            .map(|part| part.raw_bytes().len())
+            .sum::<usize>();
+    assert!(used <= CACHE_LIMIT && used + overflow.raw_bytes().len() > CACHE_LIMIT);
+
+    let mut visitor = Account::new("b");
+    visitor.install();
+    let observer = peer::Observer::bind();
+    let mut join = visitor.run(&["join", &observer.link(root.cid())]);
+    observer.supply(root.cid(), root.raw_bytes());
+    assert!(join.prompt().0.is_empty());
+    visitor.enter(&mut join, "open town/book");
+    observer.supply(file.cid(), file.raw_bytes());
+    for part in data {
+        observer.supply(part.cid(), part.raw_bytes());
+    }
+    join.expect_book(&contents);
+    let (full, _) = visitor.run(&["status"]).finish();
+    check_reader(&full, root.cid(), used, &join);
+
+    visitor.enter(&mut join, "open town/book");
+    let mut connection = observer.reply(overflow.cid(), overflow.raw_bytes(), "keep-alive");
+    join.expect_book(&contents);
+    // Probe the one live outbound connection while the reader owns the cache.
+    assert_eq!(peer::network_sockets(join.child.id()), 1);
+    connection
+        .write_all(&peer::get(retained[0].cid(), "close"))
+        .unwrap();
+    visitor.enter(&mut join, "status");
+    assert_eq!(join.prompt().0, full.as_bytes());
+    assert_eq!(rustix::io::ioctl_fionread(&connection).unwrap(), 0);
+    visitor.stop("reader", join);
+    peer::expect_no_reply(connection);
+    visitor.uninstall("reader");
+    observer.expect_no_dials();
+}
+
+#[test]
+fn tor_only_never_dials_and_a_failed_join_leaves_nothing_running() {
+    let mut visitor = Account::new("f");
+    visitor.install();
+    let observer = peer::Observer::bind();
+    let root = Cid::from_draft_sha256(b"expected root");
+    let link = observer.link(&root);
+    visitor
+        .run(&["join", &format!("{link}&net=tor")])
+        .fails(2, "Tor-only input unsupported");
+    visitor
+        .run(&["open", &link, "page-07.txt", "--tor-only"])
+        .fails(2, "Tor-only input unsupported");
+    observer.expect_no_dials();
+    assert!(!visitor.home.join("c").try_exists().unwrap());
+
+    let join = visitor.run(&["join", &link]);
+    observer.supply(&root, b"wrong root");
+    join.fails(6, "Integrity failure");
+    visitor.uninstall("reader");
+    observer.expect_no_dials();
+}
+
+fn child(parent: &Cid, bytes: &[u8], name: &str) -> Cid {
+    let directory = Directory::decode(
+        &ObjectRef::public(parent.clone()),
+        bytes,
+        FormatPolicy::AllowDraft,
+    )
+    .unwrap();
+    directory.lookup(name).unwrap().unwrap().child.cid().clone()
+}
+
+fn check_reader(status: &str, root: &Cid, used: usize, join: &Running) {
+    assert!((1..=CACHE_LIMIT).contains(&used));
+    for field in [
+        "Owner: Standalone reader",
+        "Reader: joined | Peer listener: none | Serving: nothing",
+        &format!("Joined town at {root}"),
+        &format!("Cache: evictable RAM only | {used} B used / {CACHE_LIMIT} B limit per reader"),
+        "Offline copies: none | Donated: 0 B | Announcing: no",
+    ] {
+        assert!(status.contains(field), "{status}");
+    }
+    assert_eq!(peer::network_sockets(join.child.id()), 0);
 }
 
 struct Account {
@@ -119,6 +339,7 @@ impl Account {
     }
 
     fn install(&mut self) {
+        let _guard = SPAWN_LOCK.lock().unwrap();
         fs::copy(
             env!("CARGO_BIN_EXE_collective"),
             self.home.join("collective"),
@@ -129,6 +350,7 @@ impl Account {
 
     fn copy_link(&mut self, publisher: &mut Running) -> String {
         let line = read_through(&mut publisher.stdout, "\n");
+        assert_eq!(peer::network_sockets(publisher.child.id()), 1);
         self.actions.push("copy link".into());
         line.strip_suffix('\n').unwrap().to_owned()
     }
@@ -137,12 +359,15 @@ impl Account {
         let (stdout, out) = capture();
         let (stderr, err) = capture();
         self.actions.push(args[0].into());
+        let _guard = SPAWN_LOCK.lock().unwrap();
         let child = Command::new(self.home.join("collective"))
             .args(args)
             .current_dir(&self.home)
             .env_clear()
             .env("HOME", &self.home)
+            .env("TMPDIR", &self.home)
             .env("COLLECTIVE_CONTROL_DIR", self.home.join("c"))
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(out)
             .stderr(err)
@@ -161,20 +386,80 @@ impl Account {
         writeln!(process.child.stdin.as_mut().unwrap(), "{line}").unwrap();
     }
 
-    fn stop(&mut self, role: &str, owner: Running) {
+    fn private_socket(&self, role: &str) {
         let dir = self.home.join("c");
         let socket = dir.join(role).join("control.sock");
         let meta = fs::symlink_metadata(&socket).unwrap();
         assert!(meta.file_type().is_socket());
         assert_eq!(meta.mode() & 0o777, 0o600);
-        assert_eq!(fs::symlink_metadata(dir).unwrap().mode() & 0o777, 0o700);
+        for path in [dir.join(role), dir] {
+            assert_eq!(fs::symlink_metadata(path).unwrap().mode() & 0o777, 0o700);
+        }
+    }
+
+    fn released(&self, role: &str) {
+        let dir = self.home.join("c");
+        assert_entries(&dir, &[role]);
+        assert_entries(&dir.join(role), &[]);
+        for path in [dir.join(role), dir] {
+            fs::File::open(path)
+                .unwrap()
+                .try_lock()
+                .expect("IPC lease still held");
+        }
+    }
+
+    fn stop_command(&mut self) {
         let (result, _) = self.run(&["stop"]).finish();
         assert!(result.starts_with("Stopped."), "{result}");
+    }
+
+    fn stop(&mut self, role: &str, owner: Running) {
+        self.private_socket(role);
+        self.stop_command();
         let (extra, log) = owner.finish();
         assert!(extra.is_empty(), "{extra}");
         assert!(!log.contains("Peer read:"), "{log}");
-        assert!(!socket.try_exists().unwrap());
+        self.released(role);
     }
+
+    fn uninstall(mut self, role: &str) {
+        // Check before any no-op stop or test-directory cleanup can hide a leak.
+        self.released(role);
+        self.stop_command();
+        self.stop_command();
+        let (status, _) = self.run(&["status"]).finish();
+        assert!(
+            status.starts_with("Stopped.") && status.contains("| 0 B used /"),
+            "{status}"
+        );
+        fs::remove_file(self.home.join("collective")).unwrap();
+        self.released(role);
+        // Include hidden files and startup entries anywhere in the isolated home.
+        if role == "share" {
+            assert_entries(&self.home, &["c", "town"]);
+            let town = self.home.join("town");
+            assert_entries(&town, &["archive", "page-07.txt"]);
+            assert_entries(&town.join("archive"), &["other.txt"]);
+            for (name, original) in [("page-07.txt", PAGE), ("archive/other.txt", OTHER)] {
+                let path = town.join(name);
+                assert!(fs::symlink_metadata(&path).unwrap().is_file());
+                assert_eq!(fs::read(path).unwrap(), original);
+            }
+        } else {
+            assert_entries(&self.home, &["c"]);
+        }
+    }
+}
+
+fn assert_entries(dir: &Path, expected: &[&str]) {
+    assert!(fs::symlink_metadata(dir).unwrap().is_dir());
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, expected, "unexpected contents of {dir:?}");
 }
 
 impl Drop for Account {
@@ -190,20 +475,65 @@ struct Running {
 }
 
 impl Running {
-    fn expect_one_read(&mut self) {
+    fn expect_reads(&mut self, expected: usize) {
         // The publisher logs before replying, and the prompt follows the reply.
         let log = String::from_utf8(read_available(&mut self.stderr)).unwrap();
-        assert_eq!(log.matches("Peer read:").count(), 1, "{log}");
+        assert_eq!(log.matches("Peer read:").count(), expected, "{log}");
     }
 
-    fn finish(mut self) -> (String, String) {
+    fn prompt(&mut self) -> (Vec<u8>, String) {
+        let log = read_through(&mut self.stderr, "reader> ");
+        (read_available(&mut self.stdout), log)
+    }
+
+    fn expect_book(&mut self, contents: &[u8]) {
+        // Drain the file before waiting for the prompt: it exceeds a socket buffer.
+        let mut bytes = vec![0; contents.len()];
+        self.stdout.read_exact(&mut bytes).unwrap();
+        assert!(bytes == contents);
+        let (extra, log) = self.prompt();
+        assert!(
+            extra.is_empty() && log.contains("VERIFIED town/book"),
+            "{log}"
+        );
+    }
+
+    fn fails(self, code: i32, reason: &str) {
+        let (out, err) = self.finish_with(code);
+        assert!(out.is_empty() && !err.contains("VERIFIED"), "{out} {err}");
+        assert!(err.contains(reason), "{err}");
+    }
+
+    fn finish(self) -> (String, String) {
+        self.finish_with(0)
+    }
+
+    fn finish_with(mut self, code: i32) -> (String, String) {
+        let group = Pid::from_raw(self.child.id().try_into().unwrap()).unwrap();
+        let status = wait_for(|| self.child.try_wait().unwrap());
+        assert_eq!(
+            test_kill_process_group(group),
+            Err(rustix::io::Errno::SRCH),
+            "a child of collective is still running"
+        );
         let mut out = String::new();
         let mut err = String::new();
         self.stdout.read_to_string(&mut out).unwrap();
         self.stderr.read_to_string(&mut err).unwrap();
-        let status = self.child.wait().unwrap();
-        assert!(status.success(), "{status}: {err}");
+        assert_eq!(status.code(), Some(code), "{status}: {err}");
         (out, err)
+    }
+}
+
+#[track_caller]
+fn wait_for<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = poll() {
+            return value;
+        }
+        assert!(start.elapsed() < WAIT, "walkthrough timed out");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
