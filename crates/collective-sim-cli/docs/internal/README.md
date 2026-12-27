@@ -83,6 +83,17 @@ and revision with the schedule and reconcile sender bytes by call. The
 See the [trial guide](../external/reconnect-experiment.md) and
 [process tests](../../tests/sim_cli_e2e/reconnect.rs).
 
+With `--audit`, [privacy](../../src/reconnect/privacy/mod.rs) joins the
+reader's route decisions, the pre-fault call hook and the simulator's
+private capture **after** teardown. [Events](../../src/reconnect/privacy/events.rs)
+checks session and circuit lifetimes against the trace and per-host counters.
+[Wire checks](../../src/reconnect/privacy/wire.rs) match the actual offers,
+including proofs that failed, to their permitted scope and frame layout.
+Keep pool rosters and key markers in the driver, never in a handler.
+The [shared-role trial](../../src/reconnect/privacy/roles.rs) uses a fresh
+simulator so its streams cannot perturb return timings. [Negative tests](../../src/reconnect/privacy/tests.rs)
+alter captured evidence, not host decisions.
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)

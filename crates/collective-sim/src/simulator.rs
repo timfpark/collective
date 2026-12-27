@@ -20,7 +20,7 @@ use crate::executor::{
 use crate::host::{DEFAULT_SCENARIO_EPOCH, HostConfig, HostContext, HostId, HostState};
 use crate::network::{
     HostNetworkTelemetry, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
-    RegisterHostNet, ScopedEvent, SimFaultAction, SimNetwork, SimPeerTransport,
+    RegisterHostNet, ScopedCapture, ScopedEvent, SimFaultAction, SimNetwork, SimPeerTransport,
 };
 use crate::store::SimLocalStore;
 use crate::trace::{TraceEvent, TraceEventKind, TraceFingerprint, TraceMode};
@@ -613,6 +613,18 @@ impl Simulator {
     #[must_use]
     pub fn scoped_events(&self) -> Vec<ScopedEvent> {
         self.network.scoped_events()
+    }
+
+    /// Retain sensitive, in-memory scoped evidence for a bounded trial.
+    /// Enable before registering any services. No effect on trace or timing.
+    pub fn enable_scoped_capture(&mut self) {
+        self.network.enable_scoped_capture();
+    }
+
+    /// Drain the evidence after the trial. `None` means capture was disabled.
+    /// Do not print or persist the contents.
+    pub fn take_scoped_capture(&mut self) -> Option<ScopedCapture> {
+        self.network.take_scoped_capture()
     }
 
     /// Return available outbound concurrency permits for `host_id` (`None` if

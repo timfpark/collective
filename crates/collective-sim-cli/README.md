@@ -19,7 +19,7 @@ hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
 baselines, and records scorecard milestones. Opt-in
 [first-peer searches](./docs/external/bootstrap-experiment.md),
-[verified reconnects](./docs/external/reconnect-experiment.md),
+[verified reconnects and scoped traffic audits](./docs/external/reconnect-experiment.md),
 [filesystem reads](./docs/external/filesystem-read.md),
 [partition experiments](./docs/external/shard-experiments.md),
 [shard transfers](./docs/external/transfer-experiment.md), and

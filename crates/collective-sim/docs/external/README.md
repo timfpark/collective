@@ -80,3 +80,12 @@ lets the scenario correlate dial attempts, verified callers, paths, circuit
 reuse and committed bytes by session and call. Proof lengths count under
 `sim.session`; they model the supplied evidence, not a production handshake.
 See the [contract-double examples](../../tests/scoped_transport.rs).
+
+For a small, bounded audit only, call `Simulator::enable_scoped_capture`
+before registering listeners, then `take_scoped_capture` after teardown.
+The [capture](../../src/network/scoped/observation.rs) includes resolved
+and unresolved lookups, actual endpoint descriptors and bytes offered
+to the network, including simulated proofs. Treat it as sensitive: keep it
+in memory, never log it or give it to hosts. It is off by default and does
+not enter the trace. Match offers to `scoped_events` and telemetry to
+distinguish attempts from delivered bytes. See the [reconnect audit](../../../collective-sim-cli/docs/external/reconnect-experiment.md#audit-every-scoped-emission).

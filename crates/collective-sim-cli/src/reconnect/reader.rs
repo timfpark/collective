@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use collective_host::contact::history::{
-    ContactHistory, Decision, HistoryError, KeyLoss, KeyStatus, Owner, Recovery, SignedUpdate,
+    ContactHistory, Decision, HistoryError, KeyLoss, KeyStatus, Owner, Recovery, Route,
+    SignedUpdate,
 };
 use collective_host::{Host, HostCapabilities, HostConfig, ObjectEncryption};
 use collective_object::{Cid, CompressionCodec};
@@ -78,6 +79,7 @@ pub(super) struct Observation {
     pub outcome: Outcome,
     pub end: InstantNs,
     pub pulls: Vec<Pull>,
+    pub lookups: Vec<(ScopedPeer, Option<ContactRevision>)>,
 }
 
 struct Reader<'a> {
@@ -85,6 +87,7 @@ struct Reader<'a> {
     history: ContactHistory<'a>,
     client: Client,
     intended: ScopedPeer,
+    lookups: Vec<(ScopedPeer, Option<ContactRevision>)>,
 }
 
 impl Reader<'_> {
@@ -106,9 +109,20 @@ impl Reader<'_> {
         Ok(())
     }
 
+    async fn resolve(&mut self) -> Result<Route, HistoryError> {
+        let result = self
+            .history
+            .resolve(&self.intended, time(&*self.clock))
+            .await;
+        self.lookups.push((
+            self.intended.clone(),
+            result.as_ref().ok().map(|route| route.revision.clone()),
+        ));
+        result
+    }
+
     async fn attempt(&mut self) -> Result<Outcome, Error> {
-        let peer = &self.intended;
-        let route = match self.history.resolve(peer, time(&*self.clock)).await {
+        let route = match self.resolve().await {
             Ok(route) => route,
             Err(HistoryError::Contact(ContactError::Expired)) => {
                 return Ok(Outcome::Failed("expired"));
@@ -120,11 +134,13 @@ impl Reader<'_> {
                 return Ok(Outcome::Failed("missing_contact"));
             }
             Err(HistoryError::Retired) => {
-                return Ok(Outcome::Failed(match self.history.identity(peer)?.status {
-                    KeyStatus::Withdrawn => "withdrawn",
-                    KeyStatus::Retired(_) => "key_loss",
-                    _ => return Err("unexpected retired contact".into()),
-                }));
+                return Ok(Outcome::Failed(
+                    match self.history.identity(&self.intended)?.status {
+                        KeyStatus::Withdrawn => "withdrawn",
+                        KeyStatus::Retired(_) => "key_loss",
+                        _ => return Err("unexpected retired contact".into()),
+                    },
+                ));
             }
             Err(e) => return Err(e.into()),
         };
@@ -136,7 +152,7 @@ impl Reader<'_> {
             Err(e) => return Err(e.into()),
         };
         let at = self.clock.now();
-        let identity = self.history.identity(peer)?;
+        let identity = self.history.identity(&self.intended)?;
         let verified = Verified {
             at,
             server: session.verified().server().clone(),
@@ -181,6 +197,10 @@ impl Reader<'_> {
         statements: &Statements,
         pulls: &mut Vec<Pull>,
     ) -> Result<Outcome, Error> {
+        self.lookups.push((
+            forwarder.route.peer().clone(),
+            Some(forwarder.route.record().accepted.clone()),
+        ));
         let session = match self.client.dial(&forwarder.route, DEADLINE).await {
             Ok(session) => session,
             Err(TransportError::TimedOut) => return Ok(Outcome::Failed("deadline")),
@@ -295,12 +315,10 @@ pub(super) async fn visit(
         history,
         client,
         intended,
+        lookups: Vec::new(),
     };
     reader.introduce(&inputs.initial).await?;
-    let route = reader
-        .history
-        .resolve(&reader.intended, time(&*clock))
-        .await?;
+    let route = reader.resolve().await?;
     let before = reader.client.dial(route.session_route(), SLEEP).await?;
     let original_service = ContactTimeNs(clock.now().0);
     reader
@@ -342,5 +360,6 @@ pub(super) async fn visit(
         outcome,
         end: clock.now(),
         pulls,
+        lookups: reader.lookups,
     })
 }

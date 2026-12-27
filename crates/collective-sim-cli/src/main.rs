@@ -130,9 +130,11 @@ fn main() -> ExitCode {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::BootstrapEvidence(args)) => finish_experiment(args.execute()),
-        Ok(CliCommand::ReconnectExperiment { seeds, output }) => {
-            finish_experiment(reconnect::execute(&seeds, output.as_deref()))
-        }
+        Ok(CliCommand::ReconnectExperiment {
+            seeds,
+            output,
+            audit,
+        }) => finish_experiment(reconnect::execute(&seeds, output.as_deref(), audit)),
         Ok(CliCommand::TransferExperiment {
             seeds,
             output,

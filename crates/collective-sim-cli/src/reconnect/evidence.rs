@@ -75,7 +75,7 @@ impl Notice {
 /// Send the full statement, not an index into the simulator's contact list.
 pub(super) struct Statements {
     pub introductions: Vec<ScopedPeer>,
-    issued: Vec<Arc<Notice>>,
+    pub issued: Vec<Arc<Notice>>,
 }
 
 impl Statements {
@@ -250,7 +250,7 @@ impl IdentityVerifier for Statements {
 
 pub(super) struct Channels {
     admitted: Vec<ScopedPeer>,
-    issued: Mutex<Vec<(ProofDirection, SessionBinding)>>,
+    pub issued: Mutex<Vec<(ProofDirection, SessionBinding)>>,
 }
 
 impl Channels {

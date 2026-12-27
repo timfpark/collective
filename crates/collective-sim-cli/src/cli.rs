@@ -45,6 +45,7 @@ pub enum CliCommand {
     ReconnectExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
+        audit: bool,
     },
     TransferExperiment {
         seeds: Vec<u64>,
@@ -188,7 +189,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
-     collective-sim-cli reconnect-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli reconnect-experiment [--audit] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -218,6 +219,7 @@ pub fn usage_text() -> &'static str {
        filesystem-read            List, open and reread a verified file\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        reconnect-experiment       Compare fixed contacts and scoped updates on direct, Tor and mixed hosts\n  \
+       --audit                    Check all scoped emissions and shared-host roles (reconnect-experiment only)\n  \
        transfer-experiment        Compare point pulls and one active stream with zero, one or two provider departures\n  \
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
@@ -310,6 +312,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     let mut case = None;
     let mut output = None;
     let mut pipeline = false;
+    let mut audit = false;
     let mut idx = 0;
     while let Some(token) = items.get(idx) {
         let (flag, inline) = token
@@ -332,6 +335,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             }
             "--seeds" if command == "filesystem-corpus" => {
                 return Err(CliError::new("filesystem-corpus uses fixed seeds"));
+            }
+            "--audit" if command == "reconnect-experiment" && inline.is_none() => {
+                if audit {
+                    return Err(CliError::new("duplicate --audit"));
+                }
+                audit = true;
             }
             "--pipeline" if command == "transfer-experiment" && inline.is_none() => {
                 if pipeline {
@@ -369,7 +378,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     let seeds = seeds.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEEDS.to_vec());
     Ok(match command {
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
-        "reconnect-experiment" => CliCommand::ReconnectExperiment { seeds, output },
+        "reconnect-experiment" => CliCommand::ReconnectExperiment {
+            seeds,
+            output,
+            audit,
+        },
         "transfer-experiment" => CliCommand::TransferExperiment {
             seeds,
             output,
