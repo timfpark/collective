@@ -71,7 +71,7 @@ remains inactive.
 
 ## Optional: try an outage after the first page
 
-Keep `reader>` open. Type `ls town`, then `ls town/archive`. Leave
+Keep `reader>` open. Type `ls`, then `ls archive`. Leave
 `other.txt` unopened. Type `status`: the cache uses some of its 16 MiB
 limit, but you donated 0 B. There is no peer listener, announcement or
 share. Listing a file did not download its contents.
@@ -81,9 +81,9 @@ Ask the publisher to press Ctrl-C in the `serve` terminal. At the same
 
 | Command | What to expect |
 | --- | --- |
-| `open town/page-07.txt` | `1890` again, verified from the cache with no peer requests. |
-| `open town/archive/other.txt` | Unavailable (exit `4`). `ls town/archive` still lists it. |
-| `open town/archive/absent.txt` | No such name (exit `3`). The verified directory proves it was never in this snapshot. |
+| `open page-07.txt` | `1890` again, verified from the cache with no peer requests. |
+| `open archive/other.txt` | Unavailable (exit `4`). `ls archive` still lists it. |
+| `open archive/absent.txt` | No such name (exit `3`). The verified directory proves it was never in this snapshot. |
 
 The cache is temporary, not a promise of offline access. If a peer sends
 bytes that don't match the link or a required object, the reader discards
@@ -275,9 +275,18 @@ None of these failures establishes a reader.
 
 ## List a joined directory
 
-At `reader>`, type `ls town` for the root or `ls town/archive` for a
-subdirectory. From another shell on the same account, use the full command
-with either a standalone reader or a foreground host:
+At `reader>`, `ls` and `ls town` list the same root. `ls archive` and
+`ls town/archive` list the same subdirectory. Listing a directory doesn't
+change where the next path starts.
+
+Only at this prompt can you omit the alias for `ls` and `open`. With
+`town` joined, a path starting with `town/` already includes the alias.
+`ls township` looks for a child named `township`. Use `ls town/town`
+for a child named `town`. A failed lookup never tries a different path.
+Leaving still takes the alias: `leave town`.
+
+From a shell on the same account, include the alias for joined reads
+whether a standalone reader or a foreground host owns the session:
 
 ```text
 $ collective ls town
@@ -298,9 +307,9 @@ does not guarantee the file is available. The source notice and confirmation
 of an empty directory go to standard error. A verified empty directory
 prints no names and succeeds.
 
-An unknown or inactive alias reports `Not joined` (exit `1`). Invalid
-paths fail before lookup (`2`). A verified directory can show that a name
-is absent or that a file was used as a directory (`3`, distinct messages).
+An unknown or inactive alias in the shell reports `Not joined` (exit `1`).
+Invalid paths fail before lookup (`2`). A verified directory can show that
+a name is absent or a file was used as a directory (`3`, distinct messages).
 Unavailable metadata (`4`) proves neither. Unsupported formats, corrupt
 bytes and invalid directories use the same codes as `join` (`5` to `7`).
 A failed lookup or verification prints no names.
@@ -320,8 +329,9 @@ process or through an existing foreground host. Its temporary cache and
 connection are discarded even on failure or interruption. Any joined
 reader stays separate.
 
-If you already joined `town`, type `open town/history/page-07.txt` at
-`reader>` or run this from another shell under the same account:
+If you already joined `town`, type `open history/page-07.txt` or
+`open town/history/page-07.txt` at `reader>`. From another shell under
+the same account, use the full name:
 
 ```sh
 collective open town/history/page-07.txt > copy.txt

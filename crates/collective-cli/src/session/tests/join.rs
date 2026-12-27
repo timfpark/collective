@@ -31,7 +31,7 @@ const ROOT_NAMES: &str = "archive/\npage-07.txt\nshelves/\n";
 const ARCHIVE_NAMES: &str = ".index\nA-2.txt\nempty/\nother.txt\n";
 pub(super) type Objects = BTreeMap<Cid, Bytes>;
 
-fn snapshot() -> (Cid, Objects) {
+pub(super) fn snapshot() -> (Cid, Objects) {
     let (root, objects) = build_snapshot(
         &[
             SnapshotEntry::File {
@@ -78,7 +78,7 @@ fn snapshot() -> (Cid, Objects) {
     )
 }
 
-fn child(objects: &Objects, parent: &Cid, name: &str) -> Cid {
+pub(super) fn child(objects: &Objects, parent: &Cid, name: &str) -> Cid {
     Directory::decode(&ObjectRef::public(parent.clone()), &objects[parent], DRAFT)
         .unwrap()
         .lookup(name)
@@ -171,6 +171,12 @@ pub(super) fn join(root: &Cid, name: &str, peer: SocketAddr) -> String {
 impl Running {
     pub(super) fn prompt(&mut self) -> String {
         self.notice(b"reader> ")
+    }
+
+    pub(super) fn at_prompt(&mut self, command: &str) -> String {
+        let input = self.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(input, "{command}").unwrap();
+        self.prompt()
     }
 }
 
@@ -423,6 +429,7 @@ async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metada
         let mut reader = dir.spawn(&join(&root, "town", peer));
         reader.prompt();
         for (command, code, reason) in [
+            ("ls archive", 1, "Not joined"),
             ("ls unknown/shelves", 1, "Not joined"),
             ("ls town/shelves/../not-for-display", 2, "unsafe path"),
             ("ls town/Archive", 3, "No such name"),
@@ -433,9 +440,14 @@ async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metada
             assert!(out.is_empty() && error.contains(reason), "{error}");
         }
         dir.spawn_with_policy("ls town/shelves", true).finish(2);
-        let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
-        input.write_all(b"ls town/archive\n").unwrap();
-        assert!(reader.prompt().contains(DIRECT));
+        assert!(reader.at_prompt("ls").contains(LOCAL));
+        assert!(reader.at_prompt("ls archive").contains(DIRECT));
+        assert!(reader.at_prompt("ls town/archive").contains(LOCAL));
+        assert!(
+            reader
+                .at_prompt("ls page-07.txt")
+                .contains("Not a directory")
+        );
         dir.listing("ls town/archive", ARCHIVE_NAMES, LOCAL);
         dir.listing("ls town/archive/empty", "", DIRECT);
         dir.listing("ls town/archive/empty", "", LOCAL);
@@ -444,10 +456,84 @@ async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metada
             .write_all(b"ls town//archive\nls town/archive/missing\nls town\nleave town\n")
             .unwrap();
         let (out, log) = reader.finish(0);
-        assert_eq!(out, format!("{ARCHIVE_NAMES}{ROOT_NAMES}"));
+        assert_eq!(
+            out,
+            format!("{ROOT_NAMES}{ARCHIVE_NAMES}{ARCHIVE_NAMES}{ROOT_NAMES}")
+        );
         assert!(log.contains("unsafe path") && log.contains("exit 2"));
         assert!(log.contains("No such name") && log.contains("exit 3"));
         assert!(log.contains(LOCAL));
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
+async fn explicit_prompt_paths_never_retry_under_a_child_named_like_the_reader() {
+    let (root, objects) = snapshot();
+    let archive = child(&objects, &root, "archive");
+    let other = child(&objects, &archive, "other.txt");
+    let expected = vec![root.clone(), archive, other];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&join(&root, "archive", peer));
+        reader.prompt();
+        for command in ["ls archive/empty", "open archive/other.txt"] {
+            let error = reader.at_prompt(command);
+            assert!(
+                error.contains("No such name") && error.contains("exit 3"),
+                "{error}"
+            );
+        }
+        let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        input
+            .write_all(
+                b"ls\nls archive\nls archive/archive\n\
+                  open archive/archive/other.txt\nleave archive\n",
+            )
+            .unwrap();
+        let (out, log) = reader.finish(0);
+        assert_eq!(
+            out,
+            format!("{ROOT_NAMES}{ROOT_NAMES}{ARCHIVE_NAMES}unrelated")
+        );
+        assert!(log.contains(&format!(
+            "VERIFIED archive/archive/other.txt against {root}"
+        )));
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
+async fn prompt_rejects_unsafe_paths_flags_and_pasted_links_without_peer_access() {
+    let (root, objects) = snapshot();
+    let expected = vec![root.clone()];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&join(&root, "town", peer));
+        reader.prompt();
+        let link = PublicLink::new(root, "not-for-display", peer).unwrap();
+        let invalid = [
+            "ls --tor-only",
+            "open --tor-only",
+            "ls /archive",
+            "ls shelves/../not-for-display",
+            "open shelves//not-for-display",
+            "open archive/other.txt extra",
+            &format!("ls {link}"),
+            &format!("open {link}"),
+            &format!("open {link} page-07.txt"),
+        ];
+        let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        for command in invalid {
+            writeln!(input, "{command}").unwrap();
+        }
+        writeln!(input, "leave town").unwrap();
+        let (out, log) = reader.finish(0);
+        assert!(out.is_empty());
+        assert_eq!(log.matches("exit 2").count(), invalid.len(), "{log}");
+        assert_eq!(log.matches("Tor-only").count(), 2, "{log}");
     })
     .await;
     assert_eq!(recorded, (1, expected));

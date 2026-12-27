@@ -10,7 +10,7 @@ use collective_object::{
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
 
-use super::join::{DRAFT, Objects, join, publish};
+use super::join::{DRAFT, Objects, child, join, publish, snapshot};
 use super::*;
 
 fn add(objects: &mut Objects, entity: &impl EncodeEntity) -> Cid {
@@ -52,6 +52,35 @@ fn verified(log: &str, root: &Cid, target: &str, length: usize, cached: bool) {
         log.contains(&format!("VERIFIED {target} against {root} ({length} B)")),
         "{log}"
     );
+}
+
+#[tokio::test]
+async fn prompt_opens_relative_and_qualified_paths_against_the_same_edition() {
+    let (root, objects) = snapshot();
+    let page = child(&objects, &root, "page-07.txt");
+    let archive = child(&objects, &root, "archive");
+    let other = child(&objects, &archive, "other.txt");
+    let expected = vec![root.clone(), page, archive, other];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        for alias in ["town", "arch"] {
+            let mut reader = dir.spawn(&join(&root, alias, peer));
+            reader.prompt();
+            let (out, error) = dir.spawn("open archive/other.txt").finish(1);
+            assert!(out.is_empty() && error.contains("Not joined"));
+            for (path, len) in [("page-07.txt", 5), ("archive/other.txt", 9)] {
+                let target = format!("{alias}/{path}");
+                let first = reader.at_prompt(&format!("open {path}"));
+                verified(&first, &root, &target, len, false);
+                let cached = reader.at_prompt(&format!("open {target}"));
+                verified(&cached, &root, &target, len, true);
+            }
+            drop(reader.0.as_mut().unwrap().stdin.take());
+            assert_eq!(reader.finish_bytes(0).0, b"1890\n1890\nunrelatedunrelated");
+        }
+    })
+    .await;
+    assert_eq!(recorded, (2, [expected.clone(), expected].concat()));
 }
 
 #[tokio::test]
@@ -335,7 +364,9 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
         first,
         last.clone(),
         last,
+        absent.clone(),
         absent,
+        unknown.clone(),
         unknown,
         mismatch,
     ];
@@ -349,7 +380,7 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
         for (path, code, message) in [
             ("book", 2, "directory"),
             ("missing", 3, "No such name"),
-            ("book/scan", 6, "Integrity failure"),
+            ("book/missing", 3, "No such name"),
             ("book/scan", 6, "Integrity failure"),
             ("other", 4, "not held"),
             ("new", 5, "cannot read this format"),
@@ -358,6 +389,12 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
             let (out, log) = dir.spawn(&format!("open town/{path}")).finish_bytes(code);
             assert!(out.is_empty() && log.contains(message), "{log}");
             assert!(log.contains(&root.to_text()) && !log.contains("VERIFIED"));
+            let error = reader.at_prompt(&format!("open {path}"));
+            assert!(
+                error.contains(message) && error.contains(&format!("(exit {code})")),
+                "{error}"
+            );
+            assert!(error.contains(&format!("Edition: {root}")) && !error.contains("Not joined"));
         }
         reader
             .0

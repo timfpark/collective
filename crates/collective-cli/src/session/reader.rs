@@ -143,11 +143,12 @@ impl Listing {
     }
 }
 
-pub(super) fn report(
+/// Check the join receipt before displaying or using its bound alias.
+pub(super) fn report<'a>(
     link: &PublicLink,
-    receipt: &[u8],
+    receipt: &'a [u8],
     standalone_share: Option<u8>,
-) -> Result<(), Error> {
+) -> Result<&'a str, Error> {
     let [share @ 0..=2, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
@@ -192,14 +193,14 @@ pub(super) fn report(
     if !name.is_empty() {
         writeln!(err, "Try: {prefix}open {alias}/{name}")?;
     }
-    Ok(())
+    Ok(alias)
 }
 
 pub(super) fn left(alias: &str) -> String {
     format!("Left {alias}. Reader closed; name, hints and cache discarded.")
 }
 
-/// Alias operations use one grammar in the shell, prompt and private IPC.
+/// The prompt expands shorthand before using the same grammar as shell and IPC.
 /// A link is never a valid alias or a way to change the reader's source.
 pub(crate) enum Action {
     Open(String),
@@ -230,10 +231,14 @@ impl Action {
         !matches!(self, Self::Leave(_))
     }
 
-    pub(super) fn alias(&self) -> &str {
-        let target = match self {
+    pub(super) fn target(&self) -> &str {
+        match self {
             Self::Open(target) | Self::List(target) | Self::Leave(target) => target,
-        };
+        }
+    }
+
+    pub(super) fn alias(&self) -> &str {
+        let target = self.target();
         target.split_once('/').map_or(target, |(alias, _)| alias)
     }
 

@@ -128,11 +128,15 @@ the account lock. Prompt leave and end of input exit the owner directly.
   at reporting time. Distinguish a pending request from a confirmed share
   without copying the share's link, name or root into the join notice.
   Failed ownership checks mean unknown, not absent.
-- The [prompt](../../src/session/prompt.rs) and shell use the same alias
-  checks and owner dispatch. Both check the complete listing before
-  printing names on stdout and the cache or loopback notice on stderr.
+- Only the [standalone prompt](../../src/session/prompt.rs) expands bare
+  `ls` and root-relative `ls` and `open` paths. Use the checked receipt's
+  alias once, before shared `Action::parse` validation and owner dispatch.
+  Never retry a failed path as a different one. Shell and IPC actions
+  still require an alias, as does `leave` at the prompt.
   A bounded input channel keeps blocking stdin off the runtime so `stop`
   and signals work at an idle prompt.
+- Check the complete listing before printing names on stdout and the
+  cache or loopback notice on stderr.
 - [File reads](../../src/session/open.rs) use `collective-fs`'s path
   validation and `Reader::read_file` with `Host::fetch_object_bytes`.
   Joined reads reuse the reader cache. One-shot reads get a separate
