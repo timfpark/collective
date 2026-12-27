@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use collective_runtime::{BoxFuture, Clock, select_biased};
+use collective_runtime::{BoxFuture, CancellationToken, Clock, InstantNs, select_biased};
 use collective_transport::{
     BoxAsyncStream, BoxChunkStream, Bytes, CallOptions, DEFAULT_MAX_RESPONSE_BYTES,
     EndpointDescriptor, EndpointTransport, OperationId, PeerId, StreamDialer, StreamOptions,
@@ -10,15 +10,17 @@ use futures_util::FutureExt;
 use futures_util::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::io_error;
-use crate::wire::{self, HeadError};
+use crate::wire::{self, HeadError, Route};
 
 mod pool;
+mod stream;
 
 /// HTTP/1.1 backend for [`collective_transport::TransportRouter`].
 ///
 /// The router chooses the endpoint and owns failover. This backend never
 /// retries a request. It sends one bounded POST at a time per connection and
-/// returns unverified bytes. Bulk stream opens are rejected without dialing.
+/// returns unverified bytes. Bulk stream opens are rejected without dialing
+/// unless explicitly enabled with [`Self::with_bulk_streams`].
 ///
 /// One [`CallOptions::timeout`] covers the dial, write, flush and entire reply.
 /// Cancellation, future drop or failure discards the connection and releases
@@ -29,6 +31,7 @@ pub struct HttpPeerTransport<D> {
     dialer: D,
     clock: Arc<dyn Clock>,
     pool: pool::Pool,
+    allow_bulk: bool,
 }
 
 impl<D: StreamDialer> HttpPeerTransport<D> {
@@ -47,7 +50,77 @@ impl<D: StreamDialer> HttpPeerTransport<D> {
             dialer,
             clock,
             pool: pool::Pool::new(max_connections, max_connections_per_peer),
+            allow_bulk: false,
         }
+    }
+
+    /// Enable experimental [`wire::STREAM_OPERATIONS`] on supplied streams.
+    /// [`StreamOptions`] can tighten the [`wire::bulk`] limits. The open
+    /// deadline covers dialing through acceptance; each pull has one idle
+    /// deadline for a complete record. The absolute lifetime includes both.
+    /// A stream occupies a normal connection slot until completion, error
+    /// or drop, and never returns its connection to the idle pool.
+    #[must_use]
+    pub fn with_bulk_streams(mut self) -> Self {
+        self.allow_bulk = true;
+        self
+    }
+
+    fn check_active(
+        &self,
+        cancel: &CancellationToken,
+        deadline: InstantNs,
+    ) -> Result<(), TransportError> {
+        if cancel.is_cancelled() {
+            Err(TransportError::Cancelled)
+        } else if self.clock.now() >= deadline {
+            Err(TransportError::TimedOut)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn post(
+        &self,
+        peer: &PeerId,
+        endpoint: &EndpointDescriptor,
+        route: Route,
+        body: &[u8],
+        cancel: &CancellationToken,
+        deadline: InstantNs,
+    ) -> Result<(pool::Slot, BufReader<BoxAsyncStream>, wire::ResponseHead), TransportError> {
+        if endpoint.kind != self.kind() {
+            return Err(TransportError::Rejected);
+        }
+        let mut slot = self.pool.checkout(peer, endpoint)?;
+        let mut stream = match slot.stream.take() {
+            Some(stream) => stream,
+            None => self.dialer.dial(endpoint, cancel.clone()).await?,
+        };
+        // A dial or exchange can finish without yielding to the timer.
+        self.check_active(cancel, deadline)?;
+        let head = route.request_head(body.len());
+        stream.write_all(head.as_bytes()).await.map_err(io_error)?;
+        stream.write_all(body).await.map_err(io_error)?;
+        stream.flush().await.map_err(io_error)?;
+
+        let mut input = BufReader::new(stream);
+        let bytes = match wire::read_head(&mut input).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Err(TransportError::Unreachable),
+            Err(HeadError::Io(error)) => return Err(io_error(error)),
+            Err(HeadError::Truncated | HeadError::Invalid(_)) => {
+                return Err(TransportError::MalformedResponse);
+            }
+        };
+        let head = wire::parse_response_head(&bytes, route)?;
+        if let Err(error) = wire::classify_status(head.status) {
+            if error != TransportError::MalformedResponse {
+                read_body(&mut input, &head, 0).await?;
+            }
+            return Err(error);
+        }
+        Ok((slot, input, head))
     }
 }
 
@@ -68,82 +141,75 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
             let cancel = opts.cancel.child_token();
             let guard = cancel.drop_guard();
             let deadline = self.clock.now().saturating_add(opts.timeout);
-            // A dial or exchange can finish without yielding to the timer.
-            let check_deadline = || {
-                if cancel.is_cancelled() {
-                    Err(TransportError::Cancelled)
-                } else if self.clock.now() >= deadline {
-                    Err(TransportError::TimedOut)
-                } else {
-                    Ok(())
-                }
-            };
             let call = async {
-                if endpoint.kind != self.kind() {
-                    return Err(TransportError::Rejected);
-                }
                 let body = wire::encode_request_body(&op, &payload)?;
-                let mut slot = self.pool.checkout(peer, endpoint)?;
-                let mut stream = match slot.stream.take() {
-                    Some(stream) => stream,
-                    None => self.dialer.dial(endpoint, cancel.clone()).await?,
-                };
-                check_deadline()?;
-                let (bytes, close) = exchange(&mut stream, &body, opts.max_response_bytes).await?;
-                check_deadline()?;
+                let (mut slot, mut input, head) = self
+                    .post(peer, endpoint, Route::Request, &body, &cancel, deadline)
+                    .await?;
+                let (bytes, close) = read_body(&mut input, &head, opts.max_response_bytes).await?;
+                self.check_active(&cancel, deadline)?;
                 if !close {
-                    slot.stream = Some(stream);
+                    slot.stream = Some(input.into_inner());
                 }
+                let _ = guard.disarm();
                 Ok(bytes)
             };
-            let bytes = select_biased! {
-                () = cancel.cancelled() => return Err(TransportError::Cancelled),
-                () = self.clock.sleep_until(deadline) => return Err(TransportError::TimedOut),
-                result = call => result?,
-            };
-            let _ = guard.disarm();
-            Ok(bytes)
+            select_biased! {
+                () = cancel.cancelled() => Err(TransportError::Cancelled),
+                () = self.clock.sleep_until(deadline) => Err(TransportError::TimedOut),
+                result = call => result,
+            }
         })
     }
 
     fn open_stream_endpoint<'a>(
         &'a self,
-        _: &'a PeerId,
-        _: &'a EndpointDescriptor,
-        _: OperationId,
-        _: Bytes,
-        _: StreamOptions,
+        peer: &'a PeerId,
+        endpoint: &'a EndpointDescriptor,
+        op: OperationId,
+        payload: Bytes,
+        opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        Box::pin(async { Err(TransportError::Rejected) })
+        Box::pin(async move {
+            if !self.allow_bulk {
+                return Err(TransportError::Rejected);
+            }
+            let cancel = opts.cancel.child_token();
+            let guard = cancel.drop_guard();
+            let start = self.clock.now();
+            let expires = start.saturating_add(wire::bulk::MAX_DURATION);
+            let deadline = expires.min(start.saturating_add(opts.open_timeout));
+            let open = async {
+                let body = Route::Stream.encode_body(&op, &payload)?;
+                self.post(peer, endpoint, Route::Stream, &body, &cancel, deadline)
+                    .await
+            };
+            let (slot, input, _) = select_biased! {
+                () = cancel.cancelled() => return Err(TransportError::Cancelled),
+                () = self.clock.sleep_until(deadline) => return Err(TransportError::TimedOut),
+                result = open => result?,
+            };
+            self.check_active(&cancel, deadline)?;
+            Ok(stream::response(
+                input,
+                slot,
+                self.clock.clone(),
+                expires,
+                &opts,
+                guard.disarm(),
+            ))
+        })
     }
 }
 
-async fn exchange(
-    stream: &mut BoxAsyncStream,
-    body: &[u8],
+async fn read_body(
+    input: &mut BufReader<BoxAsyncStream>,
+    head: &wire::ResponseHead,
     max_response_bytes: usize,
 ) -> Result<(Bytes, bool), TransportError> {
     use TransportError::MalformedResponse;
 
-    let head = wire::request_head(body.len());
-    stream.write_all(head.as_bytes()).await.map_err(io_error)?;
-    stream.write_all(body).await.map_err(io_error)?;
-    stream.flush().await.map_err(io_error)?;
-
-    let mut input = BufReader::new(stream);
-    let bytes = match wire::read_head(&mut input).await {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return Err(TransportError::Unreachable),
-        Err(HeadError::Io(error)) => return Err(io_error(error)),
-        Err(HeadError::Truncated | HeadError::Invalid(_)) => return Err(MalformedResponse),
-    };
-    let head = wire::parse_response_head(&bytes)?;
-    let status = wire::classify_status(head.status);
-    let cap = match status {
-        Ok(()) => max_response_bytes.min(DEFAULT_MAX_RESPONSE_BYTES),
-        Err(MalformedResponse) => return Err(MalformedResponse),
-        Err(_) => 0,
-    };
+    let cap = max_response_bytes.min(DEFAULT_MAX_RESPONSE_BYTES);
     let limit = head.length.unwrap_or(cap);
     if limit > cap {
         return Err(MalformedResponse);
@@ -176,6 +242,5 @@ async fn exchange(
         }
         close = true;
     }
-    status?;
     Ok((reply.into(), close))
 }

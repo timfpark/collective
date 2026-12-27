@@ -7,22 +7,24 @@
 //! Operation bytes are the exact canonical ASCII bytes of an [`OperationId`],
 //! not another numeric registry. The payload is the host's unmodified binary
 //! request (at most [`DEFAULT_MAX_REQUEST_BYTES`], excluding the prefix).
-//! Only [`REQUEST_OPERATIONS`] are routed. There is no stream, file or local
-//! control route. In particular `v1.shard.objects.get` is stream-only.
+//! Only [`REQUEST_OPERATIONS`] are routed here. With bulk enabled, a separate
+//! `POST /v1/stream` uses the same request framing but accepts only
+//! [`STREAM_OPERATIONS`]. Neither route exposes files or local control.
 //!
 //! The entire head must fit in [`MAX_HEADER_BYTES`] and [`MAX_HEADERS`].
 //! No transfer/content coding, trailers, upgrades, `Expect` or pipelining.
 //! Keep both halves open until the response arrives. Requests are sequential;
 //! stop reusing the connection on `Connection: close` or any error.
 //!
-//! The server sends an exact `Content-Length`. `200` carries only the handler's
-//! raw octets (up to [`collective_transport::DEFAULT_MAX_RESPONSE_BYTES`]),
+//! For `/v1/request` the server sends an exact `Content-Length`. `200` carries
+//! only the handler's raw octets (up to [`collective_transport::DEFAULT_MAX_RESPONSE_BYTES`]),
 //! never an operation prefix or an extra object envelope. The client checks
 //! the length and enforces its own cap while reading. Without a length it
 //! accepts only `Connection: close`, reads to EOF under the same cap and
-//! deadline, and never reuses that stream.
+//! deadline, and never reuses that stream. See [`bulk`] for the distinct
+//! `/v1/stream` success response and mandatory end marker.
 //!
-//! Errors have empty bodies. Malformed framing (`400`), unsupported routes
+//! HTTP errors have empty bodies. Malformed framing (`400`), unsupported routes
 //! or operations (`403`), wrong method (`405`), missing length (`411`),
 //! oversized payload (`413`), unsupported representation (`415`), expectations
 //! (`417`) and excess headers (`431`) all reject before dispatch. A timeout
@@ -35,8 +37,12 @@ use collective_transport::{Bytes, DEFAULT_MAX_REQUEST_BYTES, OperationId, Transp
 use futures_util::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use http::{StatusCode, uri::Authority};
 
-/// The only supported request target, with no query or path parameters.
+pub mod bulk;
+
+/// Ordinary request target, with no query or path parameters.
 pub const REQUEST_PATH: &str = "/v1/request";
+/// Opt-in bulk target, with no query or path parameters.
+pub const STREAM_PATH: &str = "/v1/stream";
 /// Media type of both binary frames and raw replies.
 pub const MEDIA_TYPE: &str = "application/octet-stream";
 /// Includes the request or status line and terminating blank line.
@@ -63,33 +69,59 @@ pub const REQUEST_OPERATIONS: &[OperationId] = &[
     OperationId::from_static("v1.recovery.fragment"),
 ];
 
+/// Stream-only exposure policy, never added to [`REQUEST_OPERATIONS`].
+pub const STREAM_OPERATIONS: &[OperationId] = &[OperationId::from_static("v1.shard.objects.get")];
+
 /// Encode a bounded POST body, rejecting unsupported calls before allocation.
 pub fn encode_request_body(op: &OperationId, payload: &[u8]) -> Result<Bytes, TransportError> {
-    if !REQUEST_OPERATIONS.contains(op) || payload.len() > DEFAULT_MAX_REQUEST_BYTES {
-        return Err(TransportError::Rejected);
+    Route::Request.encode_body(op, payload)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    Request,
+    Stream,
+}
+
+impl Route {
+    fn operations(self) -> &'static [OperationId] {
+        match self {
+            Self::Request => REQUEST_OPERATIONS,
+            Self::Stream => STREAM_OPERATIONS,
+        }
     }
-    let name = op.as_str().as_bytes();
-    let mut body = Vec::with_capacity(1 + name.len() + payload.len());
-    body.push(u8::try_from(name.len()).map_err(|_| TransportError::Rejected)?);
-    body.extend_from_slice(name);
-    body.extend_from_slice(payload);
-    Ok(body.into())
-}
 
-pub(crate) fn decode_operation(name: &[u8]) -> Result<OperationId, StatusCode> {
-    REQUEST_OPERATIONS
-        .iter()
-        .find(|op| name == op.as_str().as_bytes())
-        .cloned()
-        .ok_or(StatusCode::FORBIDDEN)
-}
+    pub fn encode_body(self, op: &OperationId, payload: &[u8]) -> Result<Bytes, TransportError> {
+        if !self.operations().contains(op) || payload.len() > DEFAULT_MAX_REQUEST_BYTES {
+            return Err(TransportError::Rejected);
+        }
+        let name = op.as_str().as_bytes();
+        let mut body = Vec::with_capacity(1 + name.len() + payload.len());
+        body.push(u8::try_from(name.len()).map_err(|_| TransportError::Rejected)?);
+        body.extend_from_slice(name);
+        body.extend_from_slice(payload);
+        Ok(body.into())
+    }
 
-pub(crate) fn request_head(length: usize) -> String {
-    // Neither the opaque dialer address nor the logical peer ID is an authority.
-    format!(
-        "POST {REQUEST_PATH} HTTP/1.1\r\nHost: peer\r\nContent-Type: {MEDIA_TYPE}\r\n\
-         Content-Length: {length}\r\nConnection: keep-alive\r\n\r\n"
-    )
+    pub fn decode_operation(self, name: &[u8]) -> Result<OperationId, StatusCode> {
+        self.operations()
+            .iter()
+            .find(|op| name == op.as_str().as_bytes())
+            .cloned()
+            .ok_or(StatusCode::FORBIDDEN)
+    }
+
+    pub fn request_head(self, length: usize) -> String {
+        let (path, connection) = match self {
+            Self::Request => (REQUEST_PATH, "keep-alive"),
+            Self::Stream => (STREAM_PATH, "close"),
+        };
+        // Neither the opaque dialer address nor the logical peer ID is an authority.
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: peer\r\nContent-Type: {MEDIA_TYPE}\r\n\
+             Content-Length: {length}\r\nConnection: {connection}\r\n\r\n"
+        )
+    }
 }
 
 pub(crate) enum HeadError {
@@ -133,6 +165,7 @@ pub(crate) async fn read_head(
 pub(crate) struct RequestHead {
     length: usize,
     pub close: bool,
+    pub route: Route,
 }
 
 impl RequestHead {
@@ -150,7 +183,10 @@ impl RequestHead {
     }
 }
 
-pub(crate) fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, StatusCode> {
+pub(crate) fn parse_request_head(
+    bytes: &[u8],
+    allow_bulk: bool,
+) -> Result<RequestHead, StatusCode> {
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut request = httparse::Request::new(&mut fields);
     match request.parse(bytes) {
@@ -163,9 +199,11 @@ pub(crate) fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, StatusCode
     if request.method != Some("POST") {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
-    if request.path != Some(REQUEST_PATH) {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let route = match request.path {
+        Some(REQUEST_PATH) => Route::Request,
+        Some(STREAM_PATH) if allow_bulk => Route::Stream,
+        _ => return Err(StatusCode::FORBIDDEN),
+    };
 
     let headers = Headers::parse(request.headers)?;
     let authority = Authority::try_from(headers.host.ok_or(StatusCode::BAD_REQUEST)?)
@@ -174,7 +212,7 @@ pub(crate) fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, StatusCode
         return Err(StatusCode::BAD_REQUEST);
     }
     let close = headers.close()?;
-    headers.check_media_type()?;
+    headers.check_media_type(MEDIA_TYPE)?;
     let length = headers.length()?.ok_or(StatusCode::LENGTH_REQUIRED)?;
     if length < 2 {
         return Err(StatusCode::BAD_REQUEST);
@@ -182,7 +220,11 @@ pub(crate) fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, StatusCode
     if length > 1 + OperationId::MAX_LEN + DEFAULT_MAX_REQUEST_BYTES {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    Ok(RequestHead { length, close })
+    Ok(RequestHead {
+        length,
+        close,
+        route,
+    })
 }
 
 pub(crate) struct ResponseHead {
@@ -191,7 +233,10 @@ pub(crate) struct ResponseHead {
     pub close: bool,
 }
 
-pub(crate) fn parse_response_head(bytes: &[u8]) -> Result<ResponseHead, TransportError> {
+pub(crate) fn parse_response_head(
+    bytes: &[u8],
+    route: Route,
+) -> Result<ResponseHead, TransportError> {
     use TransportError::MalformedResponse;
 
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -203,12 +248,20 @@ pub(crate) fn parse_response_head(bytes: &[u8]) -> Result<ResponseHead, Transpor
     let status = StatusCode::from_u16(response.code.ok_or(MalformedResponse)?)
         .map_err(|_| MalformedResponse)?;
     let headers = Headers::parse(response.headers).map_err(|_| MalformedResponse)?;
-    if status == StatusCode::OK || headers.media_type.is_some() {
-        headers.check_media_type().map_err(|_| MalformedResponse)?;
-    }
     let close = headers.close().map_err(|_| MalformedResponse)?;
     let length = headers.length().map_err(|_| MalformedResponse)?;
-    if length.is_none() && !close {
+    let streaming = route == Route::Stream && status == StatusCode::OK;
+    if status == StatusCode::OK || headers.media_type.is_some() {
+        let media = if streaming {
+            bulk::MEDIA_TYPE
+        } else {
+            MEDIA_TYPE
+        };
+        headers
+            .check_media_type(media)
+            .map_err(|_| MalformedResponse)?;
+    }
+    if (length.is_none() && !close) || (streaming && length.is_some()) {
         return Err(MalformedResponse);
     }
     Ok(ResponseHead {
@@ -256,10 +309,10 @@ impl<'a> Headers<'a> {
         }
     }
 
-    fn check_media_type(&self) -> Result<(), StatusCode> {
+    fn check_media_type(&self, expected: &str) -> Result<(), StatusCode> {
         if self
             .media_type
-            .is_some_and(|value| value.eq_ignore_ascii_case(MEDIA_TYPE.as_bytes()))
+            .is_some_and(|value| value.eq_ignore_ascii_case(expected.as_bytes()))
         {
             Ok(())
         } else {

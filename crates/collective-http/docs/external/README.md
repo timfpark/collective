@@ -10,8 +10,8 @@ all eligible slots are busy.
 Set the deadline, response byte cap and cancellation token in
 [`CallOptions`](../../../collective-transport/src/options.rs). The deadline
 includes dialing and reading the last byte. Cancelling or dropping a pending
-request discards its connection. Stream opens return `Rejected` without
-dialing.
+request discards its connection. By default, stream opens return `Rejected`
+without dialing.
 
 Pass each [`AcceptedStream`](../../../collective-transport/src/dialer.rs)
 to [`serve_connection`](../../src/server.rs). Share the handler, monotonic
@@ -44,5 +44,25 @@ Use the [wire contract](../../src/wire.rs) at both ends:
 - `classify_status` maps the final status to `TransportError` or success.
   Object responses are raw bytes: the receiving host verifies the content
   identifier before parsing or storing them.
-- Finish reading a response before sending the next request. Bulk stream
-  opens and local commands are rejected, not forwarded to the handler.
+- Finish reading a response before sending the next request. Neither files
+  nor local commands have peer routes.
+
+## Experimental bulk streams
+
+For injected-stream experiments only, opt in on the client with
+[`HttpPeerTransport::with_bulk_streams`](../../src/client.rs) and on the
+server with [`serve_connection_with_bulk_streams`](../../src/server.rs).
+`serve_connection` still refuses the route. This does not enable bulk
+transfers in the preview or approve a non-draft data path.
+
+- Only `v1.shard.objects.get` can use `POST /v1/stream`. The ordinary
+  request allowlist is unchanged. Pass the same bounded, opaque request
+  bytes to `open_stream` and pull one `BoxChunkStream` item at a time.
+- [`StreamOptions`](../../../collective-transport/src/options.rs) sets
+  open and per-pull deadlines, cancellation and caller byte caps. The
+  [wire limits](../../src/wire/bulk.rs) also cap both ends at 8 MiB per
+  chunk, 64 MiB total, 4,096 chunks and five minutes including setup.
+- Only the final success record followed by EOF completes the stream.
+  Errors before acceptance use HTTP status; producer errors after it use
+  the same mapping in the final record. A reset is `Unreachable`; a clean
+  short read is `MalformedResponse`. Drop the stream to stop early.

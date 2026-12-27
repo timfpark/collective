@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 use collective_transport::{BoxAsyncStream, EndpointDescriptor, PeerId, TransportError};
 use futures_util::{AsyncReadExt, FutureExt};
@@ -7,7 +7,7 @@ use futures_util::{AsyncReadExt, FutureExt};
 pub(super) struct Pool {
     total: usize,
     per_peer: usize,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Default)]
@@ -27,15 +27,15 @@ impl Pool {
         Self {
             total,
             per_peer,
-            state: Mutex::default(),
+            state: Arc::default(),
         }
     }
 
-    pub(super) fn checkout<'a>(
-        &'a self,
-        peer: &'a PeerId,
-        endpoint: &'a EndpointDescriptor,
-    ) -> Result<Slot<'a>, TransportError> {
+    pub(super) fn checkout(
+        &self,
+        peer: &PeerId,
+        endpoint: &EndpointDescriptor,
+    ) -> Result<Slot, TransportError> {
         let mut state = self.state.lock().expect("HTTP pool lock poisoned");
         let matching = state
             .idle
@@ -62,9 +62,9 @@ impl Pool {
         drop(state);
 
         let mut slot = Slot {
-            pool: self,
-            peer,
-            endpoint,
+            state: Arc::downgrade(&self.state),
+            peer: peer.clone(),
+            endpoint: endpoint.clone(),
             stream: None,
         };
         // A closed, reset or unsolicited-response stream has gone stale.
@@ -80,20 +80,24 @@ impl Pool {
 }
 
 /// Take the stream out before I/O and put it back only after a clean reply.
-pub(super) struct Slot<'a> {
-    pool: &'a Pool,
-    peer: &'a PeerId,
-    endpoint: &'a EndpointDescriptor,
+/// A returned chunk stream owns its reservation, not the backend's idle pool.
+pub(super) struct Slot {
+    state: Weak<Mutex<State>>,
+    peer: PeerId,
+    endpoint: EndpointDescriptor,
     pub(super) stream: Option<BoxAsyncStream>,
 }
 
-impl Drop for Slot<'_> {
+impl Drop for Slot {
     fn drop(&mut self) {
-        let mut state = self.pool.state.lock().expect("HTTP pool lock poisoned");
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let mut state = state.lock().expect("HTTP pool lock poisoned");
         let index = state
             .busy
             .iter()
-            .position(|peer| peer == self.peer)
+            .position(|peer| *peer == self.peer)
             .expect("checked-out HTTP slot");
         state.busy.swap_remove(index);
         if let Some(stream) = self.stream.take() {

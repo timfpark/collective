@@ -1,14 +1,19 @@
 use std::io;
 
-use collective_runtime::{CancellationToken, Clock, Semaphore, TryAcquireError, select_biased};
+use collective_runtime::{
+    CancellationToken, Clock, InstantNs, Semaphore, TryAcquireError, select_biased,
+};
 use collective_transport::{
-    AcceptedStream, BoxAsyncStream, Bytes, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES,
-    OperationId, PeerContext, PeerHandler, TransportError,
+    AcceptedStream, BoxAsyncStream, BoxChunkStream, Bytes, DEFAULT_CALL_TIMEOUT,
+    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_STREAM_OPEN_TIMEOUT, OperationId, PeerContext, PeerHandler,
+    TransportError,
 };
 use futures_util::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use http::StatusCode;
 
-use crate::wire::{self, HeadError};
+use crate::wire::{self, HeadError, Route};
+
+mod stream;
 
 const MAX_REQUESTS_PER_CONNECTION: usize = 64;
 
@@ -19,6 +24,7 @@ const MAX_REQUESTS_PER_CONNECTION: usize = 64;
 /// A closed semaphore stops admission; cancelling `shutdown` also interrupts
 /// active work. Dropping this future cancels the current call and releases its
 /// permit. Only `accepted` supplies authentication and the transport kind.
+/// Stream opens are rejected before dispatch.
 ///
 /// Each request has one absolute [`DEFAULT_CALL_TIMEOUT`] for headers, body
 /// and handler together, then one for writing, flushing and closing. Progress
@@ -28,11 +34,39 @@ const MAX_REQUESTS_PER_CONNECTION: usize = 64;
 /// shutdown and stalled writes return `Unreachable`, `Cancelled` and `TimedOut`
 /// respectively, without attempting another response.
 pub async fn serve_connection(
+    accepted: AcceptedStream,
+    handler: &dyn PeerHandler,
+    clock: &dyn Clock,
+    connections: &Semaphore,
+    shutdown: &CancellationToken,
+) -> Result<(), TransportError> {
+    serve(accepted, handler, clock, connections, shutdown, false).await
+}
+
+/// Like [`serve_connection`], but also admit experimental [`wire::STREAM_OPERATIONS`].
+///
+/// One [`DEFAULT_STREAM_OPEN_TIMEOUT`] covers the request, handler and
+/// successful response head. Each subsequent pull, write and flush together
+/// get one [`collective_transport::DEFAULT_STREAM_IDLE_CHUNK_TIMEOUT`], within
+/// the absolute [`wire::bulk::MAX_DURATION`]. Keep the connection permit and
+/// observe peer disconnect and shutdown through the final record and close.
+pub async fn serve_connection_with_bulk_streams(
+    accepted: AcceptedStream,
+    handler: &dyn PeerHandler,
+    clock: &dyn Clock,
+    connections: &Semaphore,
+    shutdown: &CancellationToken,
+) -> Result<(), TransportError> {
+    serve(accepted, handler, clock, connections, shutdown, true).await
+}
+
+async fn serve(
     mut accepted: AcceptedStream,
     handler: &dyn PeerHandler,
     clock: &dyn Clock,
     connections: &Semaphore,
     shutdown: &CancellationToken,
+    allow_bulk: bool,
 ) -> Result<(), TransportError> {
     if shutdown.is_cancelled() {
         return Err(TransportError::Cancelled);
@@ -44,13 +78,19 @@ pub async fn serve_connection(
     for turn in 1..=MAX_REQUESTS_PER_CONNECTION {
         let ctx = accepted.peer_context(shutdown.child_token());
         let guard = ctx.cancel().drop_guard();
+        let start = clock.now();
         let result = select_biased! {
             () = ctx.cancel().cancelled() => return Err(TransportError::Cancelled),
-            result = exchange(&mut accepted.stream, handler, &ctx, clock) => result,
+            result = exchange(&mut accepted.stream, handler, &ctx, clock, start, allow_bulk) => result,
         };
         let (status, bytes, close) = match result {
             Ok(None) => return Ok(()),
-            Ok(Some((bytes, close))) => (
+            Ok(Some(Reply::Stream(chunks))) => {
+                stream::send(&mut accepted.stream, chunks, clock, start, ctx.cancel()).await?;
+                let _ = guard.disarm();
+                return Ok(());
+            }
+            Ok(Some(Reply::Body(bytes, close))) => (
                 StatusCode::OK,
                 bytes,
                 close || turn == MAX_REQUESTS_PER_CONNECTION,
@@ -93,28 +133,60 @@ impl From<StatusCode> for Failure {
 }
 
 struct Request {
+    route: Route,
     op: OperationId,
     payload: Bytes,
     close: bool,
 }
 
-async fn receive(input: &mut BufReader<&mut BoxAsyncStream>) -> Result<Option<Request>, Failure> {
+enum Reply {
+    Body(Bytes, bool),
+    Stream(BoxChunkStream),
+}
+
+impl Request {
+    async fn dispatch(
+        self,
+        handler: &dyn PeerHandler,
+        ctx: &PeerContext,
+    ) -> Result<Reply, TransportError> {
+        match self.route {
+            Route::Request => {
+                let bytes = handler.handle_request(ctx, self.op, self.payload).await?;
+                if bytes.len() > DEFAULT_MAX_RESPONSE_BYTES {
+                    return Err(TransportError::MalformedResponse);
+                }
+                Ok(Reply::Body(bytes, self.close))
+            }
+            Route::Stream => handler
+                .handle_stream(ctx, self.op, self.payload)
+                .await
+                .map(Reply::Stream),
+        }
+    }
+}
+
+async fn receive(
+    input: &mut BufReader<&mut BoxAsyncStream>,
+    allow_bulk: bool,
+) -> Result<Option<Request>, Failure> {
     let bytes = match wire::read_head(input).await {
         Ok(None) => return Ok(None),
         Ok(Some(bytes)) => bytes,
         Err(HeadError::Io(_) | HeadError::Truncated) => return Err(Failure::Disconnected),
         Err(HeadError::Invalid(status)) => return Err(Failure::Reply(status)),
     };
-    let head = wire::parse_request_head(&bytes)?;
+    let head = wire::parse_request_head(&bytes, allow_bulk)?;
     let mut prefix = [0];
     input.read_exact(&mut prefix).await?;
     let (name_len, payload_len) = head.body_lengths(prefix[0])?;
     let mut name = [0; OperationId::MAX_LEN];
     input.read_exact(&mut name[..name_len]).await?;
-    let op = wire::decode_operation(&name[..name_len])?;
+    let op = head.route.decode_operation(&name[..name_len])?;
     let mut payload = vec![0; payload_len];
     input.read_exact(&mut payload).await?;
     Ok(Some(Request {
+        route: head.route,
         op,
         payload: payload.into(),
         close: head.close,
@@ -126,12 +198,14 @@ async fn exchange(
     handler: &dyn PeerHandler,
     ctx: &PeerContext,
     clock: &dyn Clock,
-) -> Result<Option<(Bytes, bool)>, Failure> {
+    start: InstantNs,
+    allow_bulk: bool,
+) -> Result<Option<Reply>, Failure> {
     let mut input = BufReader::new(stream);
-    let deadline = clock.now().saturating_add(DEFAULT_CALL_TIMEOUT);
+    let deadline = start.saturating_add(DEFAULT_CALL_TIMEOUT);
     let request = select_biased! {
         () = clock.sleep_until(deadline) => return Err(StatusCode::REQUEST_TIMEOUT.into()),
-        request = receive(&mut input) => request?,
+        request = receive(&mut input, allow_bulk) => request?,
     };
     let Some(request) = request else {
         return Ok(None);
@@ -139,6 +213,10 @@ async fn exchange(
 
     // One outstanding call: EOF cancels a pending handler, and any additional
     // bytes before its reply are an unsupported pipelined request.
+    let deadline = match request.route {
+        Route::Request => deadline,
+        Route::Stream => start.saturating_add(DEFAULT_STREAM_OPEN_TIMEOUT),
+    };
     let result = select_biased! {
         () = clock.sleep_until(deadline) => return Err(StatusCode::GATEWAY_TIMEOUT.into()),
         next = input.fill_buf() => return Err(if next?.is_empty() {
@@ -146,13 +224,9 @@ async fn exchange(
         } else {
             Failure::Reply(StatusCode::BAD_REQUEST)
         }),
-        result = async { handler.handle_request(ctx, request.op, request.payload).await } => result,
+        result = request.dispatch(handler, ctx) => result,
     };
-    let bytes = result.map_err(wire::handler_status)?;
-    if bytes.len() > DEFAULT_MAX_RESPONSE_BYTES {
-        return Err(StatusCode::INTERNAL_SERVER_ERROR.into());
-    }
-    Ok(Some((bytes, request.close)))
+    Ok(Some(result.map_err(wire::handler_status)?))
 }
 
 async fn send(
