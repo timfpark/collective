@@ -10,8 +10,8 @@ between publishers and readers. Use `PublicLink` for both; never let a
 URL library normalize the input or resolve a hostname. The parser checks
 the draft CID format, not the object's contents. Verify the root bytes
 before binding a local alias. The [codec tests](../../src/link/tests.rs)
-cover aliases and input boundaries. One-shot `open` still checks syntax
-only. Reject Tor-only policy in either process before direct access.
+cover aliases and input boundaries. Reject Tor-only policy in either
+process before direct access, including connection reuse.
 
 The [process tests](../../tests/cli.rs) exercise the executable and check
 exit codes and the two output streams separately. Follow
@@ -53,10 +53,14 @@ Other platforms have no control channel or network fallback.
   both ends. Owners lock their subdirectories through cleanup. Session
   commands never enable stale socket recovery. Empty lock directories
   can remain; they contain no session records.
-- Control requests require a complete frame and end of input. A staged
-  request keeps the client connected during preparation. Commit only
-  after its final confirmation. Exchanges run concurrently, bounded to
-  16 at once, two seconds each and 16 KiB per body.
+- Ordinary control requests require a complete frame and end of input.
+  Staged requests keep the client connected during preparation. Commit
+  only after final confirmation. Allow 16 simultaneous exchanges, with
+  a two-second deadline and a 16 KiB control body limit.
+- [File exchanges](../../src/control/file.rs) keep the same request cap.
+  Monitor disconnects during the longer, bounded multi-object read.
+  Accept at most one draft file (256 MiB), a checked receipt and EOF.
+  Never pass a partial control reply to stdout or retry it standalone.
 
 ## Session lifetime
 
@@ -71,8 +75,8 @@ and endpoint release.
 ## Joining and dispatch
 
 - The [reader](../../src/session/reader.rs) checks the link again in the
-  owner. Only this role gets a direct, outbound-only loopback HTTP client,
-  with one peer, no retries and a deadline shorter than the control exchange.
+  owner. Only reads get a direct, outbound-only loopback HTTP client,
+  with one peer, no retries and a one-second deadline per request.
   Fetch by bare CID, then check the public directory schema and links with
   `collective-fs`. Suggest the first declared file without following a child.
 - Commit the binding only after verification and, when attached, client
@@ -82,7 +86,13 @@ and endpoint release.
 - The [prompt](../../src/session/prompt.rs) and shell use the same alias
   checks and owner dispatch. A bounded input channel keeps blocking stdin
   off the runtime so `stop` and signals work at an idle prompt.
+- [File reads](../../src/session/open.rs) use `collective-fs`'s path
+  validation and `Reader::read_file` with `Host::fetch_object_bytes`.
+  Joined reads reuse the reader cache. One-shot reads get a separate
+  engine, never a slot or listener. Only the calling terminal receives
+  the edition, network or cache notice and complete verified bytes.
 - [Process fixtures](../../src/session/tests.rs) inject private control
-  directories and test handlers for pending commands. The
-  [join tests](../../src/session/tests/join.rs) record real HTTP requests
-  at an independent loopback publisher. The installed command cannot serve.
+  directories and test handlers for pending commands. The [join](../../src/session/tests/join.rs)
+  and [open](../../src/session/tests/open.rs) tests record real HTTP
+  requests at an independent loopback publisher. The installed command
+  cannot serve.

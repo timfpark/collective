@@ -39,7 +39,9 @@ available or has that kind.
 Give the [path reader](../../src/draft/reader.rs) a directory `ObjectRef`,
 draft permission and an async local-first lookup. The lookup gets a bare
 CID and returns exact stored bytes, not a decoded entity. Use `""` for
-the root or a relative path such as `town-history/page-07.txt`.
+the root or a relative path such as `town-history/page-07.txt`. To check
+a nonempty path before choosing a source, use `draft::path_components`.
+It validates the entire path before yielding any names.
 
 - `resolve` verifies the path and final object, not a file's data parts.
 - `list` returns a verified `Directory`. Its entries need no child reads.

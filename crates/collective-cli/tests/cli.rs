@@ -50,6 +50,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     assert!(help.contains("DRAFT PUBLIC"));
     assert!(help.contains("loopback only"));
     assert!(help.contains("foreground host"));
+    assert!(help.contains("open <public-link> <path>"));
+    assert!(help.contains("open <alias>/<path>"));
     assert_eq!(run("help"), help);
     assert_eq!(run("-h"), help);
     for arg in ["--version", "-V", "version"] {
@@ -135,7 +137,28 @@ fn reader_commands_reject_unsafe_links_without_echoing_input() {
         &["join", &public, "not-for-display"],
         "No connection attempted",
     );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_rejected(&["open", &public, "page"], "Not available in draft preview");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for path in [
+        "",
+        "/page",
+        "a//b",
+        "a/../b",
+        "a/%2E",
+        "C:page",
+        "not-for-display/",
+    ] {
+        assert_rejected(&["open", &public, path], "No connection attempted");
+        assert_rejected(
+            &["open", &format!("town/{path}")],
+            "No connection attempted",
+        );
+    }
+    assert_rejected(
+        &["open", &public, "page", "extra"],
+        "No connection attempted",
+    );
     for invalid in [
         format!("{public}&key=not-for-display"),
         format!("{public}&net=tor"),
@@ -155,6 +178,10 @@ fn reader_commands_reject_unsafe_links_without_echoing_input() {
     );
     assert_rejected(
         &["open", "--tor-only", &public, "page"],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["open", &public, "--tor-only"],
         "Tor-only input unsupported",
     );
 }

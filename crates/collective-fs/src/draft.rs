@@ -27,8 +27,9 @@ pub const MAX_PATH_COMPONENTS: usize = 64;
 
 const SERIALIZATION: SerializationCodec = SerializationCodec::DRAFT_NAMESPACED_V1;
 
-// Check the entire nonempty relative path before the caller uses its first name.
-fn path_components(path: &str) -> Result<impl Iterator<Item = &str>, ObjectError> {
+/// Check a nonempty relative path in full before returning its first name.
+/// Callers can use this before selecting a reader or contacting a peer.
+pub fn path_components(path: &str) -> Result<impl Iterator<Item = &str>, ObjectError> {
     if path.len() > MAX_PATH_BYTES {
         return Err(ObjectError::MalformedEncoding {
             detail: "relative path exceeds 4096 bytes",

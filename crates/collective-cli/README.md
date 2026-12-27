@@ -13,13 +13,13 @@
 
 `collective-cli` builds the single user-facing `collective` executable.
 It handles help, version and draft public snapshot links. On Linux and
-macOS it verifies a public root directory over loopback HTTP and keeps
-one outbound-only reader at a prompt or in an explicit foreground host.
+macOS it verifies files over loopback HTTP, either once from a link or
+using a joined reader at a prompt or in an explicit foreground host.
 Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
 Its internal importer builds a bounded public snapshot of a directory
-in memory on those platforms. No command imports files yet; file access
-and snapshot serving are not available yet.
+in memory on those platforms. No command imports files yet; directory
+listings and snapshot serving are not available yet.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

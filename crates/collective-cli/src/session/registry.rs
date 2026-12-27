@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 
-use super::{Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP};
+use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP};
 use crate::control::{self, Attachment, Rejection, Server};
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
@@ -32,6 +32,7 @@ impl Owner {
 
 pub(super) enum Selection {
     Output(Vec<u8>),
+    Open(Option<(Attachment, Owner)>),
     Prepared(control::Prepared),
     Own(Server, Owner, Vec<u8>),
 }
@@ -59,6 +60,9 @@ async fn account_lock(root: &Path, create: bool) -> Result<Option<File>, Error> 
 pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Selection, Error> {
     let starting = matches!(operation, Operation::Start(..) | Operation::Join(_));
     let Some(gate) = account_lock(root, starting).await? else {
+        if matches!(operation, Operation::OneShot(..)) {
+            return Ok(Selection::Open(None));
+        }
         if matches!(operation, Operation::Reader(_)) {
             return Err(Rejection::NotJoined.into());
         }
@@ -87,6 +91,13 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             Owner::Standalone(Role::Reader),
             link.to_string().into_bytes(),
         ),
+        Operation::OneShot(..) => {
+            if !status.host {
+                return Ok(Selection::Open(None));
+            }
+            let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
+            return Ok(Selection::Open(Some((client, Owner::Host))));
+        }
         Operation::Reader(action) => {
             if status.reader != 1 {
                 return Err(Rejection::NotJoined.into());
@@ -98,6 +109,9 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             };
             let client = Attachment::connect(&root.join(owner.directory())).await?;
             drop(gate);
+            if matches!(action, Action::Open(_)) {
+                return Ok(Selection::Open(Some((client, owner))));
+            }
             let reply = client.command(READER_ACTION, &action.encode()).await??;
             return Ok(Selection::Output(reply));
         }
