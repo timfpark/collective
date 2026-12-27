@@ -28,6 +28,7 @@ Usage: collective <command> [arguments]
 Sessions on Linux and macOS:
   host                      Run a foreground host until Ctrl-C or stop
   join <public-link>        Verify a snapshot; attach to host or stay at reader>
+  ls <alias[/path]>         List a joined directory without opening its children
   open <public-link> <path> Read a file once without joining
   open <alias>/<path>       Read a file from a joined snapshot
   leave <alias>             Close the reader and discard its cache, not a share
@@ -40,8 +41,8 @@ No automatic start. Joining donates 0 B and never serves the reader cache.
 Disposable public data in memory, direct loopback only (this machine).
 Anyone on this machine could read a share. Serving stays in the foreground
 unless an explicit host owns it. Open writes verified file bytes to stdout
-and diagnostics to stderr. No private or Tor-only access or listings.
-At reader>, use 'status' or 'leave <alias>'. End of input also leaves.
+and diagnostics to stderr. No private or Tor-only access. At reader>,
+use 'ls', 'open', 'status' or 'leave <alias>'; end of input also leaves.
 Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
 ";
 
@@ -67,6 +68,9 @@ const JOIN_USAGE: CommandError =
     CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const LEAVE_USAGE: CommandError = CommandError::Usage("Expected 'collective leave <alias>'.");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const LS_USAGE: &str =
+    "Invalid or unsafe path. Expected 'ls <alias[/path]>'. No connection attempted.";
 const OPEN_USAGE: CommandError = CommandError::Usage(
     "Expected 'collective open <public-link> <path>' or 'collective open <alias>/<path>'. No connection attempted.",
 );
@@ -129,6 +133,8 @@ fn parse_reader(
 ) -> Result<Command, CommandError> {
     let usage = match action {
         "join" => JOIN_USAGE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "ls" => CommandError::Usage(LS_USAGE),
         "open" => OPEN_USAGE,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "leave" => LEAVE_USAGE,
@@ -174,10 +180,9 @@ fn parse_reader(
         ("join", _) => Err(usage),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (_, 0) => {
-            let invalid = if action == "leave" {
-                LEAVE_USAGE
-            } else {
-                CommandError::Usage("Invalid reader command. No connection attempted.")
+            let invalid = match action {
+                "leave" | "ls" => usage,
+                _ => CommandError::Usage("Invalid reader command. No connection attempted."),
             };
             let action = target
                 .to_str()

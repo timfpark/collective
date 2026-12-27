@@ -220,6 +220,9 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         assert!(status.contains("Reader: joined") && status.contains("Peer listener: none"));
         assert!(status.contains(&format!("Joined town at {}", link.root())));
         assert!(!status.contains("Snapshot:") && !status.contains(&link.peer().to_string()));
+        let (listed, notice) = dir.spawn("ls town").finish(0);
+        assert_eq!(listed, ".notes/\nmap.bin\n");
+        assert!(notice.contains("Local cache; 0 peer requests"), "{notice}");
         let (cached, log) = dir.spawn("open town/map.bin").finish_bytes(0);
         assert_eq!(cached, map);
         assert!(log.contains("Local cache; 0 peer requests"));

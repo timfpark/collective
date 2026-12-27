@@ -50,6 +50,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     assert!(help.contains("DRAFT PUBLIC"));
     assert!(help.contains("loopback only"));
     assert!(help.contains("foreground host"));
+    assert!(help.contains("ls <alias[/path]>"));
     assert!(help.contains("open <public-link> <path>"));
     assert!(help.contains("open <alias>/<path>"));
     assert!(help.contains("leave <alias>"));
@@ -121,7 +122,7 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
 #[test]
 fn unavailable_commands_never_report_a_session_or_print_a_link() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    for command in ["host", "status", "stop", "serve", "unserve"] {
+    for command in ["host", "ls", "status", "stop", "serve", "unserve"] {
         assert_rejected(&[command], "Not available in draft preview");
     }
     for command in ["storage", "pin", "donation"] {
@@ -131,6 +132,25 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ls_requires_one_safe_target_before_session_lookup() {
+    assert_rejected(&["ls"], "ls <alias[/path]>");
+    assert_rejected(&["ls", "town", "not-for-display"], "ls <alias[/path]>");
+    for path in [
+        "/town",
+        "town/",
+        "town/./a",
+        "town/CON.txt",
+        "town/a\\b",
+        "town/\x1bnot-for-display",
+        "collective://public/not-for-display",
+    ] {
+        assert_rejected(&["ls", path], "unsafe path");
+    }
+    assert_rejected(&["ls", "town", "--tor-only"], "Tor-only input unsupported");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

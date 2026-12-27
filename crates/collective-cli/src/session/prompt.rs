@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use collective_fs::draft::MAX_PATH_BYTES;
 use tokio::sync::mpsc;
 
-use super::{Action, Error, Handlers, Response, Sessions, Status, open};
+use super::{Action, Error, Handlers, Rejection, Response, Sessions, Status, open};
+use crate::control::Listing;
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
 
@@ -87,8 +88,12 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                         }
                     }
                     Response::Reply(reply) => reply.map_err(Error::from),
+                    Response::Listing(listing) => {
+                        listing.map_err(Error::from).and_then(Listing::output)
+                    }
                 }
             }
+            Some(["ls", ..]) => Err(Rejection::InvalidPath.into()),
             _ => {
                 writeln!(io::stderr(), "Invalid reader command (exit 2).")?;
                 continue;

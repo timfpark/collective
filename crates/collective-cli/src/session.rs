@@ -294,13 +294,19 @@ impl Handlers for Preview {
     }
 
     async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
-        let Action::Open(target) = action else {
-            return Response::Reply(Err(Rejection::Unavailable));
-        };
-        let Some((_, path)) = target.split_once('/') else {
-            return Response::Reply(Err(Rejection::InvalidPath));
-        };
-        Response::File(open::read(host, &reader.root, path).await)
+        match action {
+            Action::List(target) => {
+                let path = target.split_once('/').map_or("", |(_, path)| path);
+                Response::Listing(reader.list(host, path).await)
+            }
+            Action::Open(target) => {
+                let Some((_, path)) = target.split_once('/') else {
+                    return Response::Reply(Err(Rejection::InvalidPath));
+                };
+                Response::File(open::read(host, &reader.root, path).await)
+            }
+            Action::Leave(_) => Response::Reply(Err(Rejection::Unavailable)),
+        }
     }
 }
 

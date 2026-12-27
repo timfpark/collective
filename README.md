@@ -77,15 +77,17 @@ without administrator access. On Linux and macOS,
 `collective serve <directory>` asks before sharing one frozen public snapshot
 with anyone on this machine, and `collective unserve` withdraws it.
 `collective open <link> <path>` reads one verified file from a public snapshot
-on this machine. For repeated reads, `collective join <link>` keeps a reader
-in memory at a prompt (`open <alias>/<path>`) or in an explicitly started
-foreground `collective host` (`collective open <alias>/<path>`). `join` and
-`serve` stay in the foreground unless you already started `collective host`.
-`collective status` shows who owns each session and what others can fetch.
-`collective leave <alias>` closes just the reader, even if you are sharing
-the same snapshot. Ctrl-C ends what that terminal owns; `collective stop`
-ends all sessions for your account. Reading donates no space and serves
-nothing. Directory listings are not available yet.
+on this machine. For repeated browsing and reads, `collective join <link>`
+verifies the snapshot's root directory over loopback and keeps a reader in
+memory at a prompt (`ls <alias>`, `open <alias>/<path>`) or in an explicitly
+started foreground `collective host` (`collective ls <alias>`,
+`collective open <alias>/<path>`), listing directories without fetching their
+files. `join` and `serve` stay in the foreground unless you already started
+`collective host`. `collective status` shows who owns each session and what
+others can fetch. `collective leave <alias>` closes just the reader, even if
+you are sharing the same snapshot. Ctrl-C ends what that terminal owns;
+`collective stop` ends all sessions for your account. Reading donates no
+space and serves nothing.
 
 ## Repository layout
 

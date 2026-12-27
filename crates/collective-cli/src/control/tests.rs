@@ -166,6 +166,25 @@ async fn missing_or_invalid_reply_is_not_success() {
 }
 
 #[tokio::test]
+async fn only_a_complete_listing_reply_can_report_an_empty_directory() {
+    for frame in [
+        &[VERSION, 0, 0, 0][..],
+        &[LISTING, 0, 0, 0, 0, 1],
+        &[LISTING, 1, 0, 0, 0, 0, b'x'],
+        &[LISTING, 2, 0, 0, 0, 0],
+    ] {
+        let (client, mut owner) = UnixStream::pair().unwrap();
+        let client = Attachment(client, Instant::now() + DEADLINE);
+        let (result, ()) = tokio::join!(client.listing(PROBE, b"ls town"), async {
+            read_frame(&mut owner).await.unwrap();
+            owner.write_all(frame).await.unwrap();
+            owner.shutdown().await.unwrap();
+        });
+        assert!(matches!(result, Err(e) if e.kind() == ErrorKind::InvalidData));
+    }
+}
+
+#[tokio::test]
 async fn file_bytes_require_a_bounded_length_and_a_complete_success_receipt() {
     use collective_fs::draft::file::MAX_FILE_BYTES;
     use collective_object::Cid;
