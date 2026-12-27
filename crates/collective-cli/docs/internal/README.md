@@ -54,6 +54,12 @@ Other platforms have no control channel or network fallback.
   both ends. Owners lock their subdirectories through cleanup. Session
   commands never enable stale socket recovery. Empty lock directories
   can remain; they contain no session records.
+- The default registry depends on the effective user ID, not `HOME` or
+  `TMPDIR`. Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
+  The [four-step walkthrough](../../tests/walkthrough.rs) sets it separately
+  for each installation's children, including `stop`. Pass the path through
+  the same checks without resolving symlinks or falling back to the real
+  account. Keep the test and binary guards in sync.
 - Ordinary control requests require a complete frame and end of input.
   Staged requests keep the client connected during preparation. Commit
   only after final confirmation. Allow 16 simultaneous exchanges, with

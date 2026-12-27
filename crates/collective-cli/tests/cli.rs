@@ -134,6 +134,23 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
     );
 }
 
+#[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn unsafe_control_overrides_fail_instead_of_reporting_account_status() {
+    for invalid in ["", "relative", BIN] {
+        let output = run_command(
+            Command::new(BIN)
+                .env_clear()
+                .env("COLLECTIVE_CONTROL_DIR", invalid)
+                .arg("status"),
+        )
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, b"UNKNOWN: check the owning terminal\n");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn ls_requires_one_safe_target_before_session_lookup() {
