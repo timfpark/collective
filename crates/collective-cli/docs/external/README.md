@@ -19,8 +19,7 @@ the [pinned Rust toolchain](../../../../rust-toolchain.toml):
 cargo build --locked --release -p collective-cli --bin collective
 ```
 
-The command uses only the Rust standard library, but Cargo may need registry
-metadata for other workspace members. Add `--offline` if it is cached.
+Cargo may need to download dependencies. Add `--offline` if they are cached.
 
 ## Install and inspect
 
@@ -41,10 +40,35 @@ mkdir "$HOME/collective-preview" &&
 - `help`, `-h`, `--help`: show usage and preview limits.
 - `version`, `-V`, `--version`: print the executable name and version.
 
-Use one command with no other arguments. Success writes to standard output
-and exits `0`. Invalid input and unavailable commands (including `host`,
-`serve` and `join`) write only to standard error and exit `2`. If writing
-the result fails, check the destination and retry (exit `1`).
+Help and version take no other arguments. Success writes to standard
+output and exits `0`. Invalid input and unavailable commands (including
+`host`, `serve` and `join`) write only to standard error and exit `2`.
+An unrecognized identifier version or hash in an otherwise valid link
+requires a compatible build (exit `5`). If writing the result fails,
+check the destination and retry (exit `1`).
+
+## Draft public links
+
+This build checks link syntax for `join <link>` and `open <link> <path>`.
+Even a valid link returns `Not available in draft preview`. No snapshot
+is fetched or verified and no name is saved.
+
+```text
+collective://public/<cid>?draft=1&name=town&peer=127.0.0.1:49152
+```
+
+Copy the entire link, quoted in the shell. `<cid>` stands for the full
+lowercase hexadecimal content identifier of the snapshot root. Only that
+identifier selects the edition. `town` is a suggested local name, not a
+path. Names start with an ASCII letter or digit and allow only those
+characters, `-` and `_` (32 characters maximum). Device names such as
+`CON` are invalid. A collision, even with `Town`, would suggest `town-2`,
+then `town-3`, without replacing an existing name.
+
+Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
+`1` to `65535` and no leading zeros. Keep the fields in the order shown,
+without escapes, extra fields, credentials or fragments. Never put a key in a link.
+Private, Tor-only and living collection links are unsupported.
 
 ## Remove
 

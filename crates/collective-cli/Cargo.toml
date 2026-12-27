@@ -16,5 +16,8 @@ runtime = "io"
 name = "collective"
 path = "src/main.rs"
 
+[dependencies]
+collective-object = { path = "../collective-object" }
+
 [lints]
 workspace = true

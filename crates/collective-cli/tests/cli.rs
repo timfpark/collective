@@ -99,6 +99,53 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
 }
 
 #[test]
+fn reader_commands_check_links_but_never_join_or_echo_input() {
+    let root = collective_object::Cid::from_draft_sha256(b"town");
+    let public = format!("collective://public/{root}?draft=1&name=town&peer=127.0.0.1:49152");
+    assert_rejected(&["join", &public], "Not available in draft preview");
+    assert_rejected(&["open", &public, "page"], "Not available in draft preview");
+    for invalid in [
+        format!("{public}&key=not-for-display"),
+        format!("{public}&net=tor"),
+        format!("collective://collection/{root}?name=not-for-display"),
+        format!("collective://public/{root}:not-for-display"),
+    ] {
+        assert_rejected(&["join", &invalid], "Invalid link");
+        assert_rejected(&["open", &invalid, "page"], "Invalid link");
+    }
+    assert_rejected(
+        &["--tor-only", "join", &public],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["join", &public, "--tor-only"],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["open", "--tor-only", &public, "page"],
+        "Tor-only input unsupported",
+    );
+}
+
+#[test]
+fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
+    let output = Command::new(BIN)
+        .args([
+            "join",
+            "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
+        ])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Unsupported CID format"));
+    assert!(error.contains("No connection attempted"));
+    assert!(!error.contains("not-for-display"));
+}
+
+#[test]
 fn failed_output_reports_the_destination_error() {
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
