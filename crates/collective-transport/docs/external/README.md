@@ -24,6 +24,20 @@ module links to Rust `//!` and `///` comments for exact contracts and defaults.
 The transport returns unverified bytes. The host must verify raw object bytes
 against their content identifier (CID) before parsing or storing them.
 
+## Check a change of address
+
+Keep a [`ContactRoutes`](../../src/contact.rs) table with the local routing
+policy, limits and an injected verifier. Select the expected pool, serving
+role and `PeerId` locally. Supply the owner's complete statement and signature
+to `update`, even when forwarded. Provide trustworthy time on every update
+and lookup, not the process clock or display time.
+
+Use `record` for the revision and body identity, not for dialing. Invalidate
+work on replacement, conflict, expiry or loss of trusted time. The router's
+`resolve_contact` checks for a permitted backend without dispatching a
+request. A signed address proves neither a live session nor private admission
+or consent to serve. The loopback preview still uses only configured peers.
+
 ## Connect backends or test in memory
 
 - [`router`](../../src/router.rs): Configure `TransportRouter` with a

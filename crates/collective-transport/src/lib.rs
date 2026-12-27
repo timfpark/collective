@@ -1,12 +1,13 @@
 //! Runtime-neutral peer transport contracts, unified error taxonomy, pull-based
-//! chunked byte streams, policy-gated endpoint router, and contract test double
-//! for Collective (ADRs 0006 and 0007).
+//! chunked byte streams, policy-gated endpoint router, scoped contact checks,
+//! and contract test double for Collective (ADRs 0006, 0007 and 0021).
 //!
 //! `collective-transport` (`kind = "contract"`, `runtime = "deterministic"`)
 //! depends strictly on `collective-runtime` and never imports
 //! `collective-storage`, Tokio, Hyper, HTTP, or Tor.
 
 pub mod address;
+pub mod contact;
 pub mod contract;
 pub mod dialer;
 pub mod error;
@@ -21,6 +22,11 @@ pub use futures_io::{AsyncRead, AsyncWrite};
 pub use address::{
     EndpointDescriptor, InvalidOperationId, InvalidPeerId, MAX_OPERATION_ID_BYTES,
     MAX_PEER_ID_BYTES, OperationId, PeerContext, PeerId, ReachabilityMode, TransportKind,
+};
+pub use contact::{
+    ContactBody, ContactEndpoint, ContactError, ContactLimits, ContactPurpose, ContactRecord,
+    ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactUpdate, ContactVerifier,
+    Freshness, ResolvedContact, ScopedPeer, ServingRole,
 };
 pub use contract::{PeerHandler, PeerTransport};
 pub use dialer::{
