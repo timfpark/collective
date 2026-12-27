@@ -57,7 +57,9 @@ with Stage 1 pull-request scorecard comparison — are implemented and tested in
 CI. The [filesystem contract](./crates/collective-fs/README.md) checks
 namespaced application schemas and child links, and reads and writes
 bounded draft files, data objects, and directories (including listing
-and single-name lookup). Path traversal is not yet implemented. The
+and single-name lookup). It builds reproducible public snapshots from
+in-memory paths and bytes. Readers cannot yet resolve multi-component
+paths. The
 [Tokio adapter](./crates/collective-tokio/README.md)
 supplies clocks, randomness, and task scheduling for standalone hosts, and the
 [HTTP/1.1 peer client and server](./crates/collective-http/README.md) exchange
