@@ -74,6 +74,23 @@ rebuilds the snapshot from the report and checks both profiles against it.
   durable index blocks and new retention markers as well as objects for
   experimental edit convergence.
 
+## Follow a shard transfer
+
+[`transfer`](../../src/transfer/mod.rs) runs the [public fixture](../../src/transfer/fixture.rs)
+through `Host::admit_shard` with the partition experiment's
+[`PointPull`](../../src/experiment/transfer.rs) or
+[`PeerShardFetchSource`](../../../collective-host/src/shard_wire/client.rs).
+Only the two providers register handlers. Advance to each fixed departure
+while the next object is in flight, not after a chosen number of objects.
+
+The [audit](../../src/transfer/audit.rs) checks decoded requests against
+the remaining inventory. With no concurrent traffic, per-pull uplink
+deltas include interruptions that never reached admission. Keep these
+separate from storage growth and from complete raw bodies. The
+[report](../../src/transfer/report.rs) checks replay before scoring a pair.
+The [process test](../../tests/sim_cli_e2e/transfer.rs) reconstructs the
+shard and checks wire charges against the [contract](../external/transfer-experiment.md).
+
 ## Follow a recovery experiment
 
 [`recovery`](../../src/recovery/mod.rs) fixes both arms to the partition

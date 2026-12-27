@@ -53,6 +53,8 @@ These commands produce separate reports, never inputs to `compare`:
   opening a file and reading it again from cache.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
+- [`transfer-experiment`](./transfer-experiment.md) compares individual
+  object requests and one active shard stream as providers leave.
 - [`recovery-experiment`](./recovery-experiments.md) compares full-copy
   and hybrid storage on fixed cuts.
 

@@ -11,19 +11,45 @@ use collective_host::{
     ShardFetchRequest, ShardFetchSource, ShardIntakeCaps,
 };
 use collective_object::{Cid, FormatPolicy, ShardId, verify_and_decode_envelope};
-use collective_runtime::{BoxFuture, Semaphore};
+use collective_runtime::{BoxFuture, DurationNs, Semaphore};
 use collective_sim::{SimLocalStore, SimPeerTransport};
 use collective_storage::shard_index::ShardIndex;
 use collective_storage::{CapacityBudget, LocalStoreError, PartitionCut, metadata_entry_bytes};
-use collective_transport::{PeerId, TransportError};
+use collective_transport::{PeerId, PeerTransport, TransportError};
 
 use super::wire::{Record, records};
 use crate::runner::RunError;
 
 // Changing stream batching as well as representation would confound the pair.
-struct PointPull {
+pub(crate) struct PointPull {
     metadata: PeerShardFetchSource,
     payload: PeerObjectShardFetchSource,
+}
+
+impl PointPull {
+    pub(crate) fn new(
+        transport: Arc<dyn PeerTransport>,
+        peers: &[PeerId],
+        timeout: DurationNs,
+    ) -> Self {
+        Self {
+            metadata: PeerShardFetchSource::new(
+                transport.clone(),
+                peers.to_vec(),
+                Vec::new(),
+                timeout,
+                FormatPolicy::AllowDraft,
+            ),
+            payload: PeerObjectShardFetchSource::new(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                transport,
+                Arc::new(Mutex::new(peers.to_vec())),
+                timeout,
+                FormatPolicy::AllowDraft,
+            ),
+        }
+    }
 }
 
 impl ShardFetchSource for PointPull {
@@ -163,24 +189,7 @@ impl Node {
         let options = ShardAdmissionOptions::new();
         let outcome = if let Some(peers) = sources {
             let timeout = self.host.config().request_timeout;
-            let transport = Arc::new(self.transport.clone());
-            let source = PointPull {
-                metadata: PeerShardFetchSource::new(
-                    transport.clone(),
-                    peers.to_vec(),
-                    Vec::new(),
-                    timeout,
-                    FormatPolicy::AllowDraft,
-                ),
-                payload: PeerObjectShardFetchSource::new(
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                    transport,
-                    Arc::new(Mutex::new(peers.to_vec())),
-                    timeout,
-                    FormatPolicy::AllowDraft,
-                ),
-            };
+            let source = PointPull::new(Arc::new(self.transport.clone()), peers, timeout);
             self.host
                 .admit_shard(cut.shard.shard_id(), &source, &options)
                 .await?
