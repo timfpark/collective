@@ -43,7 +43,7 @@ timeout leaves the original order intact.
   slots and time before each [round](../../src/contact/search/attempt.rs).
   Check the live binding and admission before asking for referrals and
   again before accepting them. Cache reachability, never a session.
-- [`incoming`](../../src/contact/incoming.rs) charges each request before
-  sampling volunteers. Bound work per caller and overall, keeping room for
+- [`incoming`](../../src/contact/incoming.rs) admits and charges each request
+  before sampling volunteers. Bound work per caller and overall, keeping room for
   anonymous public readers. Withdrawal cancels only that role; host
   shutdown cancels both.

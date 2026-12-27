@@ -170,3 +170,35 @@ fn withdrawing_one_role_does_not_cancel_the_other_or_the_host() {
     assert!(!cancel.is_cancelled());
     assert_eq!(net.clock.pending_timers(), 0);
 }
+
+#[test]
+fn denied_private_outsiders_do_not_consume_rate_limit_or_turn_into_overload() {
+    let net = TestNet::new();
+    let host = host(&net, 1, 0);
+    let mut gate = Gate::new(&[5]);
+    gate.denied.extend([id(1), id(2)]);
+    let pool = Pool::Private(7);
+    let service = host
+        .introducer(
+            Restrictions {
+                invitation: Some(pool),
+                ..PUBLIC
+            },
+            INCOMING,
+            Arc::new(gate),
+        )
+        .unwrap();
+    let member =
+        |peer| PeerContext::authenticated(id(peer), TransportKind::Tor, CancellationToken::new());
+    for peer in [1, 1, 1, 2, 2, 2] {
+        let result = block_on_ready(service.reply(pool, &member(peer), 1, |_| async {
+            panic!("denied outsider reached the volunteer list")
+        }));
+        assert!(matches!(result, Err(TransportError::Rejected)));
+    }
+    let allowed = [in_pool(5, pool)];
+    let result =
+        block_on_ready(service.reply(pool, &member(3), 1, |_| ready(Ok(&allowed[..])))).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].peer, id(5));
+}

@@ -121,6 +121,7 @@ enum Step {
     Stall,
     Substitute(Contact),
     Deny,
+    Lease(Permission),
     Offer(Vec<Contact>),
     LoseProof(Contact),
     HoldReply(Contact, Permission),
@@ -205,7 +206,7 @@ impl ScopedSession for Session {
     fn admission(&self) -> Option<Permission> {
         match &self.step {
             Step::Deny => None,
-            Step::HoldReply(_, grant) => Some(grant.clone()),
+            Step::Lease(grant) | Step::HoldReply(_, grant) => Some(grant.clone()),
             _ => Some(lease(1000)),
         }
     }
@@ -218,6 +219,7 @@ impl ScopedSession for Session {
         self.asks.lock().unwrap().push(self.expected.peer.clone());
         Box::pin(async move {
             match &self.step {
+                Step::Lease(_) => {}
                 Step::Offer(contacts) => {
                     for c in contacts {
                         if reply.remaining_contacts() == 0
@@ -775,4 +777,216 @@ fn denial_precedes_private_lookup_and_revocation_discards_in_flight_referrals() 
     assert_eq!(denied.outcome, SearchOutcome::AdmissionDenied);
     assert!(gate.checked.lock().unwrap().is_empty());
     assert_eq!(sessions.tried(), [id(1), id(1)]);
+}
+
+#[test]
+fn full_cache_preserves_verified_contacts_on_unverified_timeouts_and_reserves_newcomers() {
+    // Full table: an unverified timeout must not evict verified contacts.
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let limits = SearchLimits {
+        max_contacts: 2,
+        max_per_source: 2,
+        max_concurrent: 1,
+        ..LIMITS
+    };
+    let mut p = policy(&reader, limits, Gate::new(&[]), &sessions);
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        block_on_ready(p.search(&BTreeMap::from([(1, vec![contact(1)])]), 1, &cancel)).outcome,
+        SearchOutcome::VerifiedSession
+    );
+    net.clock.advance(DurationNs(1));
+    assert_eq!(
+        block_on_ready(p.search(&BTreeMap::from([(2, vec![contact(2)])]), 1, &cancel)).outcome,
+        SearchOutcome::VerifiedSession
+    );
+    net.clock.advance(DurationNs(1));
+    sessions.next(3, Step::Fail(TransportError::TimedOut));
+    let before = sessions.tried().len();
+    let probe = block_on_ready(p.search(&BTreeMap::from([(3, vec![contact(3)])]), 2, &cancel));
+    assert_eq!(probe.outcome, SearchOutcome::VerifiedSession);
+    assert_eq!(sessions.tried()[before], id(3));
+    net.clock.advance(DurationNs(1));
+    let warm = block_on_ready(p.search(&BTreeMap::new(), 2, &cancel));
+    let mut peers: Vec<_> = warm.neighbors.iter().map(|n| n.peer.clone()).collect();
+    peers.sort();
+    assert_eq!(peers, [id(1), id(2)]);
+
+    // Newcomer reservation against a warm, full cache: the newcomer gets the
+    // first turn and replaces the oldest verified entry once verified.
+    net.clock.advance(DurationNs(1));
+    let before = sessions.tried().len();
+    let fresh = block_on_ready(p.search(&BTreeMap::from([(4, vec![contact(4)])]), 1, &cancel));
+    assert_eq!(fresh.outcome, SearchOutcome::VerifiedSession);
+    assert_eq!(sessions.tried()[before..], [id(4)]);
+    let after = block_on_ready(p.search(&BTreeMap::new(), 2, &cancel));
+    let mut peers: Vec<_> = after.neighbors.iter().map(|n| n.peer.clone()).collect();
+    peers.sort();
+    assert_eq!(peers, [id(2), id(4)]);
+
+    // Full per-source share: an unverified timeout from the same source must
+    // not evict that source's verified contact even when the table has room.
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let limits = SearchLimits {
+        max_contacts: 4,
+        max_per_source: 1,
+        max_concurrent: 1,
+        ..LIMITS
+    };
+    let mut p = policy(&reader, limits, Gate::new(&[]), &sessions);
+    assert_eq!(
+        block_on_ready(p.search(&BTreeMap::from([(1, vec![contact(1)])]), 1, &cancel)).outcome,
+        SearchOutcome::VerifiedSession
+    );
+    net.clock.advance(DurationNs(1));
+    sessions.next(2, Step::Fail(TransportError::TimedOut));
+    assert_eq!(
+        block_on_ready(p.search(&BTreeMap::from([(1, vec![contact(2)])]), 1, &cancel)).outcome,
+        SearchOutcome::NoContact
+    );
+    net.clock.advance(DurationNs(1));
+    let kept = block_on_ready(p.search(&BTreeMap::new(), 1, &cancel));
+    assert_eq!(kept.outcome, SearchOutcome::VerifiedSession);
+    assert_eq!(kept.neighbors[0].peer, id(1));
+}
+
+#[test]
+fn verified_session_refreshes_valid_until_when_admission_lease_renews() {
+    struct RenewingGate {
+        reader: Mutex<Permission>,
+    }
+
+    impl Admission for RenewingGate {
+        fn permit(&self, _: Pool, action: Action<'_>) -> Option<Permission> {
+            match action {
+                Action::Search => Some(self.reader.lock().unwrap().clone()),
+                Action::Contact(_) => Some(lease(1000)),
+                Action::IntroduceTo(_) => None,
+            }
+        }
+
+        fn safe_route(&self, _: &Contact) -> bool {
+            true
+        }
+
+        fn consented(&self, _: &Contact) -> bool {
+            false
+        }
+    }
+
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let gate = Arc::new(RenewingGate {
+        reader: Mutex::new(lease(100)),
+    });
+    let mut p = reader
+        .contact_policy(PUBLIC, LIMITS, gate.clone(), sessions.clone())
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let hints = BTreeMap::from([(1, vec![contact(1)])]);
+
+    // Initial verified session is bounded by the shorter session lease (80).
+    sessions.next(1, Step::Lease(lease(80)));
+    let first = block_on_ready(p.search(&hints, 1, &cancel));
+    assert_eq!(first.neighbors[0].valid_until, InstantNs(80));
+
+    // Renewing both leases before expiry refreshes valid_until on a live
+    // verified session, still capped by reader lease, then contact lifetime.
+    net.clock.advance(DurationNs(40));
+    *gate.reader.lock().unwrap() = lease(300);
+    sessions.next(1, Step::Lease(lease(600)));
+    let renewed = block_on_ready(p.search(&BTreeMap::new(), 1, &cancel));
+    assert_eq!(renewed.neighbors[0].valid_until, InstantNs(300));
+
+    net.clock.advance(DurationNs(10));
+    *gate.reader.lock().unwrap() = lease(900);
+    sessions.next(1, Step::Lease(lease(900)));
+    let capped_by_lifetime = block_on_ready(p.search(&BTreeMap::new(), 1, &cancel));
+    assert_eq!(capped_by_lifetime.neighbors[0].valid_until, InstantNs(500));
+
+    // Contact expires_at still caps valid_until below local lifetime.
+    let mut shorter = contact(2);
+    shorter.expires_at = InstantNs(420);
+    sessions.next(2, Step::Lease(lease(100)));
+    let initial_short = block_on_ready(p.search(&BTreeMap::from([(2, vec![shorter])]), 1, &cancel));
+    assert_eq!(initial_short.neighbors[0].valid_until, InstantNs(100));
+    sessions.next(2, Step::Lease(lease(900)));
+    let capped_by_expiry = block_on_ready(p.search(&BTreeMap::new(), 2, &cancel));
+    let n2 = capped_by_expiry
+        .neighbors
+        .iter()
+        .find(|n| n.peer == id(2))
+        .unwrap();
+    assert_eq!(n2.valid_until, InstantNs(420));
+
+    // An unverified retryable failure does not extend a shorter cached lease.
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let gate = Arc::new(RenewingGate {
+        reader: Mutex::new(lease(80)),
+    });
+    let mut p = reader
+        .contact_policy(PUBLIC, LIMITS, gate.clone(), sessions.clone())
+        .unwrap();
+    let first = block_on_ready(p.search(&hints, 1, &cancel));
+    assert_eq!(first.neighbors[0].valid_until, InstantNs(80));
+    net.clock.advance(DurationNs(40));
+    *gate.reader.lock().unwrap() = lease(300);
+    sessions.next(1, Step::Fail(TransportError::TimedOut));
+    assert_eq!(
+        block_on_ready(p.search(&BTreeMap::new(), 1, &cancel)).outcome,
+        SearchOutcome::NoContact
+    );
+    net.clock.advance_to(InstantNs(80));
+    let expired = block_on_ready(p.search(&BTreeMap::new(), 1, &cancel));
+    assert_eq!(expired.outcome, SearchOutcome::NoContact);
+    assert_eq!(expired.attempts, 0);
+}
+
+#[test]
+fn parallel_round_does_not_misclassify_an_expired_verified_contact_as_denied() {
+    let limits = SearchLimits {
+        timeout: DurationNs(40),
+        max_concurrent: 2,
+        ..LIMITS
+    };
+    let cancel = CancellationToken::new();
+
+    // Fast-verifying contact expires while a sibling stalls: NoContact, not denied.
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let mut expiring = contact(1);
+    expiring.expires_at = InstantNs(10);
+    sessions.next(2, Step::Stall);
+    let hints = BTreeMap::from([(1, vec![expiring]), (2, vec![contact(2)])]);
+    let mut p = policy(&reader, limits, Gate::new(&[]), &sessions);
+    let r = block_on_driving_clock(&net.clock, &net.spawner, p.search(&hints, 2, &cancel));
+    assert_eq!(r.outcome, SearchOutcome::NoContact);
+    assert_eq!(r.denied, 0);
+    assert!(r.neighbors.is_empty());
+    assert_eq!(r.attempts, 2);
+    assert_eq!(r.timeouts, 1);
+
+    // Contrast: when the contact is still valid but its session admission
+    // expires while the sibling stalls, classify it as AdmissionDenied.
+    let net = TestNet::new();
+    let reader = host(&net, 1, 0);
+    let sessions = Arc::new(Sessions::default());
+    let mut still_valid = contact(1);
+    still_valid.expires_at = InstantNs(100);
+    sessions.next(1, Step::Lease(lease(10)));
+    sessions.next(2, Step::Stall);
+    let hints = BTreeMap::from([(1, vec![still_valid]), (2, vec![contact(2)])]);
+    let mut p = policy(&reader, limits, Gate::new(&[]), &sessions);
+    let r = block_on_driving_clock(&net.clock, &net.spawner, p.search(&hints, 2, &cancel));
+    assert_eq!(r.outcome, SearchOutcome::AdmissionDenied);
+    assert_eq!(r.denied, 1);
+    assert!(r.neighbors.is_empty());
 }

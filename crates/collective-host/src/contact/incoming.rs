@@ -135,9 +135,9 @@ impl Introducer {
         {
             return Err(TransportError::Rejected);
         }
-        let _slot = self.reserve(caller.peer_id().cloned())?;
         let action = Action::IntroduceTo(caller.peer_id());
         let grant = self.ctx.permit(action).ok_or(TransportError::Rejected)?;
+        let _slot = self.reserve(caller.peer_id().cloned())?;
         let count = self.limits.bounds.max_referrals;
         let volunteers = select_biased! {
             _ = self.ctx.withdrawn.cancelled() => Err(TransportError::Cancelled),

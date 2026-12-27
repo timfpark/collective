@@ -352,7 +352,9 @@ impl ContactPolicy {
         if let Some(old) = self.saved.get(peer) {
             hint.source = old.hint.source;
             if old.hint.contact == hint.contact {
-                permission.until = permission.until.min(old.permission.until);
+                if verified.is_none() {
+                    permission.until = permission.until.min(old.permission.until);
+                }
                 verified_at = verified.or(old.verified_at);
             } else if verified.is_none() || hint.contact.issued_at <= old.hint.contact.issued_at {
                 return old.permission.until;
@@ -368,12 +370,16 @@ impl ContactPolicy {
                 let oldest = self
                     .saved
                     .iter()
-                    .filter(|(_, e)| !full_source || e.hint.source == hint.source)
+                    .filter(|(_, e)| {
+                        (!full_source || e.hint.source == hint.source)
+                            && (verified.is_some() || e.verified_at.is_none())
+                    })
                     .min_by_key(|(_, e)| (e.verified_at, e.permission.until))
                     .map(|(peer, _)| peer.clone());
-                if let Some(oldest) = oldest {
-                    self.saved.remove(&oldest);
-                }
+                let Some(oldest) = oldest else {
+                    return permission.until;
+                };
+                self.saved.remove(&oldest);
             }
         }
         let until = permission.until;
@@ -562,11 +568,13 @@ impl Search {
             self.report.deepest_attempt = self.report.deepest_attempt.max(work.depth);
         }
         let now = policy.ctx.clock.now();
-        let usable = matches!(&attempt.result, Some(Ok((_, grant))) if grant.current(now))
-            && policy
-                .ctx
-                .check(&work.hint.contact, work.hint.referred)
-                .is_ok();
+        let check = match &attempt.result {
+            Some(Ok((_, grant))) if grant.current(now) => {
+                Some(policy.ctx.check(&work.hint.contact, work.hint.referred))
+            }
+            _ => None,
+        };
+        let usable = matches!(check, Some(Ok(_)));
         let discarded = if usable {
             attempt.reply.received - attempt.reply.contacts.len()
         } else {
@@ -579,6 +587,9 @@ impl Search {
         }
         match attempt.result {
             Some(Ok((verified_at, mut grant))) if usable => {
+                if let Some(Ok(current)) = check {
+                    grant.until = grant.until.min(current.until);
+                }
                 grant.until = grant.until.min(reader_until);
                 grant.until = policy.remember(
                     &work.hint,
@@ -604,7 +615,14 @@ impl Search {
                     );
                 }
             }
-            Some(Ok(_)) | Some(Err(TransportError::Rejected)) => self.report.denied += 1,
+            Some(Ok((_, grant))) => {
+                if now < policy.ctx.expiry(&work.hint.contact)
+                    && (!grant.current(now) || matches!(check, Some(Err(Exclusion::Denied))))
+                {
+                    self.report.denied += 1;
+                }
+            }
+            Some(Err(TransportError::Rejected)) => self.report.denied += 1,
             Some(Err(error)) if error.is_retryable_same_peer() => {
                 self.report.timeouts += usize::from(error == TransportError::TimedOut);
                 let Ok(mut grant) = policy.ctx.check(&work.hint.contact, work.hint.referred) else {
