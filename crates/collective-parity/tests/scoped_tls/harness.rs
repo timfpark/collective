@@ -14,9 +14,9 @@ use collective_transport::{
     ClientWindows, ContactBody, ContactEndpoint, ContactLimits, ContactPurpose, ContactRecord,
     ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactVerifier, Freshness,
     OperationId, PeerId, PeerTransport, Permission, ReachabilityMode, RoutedSession, RoutingPolicy,
-    ScopedPeer, ServingRole, SessionAcceptor, SessionChannel, SessionDialer, SessionPolicy,
-    SessionProofs, SessionRoute, SessionTarget, SessionValidity, StreamOptions, TransportError,
-    TransportKind, TransportRouter,
+    ScopedPeer, ServingRole, SessionAcceptor, SessionCall, SessionChannel, SessionDialer,
+    SessionPolicy, SessionProofs, SessionRoute, SessionTarget, SessionValidity, StreamOptions,
+    TransportError, TransportKind, TransportRouter,
 };
 use rcgen::CertificateParams;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
@@ -324,13 +324,15 @@ impl SessionChannel for Probe {
         &self.proofs
     }
 
-    fn request(
-        &self,
+    fn request<'a>(
+        &'a self,
+        call: &'a SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
-    ) -> BoxFuture<'_, Result<Bytes, TransportError>> {
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
+            call.check()?;
             if op != READ || payload != REQUEST || opts.max_response_bytes < REPLY.len() {
                 return Err(TransportError::Rejected);
             }
@@ -349,12 +351,13 @@ impl SessionChannel for Probe {
         })
     }
 
-    fn open_stream(
-        &self,
+    fn open_stream<'a>(
+        &'a self,
+        _: &'a SessionCall,
         _: OperationId,
         _: Bytes,
         _: StreamOptions,
-    ) -> BoxFuture<'_, Result<BoxChunkStream, TransportError>> {
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async { Err(TransportError::Rejected) })
     }
 }
