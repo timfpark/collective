@@ -12,8 +12,8 @@ use collective_transport::{
     AcceptedStream, AsyncRead, AsyncWrite, BoxChunkStream, CallOptions, ChannelBinding,
     ClientIdentity, ClientRole, ClientWindow, ClientWindows, OperationId, PeerTransport,
     Permission, ProofDirection, RoutedSession, SessionAcceptor, SessionAdmission, SessionBinding,
-    SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute, SessionTarget,
-    SessionVerifier, StreamOptions, TransportError, box_async_stream,
+    SessionCall, SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute,
+    SessionTarget, SessionVerifier, StreamOptions, TransportError, box_async_stream,
 };
 
 use super::*;
@@ -290,6 +290,7 @@ impl SessionChannel for Channel {
 
     fn request(
         &self,
+        _: &SessionCall,
         _: OperationId,
         payload: Bytes,
         opts: CallOptions,
@@ -300,6 +301,7 @@ impl SessionChannel for Channel {
 
     fn open_stream(
         &self,
+        _: &SessionCall,
         _: OperationId,
         _: Bytes,
         opts: StreamOptions,

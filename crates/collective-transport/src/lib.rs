@@ -31,7 +31,8 @@ pub use contact::{
 };
 pub use contract::{PeerHandler, PeerTransport};
 pub use dialer::{
-    AcceptedStream, AsyncByteStream, BoxAsyncStream, StreamDialer, StreamListener, box_async_stream,
+    AcceptedStream, AsyncByteStream, BoxAsyncStream, SessionStream, StreamDialer, StreamListener,
+    box_async_stream,
 };
 pub use error::TransportError;
 pub use loopback::{CallKind, FaultAction, LoopbackPeerTransport, RecordedCall};
@@ -46,7 +47,7 @@ pub use router::{
 };
 pub use session::{
     ChannelBinding, ClientIdentity, ClientRole, ClientWindow, ClientWindows, Permission,
-    ProofDirection, SessionAcceptor, SessionAdmission, SessionBinding, SessionPolicy,
+    ProofDirection, SessionAcceptor, SessionAdmission, SessionBinding, SessionCall, SessionPolicy,
     SessionProofs, SessionTarget, SessionValidity, SessionVerifier, VerifiedSession,
 };
 pub use stream::{BoxChunkStream, ChunkStream, NextChunkFuture};

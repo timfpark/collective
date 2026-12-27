@@ -11,14 +11,15 @@ use futures_util::io::AllowStdIo;
 
 use super::*;
 
-const BULK: OperationId = OperationId::from_static("v1.shard.objects.get");
+pub(super) const BULK: OperationId = OperationId::from_static("v1.shard.objects.get");
 const OPEN: &[u8] = b"POST /v1/stream HTTP/1.1\r\nHost: peer\r\n\
     Content-Type: application/octet-stream\r\nContent-Length: 21\r\n\
     Connection: close\r\n\r\n\x14v1.shard.objects.get";
-const ACCEPT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.collective.stream\r\n\
+pub(super) const ACCEPT: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.collective.stream\r\n\
     Connection: close\r\n\r\n";
 const ONE: &[u8] = b"\x01\x00\x00\x00\x01x";
-const END: &[u8] = b"\x00\x00\xc8";
+pub(super) const END: &[u8] = b"\x00\x00\xc8";
 
 impl Fixture {
     fn bulk() -> Self {

@@ -43,8 +43,9 @@ and pins together from `durable`.
   receiving edge. Only unscoped calls carry a source slot.
 - [`scoped`](../../src/network/scoped/mod.rs): Resolve a signed descriptor
   to a boot's listener, never through `peer_to_host`. Draw fresh bindings
-  from the network's isolated session RNG. Use the acceptor's child context
-  for dispatch and watch both ends' validity even between stream polls.
+  from the network's isolated session RNG. Check the router's `SessionCall`
+  before sending. Use the acceptor's child context for dispatch and watch
+  both ends' validity even between stream polls.
   Session teardown releases only its transfers outside the network lock.
 - [`delivery`](../../src/network/delivery.rs): `prepare_call` checks the
   endpoints and registers the transfer. Each wire leg samples delay and

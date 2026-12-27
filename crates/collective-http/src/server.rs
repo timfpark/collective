@@ -6,7 +6,7 @@ use collective_runtime::{
 use collective_transport::{
     AcceptedStream, BoxAsyncStream, BoxChunkStream, Bytes, DEFAULT_CALL_TIMEOUT,
     DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_STREAM_OPEN_TIMEOUT, OperationId, PeerContext, PeerHandler,
-    TransportError,
+    SessionValidity, TransportError, VerifiedSession,
 };
 use futures_util::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use http::StatusCode;
@@ -24,6 +24,8 @@ const MAX_REQUESTS_PER_CONNECTION: usize = 64;
 /// A closed semaphore stops admission; cancelling `shutdown` also interrupts
 /// active work. Dropping this future cancels the current call and releases its
 /// permit. Only `accepted` supplies authentication and the transport kind.
+/// On a verified connection, refresh admission after receiving each request
+/// and guard dispatch and response writes with that operation's lease.
 /// Stream opens are rejected before dispatch.
 ///
 /// Each request has one absolute [`DEFAULT_CALL_TIMEOUT`] for headers, body
@@ -101,38 +103,75 @@ async fn serve_requests(
         let ctx = connection.child();
         let guard = ctx.cancel().drop_guard();
         let start = clock.now();
-        let result = select_biased! {
+        let mut input = BufReader::new(&mut stream);
+        let request = select_biased! {
             () = ctx.cancel().cancelled() => return Err(TransportError::Cancelled),
-            result = exchange(&mut stream, handler, &ctx, clock, start, allow_bulk) => result,
+            () = clock.sleep_until(start.saturating_add(DEFAULT_CALL_TIMEOUT)) =>
+                Err(Failure::Reply(StatusCode::REQUEST_TIMEOUT)),
+            result = receive(&mut input, allow_bulk) => result,
         };
         connection.check()?;
-        let (status, bytes, close) = match result {
-            Ok(None) => return Ok(()),
-            Ok(Some(Reply::Stream(chunks))) => {
-                stream::send(&mut stream, chunks, clock, start, ctx.cancel()).await?;
-                let _ = guard.disarm();
-                return Ok(());
-            }
-            Ok(Some(Reply::Body(bytes, close))) => (
-                StatusCode::OK,
-                bytes,
-                close || turn == MAX_REQUESTS_PER_CONNECTION,
-            ),
-            Err(Failure::Disconnected) => return Err(TransportError::Unreachable),
-            Err(Failure::Reply(status)) => {
-                ctx.cancel().cancel();
-                (status, Bytes::new(), true)
-            }
+        let Some(request) = request.transpose() else {
+            return Ok(());
         };
-        select_biased! {
-            () = connection.cancel().cancelled() => return Err(TransportError::Cancelled),
-            () = clock.sleep(DEFAULT_CALL_TIMEOUT) => return Err(TransportError::TimedOut),
-            sent = send(&mut stream, status, &bytes, close) =>
-                sent.map_err(|_| TransportError::Unreachable)?,
-        }
+        // Refresh admission after waiting for this request, not when the
+        // previous response finished. Keep that grant through the last byte.
+        let validity = ctx.session().map(VerifiedSession::for_call).transpose()?;
+        let respond = async {
+            let result = match request {
+                Ok(request) => {
+                    let dispatch = exchange(
+                        request,
+                        &mut input,
+                        handler,
+                        &ctx,
+                        validity.as_ref(),
+                        clock,
+                        start,
+                    );
+                    select_biased! {
+                        () = ctx.cancel().cancelled() => return Err(TransportError::Cancelled),
+                        result = dispatch => result,
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            connection.check()?;
+            if let Some(call) = &validity {
+                call.check()?;
+            }
+            let stream = input.into_inner();
+            let (status, bytes, close) = match result {
+                Ok(Reply::Stream(chunks)) => {
+                    stream::send(stream, chunks, clock, start, ctx.cancel()).await?;
+                    return Ok(true);
+                }
+                Ok(Reply::Body(bytes, close)) => (
+                    StatusCode::OK,
+                    bytes,
+                    close || turn == MAX_REQUESTS_PER_CONNECTION,
+                ),
+                Err(Failure::Disconnected) => return Err(TransportError::Unreachable),
+                Err(Failure::Reply(status)) => {
+                    ctx.cancel().cancel();
+                    (status, Bytes::new(), true)
+                }
+            };
+            select_biased! {
+                () = connection.cancel().cancelled() => return Err(TransportError::Cancelled),
+                () = clock.sleep(DEFAULT_CALL_TIMEOUT) => return Err(TransportError::TimedOut),
+                sent = send(stream, status, &bytes, close, validity.as_ref()) => sent?,
+            }
+            wire::classify_status(status)?;
+            Ok(close)
+        };
+        let close = match &validity {
+            Some(call) => call.guard(respond).await?,
+            None => respond.await?,
+        };
         let _ = guard.disarm();
         if close {
-            return wire::classify_status(status);
+            return Ok(());
         }
     }
     Ok(())
@@ -172,7 +211,12 @@ impl Request {
         self,
         handler: &dyn PeerHandler,
         ctx: &PeerContext,
+        validity: Option<&SessionValidity>,
     ) -> Result<Reply, TransportError> {
+        ctx.check()?;
+        if let Some(call) = validity {
+            call.check()?;
+        }
         match self.route {
             Route::Request => {
                 let bytes = handler.handle_request(ctx, self.op, self.payload).await?;
@@ -217,27 +261,18 @@ async fn receive(
 }
 
 async fn exchange(
-    stream: &mut BoxAsyncStream,
+    request: Request,
+    input: &mut BufReader<&mut BoxAsyncStream>,
     handler: &dyn PeerHandler,
     ctx: &PeerContext,
+    validity: Option<&SessionValidity>,
     clock: &dyn Clock,
     start: InstantNs,
-    allow_bulk: bool,
-) -> Result<Option<Reply>, Failure> {
-    let mut input = BufReader::new(stream);
-    let deadline = start.saturating_add(DEFAULT_CALL_TIMEOUT);
-    let request = select_biased! {
-        () = clock.sleep_until(deadline) => return Err(StatusCode::REQUEST_TIMEOUT.into()),
-        request = receive(&mut input, allow_bulk) => request?,
-    };
-    let Some(request) = request else {
-        return Ok(None);
-    };
-
+) -> Result<Reply, Failure> {
     // One outstanding call: EOF cancels a pending handler, and any additional
     // bytes before its reply are an unsupported pipelined request.
     let deadline = match request.route {
-        Route::Request => deadline,
+        Route::Request => start.saturating_add(DEFAULT_CALL_TIMEOUT),
         Route::Stream => start.saturating_add(DEFAULT_STREAM_OPEN_TIMEOUT),
     };
     let result = select_biased! {
@@ -247,9 +282,9 @@ async fn exchange(
         } else {
             Failure::Reply(StatusCode::BAD_REQUEST)
         }),
-        result = request.dispatch(handler, ctx) => result,
+        result = request.dispatch(handler, ctx, validity) => result,
     };
-    Ok(Some(result.map_err(wire::handler_status)?))
+    Ok(result.map_err(wire::handler_status)?)
 }
 
 async fn send(
@@ -257,13 +292,29 @@ async fn send(
     status: StatusCode,
     bytes: &[u8],
     close: bool,
-) -> io::Result<()> {
+    validity: Option<&SessionValidity>,
+) -> Result<(), TransportError> {
+    let lost = |_| TransportError::Unreachable;
     let head = wire::response_head(status, bytes.len(), close);
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(bytes).await?;
-    stream.flush().await?;
+    for mut part in [head.as_bytes(), bytes] {
+        while !part.is_empty() {
+            // A short write can withdraw a grant without yielding.
+            if let Some(call) = validity {
+                call.check()?;
+            }
+            let n = stream.write(part).await.map_err(lost)?;
+            if n == 0 {
+                return Err(TransportError::Unreachable);
+            }
+            part = &part[n..];
+        }
+    }
+    if let Some(call) = validity {
+        call.check()?;
+    }
+    stream.flush().await.map_err(lost)?;
     if close {
-        stream.close().await?;
+        stream.close().await.map_err(lost)?;
     }
     Ok(())
 }

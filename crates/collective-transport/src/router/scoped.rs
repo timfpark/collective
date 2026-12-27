@@ -11,8 +11,8 @@ use super::{RouterConfigError, TransportRouter};
 use crate::{
     BoxChunkStream, Bytes, CallOptions, ChannelBinding, ChunkStream, ClientIdentity, ClientRole,
     ClientWindow, ContactScope, DEFAULT_MAX_REQUEST_BYTES, OperationId, PeerId, PeerTransport,
-    SessionPolicy, SessionProofs, SessionRoute, SessionTarget, SessionValidity, StreamOptions,
-    TransportError, TransportKind, VerifiedSession,
+    SessionCall, SessionPolicy, SessionProofs, SessionRoute, SessionTarget, SessionValidity,
+    StreamOptions, TransportError, TransportKind, VerifiedSession,
 };
 
 /// A scoped adapter has no implicit lookup or fallback. Associate credentials
@@ -42,19 +42,26 @@ pub trait SessionChannel: Send + Sync {
         Ok(())
     }
 
-    fn request(
-        &self,
+    /// The refreshed lease can be shorter than the connection's. Check it
+    /// at the point of use and before returning a connection to a pool.
+    /// Never cache this decision for another operation.
+    fn request<'a>(
+        &'a self,
+        call: &'a SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
-    ) -> BoxFuture<'_, Result<Bytes, TransportError>>;
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>>;
 
-    fn open_stream(
-        &self,
+    /// As for [`Self::request`], with the router retaining the operation
+    /// lease through the last pull.
+    fn open_stream<'a>(
+        &'a self,
+        call: &'a SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,
-    ) -> BoxFuture<'_, Result<BoxChunkStream, TransportError>>;
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>>;
 }
 
 impl TransportRouter {
@@ -211,7 +218,8 @@ impl PeerTransport for RoutedSession {
         mut opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
-            let validity = self.verified.for_call()?;
+            let call = SessionCall::new(&self.verified, &opts.cancel)?;
+            let validity = call.validity();
             let cancel = opts.cancel.child_token();
             let guard = cancel.drop_guard();
             opts.cancel = cancel.clone();
@@ -219,14 +227,14 @@ impl PeerTransport for RoutedSession {
             let timeout = opts.timeout;
             let dispatch = async {
                 self.preflight(peer, &payload)?;
-                self.channel.request(op, payload, opts).await
+                self.channel.request(&call, op, payload, opts).await
             };
             let bytes = select_biased! {
                 _ = cancel.cancelled() => return Err(TransportError::Cancelled),
                 _ = validity.clock.sleep(timeout) => return Err(TransportError::TimedOut),
                 result = validity.guard(dispatch) => result,
             }?;
-            self.verified.check()?;
+            call.check()?;
             if cancel.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
@@ -246,20 +254,23 @@ impl PeerTransport for RoutedSession {
         mut opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async move {
-            let validity = self.verified.for_call()?;
+            let call = SessionCall::new(&self.verified, &opts.cancel)?;
+            let validity = call.validity();
             let cancel = opts.cancel.child_token();
             let guard = cancel.drop_guard();
             opts.cancel = cancel.clone();
             let dispatch = async {
                 self.preflight(peer, &payload)?;
-                self.channel.open_stream(op, payload, opts.clone()).await
+                self.channel
+                    .open_stream(&call, op, payload, opts.clone())
+                    .await
             };
             let stream = select_biased! {
                 _ = cancel.cancelled() => return Err(TransportError::Cancelled),
                 _ = validity.clock.sleep(opts.open_timeout) => return Err(TransportError::TimedOut),
                 result = validity.guard(dispatch) => result,
             }?;
-            self.verified.check()?;
+            call.check()?;
             if cancel.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
@@ -268,7 +279,8 @@ impl PeerTransport for RoutedSession {
                 .with_idle_timeout(validity.clock.clone(), opts.idle_chunk_timeout);
             Ok(BoxChunkStream::with_cancel_token(
                 ChannelStream {
-                    stream: validity.guard_stream(stream),
+                    stream: validity.clone().guard_stream(stream),
+                    _call: call,
                     _channel: self.channel.clone(),
                 },
                 guard.disarm(),
@@ -281,6 +293,7 @@ impl PeerTransport for RoutedSession {
 // the last poll would turn a clean EOF into a spurious cancellation.
 struct ChannelStream {
     stream: BoxChunkStream,
+    _call: SessionCall,
     _channel: Arc<dyn SessionChannel>,
 }
 

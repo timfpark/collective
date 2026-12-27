@@ -72,9 +72,16 @@ introductions and private admission. Neither role needs a content key.
 
 Check `VerifiedSession::for_call` before dispatch. Retain its
 [`SessionValidity`](../../src/session/validity.rs) through the response
-and stream. Adapters can watch the outbound lease supplied to
-`SessionChannel::established` to release idle resources on invalidation.
-Never transfer reuse or resumption rights to a new contact or credential.
+and stream. Outbound adapters get the connection lease at
+`SessionChannel::established` and a fresh [`SessionCall`](../../src/session/mod.rs)
+for each operation. Watch the former even while idle. Check the latter
+before writing and before returning a connection to a pool. Never transfer
+reuse or resumption rights to a new contact or credential.
+
+For [HTTP reuse](../../../collective-http/docs/external/README.md#reuse-a-verified-connection),
+`StreamDialer::dial_session` supplies a `SessionStream` with the binding
+and proofs from that stream. Only the router can turn this into a verified
+channel. The default rejects without calling the address-only dialer.
 
 ## Connect backends or test in memory
 

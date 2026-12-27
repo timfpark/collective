@@ -3,17 +3,24 @@ use std::sync::Arc;
 use collective_runtime::{BoxFuture, CancellationToken, Clock, InstantNs, select_biased};
 use collective_transport::{
     BoxAsyncStream, BoxChunkStream, Bytes, CallOptions, DEFAULT_MAX_RESPONSE_BYTES,
-    EndpointDescriptor, EndpointTransport, OperationId, PeerId, StreamDialer, StreamOptions,
-    TransportError, TransportKind,
+    EndpointDescriptor, EndpointTransport, OperationId, PeerId, SessionCall, StreamDialer,
+    StreamOptions, TransportError, TransportKind,
 };
 use futures_util::FutureExt;
-use futures_util::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use futures_util::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::io_error;
 use crate::wire::{self, HeadError, Route};
 
 mod pool;
+mod scoped;
 mod stream;
+
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Endpoint(&'a PeerId, &'a EndpointDescriptor),
+    Session(&'a pool::Slot, &'a SessionCall),
+}
 
 /// HTTP/1.1 backend for [`collective_transport::TransportRouter`].
 ///
@@ -36,8 +43,10 @@ pub struct HttpPeerTransport<D> {
 
 impl<D: StreamDialer> HttpPeerTransport<D> {
     /// Count dialing, busy and idle connections against both limits. Reuse
-    /// requires the same peer and exact endpoint. Evict idle connections
-    /// before returning [`TransportError::Overloaded`] without waiting.
+    /// requires the same peer and exact endpoint for ordinary calls, or
+    /// the original verified channel for [`Self::register_session_dialer`].
+    /// Evict idle connections before returning [`TransportError::Overloaded`]
+    /// without waiting.
     /// A zero limit disables admission. Dropping the backend closes the pool.
     #[must_use]
     pub fn new(
@@ -82,23 +91,41 @@ impl<D: StreamDialer> HttpPeerTransport<D> {
 
     async fn post(
         &self,
-        peer: &PeerId,
-        endpoint: &EndpointDescriptor,
+        destination: Destination<'_>,
         route: Route,
         body: &[u8],
         cancel: &CancellationToken,
         deadline: InstantNs,
     ) -> Result<(pool::Slot, BufReader<BoxAsyncStream>, wire::ResponseHead), TransportError> {
-        if endpoint.kind != self.kind() {
-            return Err(TransportError::Rejected);
-        }
-        let mut slot = self.pool.checkout(peer, endpoint)?;
-        let mut stream = match slot.stream.take() {
-            Some(stream) => stream,
-            None => self.dialer.dial(endpoint, cancel.clone()).await?,
+        let (slot, cached) = match destination {
+            Destination::Endpoint(peer, endpoint) => {
+                if endpoint.kind != self.kind() {
+                    return Err(TransportError::Rejected);
+                }
+                self.pool.reserve(peer, Some(endpoint))?
+            }
+            Destination::Session(channel, call) => {
+                let (slot, stream) = channel.checkout(call)?;
+                (slot, Some(stream))
+            }
+        };
+        // Probe for EOF, reset or unsolicited bytes before writing. A
+        // verified channel can never substitute another socket, even here.
+        let mut stream = if let Some(mut stream) = cached
+            && stream.read(&mut [0]).now_or_never().is_none()
+        {
+            stream
+        } else {
+            let Destination::Endpoint(_, endpoint) = destination else {
+                return Err(TransportError::Unreachable);
+            };
+            self.dialer.dial(endpoint, cancel.clone()).await?
         };
         // A dial or exchange can finish without yielding to the timer.
         self.check_active(cancel, deadline)?;
+        if let Destination::Session(_, call) = destination {
+            call.check()?;
+        }
         let head = route.request_head(body.len());
         stream.write_all(head.as_bytes()).await.map_err(io_error)?;
         stream.write_all(body).await.map_err(io_error)?;
@@ -122,17 +149,10 @@ impl<D: StreamDialer> HttpPeerTransport<D> {
         }
         Ok((slot, input, head))
     }
-}
 
-impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
-    fn kind(&self) -> TransportKind {
-        self.dialer.kind()
-    }
-
-    fn request_endpoint<'a>(
+    fn request_on<'a>(
         &'a self,
-        peer: &'a PeerId,
-        endpoint: &'a EndpointDescriptor,
+        destination: Destination<'a>,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
@@ -143,13 +163,16 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
             let deadline = self.clock.now().saturating_add(opts.timeout);
             let call = async {
                 let body = wire::encode_request_body(&op, &payload)?;
-                let (mut slot, mut input, head) = self
-                    .post(peer, endpoint, Route::Request, &body, &cancel, deadline)
+                let (slot, mut input, head) = self
+                    .post(destination, Route::Request, &body, &cancel, deadline)
                     .await?;
                 let (bytes, close) = read_body(&mut input, &head, opts.max_response_bytes).await?;
+                if let Destination::Session(_, call) = destination {
+                    call.check()?;
+                }
                 self.check_active(&cancel, deadline)?;
                 if !close {
-                    slot.stream = Some(input.into_inner());
+                    slot.recycle(input.into_inner())?;
                 }
                 let _ = guard.disarm();
                 Ok(bytes)
@@ -162,10 +185,9 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
         })
     }
 
-    fn open_stream_endpoint<'a>(
+    fn open_stream_on<'a>(
         &'a self,
-        peer: &'a PeerId,
-        endpoint: &'a EndpointDescriptor,
+        destination: Destination<'a>,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,
@@ -181,7 +203,7 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
             let deadline = expires.min(start.saturating_add(opts.open_timeout));
             let open = async {
                 let body = Route::Stream.encode_body(&op, &payload)?;
-                self.post(peer, endpoint, Route::Stream, &body, &cancel, deadline)
+                self.post(destination, Route::Stream, &body, &cancel, deadline)
                     .await
             };
             let (slot, input, _) = select_biased! {
@@ -199,6 +221,34 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
                 guard.disarm(),
             ))
         })
+    }
+}
+
+impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
+    fn kind(&self) -> TransportKind {
+        self.dialer.kind()
+    }
+
+    fn request_endpoint<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        endpoint: &'a EndpointDescriptor,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        self.request_on(Destination::Endpoint(peer, endpoint), op, payload, opts)
+    }
+
+    fn open_stream_endpoint<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        endpoint: &'a EndpointDescriptor,
+        op: OperationId,
+        payload: Bytes,
+        opts: StreamOptions,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        self.open_stream_on(Destination::Endpoint(peer, endpoint), op, payload, opts)
     }
 }
 

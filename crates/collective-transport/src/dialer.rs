@@ -15,7 +15,9 @@ use futures_io::{AsyncRead, AsyncWrite};
 
 use crate::address::{EndpointDescriptor, PeerContext, PeerId, TransportKind};
 use crate::error::TransportError;
-use crate::session::{ChannelBinding, ClientIdentity, SessionAcceptor, SessionProofs};
+use crate::session::{
+    ChannelBinding, ClientIdentity, SessionAcceptor, SessionProofs, SessionTarget,
+};
 
 /// Runtime-neutral bidirectional async byte stream combining
 /// [`futures_io::AsyncRead`] and [`futures_io::AsyncWrite`].
@@ -111,6 +113,15 @@ impl fmt::Debug for AcceptedStream {
     }
 }
 
+/// A fresh stream and the evidence from that exact connection. Not yet
+/// authenticated: the router must verify both the local observations and
+/// the offered proofs before framing can send application bytes.
+pub struct SessionStream {
+    pub stream: BoxAsyncStream,
+    pub binding: ChannelBinding,
+    pub proofs: SessionProofs,
+}
+
 /// Object-safe runtime-neutral outbound async byte-stream dialer (ADR 0006,
 /// ADR 0007).
 ///
@@ -130,6 +141,18 @@ pub trait StreamDialer: Send + Sync {
         endpoint: &'a EndpointDescriptor,
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>>;
+
+    /// Set up one isolated connection for the selected contact and temporary
+    /// caller. Never fall back to an address-only dial or another session.
+    /// Plain dialers (including the loopback preview) cannot supply proof.
+    fn dial_session<'a>(
+        &'a self,
+        _target: &'a SessionTarget,
+        _client: &'a ClientIdentity,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SessionStream, TransportError>> {
+        Box::pin(async { Err(TransportError::Rejected) })
+    }
 }
 
 impl<D: StreamDialer + ?Sized> StreamDialer for &D {
@@ -143,6 +166,15 @@ impl<D: StreamDialer + ?Sized> StreamDialer for &D {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>> {
         (**self).dial(endpoint, cancel)
+    }
+
+    fn dial_session<'a>(
+        &'a self,
+        target: &'a SessionTarget,
+        client: &'a ClientIdentity,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SessionStream, TransportError>> {
+        (**self).dial_session(target, client, cancel)
     }
 }
 
@@ -158,6 +190,15 @@ impl<D: StreamDialer + ?Sized> StreamDialer for Box<D> {
     ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>> {
         (**self).dial(endpoint, cancel)
     }
+
+    fn dial_session<'a>(
+        &'a self,
+        target: &'a SessionTarget,
+        client: &'a ClientIdentity,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SessionStream, TransportError>> {
+        (**self).dial_session(target, client, cancel)
+    }
 }
 
 impl<D: StreamDialer + ?Sized> StreamDialer for Arc<D> {
@@ -171,6 +212,15 @@ impl<D: StreamDialer + ?Sized> StreamDialer for Arc<D> {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>> {
         (**self).dial(endpoint, cancel)
+    }
+
+    fn dial_session<'a>(
+        &'a self,
+        target: &'a SessionTarget,
+        client: &'a ClientIdentity,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SessionStream, TransportError>> {
+        (**self).dial_session(target, client, cancel)
     }
 }
 

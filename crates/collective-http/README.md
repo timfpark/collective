@@ -10,6 +10,8 @@
 `collective-http` sends and serves bounded HTTP/1.1 peer requests and
 opt-in bulk streams over supplied byte streams. The client pools connections
 from a `StreamDialer`; the server passes opaque bytes to a `PeerHandler`.
+With an injected session adapter, only the router's verified channel can
+reuse its connection ([ADR 0022](../../docs/adrs/0022-peer-session-authentication.md)).
 Bulk streaming is experimental and disabled at both ends by default.
 The crate also supplies a plain TCP dialer and listener for the request-only,
 same-machine public preview
