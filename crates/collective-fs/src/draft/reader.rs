@@ -1,0 +1,268 @@
+//! Read one immutable draft filesystem by relative path (ADR 0018).
+//! The application keeps the capabilities. The source sees only bare CIDs.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Range;
+
+use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
+use zeroize::Zeroizing;
+
+use super::directory::{Directory, EntryKind};
+use super::file::File;
+use super::{path_components, require_draft};
+use crate::EntityError;
+
+/// A verified target. Its children have been checked against its visible
+/// links, not opened. An inline file already contains its verified bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    Directory(Directory),
+    File(File),
+}
+
+/// A failed request, retaining the source's own error type `E`. In particular
+/// a peer's `NotFound` is a fetch failure, never evidence of an absent name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError<E> {
+    InvalidPath(ObjectError),
+    /// The entire parent directory verified and contained no exact match.
+    NameAbsent {
+        directory: Cid,
+        name: String,
+    },
+    /// The operation disagrees with the declared kind. A child that actually
+    /// contradicts its parent is instead a malformed entity.
+    WrongKind {
+        cid: Cid,
+        expected: EntryKind,
+        declared: EntryKind,
+    },
+    InvalidRange {
+        range: Range<u64>,
+        length: u64,
+    },
+    Fetch {
+        cid: Cid,
+        source: E,
+    },
+    Entity {
+        cid: Cid,
+        source: EntityError,
+    },
+}
+
+impl<E: fmt::Display> fmt::Display for ReadError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPath(error) => write!(f, "invalid relative path: {error}"),
+            Self::NameAbsent { directory, name } => write!(f, "{name} absent from {directory}"),
+            Self::WrongKind {
+                cid,
+                expected,
+                declared,
+            } => write!(f, "expected {expected:?} at {cid}, declared {declared:?}"),
+            Self::InvalidRange { range, length } => {
+                write!(f, "invalid range {range:?} for {length}-byte file")
+            }
+            Self::Fetch { cid, source } => write!(f, "cannot fetch {cid}: {source}"),
+            Self::Entity { cid, source } => write!(f, "cannot decode {cid}: {source}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ReadError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidPath(error) => Some(error),
+            Self::Fetch { source, .. } => Some(source),
+            Self::Entity { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+// The parent vouches for the reference and declared kind, not the child bytes.
+struct Target {
+    reference: ObjectRef,
+    kind: EntryKind,
+}
+
+impl Target {
+    fn require<E>(&self, expected: EntryKind) -> Result<&ObjectRef, ReadError<E>> {
+        if self.kind != expected {
+            return Err(ReadError::WrongKind {
+                cid: self.reference.cid().clone(),
+                expected,
+                declared: self.kind,
+            });
+        }
+        Ok(&self.reference)
+    }
+}
+
+/// Resolves every request from the same directory. `""` selects that root.
+/// Other paths are slash-separated, case-sensitive and never normalized.
+/// The reader checks every name and the [`super::MAX_PATH_COMPONENTS`] and
+/// [`super::MAX_PATH_BYTES`] limits (including separators) before fetching.
+pub struct Reader<F> {
+    root: ObjectRef,
+    policy: FormatPolicy,
+    fetch: F,
+}
+
+impl<F, B, E> Reader<F>
+where
+    F: AsyncFnMut(&Cid) -> Result<B, E>,
+    B: AsRef<[u8]>,
+{
+    /// Supply a local-first lookup returning exact stored bytes, for example
+    /// the `raw_bytes` from a host's `fetch_object_bytes`. Preserve local
+    /// unavailability and unreachable peers as different errors in `E`.
+    /// Requires [`FormatPolicy::AllowDraft`]. Construction fetches nothing.
+    pub fn new(root: ObjectRef, policy: FormatPolicy, fetch: F) -> Result<Self, ObjectError> {
+        require_draft(policy)?;
+        Ok(Self {
+            root,
+            policy,
+            fetch,
+        })
+    }
+
+    /// Verify the path through its final directory or file, but no data parts.
+    pub async fn resolve(&mut self, path: &str) -> Result<Resolved, ReadError<E>> {
+        let target = self.locate(path).await?;
+        match target.kind {
+            EntryKind::Directory => self.directory(&target).await.map(Resolved::Directory),
+            EntryKind::File => self.file(&target).await.map(Resolved::File),
+        }
+    }
+
+    /// Return the checked directory for [`Directory::entries`]. Never fetch
+    /// the objects named by the listing, even for small inline files.
+    pub async fn list(&mut self, path: &str) -> Result<Directory, ReadError<E>> {
+        let target = self.locate(path).await?;
+        self.directory(&target).await
+    }
+
+    /// Return the entire file in logical byte order or fail without a prefix.
+    pub async fn read_file(&mut self, path: &str) -> Result<Vec<u8>, ReadError<E>> {
+        self.read(path, None).await
+    }
+
+    /// Require `start <= end <= file length`. Verify each intersecting part
+    /// in full before taking its slice. An empty range still verifies the
+    /// path and file, but needs no data objects.
+    pub async fn read_range(
+        &mut self,
+        path: &str,
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
+        self.read(path, Some(range)).await
+    }
+
+    async fn locate(&mut self, path: &str) -> Result<Target, ReadError<E>> {
+        let mut target = Target {
+            reference: self.root.clone(),
+            kind: EntryKind::Directory,
+        };
+        if path.is_empty() {
+            return Ok(target);
+        }
+        for name in path_components(path).map_err(ReadError::InvalidPath)? {
+            let parent = self.directory(&target).await?;
+            let entry = parent
+                .lookup(name)
+                .map_err(ReadError::InvalidPath)?
+                .ok_or_else(|| ReadError::NameAbsent {
+                    directory: target.reference.cid().clone(),
+                    name: name.to_owned(),
+                })?;
+            target = Target {
+                reference: entry.child.clone(),
+                kind: entry.kind,
+            };
+        }
+        Ok(target)
+    }
+
+    async fn directory(&mut self, target: &Target) -> Result<Directory, ReadError<E>> {
+        self.load(target.require(EntryKind::Directory)?, Directory::decode)
+            .await
+    }
+
+    async fn file(&mut self, target: &Target) -> Result<File, ReadError<E>> {
+        self.load(target.require(EntryKind::File)?, File::decode)
+            .await
+    }
+
+    async fn load<T>(
+        &mut self,
+        reference: &ObjectRef,
+        decode: impl FnOnce(&ObjectRef, &[u8], FormatPolicy) -> Result<T, EntityError>,
+    ) -> Result<T, ReadError<E>> {
+        let cid = reference.cid();
+        let raw = (self.fetch)(cid).await.map_err(|source| ReadError::Fetch {
+            cid: cid.clone(),
+            source,
+        })?;
+        decode(reference, raw.as_ref(), self.policy).map_err(|source| ReadError::Entity {
+            cid: cid.clone(),
+            source,
+        })
+    }
+
+    async fn read(
+        &mut self,
+        path: &str,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
+        let target = self.locate(path).await?;
+        let file = self.file(&target).await?;
+        let length = file.byte_len();
+        let range = range.unwrap_or(0..length);
+        if range.start > range.end || range.end > length {
+            return Err(ReadError::InvalidRange { range, length });
+        }
+        if let Some(bytes) = file.inline_bytes() {
+            return Ok(bytes[range.start as usize..range.end as usize].to_vec());
+        }
+
+        // Plan slices from the checked lengths, never allocate the declared
+        // file size. Only repetitions inside this range need a cached copy.
+        let mut slices = Vec::new();
+        let mut last_use = BTreeMap::new();
+        let mut offset = 0;
+        for part in file.parts() {
+            if offset >= range.end {
+                break;
+            }
+            let start = range.start.saturating_sub(offset);
+            let end = (range.end - offset).min(part.length);
+            offset += part.length;
+            if start < end {
+                last_use.insert(part.child.cid(), slices.len());
+                slices.push((part, start as usize..end as usize));
+            }
+        }
+
+        // File validation guarantees equal length, tag and key for one CID.
+        let mut repeated = BTreeMap::new();
+        let mut bytes = Zeroizing::new(Vec::new());
+        for (index, (part, slice)) in slices.into_iter().enumerate() {
+            let cid = part.child.cid();
+            let data = match repeated.remove(cid) {
+                Some(data) => data,
+                None => {
+                    self.load(&part.child, |_, raw, policy| part.decode_data(raw, policy))
+                        .await?
+                }
+            };
+            bytes.extend_from_slice(&data.as_bytes()[slice]);
+            if index < last_use[cid] {
+                repeated.insert(cid, data);
+            }
+        }
+        Ok(std::mem::take(&mut *bytes))
+    }
+}

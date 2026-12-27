@@ -15,6 +15,12 @@
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad
   entry later in the list.
+- The [path reader](../../src/draft/reader.rs) validates the entire request
+  before fetching. Use the shared `path_components` rules for nonempty
+  paths. Check each parent before choosing a child and its declared kind
+  against the child's own schema on open. Reuse verified data only within
+  one file read. The [recording source](../../tests/draft_reader.rs) checks
+  exact requests against hand-built objects, independent of the builder.
 - The [snapshot builder](../../src/draft/snapshot.rs) indexes borrowed
   paths in a bounded tree before encoding children in name order. Deduplicate
   the output by CID, never the directory entries or ordered file parts.

@@ -8,14 +8,10 @@ use collective_object::{
     Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectError, ObjectRef, WriteEncryption,
 };
 
-use super::directory::{
-    Directory, DirectoryEntry, EntryKind, MAX_ENTRIES, TOO_MANY_ENTRIES, validate_name,
-};
+use super::directory::{Directory, DirectoryEntry, EntryKind, MAX_ENTRIES, TOO_MANY_ENTRIES};
 use super::file::{Data, File, FilePart, MAX_DATA_BYTES, MAX_FILE_BYTES, MAX_INLINE_BYTES};
-use super::{EncodeEntity, encode_entity, require_draft};
-
-pub const MAX_PATH_BYTES: usize = 4_096;
-pub const MAX_PATH_COMPONENTS: usize = 64;
+use super::{EncodeEntity, encode_entity, path_components, require_draft};
+pub use super::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
 
 const PATH_CONFLICT: ObjectError = ObjectError::MalformedEncoding {
     detail: "duplicate snapshot path or file/directory conflict",
@@ -83,7 +79,8 @@ impl fmt::Debug for Snapshot {
 /// Build a plaintext, uncompressed draft without exposing a partial result.
 /// Empty input produces an empty root directory. Split paths only on `/`,
 /// counting separators toward [`MAX_PATH_BYTES`]. Validate each of at most
-/// [`MAX_PATH_COMPONENTS`] components with [`validate_name`]; never normalize.
+/// [`MAX_PATH_COMPONENTS`] components with [`super::directory::validate_name`];
+/// never normalize.
 ///
 /// Inline files through [`MAX_INLINE_BYTES`]. Split larger files from offset
 /// zero into [`MAX_DATA_BYTES`]-byte parts, with a possibly shorter last part.
@@ -143,19 +140,8 @@ impl<'a> Node<'a> {
         entry: SnapshotEntry<'a>,
         entries_left: &mut usize,
     ) -> Result<(), ObjectError> {
-        if path.len() > MAX_PATH_BYTES {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "snapshot path exceeds 4096 bytes",
-            });
-        }
         let mut node = self;
-        for (depth, name) in path.split('/').enumerate() {
-            if depth >= MAX_PATH_COMPONENTS {
-                return Err(ObjectError::MalformedEncoding {
-                    detail: "snapshot path exceeds 64 components",
-                });
-            }
-            validate_name(name)?;
+        for name in path_components(path)? {
             if matches!(node.explicit, Some(SnapshotEntry::File { .. })) {
                 return Err(PATH_CONFLICT);
             }
