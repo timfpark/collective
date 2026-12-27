@@ -18,6 +18,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `parts` | 255, 256 and 257 MiB of repeated bytes. The flat writer counts occurrences, not distinct data objects. |
 | `million` | One million names in one directory, including a hit, a miss, the first 32 names, the full listing and a read of the last file. |
 | `history` | [Compare equivalent histories](#testing-history-independence) from different starting directories and scans, including two deliberately history-dependent writers. |
+| `fill` | [Measure file edits](#measuring-file-edits) at four initial fills, including a 64-byte prepend, overwrite and insertion, repeated edits, deletion, undo and publication. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
 repeated bytes are hashed in batches. The [snapshot builder](../../../collective-fs/docs/external/README.md#a-public-snapshot)
@@ -27,7 +28,7 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 ## Shared case format
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
-`control` (or `history_independence` for `history`).
+`control`, `history_independence` for `history` or `fill_factors` for `fill`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
@@ -45,7 +46,7 @@ uses these same inputs and keeps direct and simulated Tor separate under
 2. `input.from` selects an earlier edition. Apply its `edit` to a copy:
    create, remove, rename or splice. At byte `offset` replace `remove_bytes`
    bytes with UTF-8 `insert_text` (a string, or `text` repeated `copies`
-   times in `history`). `same_as` identifies the first earlier
+   times in `history` and `fill`). `same_as` identifies the first earlier
    edition with exactly equal paths, kinds and bytes, including empty
    directories. There is no other metadata. `null` means no earlier match.
 3. Run `requests` in order at their named checkpoints. `""` means root.
@@ -112,3 +113,57 @@ controls. It indicates only this local check, not deployment approval.
 comparisons, unexpected differences or a missing negative witness fail
 the command. Read and replay failures stop the experiment separately,
 never counting as expected differences.
+
+## Measuring file edits
+
+```sh
+cargo run --locked --release -q -p collective-sim-cli -- filesystem-corpus \
+  --case fill --output "$TMPDIR/fill.json"
+```
+
+`fill_factors.profiles` pairs two writers at each initial fill. Both
+start with cuts every `floor(1,048,576 * percent / 100)` bytes from zero:
+524,288, 786,432, 943,718 or 1,048,576 bytes for 50, 75, 90 or 100%.
+The 100% fixed writer is the 1 MiB control. Every part is a real
+[draft data object](../../../../spec/formats/draft-file-v0.md), without
+padding. The 257 MiB probe needs 514, 343, 286 or 257 parts respectively:
+all `unsupported`, even with repeated CIDs.
+
+- **Fixed:** Recut the edited file from zero and publish directly.
+- **Local:** Edit the previous draft, keeping untouched part references.
+  Inserting exactly at a cut adds a separate part. An interior insertion
+  grows the part up to 1 MiB, then splits the changed span evenly, longer
+  pieces first. On shrink, try merging with one neighbor per side, left
+  first, if the pair fits and one piece is below target. If the span
+  disappears, try the two neighbors together.
+- **Publication:** Read the actual local draft and recut from zero, even
+  when already aligned. Check every published root and reachable byte
+  against a clean build and every `same_as` pair within that policy.
+  Publishing the draft unchanged is a `direct_draft_control`, **never
+  eligible**. For example, at 75% the `grown` draft retains the 512 KiB
+  second part above. Publication restores the fresh 768 + 612 KiB cuts.
+
+On the 8 MiB scan, overwrite or insert 64 bytes at 128 KiB, or prepend
+them at byte zero. These are the **100%** results:
+
+| Edit | Old parts retained, fixed | Old parts retained, local draft | Draft bytes scanned | Additional publication scan |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite | 7 | 7 | 1,048,576 | 8,388,608 |
+| Prepend | 0 | 8 | 64 | 8,388,672 |
+| Insert | 0 | 7 | 1,048,640 | 8,388,672 |
+
+Each `checkpoints` row gives ordered part CIDs and lengths, size
+percentiles (nearest rank), unused capacity, adjacent pairs that fit in
+one part and excess count over tightly packed 1 MiB parts. Compare the
+count with `fixed_part_count` to separate fragmentation from initial fill.
+
+- `delta` compares `draft` to its parent draft and `published` to the
+  parent publication. Imports start from empty. Count distinct retained
+  CIDs separately from matched occurrences and their decoded bytes.
+  New unique data and metadata bytes include raw framing once per new CID.
+  `publication_delta_from_draft` compares the two stages of the same edit.
+- `work` counts prior content decoded, bytes scanned by the cutter, all
+  encoded bytes (even duplicate writes) and ancestors encoded (file and
+  root). `total_work` sums both passes; imports have no edit work.
+  Graph verification and read checks are separate. These local counts
+  are not network costs, a scorecard or a recommendation.

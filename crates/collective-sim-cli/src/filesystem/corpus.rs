@@ -1,6 +1,7 @@
 //! Freeze the public workload and its answers before running any writer.
-//! The flat control and history checks are local, not scorecards.
+//! The flat control, history checks and edit measurements are local, not scorecards.
 
+mod fill;
 mod flat;
 mod graph;
 mod history;
@@ -39,6 +40,7 @@ pub(crate) enum Case {
     Parts,
     Million,
     History,
+    Fill,
 }
 
 impl Case {
@@ -49,6 +51,7 @@ impl Case {
             Self::Parts => "parts",
             Self::Million => "million",
             Self::History => "history",
+            Self::Fill => "fill",
         }
     }
 }
@@ -57,6 +60,16 @@ enum Origin {
     Import(Vec<(&'static str, Source)>),
     Catalog(u32),
     Change(usize, Edit),
+}
+
+fn splice(path: &'static str, offset: usize, remove: usize, insert: &'static str) -> Edit {
+    Edit::Splice {
+        path,
+        offset,
+        remove,
+        insert,
+        copies: 1,
+    }
 }
 
 struct Checkpoint {
@@ -106,17 +119,10 @@ impl Workload {
     }
 
     fn generate(case: Case) -> Result<Self, Error> {
-        use Edit::{Create, Remove, Rename, Splice};
+        use Edit::{Create, Remove, Rename};
         use Origin::{Catalog, Change, Import};
         use Source::{Binary, Directory, Fill, Text};
 
-        let splice = |path, offset, remove, insert| Splice {
-            path,
-            offset,
-            remove,
-            insert,
-            copies: 1,
-        };
         let mut w = Self::default();
         match case {
             Case::Quick => {
@@ -189,6 +195,7 @@ impl Workload {
                 w.add("names-1000000", Catalog(1_000_000))?;
             }
             Case::History => history::populate(&mut w)?,
+            Case::Fill => fill::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -223,6 +230,9 @@ impl Workload {
                             Node::Directory => ask(path, Op::List(None))?,
                             Node::File(file) if file.len() >= 8 * MIB => {
                                 ask(path, Op::Lookup)?;
+                                if case == Case::Fill && path == SCAN {
+                                    ask(path, Op::Read)?;
+                                }
                                 let tail = file.len() - WINDOW;
                                 for (label, start) in [
                                     ("first_64_kib", 0),
@@ -237,7 +247,10 @@ impl Workload {
                             }
                             Node::File(file) => {
                                 ask(path, Op::Read)?;
-                                if case == Case::History && path == SCAN {
+                                if matches!(case, Case::History | Case::Fill)
+                                    && path == SCAN
+                                    && file.len() >= MIB
+                                {
                                     for range in history::ranges(file.len()) {
                                         ask(path, Op::Range(range, "history_range"))?;
                                     }
@@ -341,10 +354,13 @@ struct Corpus {
 
 impl Corpus {
     fn checked(case: Case) -> Result<Self, Error> {
-        if case == Case::History {
-            return Err(
-                "history is a local identity gate; run filesystem-corpus --case history".into(),
-            );
+        if matches!(case, Case::History | Case::Fill) {
+            return Err(format!(
+                "{} is a local corpus case; run filesystem-corpus --case {}",
+                case.name(),
+                case.name()
+            )
+            .into());
         }
         let workload = Workload::generate(case)?;
         let inputs = workload.json(case);
@@ -360,24 +376,13 @@ impl Corpus {
 }
 
 pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
-    let (inputs, fingerprint, section, control) = if case == Case::History {
-        let workload = Workload::generate(case)?;
-        let inputs = workload.json(case);
-        let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
-        (
-            inputs,
-            fingerprint,
-            "history_independence",
-            ready(history::check(&workload))?,
-        )
-    } else {
-        let corpus = Corpus::checked(case)?;
-        (
-            corpus.inputs,
-            corpus.fingerprint,
-            "control",
-            corpus.control.report,
-        )
+    let workload = Workload::generate(case)?;
+    let inputs = workload.json(case);
+    let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+    let (section, control) = match case {
+        Case::History => ("history_independence", ready(history::check(&workload))?),
+        Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
+        _ => ("control", ready(flat::check(case, &workload))?.report),
     };
     if let Some(path) = output {
         let report = object([

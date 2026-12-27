@@ -1,5 +1,28 @@
 # Wiring and cleanup
 
+## Isolated TLS binding
+
+- [TLS edge](../../tests/scoped_tls/tls.rs): Use only Tokio duplex
+  streams. Check the chain, service name and time against a fresh test
+  root and injected clock. Match the leaf public key to the selected
+  adapter key. Require a full TLS 1.3 handshake and the test protocol.
+  No early data, tickets or resumption.
+- [Proof exchange](../../tests/scoped_tls/binding.rs): Each end derives
+  the [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html) binding
+  from its own connection. Verify the scoped server signature before
+  answering. Check the separate reader signature or the explicitly
+  permitted anonymous response through `AcceptedStream::authenticate`
+  before confirming. A bad signature never becomes an anonymous read.
+- [Harness](../../tests/scoped_tls/harness.rs): The contact and temporary
+  reader key mappings are test doubles. `TransportRouter::open_session`
+  checks the same channel before the one allowed probe. Keep the route,
+  credentials and cancellation signals live through the reply. No
+  background tasks or reusable pool slots.
+- [Checks](../../tests/scoped_tls/main.rs): Exercise substitution and
+  replay on fresh handshakes. Count attempted application bytes, check
+  closure and permit release, and advance paused time to test expiry
+  independently of the setup deadline.
+
 ## Filesystem comparison
 
 - [Fixture and comparison](../../tests/filesystem/main.rs): One bounded

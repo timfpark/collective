@@ -152,12 +152,13 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
             assert_eq!(output.status.code(), Some(2), "{flag}");
         }
     }
-    assert_eq!(
-        run_cli(&["filesystem-experiment", "--case=history"])
-            .status
-            .code(),
-        Some(2)
-    );
+    for flag in ["--case=history", "--case=fill"] {
+        assert_eq!(
+            run_cli(&["filesystem-experiment", flag]).status.code(),
+            Some(2),
+            "{flag}"
+        );
+    }
 }
 
 #[test]

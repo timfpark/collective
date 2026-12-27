@@ -121,8 +121,16 @@ pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every
 retained root against the oracle and compare duplicate runs before judging
 identity. The [page fixture](../../src/filesystem/corpus/graph/pages.rs)
-keeps the two failing controls out of production writers. The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs)
-pin all five cases.
+keeps the two failing controls out of production writers.
+
+For [file edit comparisons](../external/filesystem-corpus.md#measuring-file-edits),
+use [`fill::evaluate`](../../src/filesystem/corpus/fill.rs) inside the corpus
+to get replayed layouts and the gate verdict. Use only eligible published
+graphs in later trials. The [local editor](../../src/filesystem/corpus/fill/layout.rs)
+branches from the prior draft, not its canonical copy. The [measurements](../../src/filesystem/corpus/fill/measure.rs)
+separate the difference between reachable maps from all encoder work.
+The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs) pin the
+inputs.
 
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)

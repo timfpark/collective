@@ -1,5 +1,30 @@
 # Running the parity checks
 
+## Isolated TLS binding
+
+```sh
+cargo test --locked -p collective-parity --test scoped_tls
+```
+
+Can a reader recognize the intended server, and can that server tell a
+named reader from an anonymous one? This test uses Transport Layer
+Security (TLS) 1.3 over paired in-memory streams. It generates its own
+trust root, certificate and separate signing keys for the two roles.
+It needs no credentials, files, name lookups, sockets or running host.
+
+The only application exchange is one fixed public test request and
+reply after authentication. The test supplies the expected contact and
+reader locally. It checks neither contact distribution nor a real HTTP
+pool, private admission, Tor or Iroh. It changes no command or default.
+
+**Human review required before merge.** Follow
+[ADR 0022's review gate](../../../../docs/adrs/0022-peer-session-authentication.md#review-and-evidence-still-required)
+and the [implementation map](../internal/README.md#isolated-tls-binding).
+Record the reviewer, exact head commit, verdict and constraints in the
+pull request. Recheck a changed head. Report only outcomes, never key
+material, proofs or raw captures. Passing these checks or accepting
+the ADR does not authorize a network trial.
+
 ## Verified filesystem reads
 
 On Linux or macOS, run this from the repository root:
