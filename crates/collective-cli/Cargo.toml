@@ -16,6 +16,9 @@ runtime = "io"
 name = "collective"
 path = "src/main.rs"
 
+[dependencies]
+collective-object = { path = "../collective-object" }
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "time"] }
