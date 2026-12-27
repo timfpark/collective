@@ -6,9 +6,9 @@
 mod client;
 mod validity;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use collective_runtime::CancellationToken;
+use collective_runtime::{CancellationToken, DropGuard};
 
 use crate::{
     Bytes, ContactEndpoint, ContactRevision, ContactScope, PeerId, ScopedPeer, SessionRoute,
@@ -286,6 +286,52 @@ impl VerifiedSession {
             .policy
             .mutual_admission(&self.0.binding, self.0.validity.clone())
             .inspect_err(|_| self.0.disconnected.cancel())
+    }
+}
+
+/// One dispatch by a [`crate::RoutedSession`], including any narrower
+/// admission decisions made for this operation. Never retain it for reuse.
+#[derive(Clone)]
+pub struct SessionCall(Arc<Call>);
+
+struct Call {
+    session: VerifiedSession,
+    validity: SessionValidity,
+    retire: OnceLock<DropGuard>,
+}
+
+impl SessionCall {
+    pub(crate) fn new(
+        session: &VerifiedSession,
+        cancel: &CancellationToken,
+    ) -> Result<Self, TransportError> {
+        Ok(Self(Arc::new(Call {
+            session: session.clone(),
+            validity: session.for_call()?.cancelled_by(cancel.clone()),
+            retire: OnceLock::new(),
+        })))
+    }
+
+    #[must_use]
+    pub fn validity(&self) -> &SessionValidity {
+        &self.0.validity
+    }
+
+    /// Recheck the selected contact as well as the per-call lease.
+    pub fn check(&self) -> Result<(), TransportError> {
+        self.0.session.check()?;
+        self.0.validity.check()
+    }
+
+    /// Discard a non-reusable channel. The router holds this call through
+    /// the final validity check so local close cannot turn a complete reply,
+    /// EOF or the original transport failure into a spurious cancellation.
+    /// External revocations still take effect immediately.
+    pub fn retire_channel(&self) {
+        let session = &self.0.session;
+        self.0
+            .retire
+            .get_or_init(|| session.0.disconnected.drop_guard());
     }
 }
 

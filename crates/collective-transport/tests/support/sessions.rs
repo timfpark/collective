@@ -14,8 +14,8 @@ use collective_transport::{
     ContactScope, ContactTimeNs, ContactVerifier, EndpointDescriptor, Freshness, OperationId,
     PeerContext, PeerHandler, PeerId, PeerTransport, Permission, ProofDirection, ReachabilityMode,
     RoutedSession, RoutingPolicy, ScopedPeer, SessionAcceptor, SessionAdmission, SessionBinding,
-    SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute, SessionTarget,
-    SessionVerifier, StreamOptions, TransportError, TransportKind, TransportRouter,
+    SessionCall, SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute,
+    SessionTarget, SessionVerifier, StreamOptions, TransportError, TransportKind, TransportRouter,
 };
 
 const LIFE: DurationNs = DurationNs::from_hours(1);
@@ -274,6 +274,7 @@ impl SessionChannel for Channel {
 
     fn request(
         &self,
+        _: &SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
@@ -284,6 +285,7 @@ impl SessionChannel for Channel {
 
     fn open_stream(
         &self,
+        _: &SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,

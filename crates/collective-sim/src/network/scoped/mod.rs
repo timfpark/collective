@@ -13,8 +13,8 @@ use collective_runtime::{
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, ChannelBinding, ClientIdentity, EndpointDescriptor,
     OperationId, PeerContext, PeerHandler, PeerId, RouterConfigError, SessionAcceptor,
-    SessionBinding, SessionChannel, SessionDialer, SessionProofs, SessionTarget, SessionValidity,
-    StreamOptions, TransportError, TransportKind, TransportRouter,
+    SessionBinding, SessionCall, SessionChannel, SessionDialer, SessionProofs, SessionTarget,
+    SessionValidity, StreamOptions, TransportError, TransportKind, TransportRouter,
 };
 
 use crate::executor::SimTaskSpawner;
@@ -586,13 +586,15 @@ impl SessionChannel for Channel {
         Ok(())
     }
 
-    fn request(
-        &self,
+    fn request<'a>(
+        &'a self,
+        call: &'a SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
-    ) -> BoxFuture<'_, Result<Bytes, TransportError>> {
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
+            call.validity().check()?;
             self.link.context().check()?;
             self.transport
                 .request_inner(Destination::Channel(&self.link), op, payload, opts, None)
@@ -600,13 +602,15 @@ impl SessionChannel for Channel {
         })
     }
 
-    fn open_stream(
-        &self,
+    fn open_stream<'a>(
+        &'a self,
+        call: &'a SessionCall,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,
-    ) -> BoxFuture<'_, Result<BoxChunkStream, TransportError>> {
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async move {
+            call.validity().check()?;
             self.link.context().check()?;
             self.transport
                 .open_stream_inner(Destination::Channel(&self.link), op, payload, opts, None)

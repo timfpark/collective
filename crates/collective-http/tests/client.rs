@@ -18,6 +18,8 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 mod support;
 use support::{Endpoint, Reply, poll};
 
+#[path = "client/scoped.rs"]
+mod scoped;
 #[path = "client/streams.rs"]
 mod streams;
 
