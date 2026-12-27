@@ -11,6 +11,13 @@
 - [File and data codecs](../../src/draft/file.rs) share construction checks
   on read and write. Check the declared count before allocating the part
   list. Check each child's actual length only when opening that part.
+- The opt-in [index codec](../../src/draft/file_index.rs) checks grouping
+  in context. Only the global right edge may end short. The
+  [builder](../../src/draft/file_index/build.rs) rescans each level but
+  reuses exact groups. The [seek path](../../src/draft/reader/indexed.rs)
+  visits intersecting metadata by height before using the shared data
+  reader. Keep the [index vectors](../../tests/draft_file_index_v0_vectors.rs)
+  separate from the preview decoders.
 - The [directory codec](../../src/draft/directory.rs) shares name and
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad

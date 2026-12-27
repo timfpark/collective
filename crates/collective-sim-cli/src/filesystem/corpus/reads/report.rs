@@ -243,20 +243,13 @@ pub(super) fn profile(
     ]))
 }
 
-pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
-    let Corpus {
-        inputs,
-        fingerprint,
-        requests,
-        control,
-    } = Corpus::checked(case)?;
-    let plan = Arc::new(Plan::new(requests, control.graphs)?);
+fn paired(plan: Plan, seeds: &[u64], text: &mut String) -> Result<Json, Error> {
+    let plan = Arc::new(plan);
     let mut profiles = BTreeMap::new();
-    let mut text = format!(
-        "Public archive {} {fingerprint} (flat control, replay checked; not scored)\n\
-         profile phase operation verified/eligible p50_ms p95_ms (* censored)\n",
-        case.name()
-    );
+    writeln!(
+        text,
+        "profile phase operation verified/eligible p50_ms p95_ms (* censored)"
+    )?;
     for (name, transport) in PROFILES {
         let (profile_hash, config) = broadband(name, PUBLISHER_BUDGET)?;
         let mut runs = Vec::new();
@@ -273,17 +266,60 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
         }
         profiles.insert(
             name.to_owned(),
-            profile(name, &profile_hash, &plan, &runs, &mut text)?,
+            profile(name, &profile_hash, &plan, &runs, text)?,
         );
     }
+    Ok(Json::Object(profiles))
+}
+
+pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+    let Corpus {
+        inputs,
+        fingerprint,
+        requests,
+        mut controls,
+    } = Corpus::checked(case)?;
+    let label = if case == Case::Trees {
+        "file trees"
+    } else {
+        "flat control"
+    };
+    let mut text = format!(
+        "Public archive {} {fingerprint} ({label}, replay checked; not scored)\n",
+        case.name()
+    );
+    let passed = controls.iter().all(|c| c.report.passed);
+    let results = if case == Case::Trees {
+        let mut layouts = Vec::new();
+        for control in controls {
+            text.push_str(&control.report.summary);
+            let profiles = if control.report.passed {
+                paired(
+                    Plan::new(requests.clone(), control.graphs)?,
+                    seeds,
+                    &mut text,
+                )?
+            } else {
+                Json::Null
+            };
+            layouts.push(object([
+                ("control", control.report.json),
+                ("profiles", profiles),
+            ]));
+        }
+        vec![("layouts", Json::Array(layouts))]
+    } else {
+        let control = controls.pop().ok_or("missing flat control")?;
+        let profiles = paired(Plan::new(requests, control.graphs)?, seeds, &mut text)?;
+        vec![("control", control.report.json), ("profiles", profiles)]
+    };
     if let Some(path) = output {
-        let report = object([
+        let common = [
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("filesystem_experiment")),
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
             ("fixture_sha256", Json::string(fingerprint)),
             ("workload", inputs),
-            ("control", control.report.json),
             ("cohort", Json::string(COHORT)),
             ("providers", Json::uint(1)),
             ("cache_policy", Json::string("opportunistic_durable")),
@@ -294,11 +330,20 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
                 Json::Array(seeds.iter().copied().map(Json::uint).collect()),
             ),
             ("duplicate_seed_trace_check", Json::Bool(true)),
-            ("profiles", Json::Object(profiles)),
-        ]);
+        ];
+        let report = Json::Object(
+            common
+                .into_iter()
+                .chain(results)
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+        );
         fs::write(path, report.to_canonical_pretty()?)
             .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     }
     print!("{text}");
+    if !passed {
+        return Err("filesystem identity gate failed; failing layouts are comparison-only".into());
+    }
     Ok(())
 }
