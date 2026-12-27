@@ -20,6 +20,11 @@ use session::{Action, Operation, Owner};
 const HELP: &str = "\
 collective - experimental preview (DRAFT PUBLIC)
 
+On Linux and macOS, you can read a frozen public snapshot on this machine
+or share one after you confirm. Your original files stay editable.
+You can't create a living collection or edit one in place. This preview has
+no versioned commits, revision history, publishing or durable backup.
+
 Usage: collective <command> [arguments]
 
   help, -h, --help          Show this help
@@ -37,12 +42,19 @@ Sessions on Linux and macOS:
   status                    Show owners, reader cache and what others can fetch
   stop                      End this account's host or standalone sessions
 
-No automatic start. Joining donates 0 B and never serves the reader cache.
-Disposable public data in memory, direct loopback only (this machine).
-Anyone on this machine could read a share. Serving stays in the foreground
-unless an explicit host owns it. Open writes verified file bytes to stdout
-and diagnostics to stderr. No private or Tor-only access. At reader>,
-use 'ls', 'open', 'status' or 'leave <alias>'; end of input also leaves.
+Already sharing ./town? Edit the original files. In another terminal on
+the same account, run 'collective unserve', then 'collective serve ./town'.
+Review and confirm the snapshot, then send the new link. Old links do not
+follow changes. Serving again is not a commit and saves no past versions.
+
+Reading donates 0 B and shares nothing. Snapshots and the temporary cache
+stay in memory only. No background service starts automatically.
+Direct loopback only. No private or Tor-only access.
+Anyone on this machine could read your share. Only your account controls it.
+Serving stays in the foreground unless an explicit host owns it.
+
+Open writes verified file bytes to stdout and diagnostics to stderr.
+At reader>, use 'ls', 'open', 'status' or 'leave <alias>'. Ctrl-D also leaves.
 Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
 ";
 

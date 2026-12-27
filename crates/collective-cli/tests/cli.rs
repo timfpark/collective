@@ -38,6 +38,9 @@ fn clean_install_runs_without_setup_and_removes_completely() {
                 .env_clear()
                 .env("HOME", &home)
                 .env("USERPROFILE", &home)
+                // Make session lookup and direct peer access unavailable.
+                .env("COLLECTIVE_CONTROL_DIR", &executable)
+                .env("COLLECTIVE_TOR_ONLY", "1")
                 .current_dir(&home),
         )
         .expect("run installed collective");
@@ -46,18 +49,41 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         String::from_utf8(output.stdout).unwrap()
     };
     let help = run("--help");
-    assert!(help.contains("Usage: collective"));
-    assert!(help.contains("DRAFT PUBLIC"));
-    assert!(help.contains("loopback only"));
-    assert!(help.contains("foreground host"));
-    assert!(help.contains("ls <alias[/path]>"));
-    assert!(help.contains("open <public-link> <path>"));
-    assert!(help.contains("open <alias>/<path>"));
-    assert!(help.contains("leave <alias>"));
-    assert!(help.contains("serve <directory>"));
-    assert!(help.contains("unserve"));
     assert_eq!(run("help"), help);
     assert_eq!(run("-h"), help);
+
+    let text = help.replace('\n', " ");
+    for expected in [
+        "Usage: collective",
+        "DRAFT PUBLIC",
+        "loopback only",
+        "Only your account controls it",
+        "foreground host",
+        "ls <alias[/path]>",
+        "open <public-link> <path>",
+        "open <alias>/<path>",
+        "leave <alias>",
+        "serve <directory>",
+        "frozen public snapshot",
+        "original files stay editable",
+        "can't create a living collection or edit one in place",
+        "no versioned commits, revision history, publishing or durable backup",
+        "'collective unserve', then 'collective serve ./town'",
+        "send the new link",
+        "Old links do not follow changes",
+        "not a commit and saves no past versions",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {help}");
+    }
+
+    let supported = [
+        "help", "version", "host", "join", "ls", "open", "leave", "serve", "unserve", "status",
+        "stop",
+    ];
+    for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
+        let verb = entry.split([' ', ',']).next().unwrap();
+        assert!(supported.contains(&verb), "unexpected command: {entry}");
+    }
     for arg in ["--version", "-V", "version"] {
         assert_eq!(
             run(arg),
