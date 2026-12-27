@@ -11,7 +11,13 @@
 - [File and data codecs](../../src/draft/file.rs) share construction checks
   on read and write. Check the declared count before allocating the part
   list. Check each child's actual length only when opening that part.
-- Keep the [entity tests](../../tests/draft_entity_v0_vectors.rs) and
-  [file tests](../../tests/draft_file_v0_vectors.rs) in sync with the
-  [conformance vectors](../../../../spec/vectors/README.md).
+- The [directory codec](../../src/draft/directory.rs) shares name and
+  alias checks between construction and decoding. Only the writer sorts.
+  Keep entries immutable after validation so a lookup cannot hide a bad
+  entry later in the list.
+- Keep [entity tests](../../tests/draft_entity_v0_vectors.rs),
+  [file tests](../../tests/draft_file_v0_vectors.rs) and
+  [directory tests](../../tests/draft_directory_v0_vectors.rs) in sync with
+  their [conformance vectors](../../../../spec/vectors/README.md) using the
+  [shared test support](../../tests/support/mod.rs).
   Run `cargo test --locked -p collective-fs`.

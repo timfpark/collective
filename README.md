@@ -54,10 +54,11 @@ objects and draft format test vectors, local storage and peer transport
 contracts, schema-agnostic Merkle DAG host orchestration (including edits,
 commits, retirement, and naive replication), and the deterministic simulator
 with Stage 1 pull-request scorecard comparison — are implemented and tested in
-CI. The [filesystem contract](./crates/collective-fs/README.md) reads and
-writes bounded draft files and data objects, checking namespaced schemas
-and child links. Directories and path lookup are not yet implemented.
-The [Tokio adapter](./crates/collective-tokio/README.md)
+CI. The [filesystem contract](./crates/collective-fs/README.md) checks
+namespaced application schemas and child links, and reads and writes
+bounded draft files, data objects, and directories (including listing
+and single-name lookup). Path traversal is not yet implemented. The
+[Tokio adapter](./crates/collective-tokio/README.md)
 supplies clocks, randomness, and task scheduling for standalone hosts, and the
 [HTTP/1.1 peer client and server](./crates/collective-http/README.md) exchange
 bounded requests and replies on supplied byte streams. TCP and Tor connections,
