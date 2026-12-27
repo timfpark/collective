@@ -2,6 +2,8 @@
 //! snapshot. Each operation resolves from the root against the same reader
 //! store, with no background replication or competing traffic.
 
+pub(crate) mod corpus;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
