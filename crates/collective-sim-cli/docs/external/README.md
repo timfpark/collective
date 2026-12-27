@@ -59,6 +59,8 @@ These commands produce separate reports, never inputs to `compare`:
   check every attempt and test several roles sharing one machine.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
+- [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
+  edit histories and expected answers, then checks the flat draft locally.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

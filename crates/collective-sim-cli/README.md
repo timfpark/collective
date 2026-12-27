@@ -25,6 +25,8 @@ baselines, and records scorecard milestones. Opt-in
 [shard transfers](./docs/external/transfer-experiment.md), and
 [paired recovery experiments](./docs/external/recovery-experiments.md)
 use the same simulator but produce separate, non-scorecard reports.
+The [public archive corpus](./docs/external/filesystem-corpus.md) generates
+shared filesystem inputs and checks the draft writer and reader locally.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

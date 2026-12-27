@@ -1,0 +1,357 @@
+//! Public paths, file bytes and answers, without any filesystem codec or CID.
+//! The root is implicit. Every other directory, even an empty one, is a row.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use collective_runtime::{ChaCha20Rng, DeterministicRng};
+use sha2::{Digest, Sha256};
+
+use super::{DATA_SEED, Error, Json, object};
+use crate::config::sha256_hex;
+
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Directory,
+    Text(&'static str, usize),
+    Binary(usize),
+    Fill(u8, usize),
+}
+
+impl Source {
+    pub fn node(self) -> Node {
+        match self {
+            Self::Directory => Node::Directory,
+            Self::Text(text, copies) => Node::file(text.as_bytes().repeat(copies)),
+            Self::Binary(length) => {
+                let mut bytes = vec![0; length];
+                ChaCha20Rng::from_seed_u64(DATA_SEED).fill_bytes(&mut bytes);
+                Node::file(bytes)
+            }
+            Self::Fill(byte, length) => Node::File(Content::Fill(byte, length)),
+        }
+    }
+
+    pub fn json(self, path: &str) -> Json {
+        let source = match self {
+            Self::Directory => Json::string("directory"),
+            Self::Text(text, copies) => object([
+                ("text", Json::string(text)),
+                ("copies", Json::uint(copies as u64)),
+            ]),
+            Self::Binary(length) => object([("chacha20_bytes", Json::uint(length as u64))]),
+            Self::Fill(byte, length) => object([
+                ("byte", Json::uint(byte.into())),
+                ("copies", Json::uint(length as u64)),
+            ]),
+        };
+        object([("path", Json::string(path)), ("source", source)])
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Content {
+    Bytes(Arc<Vec<u8>>),
+    Fill(u8, usize),
+}
+
+impl Content {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Fill(_, length) => *length,
+        }
+    }
+
+    pub fn range(&self, range: Range<usize>) -> Cow<'_, [u8]> {
+        match self {
+            Self::Bytes(bytes) => Cow::Borrowed(&bytes[range]),
+            Self::Fill(byte, _) => Cow::Owned(vec![*byte; range.len()]),
+        }
+    }
+
+    // Bound scratch space even for inputs that no current writer can accept.
+    fn batches(&self) -> impl Iterator<Item = Cow<'_, [u8]>> {
+        const BATCH: usize = 64 * 1024;
+        (0..self.len())
+            .step_by(BATCH)
+            .map(|start| self.range(start..(start + BATCH).min(self.len())))
+    }
+}
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.batches().eq(other.batches())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Node {
+    Directory,
+    File(Content),
+}
+
+impl Node {
+    pub fn file(bytes: Vec<u8>) -> Self {
+        Self::File(Content::Bytes(Arc::new(bytes)))
+    }
+}
+
+/// One root-entry change per checkpoint. Splice offsets address the parent,
+/// not the original import. A zero-length removal inserts; empty text deletes.
+#[derive(Clone, Copy)]
+pub(super) enum Edit {
+    Create(&'static str, Source),
+    Remove(&'static str),
+    Rename(&'static str, &'static str),
+    Splice {
+        path: &'static str,
+        offset: usize,
+        remove: usize,
+        insert: &'static str,
+    },
+}
+
+impl Edit {
+    pub fn json(self) -> Json {
+        match self {
+            Self::Create(path, source) => object([("create", source.json(path))]),
+            Self::Remove(path) => object([("remove", Json::string(path))]),
+            Self::Rename(old, new) => {
+                object([("rename", Json::string(old)), ("to", Json::string(new))])
+            }
+            Self::Splice {
+                path,
+                offset,
+                remove,
+                insert,
+            } => object([
+                ("splice", Json::string(path)),
+                ("offset", Json::uint(offset as u64)),
+                ("remove_bytes", Json::uint(remove as u64)),
+                ("insert_text", Json::string(insert)),
+            ]),
+        }
+    }
+}
+
+pub(super) enum Image {
+    Tree(BTreeMap<String, Node>),
+    Catalog(u32),
+}
+
+pub(super) struct Inventory {
+    pub entries: usize,
+    pub bytes: u64,
+    pub sha256: String,
+    pub widest: (String, usize),
+    pub largest: (String, usize),
+}
+
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn hash_name(hash: &mut Sha256, name: &str, directory: bool) {
+    hash.update((name.len() as u64).to_be_bytes());
+    hash.update(name.as_bytes());
+    hash.update(if directory { b"d" } else { b"f" });
+}
+
+impl Image {
+    pub fn import(inputs: &[(&str, Source)]) -> Result<Self, Error> {
+        let mut rows = BTreeMap::new();
+        for &(path, source) in inputs {
+            if rows.insert(path.to_owned(), source.node()).is_some() {
+                return Err(format!("duplicate corpus path {path}").into());
+            }
+        }
+        for &(path, _) in inputs {
+            let mut parent = split(path).0;
+            while !parent.is_empty() {
+                if !matches!(
+                    rows.entry(parent.to_owned()).or_insert(Node::Directory),
+                    Node::Directory
+                ) {
+                    return Err(format!("file used as parent of {path}").into());
+                }
+                parent = split(parent).0;
+            }
+        }
+        Ok(Self::Tree(rows))
+    }
+
+    pub fn edit(&self, edit: Edit) -> Result<Self, Error> {
+        let Self::Tree(rows) = self else {
+            return Err("cannot edit a generated catalog".into());
+        };
+        let mut rows = rows.clone();
+        let (name, value) = match edit {
+            Edit::Create(path, source) => (path, source.node()),
+            Edit::Remove(path) => {
+                rows.remove(path).ok_or("cannot remove absent entry")?;
+                return Ok(Self::Tree(rows));
+            }
+            Edit::Rename(old, new) => (new, rows.remove(old).ok_or("cannot rename absent entry")?),
+            Edit::Splice {
+                path,
+                offset,
+                remove,
+                insert,
+            } => {
+                let Some(Node::File(file)) = rows.remove(path) else {
+                    return Err(format!("not a file: {path}").into());
+                };
+                let end = offset
+                    .checked_add(remove)
+                    .filter(|&n| n <= file.len())
+                    .ok_or("splice outside file")?;
+                let mut bytes = file.range(0..offset).into_owned();
+                bytes.extend_from_slice(insert.as_bytes());
+                bytes.extend_from_slice(&file.range(end..file.len()));
+                (path, Node::file(bytes))
+            }
+        };
+        if rows.insert(name.into(), value).is_some() {
+            return Err(format!("edit would replace {name}").into());
+        }
+        Ok(Self::Tree(rows))
+    }
+
+    /// Canonical path order. Generated catalogs never allocate a name table.
+    pub fn entries(&self) -> Box<dyn Iterator<Item = (String, Node)> + '_> {
+        match self {
+            Self::Tree(rows) => Box::new(rows.iter().map(|(p, n)| (p.clone(), n.clone()))),
+            Self::Catalog(count) => Box::new(
+                (0..*count).map(|i| (format!("item-{i:06}"), Node::file(i.to_le_bytes().to_vec()))),
+            ),
+        }
+    }
+
+    pub fn inventory(&self) -> Inventory {
+        let mut hash = Sha256::new();
+        let mut entries = 0;
+        let mut bytes = 0;
+        let mut widths = BTreeMap::new();
+        let mut largest = (String::new(), 0);
+        for (path, node) in self.entries() {
+            entries += 1;
+            *widths.entry(split(&path).0.to_owned()).or_insert(0) += 1;
+            hash_name(&mut hash, &path, node == Node::Directory);
+            if let Node::File(file) = node {
+                let length = file.len();
+                if length > largest.1 {
+                    largest = (path, length);
+                }
+                bytes += length as u64;
+                hash.update((length as u64).to_be_bytes());
+                for batch in file.batches() {
+                    hash.update(batch);
+                }
+            }
+        }
+        Inventory {
+            entries,
+            bytes,
+            largest,
+            widest: widths
+                .into_iter()
+                .max_by_key(|(_, n)| *n)
+                .unwrap_or_default(),
+            sha256: format!("{:x}", hash.finalize()),
+        }
+    }
+
+    pub fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
+        let target = if path.is_empty() {
+            Some(Node::Directory)
+        } else {
+            self.entries()
+                .find(|(p, _)| p == path)
+                .map(|(_, node)| node)
+        };
+        Ok(match (op, target) {
+            (Op::Lookup, None) => Answer::Absent,
+            (Op::Lookup, Some(Node::Directory)) => Answer::Directory,
+            (Op::Lookup, Some(Node::File(file))) => Answer::File(file.len() as u64),
+            (Op::List(limit), Some(Node::Directory)) => {
+                let names = self.entries().filter_map(|(p, node)| {
+                    let (parent, name) = split(&p);
+                    (parent == path).then(|| (name.to_owned(), node == Node::Directory))
+                });
+                Answer::listing(names, *limit)
+            }
+            (Op::Read, Some(Node::File(file))) => {
+                Answer::Bytes(file.range(0..file.len()).into_owned())
+            }
+            (Op::Range(r), Some(Node::File(file))) if r.start <= r.end && r.end <= file.len() => {
+                Answer::Bytes(file.range(r.clone()).into_owned())
+            }
+            _ => return Err(format!("invalid corpus request {op:?} at {path}").into()),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Op {
+    Lookup,
+    List(Option<usize>),
+    Read,
+    Range(Range<usize>),
+}
+
+impl Op {
+    pub fn json(&self) -> Json {
+        match self {
+            Self::Lookup => Json::string("lookup"),
+            Self::List(limit) => object([("list", Json::opt_uint(limit.map(|n| n as u64)))]),
+            Self::Read => Json::string("read"),
+            Self::Range(r) => object([
+                ("start", Json::uint(r.start as u64)),
+                ("end", Json::uint(r.end as u64)),
+            ]),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) enum Answer {
+    Absent,
+    Directory,
+    File(u64),
+    Listing(usize, String),
+    Bytes(Vec<u8>),
+}
+
+impl Answer {
+    pub fn listing(
+        names: impl Iterator<Item = (impl AsRef<str>, bool)>,
+        limit: Option<usize>,
+    ) -> Self {
+        let mut hash = Sha256::new();
+        let mut count = 0;
+        for (name, directory) in names.take(limit.unwrap_or(usize::MAX)) {
+            hash_name(&mut hash, name.as_ref(), directory);
+            count += 1;
+        }
+        Self::Listing(count, format!("{:x}", hash.finalize()))
+    }
+
+    pub fn json(&self) -> Json {
+        match self {
+            Self::Absent => Json::string("absent"),
+            Self::Directory => Json::string("directory"),
+            Self::File(length) => object([("file_bytes", Json::uint(*length))]),
+            Self::Listing(count, digest) => object([
+                ("names", Json::uint(*count as u64)),
+                ("sha256", Json::string(digest)),
+            ]),
+            Self::Bytes(bytes) => object([
+                ("bytes", Json::uint(bytes.len() as u64)),
+                ("sha256", Json::string(sha256_hex(bytes))),
+            ]),
+        }
+    }
+}
