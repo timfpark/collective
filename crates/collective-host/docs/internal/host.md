@@ -47,3 +47,20 @@ timeout leaves the original order intact.
   before sampling volunteers. Bound work per caller and overall, keeping room for
   anonymous public readers. Withdrawal cancels only that role; host
   shutdown cancels both.
+
+## Contact history
+
+- [`metadata`](../../src/contact/history/metadata.rs) keeps one bounded
+  `peer.contact_history` row per pool and role. Check the independent
+  digest against the durable row under the host write permit. Flush the
+  clock, revision and body IDs, conflicts, retired keys and lineage together.
+  A failed or interrupted write cancels live work and leaves recovery
+  uncertain. The digest is local, never an edition or a peer message.
+- [`changes`](../../src/contact/history/changes.rs) delegates moves to
+  [the transport verifier](../../../collective-transport/src/contact.rs).
+  Check both signatures on the same next step. A competing successor
+  freezes the live end of the chain, even after another rotation.
+- [`history`](../../src/contact/history/mod.rs) cancels attempts on
+  invalidation. Only the time of verified service follows a proven
+  rotation. Never copy sessions, permissions, balances or replica claims.
+  Multiple names are not evidence of independent storage.

@@ -182,6 +182,52 @@ fn a_move_replaces_every_route_and_forwarding_cannot_refresh_it() {
 }
 
 #[test]
+fn restoring_a_floor_requires_the_exact_signed_body_and_never_extends_the_old_cap() {
+    let (proof, mut routes) = fixture();
+    let peer = cedar(ContactScope::PublicDirect);
+    let current = contact(&peer, 7, b"current");
+    proof.install(&mut routes, &current, 11);
+    let floor = routes.record(&peer).unwrap().clone();
+    let mut restored = ContactRoutes::from_history(
+        RoutingPolicy::direct_only(),
+        ContactLimits {
+            max_lifetime: DurationNs(100),
+            ..LIMITS
+        },
+        proof.clone(),
+        routes.clock(),
+        [(peer.clone(), (key(&peer), floor.clone()))].into(),
+    );
+    assert_eq!(
+        restored.resolve(&peer, trusted(12)).err(),
+        Some(ContactError::FreshEvidenceRequired)
+    );
+    let signature = proof.sign(&current);
+    let other = contact(&peer, 7, b"other");
+    assert_eq!(
+        restored.update(&peer, other.clone(), &signature, trusted(13)),
+        Err(ContactError::InvalidSignature)
+    );
+    assert_eq!(
+        restored.update(&peer, current.clone(), &signature, trusted(14)),
+        Ok(ContactUpdate::Unchanged)
+    );
+    assert!(restored.resolve(&peer, trusted(14)).unwrap().endpoints == current.endpoints);
+    restored.evict_addresses(&peer);
+    assert_eq!(
+        restored.update(&peer, current, &signature, trusted(60)),
+        Err(ContactError::Expired)
+    );
+    assert_eq!(restored.record(&peer), Some(&floor));
+    assert_eq!(
+        restored.update(&peer, other.clone(), &proof.sign(&other), trusted(60)),
+        Ok(ContactUpdate::Frozen {
+            invalidated: floor.accepted
+        })
+    );
+}
+
+#[test]
 fn invalid_statements_cannot_replace_or_freeze_a_good_contact() {
     let (proof, mut routes) = fixture();
     let peer = cedar(ContactScope::Private(1));

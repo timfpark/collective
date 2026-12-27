@@ -1,5 +1,6 @@
-//! ADR 0020 contract tests. No registration with a transport or simulator.
+//! ADR 0020 and 0021 contract tests. No registration with a transport or simulator.
 
+mod history;
 mod incoming;
 
 use std::collections::{BTreeMap, VecDeque};

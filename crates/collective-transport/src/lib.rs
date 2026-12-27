@@ -24,9 +24,9 @@ pub use address::{
     MAX_PEER_ID_BYTES, OperationId, PeerContext, PeerId, ReachabilityMode, TransportKind,
 };
 pub use contact::{
-    ContactBody, ContactEndpoint, ContactError, ContactLimits, ContactPurpose, ContactRecord,
-    ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactUpdate, ContactVerifier,
-    Freshness, ResolvedContact, ScopedPeer, ServingRole,
+    ContactBody, ContactClock, ContactEndpoint, ContactError, ContactLimits, ContactPurpose,
+    ContactRecord, ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactUpdate,
+    ContactVerifier, Freshness, ResolvedContact, ScopedPeer, ServingRole,
 };
 pub use contract::{PeerHandler, PeerTransport};
 pub use dialer::{

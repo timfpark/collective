@@ -54,3 +54,27 @@ evidence of holdings or a successful join. Neither `known_peers` nor
 [`Host::introducer`](../../src/contact/incoming.rs) is a separate opt-in
 role for answering requests about willing peers. Neither role adds a
 transport or changes the loopback preview.
+
+## Remember a serving key
+
+For [ADR 0021](../../../../docs/adrs/0021-scoped-peer-identities.md)
+experiments, open [`Host::contact_history`](../../src/contact/history/metadata.rs)
+for one pool and serving role. Keep its `Recovery` checkpoint outside the
+test-store backup. Use `New` only on first use. A stale backup or an
+uncertain checkpoint cannot establish the last issued revision.
+
+- [`introduce`](../../src/contact/history/mod.rs) needs independent
+  fingerprint confirmation. Supply trusted time, including elapsed time
+  offline, or report `Freshness::Unavailable`. After clock loss, wait for
+  trustworthy time and newly issued evidence.
+- [`receive`](../../src/contact/history/changes.rs) checks signed moves,
+  rotations and withdrawals. After eviction or restart, present the signed
+  contact again. `resolve` gives a route to try, not a session. A successor
+  needs its own contact, live proof and admission.
+- `consent_to_serve` is an explicit local choice. `issue` passes a local
+  update to the emitter only after flush. `stop_serving` cancels consent
+  immediately. Restarting never restores it. Use `retire` on loss or
+  suspected compromise, not a timeout.
+
+These are injected checks and local metadata, not key storage, a live
+handshake or a change to the public, in-memory loopback preview.

@@ -32,6 +32,12 @@ role and `PeerId` locally. Supply the owner's complete statement and signature
 to `update`, even when forwarded. Provide trustworthy time on every update
 and lookup, not the process clock or display time.
 
+`evict_addresses` drops endpoints without losing the revision floor.
+`from_history` accepts the trusted clock state and active key records
+from [host recovery](../../../collective-host/docs/external/host.md#remember-a-serving-key).
+It installs no routes. Even an identical statement must pass `update`
+again and cannot extend its old deadline.
+
 Use `record` for the revision and body identity, not for dialing. Invalidate
 work on replacement, conflict, expiry or loss of trusted time. The router's
 `resolve_contact` checks for a permitted backend without dispatching a
