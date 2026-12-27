@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::bootstrap::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
@@ -35,6 +36,7 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    BootstrapEvidence(Evidence),
     TransferExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -174,6 +176,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
+     collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -203,6 +207,11 @@ pub fn usage_text() -> &'static str {
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
+     Bootstrap evidence (all profiles, fixed policies, no seed subsets):\n  \
+       full                       Freeze 20 paired seeds in a compact --output record\n  \
+       holdout                    Dedicated acceptance gate only; replay --frozen-full before protected runs\n  \
+       --extra-seeds <list>       Holdout only: 20 new disjoint seeds, scored separately\n  \
+       --raw-dir <dir>            Existing directory for temporary paired observations\n\n\
      Shard experiments (paired direct and tor, outside the scorecard):\n  \
        --vary <factor>            implicit, multi-root, content-defined, target=N, overlap=N, paged, bloom, or prefix\n  \
        --target-bytes <n>         Control target (default 32768); sizes in bytes\n  \
@@ -260,6 +269,11 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
+        "bootstrap-experiment"
+            if matches!(items.get(1).map(String::as_str), Some("full" | "holdout")) =>
+        {
+            Evidence::parse(&items[1..])
+        }
         cmd @ ("filesystem-read" | "bootstrap-experiment" | "transfer-experiment") => {
             parse_fixture_args(cmd, &items[1..])
         }

@@ -56,6 +56,7 @@ pub use self::stats::{
     PairedDeltaSummary, PairedStatisticalChecks, SignTestResult, StatisticalClassification,
     WilcoxonTestResult,
 };
+pub(crate) use self::stats::{PairedTest, paired_raw_statistics};
 #[cfg(test)]
 pub use self::stats::{compute_exact_sign_test, compute_wilcoxon_signed_rank};
 #[allow(unused_imports)]

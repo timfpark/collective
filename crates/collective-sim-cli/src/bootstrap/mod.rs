@@ -1,9 +1,11 @@
-//! ADR 0020 B2. Only this driver owns the placement, schedule, failure
+//! ADR 0020 B2/B3. Only this driver owns the placement, schedule, failure
 //! injections and expected path. Each arm starts in a new simulator.
 
 mod audit;
+mod gate;
 mod reader;
 mod report;
+mod scoring;
 mod session;
 
 use std::collections::BTreeMap;
@@ -27,6 +29,7 @@ use crate::fixture::{
     encode_collection, publish_collection,
 };
 use audit::{Audit, Traffic, Wire};
+pub(crate) use gate::Evidence;
 use reader::{Hints, Read, Reader};
 pub(crate) use report::execute;
 use session::{CallerProof, Dialer, Gate, Server, contact, identity};
@@ -292,6 +295,7 @@ async fn prepare(
             .await?
             .object_ref;
     }
+    audit::check_store(source.store(), Some(edition.root_ref.cid()))?;
     if case != Case::NoHolder {
         for cid in source.store().durable_object_cids() {
             if case == Case::MissingPage && &cid == edition.page_refs[BOOK][&7].cid() {
@@ -306,9 +310,6 @@ async fn prepare(
         }
         branch.store().pin_object(edition.root_ref.cid()).await?;
         branch.store().flush().await?;
-    }
-    if !source.store().usage_snapshot().is_within_budget() {
-        return Err("publisher over budget before departure".into());
     }
     publisher.shutdown();
     Ok(edition)

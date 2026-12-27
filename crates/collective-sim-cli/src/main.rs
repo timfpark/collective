@@ -124,6 +124,7 @@ fn main() -> ExitCode {
         Ok(CliCommand::BootstrapExperiment { seeds, output }) => {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
+        Ok(CliCommand::BootstrapEvidence(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::TransferExperiment {
             seeds,
             output,
