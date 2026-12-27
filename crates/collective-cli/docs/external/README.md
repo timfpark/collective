@@ -1,9 +1,9 @@
 # Trying the experimental `collective` command
 
-On Linux and macOS you can join a snapshot from a compatible publisher
-on this machine. Verify its root directory in one terminal or keep the
-reader in a foreground host. **This build cannot open files, list folders
-or publish a snapshot yet.** No command installs or starts a service.
+On Linux and macOS you can open a file from a compatible publisher on
+this machine. Read once from a link or join the snapshot for repeated
+reads. **This build cannot list folders or share a snapshot yet.**
+No command installs or starts a background service.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 is for disposable public data in memory only. Loopback limits connections
@@ -44,13 +44,16 @@ mkdir "$HOME/collective-preview" &&
 - `host` (Linux and macOS): keep a host running in this terminal.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep one temporary reader.
+- `open <public-link> <path>` (Linux and macOS): read once without joining.
+- `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
 - `status` (Linux and macOS): check this account's sessions.
 - `stop` (Linux and macOS): close this account's sessions.
 
-Help, version, status and stop write results to standard output. Prompts,
-join details and diagnostics go to standard error. Normal completion
-exits `0`. Invalid input and unavailable commands exit `2`. If writing a
-result fails, check the destination and retry (exit `1`).
+Help, version, status and stop write results to standard output. `open`
+writes only file bytes there. Prompts, join details and diagnostics go to
+standard error. Normal completion exits `0`. Invalid input and unavailable
+commands exit `2`. If writing a result fails, check the destination and
+retry (exit `1`).
 
 ## Try the foreground host
 
@@ -101,8 +104,7 @@ is fetched. No files, subdirectories or peer addresses are saved to disk.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.
-These are path suggestions for the upcoming `open` command. No file
-contents have been read. Joining never opens a peer listener, serves
+No file contents have been read yet. Joining never opens a peer listener, serves
 cached bytes, donates space or changes a separate share.
 
 `town` is a temporary local name, not a path. Names start with an ASCII
@@ -122,6 +124,55 @@ or object format requires a compatible build (exit `5`). Mismatched
 bytes are discarded (exit `6`). Intact bytes that do not describe a
 valid public directory, including mismatched child links, exit `7`.
 None of these failures establishes a reader.
+
+## Open a verified file
+
+If you know the path, use the quoted link directly. Replace `<public-link>`
+with the full link shown by the publisher. The same link and privacy rules
+apply as for `join`.
+
+```text
+collective open '<public-link>' history/page-07.txt > copy.txt
+```
+
+This reads from the linked root, not a local name. It runs in the calling
+process or through an existing foreground host. Its temporary cache and
+connection are discarded even on failure or interruption. Any joined
+reader stays separate.
+
+If you already joined `town`, type `open town/history/page-07.txt` at
+`reader>` or run this from another shell under the same account:
+
+```sh
+collective open town/history/page-07.txt > copy.txt
+```
+
+Use the exact case and separate names with `/`. Paths are relative to
+the snapshot. Absolute paths, `..`, empty components and directory targets
+are invalid. See the [draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement).
+Only missing objects along this path and the file's data are requested.
+If all are still cached, the read works after the publisher stops.
+
+`open` checks the directories, file and all its data before writing any
+bytes. Standard output is the exact file, including binary data or an empty
+file, with no added newline. Standard error reports loopback or cache use
+and the edition. `VERIFIED` means the bytes match that root, not that the
+publisher is trusted, the edition is current or a durable copy exists.
+
+| Exit | What to check |
+| --- | --- |
+| `1` | `Not joined`: join first or supply the link. For an output error, discard any partial copy and check the destination. |
+| `2` | Check the link, path and that the target is a file. |
+| `3` | A verified directory has no such name. Check the spelling. |
+| `4` | Required data is unavailable. Ask the publisher to serve the same edition again. |
+| `5` | A compatible reader is required. |
+| `6` | Bytes did not match their identifier and were discarded. |
+| `7` | Intact objects are malformed or inconsistent. Ask for a corrected snapshot. |
+| `130` | Interrupted. Interrupting a client does not stop its host. |
+
+At `reader>` a failed action shows its exit code and the prompt stays open.
+Read and verification failures write no file bytes. Check the exit status
+before using a redirected copy.
 
 ## Remove
 

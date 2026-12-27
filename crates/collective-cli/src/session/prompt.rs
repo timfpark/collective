@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use collective_fs::draft::MAX_PATH_BYTES;
 use tokio::sync::mpsc;
 
-use super::{Action, Error, Handlers, Response, Sessions, registry};
+use super::{Action, Error, Handlers, Response, Sessions, open, registry};
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
 
@@ -68,6 +68,12 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
             Some([verb, target]) if let Some(action) = Action::parse(verb, target) => {
                 match sessions.dispatch(&action).await {
                     Response::Stop => return Ok(()),
+                    Response::File(read) => {
+                        match open::output(read, target, "Standalone reader").await {
+                            Ok(()) => continue,
+                            Err(error) => Err(error),
+                        }
+                    }
                     Response::Reply(reply) => reply.map_err(Error::from),
                 }
             }

@@ -2,6 +2,7 @@
 //! accepts a fixture, and every case uses a new private IPC namespace.
 
 mod join;
+mod open;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -41,18 +42,17 @@ impl Handlers for Fixtures {
         Ok((Session { host, reader: None }, bytes))
     }
 
-    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply {
-        // Stand in for file operations without fetching any file objects.
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
+        // Only the listing is a stand-in. File reads use the real reader.
+        if !matches!(action, Action::List(_)) {
+            return Preview.read(host, reader, action).await;
+        }
         let cached = host.fetch_object_bytes(&reader.root).await.unwrap();
         assert_eq!(cached.telemetry.local_hits, 1);
         assert_eq!(host.known_peers().len(), 1);
         assert!(host.config().replication.is_none());
         assert!(host.config().shard_replication.is_none());
-        match action {
-            Action::Open(path) if path.ends_with("/page-07.txt") => Ok(b"opened\n".to_vec()),
-            Action::List(_) => Ok(format!("cached {}\n", cached.cid).into_bytes()),
-            _ => Err(Rejection::NotHeld),
-        }
+        Response::Reply(Ok(format!("cached {}\n", cached.cid).into_bytes()))
     }
 }
 
@@ -155,18 +155,44 @@ impl Running {
         self.0.as_mut().unwrap().try_wait().unwrap().is_some()
     }
 
-    fn finish(mut self, expected: i32) -> (String, String) {
+    fn wait(mut self, expected: i32) -> String {
         wait_until(|| self.exited());
         let out = self.0.take().unwrap().wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let (_, stdout) = stdout.split_once("--command--\n").unwrap();
         let stderr = String::from_utf8(out.stderr).unwrap();
         for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
             assert!(!stderr.contains(marker));
+        }
+        stderr
+    }
+
+    fn finish_bytes(mut self, expected: i32) -> (Vec<u8>, String) {
+        // Files can exceed a pipe buffer. Drain while retaining the process
+        // deadline and without interpreting the file as text.
+        let mut pipe = self.0.as_mut().unwrap().stdout.take().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        let stderr = self.wait(expected);
+        let mut stdout = drain.join().unwrap();
+        let marker = b"--command--\n";
+        let start = stdout
+            .windows(marker.len())
+            .position(|s| s == marker)
+            .unwrap();
+        stdout.drain(..start + marker.len());
+        (stdout, stderr)
+    }
+
+    fn finish(self, expected: i32) -> (String, String) {
+        let (bytes, stderr) = self.finish_bytes(expected);
+        let stdout = String::from_utf8(bytes).unwrap();
+        for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
             assert!(!stdout.contains(marker));
         }
-        (stdout.into(), stderr)
+        (stdout, stderr)
     }
 }
 
