@@ -39,7 +39,7 @@
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
 //! - `filesystem`: supplemental verified directory and file reads outside the scorecard.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
-//! - `transfer`: paired point and single-stream shard admissions under source loss.
+//! - `transfer`: paired shard admissions under source loss, optionally pipelined.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
@@ -125,9 +125,11 @@ fn main() -> ExitCode {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::BootstrapEvidence(args)) => finish_experiment(args.execute()),
-        Ok(CliCommand::TransferExperiment { seeds, output }) => {
-            finish_experiment(transfer::execute(&seeds, output.as_deref()))
-        }
+        Ok(CliCommand::TransferExperiment {
+            seeds,
+            output,
+            pipeline,
+        }) => finish_experiment(transfer::execute(&seeds, output.as_deref(), pipeline)),
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::Record(args)) => execute_record(&args),

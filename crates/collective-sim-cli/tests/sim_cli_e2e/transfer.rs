@@ -100,7 +100,9 @@ impl Witness {
         }
     }
 
-    fn check_wire(&self, sample: &Row, stream: bool, losses: u64) {
+    fn check_wire(&self, sample: &Row, arm: &str, losses: u64) {
+        let pipeline = arm == "multi_provider";
+        let stream = arm != "point_pull";
         let id = self.shard.shard_id();
         let manifest = self.shard.manifest();
         let control = GetShardDescriptorRequest::new(id.clone()).encode().len()
@@ -113,7 +115,7 @@ impl Witness {
         let first = counts[0].as_u64();
         let next = counts[1].as_u64();
         assert!(first > 0);
-        assert_eq!(next > 0, losses > 0);
+        assert_eq!(next > 0, pipeline || losses > 0);
         assert_eq!(
             sample["unique_verified_bytes"].as_u64(),
             (first + next) * self.raw_len
@@ -123,17 +125,48 @@ impl Witness {
         assert_eq!(received > 0, losses > 0);
         assert_eq!(partial > received, losses > 0);
         let reopened = u64::from(losses > 0);
-        let (calls, requests, replies, retry) = if stream {
-            let open = |start| {
-                GetShardObjectsRequest::from_canonical(id.clone(), self.missing[start..].to_vec())
-                    .unwrap()
-                    .encode()
-                    .len() as u64
+        let open = |cids| {
+            GetShardObjectsRequest::from_canonical(id.clone(), cids)
+                .unwrap()
+                .encode()
+                .len() as u64
+        };
+        let (calls, requests, replies, retry) = if pipeline {
+            assert!(sample["concurrent_verified_pull_ns"].as_u64() > 0);
+            assert_eq!(sample["interrupted_streams"].as_u64(), losses);
+            let a: Vec<_> = self.missing.iter().step_by(2).cloned().collect();
+            let b = self.missing.iter().skip(1).step_by(2).cloned().collect();
+            // With two interruptions the surviving stream never got to
+            // retry the first one's holes. Both partial bodies still count.
+            let retried = u64::from(losses == 1);
+            assert_eq!(sample["retries"].as_u64(), retried);
+            assert_eq!(
+                sample["retry_slots_charged"].as_u64(),
+                u64::from(losses > 0)
+            );
+            let resume = if retried == 1 {
+                open(a[first as usize..].to_vec())
+            } else {
+                0
             };
-            let resume = if losses > 0 { open(first as usize) } else { 0 };
+            if retried == 0 {
+                assert_eq!(sample["duplicate_body_bytes"].as_u64(), 0);
+            }
+            (
+                2 + retried,
+                open(a) + open(b) + resume,
+                (first + next) * self.frame_len,
+                resume + retried * self.frame_len,
+            )
+        } else if stream {
+            let resume = if losses > 0 {
+                open(self.missing[first as usize..].to_vec())
+            } else {
+                0
+            };
             (
                 1 + reopened,
-                open(0) + resume,
+                open(self.missing.clone()) + resume,
                 (first + next) * self.frame_len,
                 resume + reopened * self.frame_len,
             )
@@ -169,21 +202,32 @@ impl Witness {
 #[test]
 fn paired_transfers_replay_across_processes_and_charge_interrupted_bodies() {
     let temp = TempTestDir::new("transfer");
-    let run = |name| {
+    let run = |name, pipeline: bool| {
         let path = temp.path(name);
         let result = Command::new(BIN_PATH)
             .current_dir(repo_root())
-            .args(["transfer-experiment", "--seeds", "1004,1000", "--output"])
+            .arg("transfer-experiment")
+            .args(pipeline.then_some("--pipeline"))
+            .args(["--seeds", "1004,1000", "--output"])
             .arg(&path)
             .output()
             .unwrap();
         assert_compare_succeeded("transfer-experiment", &result);
         fs::read_to_string(&path).unwrap()
     };
-    let text = run("pair.json");
-    assert_eq!(text, run("replay.json"));
+    let controls = TestJson::parse_and_assert_canonical_key_order(&run("controls.json", false));
+    let text = run("pair.json", true);
+    assert_eq!(text, run("replay.json", true));
     let json = TestJson::parse_and_assert_canonical_key_order(&text);
     let report = json.obj();
+    for field in ["fixture", "conditions", "seeds"] {
+        assert_eq!(report[field], controls.obj()[field]);
+    }
+    assert!(!controls.obj().contains_key("pipeline_limits"));
+    assert_eq!(
+        report["pipeline_limits"].obj()["reader_max_concurrent_outbound"].as_u64(),
+        2
+    );
     assert_eq!(report["kind"].as_str(), "shard_transfer");
     assert!(report["duplicate_seed_trace_check"].as_bool());
     let fixture = report["fixture"].obj();
@@ -193,25 +237,36 @@ fn paired_transfers_replay_across_processes_and_charge_interrupted_bodies() {
     let mut traces = BTreeSet::new();
     for profile in ["direct", "tor"] {
         let group = report["profiles"].obj()[profile].obj();
+        let original = controls.obj()["profiles"].obj()[profile].obj();
         let source = repo_root().join(format!("scenarios/profiles/{profile}.json"));
         assert_eq!(
             group["link_profile_sha256"].as_str(),
             sha256_hex_file(&source)
         );
-        for arm in ["point_pull", "single_stream"] {
+        for arm in ["point_pull", "single_stream", "multi_provider"] {
             let mut loss_elapsed = 0;
             let mut loss_retry = 0;
+            let mut loss_completed = 0;
             for (case, losses) in [("uninterrupted", 0), ("failover", 1), ("exhaustion", 2)] {
+                let control = original["cases"].obj()[case].obj();
                 let case = group["cases"].obj()[case].obj();
+                assert_eq!(case["departures_ms"], control["departures_ms"]);
                 assert_eq!(case["departures_ms"].arr().len() as u64, losses);
                 let pairs = case["pairs"].arr();
                 assert_eq!(pairs.len(), 2);
                 let mut slowest = 0;
-                for (pair, seed) in pairs.iter().zip([1004, 1000]) {
+                let completed = losses < 2 || (profile == "direct" && arm == "multi_provider");
+                let interruptions = if completed { losses.min(1) } else { losses };
+                for (i, (pair, seed)) in pairs.iter().zip([1004, 1000]).enumerate() {
                     assert_eq!(pair.obj()["seed"].as_u64(), seed);
+                    let prior = control["pairs"].arr()[i].obj();
+                    assert!(!prior.contains_key("multi_provider"));
+                    if arm != "multi_provider" {
+                        assert_eq!(prior[arm], pair.obj()[arm]);
+                    }
                     let sample = pair.obj()[arm].obj();
                     assert!(traces.insert(sample["trace_fingerprint"].as_str()));
-                    witness.check_wire(sample, arm == "single_stream", losses);
+                    witness.check_wire(sample, arm, interruptions);
                     assert!(
                         sample["wire_bytes"].as_u64() <= limits["max_total_wire_bytes"].as_u64()
                     );
@@ -224,9 +279,13 @@ fn paired_transfers_replay_across_processes_and_charge_interrupted_bodies() {
                     if losses > 0 {
                         loss_elapsed += elapsed;
                         loss_retry += sample["duplicate_retry_bytes"].as_u64();
+                        loss_completed += u64::from(completed);
                     }
-                    assert_eq!(sample["durable"].as_bool(), losses < 2);
-                    if losses < 2 {
+                    assert_eq!(sample["durable"].as_bool(), completed);
+                    if completed {
+                        if losses == 2 {
+                            assert!(elapsed < case["departures_ms"].arr()[1].as_u64() * 1_000_000);
+                        }
                         assert_eq!(sample["verified_sha256"].as_str(), witness.digest);
                         assert_eq!(sample["verified_completion_ns"].as_u64(), elapsed);
                         assert_eq!(
@@ -248,8 +307,8 @@ fn paired_transfers_replay_across_processes_and_charge_interrupted_bodies() {
                     }
                 }
                 let summary = case["summary"].obj()[arm].obj();
-                assert_eq!(summary["p95_empty"].as_bool(), losses == 2);
-                if losses == 2 {
+                assert_eq!(summary["p95_empty"].as_bool(), !completed);
+                if !completed {
                     assert!(summary["p95_verified_completion_ns"].is_null());
                 } else {
                     assert_eq!(summary["p95_verified_completion_ns"].as_u64(), slowest);
@@ -257,11 +316,14 @@ fn paired_transfers_replay_across_processes_and_charge_interrupted_bodies() {
             }
             let combined = group["source_loss_summary"].obj()[arm].obj();
             assert_eq!(combined["attempts"].as_u64(), 4);
-            assert_eq!(combined["completion_fraction"].as_f64(), 0.5);
-            assert!(combined["p95_censored"].as_bool());
+            assert_eq!(
+                combined["completion_fraction"].as_f64(),
+                loss_completed as f64 / 4.
+            );
+            assert_eq!(combined["p95_censored"].as_bool(), loss_completed < 4);
             assert!(!combined["p95_empty"].as_bool());
             assert_eq!(combined["duplicate_retry_bytes"].as_u64(), loss_retry);
-            let rate = (2 * requested) as f64 * 1e9 / loss_elapsed as f64;
+            let rate = (loss_completed * requested) as f64 * 1e9 / loss_elapsed as f64;
             assert!((combined["useful_verified_bytes_per_second"].as_f64() - rate).abs() < 1e-8);
         }
     }
@@ -275,6 +337,7 @@ fn transfer_rejects_unpaired_inputs() {
         "--seeds=1000,1000",
         "--vary=bloom",
         "--profile=tor",
+        "--pipeline=false",
     ] {
         assert_eq!(
             run_cli(&["transfer-experiment", arg]).status.code(),
@@ -282,4 +345,14 @@ fn transfer_rejects_unpaired_inputs() {
             "{arg}"
         );
     }
+    assert_eq!(
+        run_cli(&["transfer-experiment", "--pipeline", "--pipeline"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_cli(&["filesystem-read", "--pipeline"]).status.code(),
+        Some(2)
+    );
 }

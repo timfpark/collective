@@ -22,28 +22,39 @@ pub struct ShardFetchError {
     pub peer: Option<PeerId>,
     /// Transport-neutral failure classification.
     pub error: TransportError,
+    /// Measured intake discarded before a record or batch could be returned
+    /// (for example, an interrupted frame). Never includes a successful batch.
+    pub received_bytes: u64,
 }
 
 impl ShardFetchError {
     /// Construct a [`ShardFetchError`] with an optional serving [`PeerId`].
     #[must_use]
     pub const fn new(peer: Option<PeerId>, error: TransportError) -> Self {
-        Self { peer, error }
+        Self {
+            peer,
+            error,
+            received_bytes: 0,
+        }
     }
 
     /// Construct a [`ShardFetchError`] attributed to `peer`.
     #[must_use]
     pub const fn from_peer(peer: PeerId, error: TransportError) -> Self {
-        Self {
-            peer: Some(peer),
-            error,
-        }
+        Self::new(Some(peer), error)
     }
 
     /// Construct a [`ShardFetchError`] with no associated [`PeerId`].
     #[must_use]
     pub const fn transport(error: TransportError) -> Self {
-        Self { peer: None, error }
+        Self::new(None, error)
+    }
+
+    /// Charge a failed call's known intake to the shared wire ceiling.
+    #[must_use]
+    pub const fn with_received_bytes(mut self, bytes: u64) -> Self {
+        self.received_bytes = bytes;
+        self
     }
 }
 

@@ -7,10 +7,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use collective_host::shard_object_stream_frame_max_bytes;
+use collective_object::ObjectBounds;
 use collective_sim::Simulator;
 
 use super::{
-    ARMS, CASES, COHORT, Error, Fixture, Link, MAX_OUTBOUND, OPTIONS, PROVIDERS, READER, Run,
+    ARMS, Arm, CASES, COHORT, Error, Fixture, Link, MAX_OUTBOUND, OPTIONS, PROVIDERS, READER, Run,
     STORAGE_BYTES, TIMEOUT, UPLINK_BPS, run,
 };
 use crate::config::LoadedLinkProfile;
@@ -65,10 +67,10 @@ impl Run {
         }
     }
 
-    fn to_json(&self) -> Json {
+    fn to_json(&self, arm: Arm) -> Json {
         let done = self.completion.as_ref();
         let traffic = &self.traffic;
-        object([
+        let mut sample = object([
             ("trace_fingerprint", Json::string(self.trace.to_hex())),
             (
                 "outcome",
@@ -123,7 +125,24 @@ impl Run {
                 "partial_received_bytes",
                 Json::uint(traffic.partial_received_bytes),
             ),
-        ])
+        ]);
+        if arm == Arm::Pipeline
+            && let Json::Object(fields) = &mut sample
+        {
+            fields.insert(
+                "concurrent_verified_pull_ns".into(),
+                Json::uint(traffic.concurrent_verified_ns),
+            );
+            fields.insert(
+                "interrupted_streams".into(),
+                Json::uint(traffic.interruptions as u64),
+            );
+            fields.insert(
+                "retry_slots_charged".into(),
+                Json::uint(traffic.retry_slots_charged.into()),
+            );
+        }
+        sample
     }
 }
 
@@ -193,7 +212,7 @@ impl Summary {
     }
 }
 
-fn summaries(rows: &[Summary; 2], label: &str, text: &mut String) -> Result<Json, Error> {
+fn summaries(rows: &[Summary], label: &str, text: &mut String) -> Result<Json, Error> {
     let mut output = BTreeMap::new();
     for (arm, row) in ARMS.into_iter().zip(rows) {
         let name = arm.name();
@@ -202,8 +221,10 @@ fn summaries(rows: &[Summary; 2], label: &str, text: &mut String) -> Result<Json
     Ok(Json::Object(output))
 }
 
-pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+pub(crate) fn execute(seeds: &[u64], output: Option<&Path>, pipeline: bool) -> Result<(), Error> {
     let fixture = Arc::new(Fixture::build()?);
+    let arms = if pipeline { &ARMS[..] } else { &ARMS[..2] };
+    let empty_rows = || arms.iter().map(|_| Summary::default()).collect::<Vec<_>>();
     let mut text = String::from(
         "Shard transfer (public draft, virtual time, replay checked; not a scorecard)\n\
          profile schedule arm completed/attempts useful_B/s p95_verified_s duplicate_retry_B\n",
@@ -217,13 +238,13 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
         }
         let link = Link::new(&profile)?;
         let mut cases = BTreeMap::new();
-        let mut loss = [Summary::default(), Summary::default()];
+        let mut loss = empty_rows();
         for (case, losses_ms) in CASES {
-            let mut rows = [Summary::default(), Summary::default()];
+            let mut rows = empty_rows();
             let mut pairs = Vec::new();
             for &seed in seeds {
                 let mut pair = BTreeMap::from([("seed".to_string(), Json::uint(seed))]);
-                for (i, arm) in ARMS.into_iter().enumerate() {
+                for (i, &arm) in arms.iter().enumerate() {
                     let label = format!("{name} / {case} / seed {seed} / {}", arm.name());
                     let trial = || {
                         run(
@@ -243,7 +264,7 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
                     if !losses_ms.is_empty() {
                         loss[i].record(&sample);
                     }
-                    pair.insert(arm.name().to_owned(), sample.to_json());
+                    pair.insert(arm.name().to_owned(), sample.to_json(arm));
                 }
                 pairs.push(Json::Object(pair));
             }
@@ -275,7 +296,7 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
         );
     }
     if let Some(path) = output {
-        let report = object([
+        let mut report = object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("shard_transfer")),
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
@@ -288,6 +309,22 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
             ("duplicate_seed_trace_check", Json::Bool(true)),
             ("profiles", Json::Object(profiles)),
         ]);
+        if pipeline && let Json::Object(fields) = &mut report {
+            let width = Arm::Pipeline.outbound_limit();
+            let frame = shard_object_stream_frame_max_bytes(
+                ObjectBounds::DRAFT_DEFAULT.max_raw_object_bytes,
+            );
+            fields.insert(
+                "pipeline_limits".into(),
+                object([
+                    ("reader_max_concurrent_outbound", Json::uint(width as u64)),
+                    (
+                        "max_in_flight_frame_bytes",
+                        Json::uint((width * frame) as u64),
+                    ),
+                ]),
+            );
+        }
         fs::write(path, report.to_canonical_pretty()?)
             .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     }

@@ -42,13 +42,13 @@ fn current_active_wire_counter() -> Option<OutboundWireCounter> {
     ACTIVE_READ_WIRE_COUNTER.with(|slot| slot.borrow().clone())
 }
 
-pub(super) struct WithWireCounter<F> {
+pub(crate) struct WithWireCounter<F> {
     counter: OutboundWireCounter,
     inner: F,
 }
 
 impl<F> WithWireCounter<F> {
-    pub(super) fn new(counter: OutboundWireCounter, inner: F) -> Self {
+    pub(crate) fn new(counter: OutboundWireCounter, inner: F) -> Self {
         Self { counter, inner }
     }
 }
@@ -63,12 +63,12 @@ impl<F: Future + Unpin> Future for WithWireCounter<F> {
     }
 }
 
-pub(super) struct AttemptScopedTransport {
+pub(crate) struct AttemptScopedTransport {
     inner: SimPeerTransport,
 }
 
 impl AttemptScopedTransport {
-    pub(super) fn new(inner: SimPeerTransport) -> Self {
+    pub(crate) fn new(inner: SimPeerTransport) -> Self {
         Self { inner }
     }
 }

@@ -117,7 +117,9 @@ impl Fixture {
         let raw = &self.objects[cid];
         let header = match arm {
             Arm::Point => 0,
-            Arm::Stream => encode_shard_object_stream_frame(cid, raw).len() - raw.len(),
+            Arm::Stream | Arm::Pipeline => {
+                encode_shard_object_stream_frame(cid, raw).len() - raw.len()
+            }
         };
         (raw.len() as u64, header as u64)
     }
