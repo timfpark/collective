@@ -312,7 +312,7 @@ impl Image {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Op {
     Lookup,
     List(Option<usize>),
@@ -334,7 +334,7 @@ impl Op {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Answer {
     Absent,
     Directory,

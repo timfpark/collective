@@ -9,6 +9,7 @@ mod history;
 mod identity;
 mod logical;
 pub(crate) mod reads;
+mod trees;
 
 use std::fs;
 use std::path::Path;
@@ -43,6 +44,7 @@ pub(crate) enum Case {
     History,
     Fill,
     Chunks,
+    Trees,
 }
 
 impl Case {
@@ -55,6 +57,7 @@ impl Case {
             Self::History => "history",
             Self::Fill => "fill",
             Self::Chunks => "chunks",
+            Self::Trees => "trees",
         }
     }
 }
@@ -83,6 +86,7 @@ struct Checkpoint {
     same_as: Option<usize>,
 }
 
+#[derive(Clone)]
 struct Request {
     target: usize,
     path: String,
@@ -200,6 +204,7 @@ impl Workload {
             Case::History => history::populate(&mut w)?,
             Case::Fill => fill::populate(&mut w)?,
             Case::Chunks => chunks::populate(&mut w)?,
+            Case::Trees => trees::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -232,6 +237,11 @@ impl Workload {
                     for (path, node) in rows {
                         match node {
                             Node::Directory => ask(path, Op::List(None))?,
+                            Node::File(file) if case == Case::Trees => {
+                                for op in trees::requests(file.len(), &mut rng) {
+                                    ask(path, op)?;
+                                }
+                            }
                             Node::File(file) if file.len() >= 8 * MIB => {
                                 ask(path, Op::Lookup)?;
                                 if matches!(case, Case::Fill | Case::Chunks) && path == SCAN {
@@ -268,11 +278,12 @@ impl Workload {
         // Cite the original again after visiting all descendants.
         let original = &self.checkpoints[0];
         if original.id == "original" {
+            let path = &original.inventory.largest.0;
             self.requests.push(Request {
                 target: 0,
-                path: SCAN.into(),
+                path: path.clone(),
                 op: Op::Read,
-                expected: original.image.answer(SCAN, &Op::Read)?,
+                expected: original.image.answer(path, &Op::Read)?,
             });
         }
         Ok(())
@@ -353,7 +364,7 @@ struct Corpus {
     inputs: Json,
     fingerprint: String,
     requests: Vec<Request>,
-    control: flat::Control,
+    controls: Vec<flat::Control>,
 }
 
 impl Corpus {
@@ -369,12 +380,16 @@ impl Corpus {
         let workload = Workload::generate(case)?;
         let inputs = workload.json(case);
         let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
-        let control = ready(flat::check(case, &workload))?;
+        let controls = if case == Case::Trees {
+            ready(trees::check(&workload))?
+        } else {
+            vec![ready(flat::check(case, &workload))?]
+        };
         Ok(Self {
             inputs,
             fingerprint,
             requests: workload.requests,
-            control,
+            controls,
         })
     }
 }
@@ -387,6 +402,7 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::History => ("history_independence", ready(history::check(&workload))?),
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
         Case::Chunks => ("chunking", ready(chunks::check(&workload))?),
+        Case::Trees => ("file_trees", trees::local(ready(trees::check(&workload))?)),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };
     if let Some(path) = output {

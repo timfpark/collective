@@ -20,6 +20,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `history` | [Compare equivalent histories](#testing-history-independence) from different starting directories and scans, including two deliberately history-dependent writers. |
 | `fill` | [Measure file edits](#measuring-file-edits) at four initial fills, including a 64-byte prepend, overwrite and insertion, repeated edits, deletion, undo and publication. |
 | `chunks` | [Compare fixed, Gear and Rabin cuts](#comparing-content-defined-cuts) after repeated insertions near the beginning, middle and end of the same scan. |
+| `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
 repeated bytes are hashed in batches. The [snapshot builder](../../../collective-fs/docs/external/README.md#a-public-snapshot)
@@ -29,8 +30,8 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 ## Shared case format
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
-`control`, `history_independence` for `history`, `fill_factors` for `fill`
-or `chunking` for `chunks`.
+`control`, `history_independence` for `history`, `fill_factors` for `fill`,
+`chunking` for `chunks` or `file_trees` for `trees`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
@@ -48,7 +49,7 @@ uses these same inputs and keeps direct and simulated Tor separate under
 2. `input.from` selects an earlier edition. Apply its `edit` to a copy:
    create, remove, rename or splice. At byte `offset` replace `remove_bytes`
    bytes with UTF-8 `insert_text` (a string, or `text` repeated `copies`
-   times in `history` and `fill`). `same_as` identifies the first earlier
+   times in `history`, `fill` and `trees`). `same_as` identifies the first earlier
    edition with exactly equal paths, kinds and bytes, including empty
    directories. There is no other metadata. `null` means no earlier match.
 3. Run `requests` in order at their named checkpoints. `""` means root.

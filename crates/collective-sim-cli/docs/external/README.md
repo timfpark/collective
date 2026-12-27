@@ -66,7 +66,8 @@ These commands produce separate reports, never inputs to `compare`:
   to see when an insertion stops changing downstream file parts.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
-  retained.
+  retained. Pass [`--case trees`](./filesystem-trees.md) here or to
+  `filesystem-corpus` to compare file indexes over identical data leaves.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual
