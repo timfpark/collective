@@ -138,12 +138,12 @@ fn main() -> ExitCode {
         )),
         Ok(CliCommand::DirectoryExperiment {
             case,
-            layout,
+            layouts,
             seeds,
             output,
         }) => finish_experiment(filesystem::corpus::directories::execute(
             case,
-            layout,
+            layouts,
             &seeds,
             output.as_deref(),
         )),

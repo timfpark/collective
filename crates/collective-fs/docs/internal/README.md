@@ -26,9 +26,13 @@
   flat entry rules. Keep the [ordered page codec](../../src/draft/catalog/page.rs)
   and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)
   aligned with the [byte rules](../../../../spec/formats/draft-ordered-directory-v0.md).
-  Verify a child against its parent's range before using it. Carry collision
-  checks across windows and rebuild edited directories from the left.
-  Neither new type belongs in the preview decoders.
+  Verify each child range and repack ordered entries from the left.
+  The [prefix codec](../../src/draft/catalog/prefix.rs) checks slots,
+  counts and the full hash route before using a bucket. See the
+  [routing rules](../../../../spec/formats/draft-prefix-directory-v0.md)
+  and [collision and cursor tests](../../tests/draft_prefix_directory_v0_vectors.rs).
+  Share cross-leaf alias checks, never sort a malformed leaf and keep
+  both experiments out of the preview decoders.
 - The [path reader](../../src/draft/reader.rs) validates the entire request
   before fetching. Use the shared `path_components` rules for nonempty
   paths. Check each parent before choosing a child and its declared kind

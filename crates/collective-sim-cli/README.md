@@ -34,7 +34,7 @@ those reads before and after browsing and with the data retained. Its
 [file index comparison](./docs/external/filesystem-trees.md) keeps the
 data leaves fixed across layouts. The
 [directory experiment](./docs/external/directory-experiment.md) compares
-flat and ordered catalogs without opening any files.
+flat, ordered and hash-prefix catalogs without opening any files.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

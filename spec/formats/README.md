@@ -17,6 +17,7 @@ definitions or serialization library defaults
 | [`draft-file-index-v0.md`](./draft-file-index-v0.md) | Simulation only (`0x82` serialization) | Bounded public file indexes with fixed or content-anchored groups |
 | [`draft-directory-v0.md`](./draft-directory-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Bounded directories, portable names, entry order and required child references |
 | [`draft-ordered-directory-v0.md`](./draft-ordered-directory-v0.md) | Simulation only (`0x82` serialization) | Ordered directory leaves, authenticated ranges and canonical index levels |
+| [`draft-prefix-directory-v0.md`](./draft-prefix-directory-v0.md) | Simulation only (`0x82` serialization) | Hash-prefix directory indexes, collision leaves and checked name routes |
 | [`draft-commit-v0.md`](./draft-commit-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` (including canonical domain-separated signing transcript), and opt-in blind archival `HistoryIndex` |
 | [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `PolicyFormatSpec`, signature-free `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead`, clock-free verifiers, and soft freshness |
 | [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, direct proof verifiers, and order-independent conflict classifiers |
@@ -26,14 +27,15 @@ definitions or serialization library defaults
 ## Status
 
 `draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-file-index-v0`,
-`draft-directory-v0`, `draft-ordered-directory-v0`, `draft-commit-v0`,
+`draft-directory-v0`, `draft-ordered-directory-v0`, `draft-prefix-directory-v0`,
+`draft-commit-v0`,
 `draft-collection-v0`, `draft-collection-conflict-v0`,
 `draft-shard-v0`, and `draft-recovery-v0` are published for unstable Stage
 1–2 simulation only, with one exception:
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 permits `draft-object-v0`, including `draft-entity-v0` payloads, in the
 disposable public CLI preview, in memory on same-machine loopback.
-Neither the experimental `file-index` schema nor the ordered directory
-experiment is part of that preview.
+The experimental file indexes and ordered and prefix directory pages
+are not part of that preview.
 Durable readers reject all draft identifiers.
 No frozen durable specifications are published yet.

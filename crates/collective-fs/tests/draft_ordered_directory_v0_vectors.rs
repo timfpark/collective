@@ -3,25 +3,16 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
 
 use collective_fs::EntityError;
 use collective_fs::draft::catalog::{Edit, Layout, PAGE_SIZE, Reader};
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
 use collective_fs::draft::reader::ReadError;
 use collective_object::{Cid, FormatPolicy, ObjectError, ObjectKey, ObjectRef};
-use support::{DRAFT, assert_step_six_error, read_vector, vectors};
+use support::{DRAFT, assert_step_six_error, read_vector, ready, vectors};
 
 type Store = BTreeMap<Cid, Vec<u8>>;
 type Missing = &'static str;
-
-fn ready<F: Future>(future: F) -> F::Output {
-    let Poll::Ready(result) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
-        panic!("in-memory lookup blocked");
-    };
-    result
-}
 
 fn reader(
     store: &Store,

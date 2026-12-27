@@ -46,7 +46,7 @@ pub enum CliCommand {
     },
     DirectoryExperiment {
         case: Case,
-        layout: Option<Layout>,
+        layouts: &'static [Layout],
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
@@ -200,7 +200,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|trees>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|trees>] [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered|prefix|all>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -233,8 +233,8 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
-       directory-experiment       Compare flat and ordered directory proofs, listings and edits\n  \
-       --layout <name>            Isolate flat or ordered for memory measurements (default: both)\n  \
+       directory-experiment       Compare directory proofs, listings and edits\n  \
+       --layout <name>            Run flat, ordered, prefix or all layouts (default: flat and ordered)\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        reconnect-experiment       Compare fixed contacts and scoped updates on direct, Tor and mixed hosts\n  \
        --audit                    Check all scoped emissions and shared-host roles (reconnect-experiment only)\n  \
@@ -330,7 +330,7 @@ where
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
     let mut case = None;
-    let mut layout = None;
+    let mut layouts: Option<&[Layout]> = None;
     let mut output = None;
     let mut pipeline = false;
     let mut audit = false;
@@ -364,13 +364,15 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 });
             }
             "--layout" if command == "directory-experiment" => {
-                if layout.is_some() {
+                if layouts.is_some() {
                     return Err(CliError::new("duplicate --layout"));
                 }
-                layout = Some(
+                layouts = Some(
                     match take_flag_value(items, &mut idx, inline, flag)?.as_str() {
-                        "flat" => Layout::Flat,
-                        "ordered" => Layout::Ordered,
+                        "flat" => &[Layout::Flat],
+                        "ordered" => &[Layout::Ordered],
+                        "prefix" => &[Layout::Prefix],
+                        "all" => &[Layout::Flat, Layout::Ordered, Layout::Prefix],
                         name => {
                             return Err(CliError::new(format!(
                                 "unknown directory layout '{name}'"
@@ -442,7 +444,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         },
         "directory-experiment" => CliCommand::DirectoryExperiment {
             case: case.unwrap_or(Case::Quick),
-            layout,
+            layouts: layouts.unwrap_or(&[Layout::Flat, Layout::Ordered]),
             seeds,
             output,
         },
