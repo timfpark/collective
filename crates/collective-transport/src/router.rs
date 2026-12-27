@@ -16,6 +16,7 @@ use bytes::Bytes;
 use collective_runtime::{BoxFuture, Clock, Either, select_biased, timeout_at};
 
 use crate::address::{EndpointDescriptor, OperationId, PeerId, ReachabilityMode, TransportKind};
+use crate::contact::{ContactError, ContactRoutes, Freshness, ResolvedContact, ScopedPeer};
 use crate::contract::PeerTransport;
 use crate::error::TransportError;
 use crate::options::{CallOptions, StreamOptions};
@@ -488,7 +489,8 @@ impl TransportRouter {
         state.local_endpoints.clone()
     }
 
-    /// Replace all registered opaque endpoints for `peer`.
+    /// Replace explicitly configured endpoints for `peer`. Never install
+    /// signed contacts here: this table has no scope, revision or expiry.
     ///
     /// Passing an empty vector removes `peer` from the routing table.
     pub fn set_peer_endpoints(&self, peer: PeerId, endpoints: Vec<EndpointDescriptor>) {
@@ -533,6 +535,28 @@ impl TransportRouter {
             .into_iter()
             .map(|(_, endpoint)| endpoint)
             .collect()
+    }
+
+    /// Resolve a signed contact only if its scope's transport is allowed and
+    /// backed here. This selects routes, not a session: there is no dispatch
+    /// or fallback to the unscoped [`PeerTransport`] path in either direction.
+    pub fn resolve_contact<'a>(
+        &self,
+        contacts: &'a mut ContactRoutes,
+        peer: &ScopedPeer,
+        time: Freshness,
+    ) -> Result<ResolvedContact<'a>, ContactError> {
+        let kind = peer.scope.transport();
+        if !self.policy.allows(kind) {
+            contacts.observe_time(time)?;
+            return Err(ContactError::DisallowedTransport);
+        }
+        let contact = contacts.resolve(peer, time)?;
+        let state = self.state.read().expect("transport router lock poisoned");
+        if !state.backends.contains_key(&kind) {
+            return Err(ContactError::NoBackend);
+        }
+        Ok(contact)
     }
 
     fn resolve_candidates(

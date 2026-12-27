@@ -39,6 +39,19 @@ under a read lock. Release the lock before awaiting a backend.
   Only `Unreachable` permits fallback to another endpoint, and requests must
   also be idempotent. Each attempt gets only the remaining time.
 
+## Keep signed routes separate
+
+[`contact`](../../src/contact.rs) keys decisions by `(scope, role, PeerId)`.
+Check the whole signed body before replacing a route set. Never copy it
+into `peer_endpoints` or merge hints. Direct public contacts use direct TCP;
+Tor-only public and private contacts use only Tor, even on a dual router.
+
+Keep the revision floor after expiry. A same-revision conflict needs
+independent confirmation of a newer body. Cap lifetime from issue. Time
+loss or rollback suspends the table; each peer needs fresh evidence after
+recovery. See the [contact tests](../../tests/contacts.rs) for the injected
+checks. Persistence, rotation and session authentication are separate work.
+
 ## Inject faults deterministically
 
 [`LoopbackPeerTransport`](../../src/loopback.rs) records the call and selects
