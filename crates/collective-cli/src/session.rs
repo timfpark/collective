@@ -115,6 +115,13 @@ pub(super) fn tor_only() -> bool {
 }
 
 pub(super) fn run(operation: Operation<'_>) -> Result<Option<Vec<u8>>, Error> {
+    // Cargo builds the walkthrough's real binary without cfg(test). Pass the
+    // override unchanged through the registry checks; never retry the default.
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("COLLECTIVE_CONTROL_DIR") {
+        return run_in(Path::new(&root), operation, Preview);
+    }
+
     // One location per effective account, independent of the invoking
     // shell's working directory, HOME, TMPDIR or other configuration.
     #[cfg(target_os = "linux")]

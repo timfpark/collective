@@ -74,6 +74,8 @@ make, the alternatives we consider, and the trade-offs we accept along the way.
 
 You can [install and remove the experimental `collective` command](./crates/collective-cli/docs/external/README.md)
 without administrator access. On Linux and macOS,
+[open a page in four steps](./crates/collective-cli/docs/external/README.md#four-step-quickstart)
+using one public link.
 `collective serve <directory>` asks before sharing one frozen public snapshot
 with anyone on this machine, and `collective unserve` withdraws it.
 `collective open <link> <path>` reads one verified file from a public snapshot

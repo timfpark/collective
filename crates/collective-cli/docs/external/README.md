@@ -11,6 +11,46 @@ is for disposable public data in memory only. Loopback limits connections
 to this machine, not to your account. It offers no privacy, anonymity or
 durable storage. Private and Tor-only inputs are unsupported.
 
+## Four-step quickstart
+
+The publisher and visitor use separate accounts on one Linux or macOS
+machine. Start with no Collective sessions running.
+
+**Publisher, before the visit:** Put `1890` followed by one newline in
+`town/page-07.txt` and an unrelated public file in `town/archive/other.txt`.
+Run `collective serve ./town`. Review the path, files, size and audience,
+then type `y` to share. Keep that terminal open. Send only the link
+beginning with `collective://public/`, exactly as printed.
+
+**Visitor, in one terminal:**
+
+1. Install the trusted, ready-to-run `collective` executable by copying it
+   into a folder you own. If you copy it into your home folder, use
+   `~/collective` for `collective` below.
+2. Copy the publisher's one public link.
+3. Run `collective join '<link>'`, pasting the whole link between the
+   quotes. Leave it running. Look for `root verified`, `Donated: 0 B`
+   and `Peer listener: none | Serving: nothing`.
+4. At that same `reader>` prompt, enter the command after `Try:`. Here
+   it's `open town/page-07.txt`. The verified directory supplies the name.
+
+You should see `1890`. Only those four digits and the newline go to
+standard output. Check that `Joined` and `VERIFIED` on standard error
+both show the full root content identifier from the link. Joining fetched
+only the root directory; opening fetched only the page, not `archive/`.
+Afterward, Ctrl-D leaves the reader. Ctrl-C in the publisher's terminal
+ends sharing.
+
+**For contributors:** Reproduce the walkthrough from the repository root:
+
+```sh
+cargo test --locked -p collective-cli --test walkthrough
+```
+
+`./tools/check` runs it on every pull request. This checks the actions,
+not human completion time. [Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)
+remains inactive.
+
 ## Prepare a local build
 
 If you already have a trusted `collective` executable for your system, skip
@@ -24,7 +64,7 @@ cargo build --locked --release -p collective-cli --bin collective
 Cargo may need to download dependencies. Add `--offline` if the registry
 metadata and dependencies are cached.
 
-## Install and inspect
+## Optional: install and inspect a local build
 
 Installation needs only the executable, not Cargo, root access, a remote
 installer or a network connection. In a POSIX shell, copy it into a fresh
@@ -272,7 +312,8 @@ before using a redirected copy.
 ## Remove
 
 Stop any sessions first. Removing the executable does not stop a running
-process. Then remove the executable and its empty installation directory:
+process. Remove the copy you installed. If you used the separate preview
+directory above, remove it once empty:
 
 ```sh
 rm "$HOME/collective-preview/collective"
