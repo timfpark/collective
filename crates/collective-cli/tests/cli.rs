@@ -1,9 +1,26 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::process::{self, Command};
+use std::path::Path;
+use std::process::{self, Command, Output};
+use std::sync::{PoisonError, RwLock};
 
 const BIN: &str = env!("CARGO_BIN_EXE_collective");
+
+// Hold the write lock while copying a freshly created executable and the read
+// lock around every child spawn so concurrent Linux forks cannot inherit the
+// writable descriptor and trigger `ETXTBSY`.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+fn copy_executable(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> io::Result<u64> {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    fs::copy(source, destination)
+}
+
+fn run_command(command: &mut Command) -> io::Result<Output> {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    command.output()
+}
 
 #[test]
 fn clean_install_runs_without_setup_and_removes_completely() {
@@ -12,17 +29,18 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     let prefix = home.join("collective-preview");
     fs::create_dir(&prefix).unwrap();
     let executable = prefix.join(format!("collective{}", env::consts::EXE_SUFFIX));
-    fs::copy(BIN, &executable).expect("install standalone executable");
+    copy_executable(BIN, &executable).expect("install standalone executable");
 
     let run = |arg: &str| {
-        let output = Command::new(&executable)
-            .arg(arg)
-            .env_clear()
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .current_dir(&home)
-            .output()
-            .expect("run installed collective");
+        let output = run_command(
+            Command::new(&executable)
+                .arg(arg)
+                .env_clear()
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .current_dir(&home),
+        )
+        .expect("run installed collective");
         assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty());
         String::from_utf8(output.stdout).unwrap()
@@ -46,7 +64,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 }
 
 fn assert_rejected(args: &[&str], reason: &str) {
-    let output = Command::new(BIN).args(args).env_clear().output().unwrap();
+    let output = run_command(Command::new(BIN).args(args).env_clear()).unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
@@ -70,10 +88,8 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let output = Command::new(BIN)
-        .arg(OsStr::from_bytes(b"not-for-display\xff"))
-        .output()
-        .unwrap();
+    let output =
+        run_command(Command::new(BIN).arg(OsStr::from_bytes(b"not-for-display\xff"))).unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(
@@ -129,14 +145,15 @@ fn reader_commands_check_links_but_never_join_or_echo_input() {
 
 #[test]
 fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
-    let output = Command::new(BIN)
-        .args([
-            "join",
-            "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
-        ])
-        .env_clear()
-        .output()
-        .unwrap();
+    let output = run_command(
+        Command::new(BIN)
+            .args([
+                "join",
+                "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
+            ])
+            .env_clear(),
+    )
+    .unwrap();
     assert_eq!(output.status.code(), Some(5));
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
@@ -149,11 +166,7 @@ fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
 fn failed_output_reports_the_destination_error() {
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
-    let output = Command::new(BIN)
-        .arg("--version")
-        .stdout(writer)
-        .output()
-        .unwrap();
+    let output = run_command(Command::new(BIN).arg("--version").stdout(writer)).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8(output.stderr)
