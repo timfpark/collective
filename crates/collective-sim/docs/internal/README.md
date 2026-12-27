@@ -39,7 +39,8 @@ and pins together from `durable`.
   lifecycle transitions, partitions, fault rules, and telemetry queries.
 - [`transport`](../../src/network/transport.rs): `SimPeerTransport` binds
   requests and stream opens to one host boot. It races each call against
-  cancellation and its deadline.
+  cancellation and its deadline. Supply the sending slot as a source
+  label, never as proof for `PeerContext::peer_id`.
 - [`delivery`](../../src/network/delivery.rs): `prepare_call` checks the
   endpoints and registers the transfer. Each wire leg samples delay and
   loss and tracks received bytes as they arrive.

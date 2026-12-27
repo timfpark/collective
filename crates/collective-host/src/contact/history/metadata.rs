@@ -113,6 +113,7 @@ impl Host {
                 records.insert(peer, (identity.verification_key.clone(), record.clone()));
             }
         }
+        let closed = self.cancellation_token().child_token();
         Ok(ContactHistory {
             host: self,
             recovery,
@@ -125,12 +126,12 @@ impl Host {
                 verifier.clone(),
                 clock,
                 records,
-            ),
+            )
+            .with_lifetime(closed.clone()),
             verifier,
             identities,
-            generations: BTreeMap::new(),
             serving: None,
-            closed: self.cancellation_token().child_token(),
+            closed,
         })
     }
 }

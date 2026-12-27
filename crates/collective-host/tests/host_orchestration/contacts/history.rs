@@ -14,9 +14,10 @@ use collective_host::{Host, HostConfig, PublishError};
 use collective_runtime::DurationNs;
 use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore};
 use collective_transport::{
-    Bytes, ContactBody, ContactEndpoint, ContactError, ContactLimits, ContactPurpose,
-    ContactRecord, ContactRevision, ContactScope, ContactTimeNs, ContactUpdate, ContactVerifier,
-    EndpointDescriptor, Freshness, PeerId, ScopedPeer, ServingRole, TransportKind,
+    BoxChunkStream, Bytes, ContactBody, ContactEndpoint, ContactError, ContactLimits,
+    ContactPurpose, ContactRecord, ContactRevision, ContactScope, ContactTimeNs, ContactUpdate,
+    ContactVerifier, EndpointDescriptor, Freshness, PeerId, ScopedPeer, ServingRole,
+    TransportError, TransportKind,
 };
 
 use crate::harness::{ControllableStore, TestNet, block_on_ready};
@@ -522,12 +523,26 @@ fn only_one_dual_signed_next_step_can_move_a_lineage_and_never_its_grants() {
             );
         }
         assert!(!route.cancellation().is_cancelled());
+        let mut stream =
+            route
+                .session_route()
+                .validity()
+                .clone()
+                .guard_stream(BoxChunkStream::from_chunks([Ok(Bytes::from_static(
+                    b"pending",
+                ))]));
         let rotation = proof.rotate(&old, &successor, 8, 82);
         assert_eq!(
             book.receive(&old, &rotation, time(82)).await,
             Ok(Decision::Rotated)
         );
         assert!(route.cancellation().is_cancelled());
+        assert_eq!(
+            stream.next_chunk().await,
+            Some(Err(TransportError::Cancelled))
+        );
+        assert!(unaffected.session_route().is_current());
+        assert!(helping.session_route().is_current());
         assert_eq!(book.identity(&old).unwrap().last_service, None);
         assert_eq!(
             book.identity(&successor).unwrap().last_service,
@@ -822,8 +837,15 @@ fn issuance_waits_for_flush_and_consent_never_returns_on_restart_or_rotation() {
             issue.await.unwrap();
         }
         assert!(emitted.get());
+        let serving = book.serving_route(&old, time(10)).await.unwrap();
+        assert!(serving.is_current());
         book.stop_serving();
         assert!(consent.is_cancelled());
+        assert!(!serving.is_current());
+        assert_eq!(
+            book.serving_route(&old, time(10)).await.err(),
+            Some(HistoryError::NoConsent)
+        );
         drop(book);
         memory.simulate_crash();
 
@@ -850,6 +872,10 @@ fn issuance_waits_for_flush_and_consent_never_returns_on_restart_or_rotation() {
             Err(HistoryError::NoConsent)
         );
         let consent = book.consent_to_serve(&old, time(12)).await.unwrap();
+        assert_eq!(
+            book.serving_route(&old, time(12)).await.err(),
+            Some(ContactError::FreshEvidenceRequired.into()),
+        );
         assert_eq!(
             book.issue(
                 &old,

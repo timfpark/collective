@@ -16,8 +16,9 @@ without dialing.
 Pass each [`AcceptedStream`](../../../collective-transport/src/dialer.rs)
 to [`serve_connection`](../../src/server.rs). Share the handler, monotonic
 clock, connection semaphore and shutdown token across calls. Only the
-accepting transport can supply an authenticated peer ID. HTTP headers are
-never credentials.
+accepting transport can supply [verified caller proof](../../../collective-transport/docs/external/README.md#use-a-scoped-connection).
+HTTP headers are never credentials. Scoped invalidation ends pending
+server work and reuse. This does not authenticate the HTTP client pool.
 
 ## Loopback TCP
 

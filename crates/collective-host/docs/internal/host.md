@@ -45,8 +45,9 @@ timeout leaves the original order intact.
   again before accepting them. Cache reachability, never a session.
 - [`incoming`](../../src/contact/incoming.rs) admits and charges each request
   before sampling volunteers. Bound work per caller and overall, keeping room for
-  anonymous public readers. Withdrawal cancels only that role; host
-  shutdown cancels both.
+  anonymous public readers. `IncomingSession` lets the discovery experiment
+  supply its own caller checks without issuing collection credentials.
+  Withdrawal cancels only that role; host shutdown cancels both.
 
 ## Contact history
 
@@ -62,7 +63,9 @@ timeout leaves the original order intact.
   statement at the same revision—across contact, withdrawal and rotation
   purposes—freezes the active key or suspends the live end of a rotated
   lineage, even after another rotation.
-- [`history`](../../src/contact/history/mod.rs) cancels attempts on
-  invalidation. Only the time of verified service follows a proven
+- [`history`](../../src/contact/history/mod.rs) uses the transport's
+  live generation for both attempt cancellation and session checks.
+  Serving routes additionally require the local consent token. Only
+  the time of verified service follows a proven
   rotation. Never copy sessions, permissions, balances or replica claims.
   Multiple names are not evidence of independent storage.

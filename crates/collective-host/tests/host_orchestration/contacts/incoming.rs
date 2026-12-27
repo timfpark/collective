@@ -1,6 +1,6 @@
 use std::future::ready;
 
-use collective_host::contact::IncomingLimits;
+use collective_host::contact::{IncomingLimits, IncomingSession};
 use collective_transport::PeerContext;
 
 use super::*;
@@ -16,8 +16,30 @@ const INCOMING: IncomingLimits = IncomingLimits {
     max_concurrent: 2,
 };
 
-fn caller(peer: u64) -> PeerContext {
-    PeerContext::authenticated(id(peer), TransportKind::DirectTcp, CancellationToken::new())
+struct SuppliedSession(PeerContext, Option<PeerId>);
+
+impl IncomingSession for SuppliedSession {
+    fn context(&self) -> &PeerContext {
+        &self.0
+    }
+
+    fn caller(&self, _: Pool, _: &PeerId) -> Result<Option<&PeerId>, TransportError> {
+        Ok(self.1.as_ref())
+    }
+}
+
+fn caller(peer: u64) -> SuppliedSession {
+    SuppliedSession(
+        PeerContext::new(TransportKind::DirectTcp, CancellationToken::new()),
+        Some(id(peer)),
+    )
+}
+
+fn member(peer: u64) -> SuppliedSession {
+    SuppliedSession(
+        PeerContext::new(TransportKind::Tor, CancellationToken::new()),
+        Some(id(peer)),
+    )
 }
 
 #[test]
@@ -69,12 +91,13 @@ fn private_and_oversized_probes_are_denied_before_sampling() {
             Arc::new(gate),
         )
         .unwrap();
-    let member =
-        |peer| PeerContext::authenticated(id(peer), TransportKind::Tor, CancellationToken::new());
     for (scope, sender, len) in [
         (
             pool,
-            PeerContext::new(TransportKind::Tor, CancellationToken::new()),
+            SuppliedSession(
+                PeerContext::new(TransportKind::Tor, CancellationToken::new()),
+                None,
+            ),
             1,
         ),
         (pool, member(1), 1),
@@ -102,7 +125,7 @@ fn one_caller_cannot_occupy_every_slot_or_spend_the_anonymous_reserve() {
         .unwrap();
     let first = caller(1);
     let anonymous = PeerContext::new(TransportKind::DirectTcp, CancellationToken::new());
-    let request = |peer: &PeerContext| {
+    let request = |peer: &dyn IncomingSession| {
         block_on_ready(service.reply(Pool::Public, peer, 8, |_| ready(Ok(&[][..]))))
     };
     let mut active = pin!(service.reply(Pool::Public, &first, 8, |_| pending()));
@@ -188,8 +211,6 @@ fn denied_private_outsiders_do_not_consume_rate_limit_or_turn_into_overload() {
             Arc::new(gate),
         )
         .unwrap();
-    let member =
-        |peer| PeerContext::authenticated(id(peer), TransportKind::Tor, CancellationToken::new());
     for peer in [1, 1, 1, 2, 2, 2] {
         let result = block_on_ready(service.reply(pool, &member(peer), 1, |_| async {
             panic!("denied outsider reached the volunteer list")

@@ -21,12 +21,21 @@ collection and shard protocols:
 
 ## Living collections
 
-Use [`Host::new_for_collection`](../../src/collection/wire/scope.rs) with
-a verifier and one `CollectionScope`. Public Commons is open. A Private
-Community requires a local invitation pool of authenticated peer IDs,
-including this host. Use a separate identity, transport and store per
-privacy scope. Register `peer_handler()` and keep the host alive.
-`Host::new` does not enable these operations.
+Use [`Host::new_for_collection`](../../src/collection/wire/scope.rs) with a
+collection signature verifier and `CollectionScope::new(id, pool)`. Supply
+a [verified channel](../../../collective-transport/docs/external/README.md#use-a-scoped-connection)
+using the collection ID's canonical bytes as the local window tag.
+Private calls require an authorized introduction and current mutual
+admission, not a configured peer list. Use a separate identity, transport
+and store per privacy scope. `Host::new` does not enable these operations.
+
+The default is outbound only. To serve, opt in with
+[`with_share`](../../src/collection/wire/share.rs), a `SessionAcceptor`,
+limits and a local decision for each operation and resource. Register
+`peer_handler()` and keep the host alive. Anonymous public readers can
+only fetch confirmed objects. A private blind helper can serve verified
+bytes by CID without a read key. Revoke a resource grant to interrupt
+its transfers or withdraw the listener to end the entire share.
 
 Choose a peer explicitly. The [client](../../src/collection/wire/client.rs)
 verifies replies before the caller decides whether to retain them:

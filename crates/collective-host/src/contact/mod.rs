@@ -19,7 +19,8 @@ use collective_transport::{EndpointDescriptor, PeerId, RoutingPolicy, TransportE
 
 use crate::Host;
 
-pub use incoming::{IncomingLimits, Introducer};
+pub use collective_transport::Permission;
+pub use incoming::{IncomingLimits, IncomingSession, Introducer};
 pub use search::{ContactPolicy, Neighbor, SearchLimits, SearchOutcome, SearchReport, SourceUsage};
 
 /// `Private` carries a local handle for one invited community, not a read
@@ -82,21 +83,6 @@ pub struct ContactBounds {
     pub max_referrals: usize,
     /// Maximum age measured from issue, including time spent offline.
     pub lifetime: DurationNs,
-}
-
-/// A local authorization or a session-bound proof. Cancel `revoked` when
-/// learning of a withdrawal, changed binding or loss of admission. The
-/// signal belongs to this permission, not every role on the machine.
-#[derive(Clone)]
-pub struct Permission {
-    pub until: InstantNs,
-    pub revoked: CancellationToken,
-}
-
-impl Permission {
-    fn current(&self, now: InstantNs) -> bool {
-        now < self.until && !self.revoked.is_cancelled()
-    }
 }
 
 #[derive(Clone, Copy)]

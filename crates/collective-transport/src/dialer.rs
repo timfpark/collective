@@ -15,6 +15,7 @@ use futures_io::{AsyncRead, AsyncWrite};
 
 use crate::address::{EndpointDescriptor, PeerContext, PeerId, TransportKind};
 use crate::error::TransportError;
+use crate::session::{ChannelBinding, ClientIdentity, SessionAcceptor, SessionProofs};
 
 /// Runtime-neutral bidirectional async byte stream combining
 /// [`futures_io::AsyncRead`] and [`futures_io::AsyncWrite`].
@@ -45,13 +46,8 @@ where
 /// Incoming bidirectional async byte stream accepted by a [`StreamListener`]
 /// paired with transport-neutral caller metadata.
 pub struct AcceptedStream {
-    /// Accepted bidirectional async byte stream.
-    pub stream: BoxAsyncStream,
-    /// Coarse transport kind that accepted this connection.
-    pub transport: TransportKind,
-    /// Authenticated logical peer identifier, if already established at the
-    /// stream layer (for example, via mutual TLS or onion client auth).
-    pub peer_id: Option<PeerId>,
+    stream: BoxAsyncStream,
+    context: PeerContext,
 }
 
 impl AcceptedStream {
@@ -60,31 +56,57 @@ impl AcceptedStream {
     pub fn new(stream: BoxAsyncStream, transport: TransportKind) -> Self {
         Self {
             stream,
-            transport,
-            peer_id: None,
+            context: PeerContext::new(transport, CancellationToken::new()),
         }
     }
 
-    /// Attach an authenticated logical [`PeerId`] to this accepted stream.
+    /// Consume the stream on failure. In particular, a bad optional caller
+    /// proof cannot be retried as an anonymous public request.
+    pub fn authenticate(
+        mut self,
+        listener: &SessionAcceptor,
+        client: ClientIdentity,
+        channel: &ChannelBinding,
+        proofs: &SessionProofs,
+    ) -> Result<Self, TransportError> {
+        if self.context.session().is_some()
+            || self.transport() != channel.endpoint.descriptor.kind()
+        {
+            channel.disconnected.cancel();
+            return Err(TransportError::Rejected);
+        }
+        self.context = listener.accept(client, channel, proofs, self.context.cancel().clone())?;
+        Ok(self)
+    }
+
     #[must_use]
-    pub fn with_peer_id(mut self, peer_id: Option<PeerId>) -> Self {
-        self.peer_id = peer_id;
-        self
+    pub fn transport(&self) -> TransportKind {
+        self.context.transport()
+    }
+
+    #[must_use]
+    pub fn peer_id(&self) -> Option<&PeerId> {
+        self.context.peer_id()
+    }
+
+    /// Hand the byte stream to framing after deriving its connection context.
+    #[must_use]
+    pub fn into_stream(self) -> BoxAsyncStream {
+        self.stream
     }
 
     /// Build a transport-neutral [`PeerContext`] for requests arriving on this
     /// accepted stream.
     #[must_use]
     pub fn peer_context(&self, cancel: CancellationToken) -> PeerContext {
-        PeerContext::new(self.transport, cancel).with_peer_id(self.peer_id.clone())
+        self.context.with_cancel(cancel)
     }
 }
 
 impl fmt::Debug for AcceptedStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AcceptedStream")
-            .field("transport", &self.transport)
-            .field("peer_id", &self.peer_id)
+            .field("context", &self.context)
             .finish_non_exhaustive()
     }
 }

@@ -41,8 +41,10 @@ control-vs-payload wire splits.
 
 The [living collection tests](../../tests/collection_wire_sim.rs) replay
 explicit peer pulls on direct and Tor links, including rollback, proof relay,
-rotation and private-pool admission. They audit request and reply bytes
-without enabling discovery, `head_discovery_time_s` or new Stage 2 workloads.
+rotation and private-pool admission. A [test-only adapter](../../../collective-transport/tests/support/sessions.rs)
+binds proofs to channels before any pulls. The simulator slot only selects
+the channel. These tests audit request and reply bytes without enabling
+discovery, `head_discovery_time_s` or new Stage 2 workloads.
 
 ## Follow a first-peer search
 

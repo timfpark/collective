@@ -15,12 +15,20 @@ use collective_runtime::BoxFuture;
 use crate::address::{OperationId, PeerContext, PeerId};
 use crate::error::TransportError;
 use crate::options::{CallOptions, StreamOptions};
+use crate::router::{RoutedSession, SessionQuery};
 use crate::stream::BoxChunkStream;
 
 /// Object-safe outbound peer networking contract implemented by every
 /// transport backend, [`crate::TransportRouter`], and runtime-neutral
 /// middleware decorator (ADR 0006).
 pub trait PeerTransport: Send + Sync {
+    /// Return an already checked channel, never a name or a hint. Scoped
+    /// consumers dispatch on the returned session itself, not on `self`.
+    /// Address-only transports have no such channel.
+    fn scoped_session(&self, _query: SessionQuery<'_>) -> Option<RoutedSession> {
+        None
+    }
+
     /// Execute a bounded request-response exchange with `peer`.
     ///
     /// Implementations must enforce `opts.timeout`, `opts.max_response_bytes`
@@ -58,6 +66,10 @@ pub trait PeerTransport: Send + Sync {
 }
 
 impl<T: PeerTransport + ?Sized> PeerTransport for &T {
+    fn scoped_session(&self, query: SessionQuery<'_>) -> Option<RoutedSession> {
+        (**self).scoped_session(query)
+    }
+
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -80,6 +92,10 @@ impl<T: PeerTransport + ?Sized> PeerTransport for &T {
 }
 
 impl<T: PeerTransport + ?Sized> PeerTransport for Box<T> {
+    fn scoped_session(&self, query: SessionQuery<'_>) -> Option<RoutedSession> {
+        (**self).scoped_session(query)
+    }
+
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -102,6 +118,10 @@ impl<T: PeerTransport + ?Sized> PeerTransport for Box<T> {
 }
 
 impl<T: PeerTransport + ?Sized> PeerTransport for Arc<T> {
+    fn scoped_session(&self, query: SessionQuery<'_>) -> Option<RoutedSession> {
+        (**self).scoped_session(query)
+    }
+
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -127,8 +147,8 @@ impl<T: PeerTransport + ?Sized> PeerTransport for Arc<T> {
 /// code and registered with simulated, direct HTTP, and Tor listeners
 /// (ADR 0006).
 ///
-/// A dual-transport host registers the exact same `PeerHandler` instance with
-/// both its direct TCP listener and its Tor onion-service listener.
+/// Register distinct scoped handlers for direct, Tor-only and private
+/// listeners. A transport's source label cannot authenticate a caller.
 ///
 /// # Transport-edge obligation
 ///

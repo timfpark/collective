@@ -484,15 +484,23 @@ impl fmt::Display for ReachabilityMode {
 /// Transport-neutral inbound caller context supplied to [`crate::PeerHandler`]
 /// (ADR 0006).
 ///
-/// Carries the caller's logical [`PeerId`] once authenticated (never a raw IP
-/// address, socket address, or `.onion` string), the coarse [`TransportKind`]
-/// that delivered the call, and a cancellation token tied to the request or
-/// stream lifecycle.
-#[derive(Clone, Debug)]
+/// Only a [`crate::SessionAcceptor`] can establish a caller. A simulator
+/// slot, source hint or header is never an authenticated identity.
+#[derive(Clone)]
 pub struct PeerContext {
-    peer_id: Option<PeerId>,
+    source: Option<PeerId>,
+    verified: Option<(crate::SessionAcceptor, crate::VerifiedSession)>,
     transport: TransportKind,
     cancel: CancellationToken,
+}
+
+impl fmt::Debug for PeerContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerContext")
+            .field("transport", &self.transport)
+            .field("verified_session", &self.verified.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PeerContext {
@@ -500,38 +508,82 @@ impl PeerContext {
     #[must_use]
     pub fn new(transport: TransportKind, cancel: CancellationToken) -> Self {
         Self {
-            peer_id: None,
+            source: None,
+            verified: None,
             transport,
             cancel,
         }
     }
 
-    /// Create an authenticated inbound [`PeerContext`] with a logical
-    /// [`PeerId`].
-    #[must_use]
-    pub fn authenticated(
-        peer_id: PeerId,
-        transport: TransportKind,
+    pub(crate) fn verified(
+        listener: crate::SessionAcceptor,
+        session: crate::VerifiedSession,
         cancel: CancellationToken,
     ) -> Self {
         Self {
-            peer_id: Some(peer_id),
-            transport,
+            source: None,
+            transport: session.server().scope.transport(),
+            verified: Some((listener, session)),
             cancel,
         }
     }
 
-    /// Attach or replace the authenticated logical [`PeerId`].
+    /// Label an in-memory channel for simulation accounting. This cannot
+    /// change the caller or confer any session rights.
     #[must_use]
-    pub fn with_peer_id(mut self, peer_id: Option<PeerId>) -> Self {
-        self.peer_id = peer_id;
+    pub fn with_source(mut self, source: Option<PeerId>) -> Self {
+        self.source = source;
         self
     }
 
-    /// Return the authenticated logical [`PeerId`], if known.
+    #[must_use]
+    pub fn source(&self) -> Option<&PeerId> {
+        self.source.as_ref()
+    }
+
+    /// Only a proof from the caller can populate this, not the server's
+    /// proof or even the client's proposed name in the transcript.
     #[must_use]
     pub fn peer_id(&self) -> Option<&PeerId> {
-        self.peer_id.as_ref()
+        self.session()?.caller()
+    }
+
+    /// Retain the original evidence even on expiry. An invalid session
+    /// must be rejected, never reclassified as anonymous.
+    #[must_use]
+    pub fn session(&self) -> Option<&crate::VerifiedSession> {
+        self.verified.as_ref().map(|(_, session)| session)
+    }
+
+    pub fn admitted_by(
+        &self,
+        expected: &crate::SessionAcceptor,
+    ) -> Result<&crate::VerifiedSession, crate::TransportError> {
+        let (listener, session) = self
+            .verified
+            .as_ref()
+            .ok_or(crate::TransportError::Rejected)?;
+        if !expected.same_listener(listener) {
+            return Err(crate::TransportError::Rejected);
+        }
+        self.check()?;
+        Ok(session)
+    }
+
+    /// A separate call on this connection, with its own cancellation scope.
+    #[must_use]
+    pub fn child(&self) -> Self {
+        Self {
+            cancel: self.cancel.child_token(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_cancel(&self, cancel: CancellationToken) -> Self {
+        Self {
+            cancel,
+            ..self.clone()
+        }
     }
 
     /// Return the coarse [`TransportKind`] over which this call arrived.
@@ -550,6 +602,16 @@ impl PeerContext {
     /// Return `true` if this inbound call has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+        self.check().is_err()
+    }
+
+    pub fn check(&self) -> Result<(), crate::TransportError> {
+        if self.cancel.is_cancelled() {
+            return Err(crate::TransportError::Cancelled);
+        }
+        if let Some(session) = self.session() {
+            session.check()?;
+        }
+        Ok(())
     }
 }

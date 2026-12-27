@@ -583,11 +583,8 @@ async fn execute_request(
     // it immediately even if the caller's task is frozen in sleep.
     let handler_cancel = prepared.target_host_cancel.child_token();
     prepared.lease.set_handler_cancel(handler_cancel.clone())?;
-    let ctx = PeerContext::authenticated(
-        prepared.from_peer.clone(),
-        prepared.transport_kind,
-        handler_cancel.clone(),
-    );
+    let ctx = PeerContext::new(prepared.transport_kind, handler_cancel.clone())
+        .with_source(Some(prepared.from_peer.clone()));
 
     let mut guarded_handler = CancelFirstFuture::new(
         handler_cancel.drop_guard(),
@@ -841,11 +838,8 @@ async fn execute_open_stream(
             let handler = network.lookup_target_handler(prepared.to_host)?;
             network.record_stream_received(prepared.to_host);
             prepared.lease.set_handler_cancel(handler_cancel.clone())?;
-            let ctx = PeerContext::authenticated(
-                prepared.from_peer.clone(),
-                prepared.transport_kind,
-                handler_cancel.clone(),
-            );
+            let ctx = PeerContext::new(prepared.transport_kind, handler_cancel.clone())
+                .with_source(Some(prepared.from_peer.clone()));
             let mut guarded_open = CancelFirstFuture::new(
                 handler_cancel.drop_guard(),
                 handler.handle_stream(&ctx, op, payload),

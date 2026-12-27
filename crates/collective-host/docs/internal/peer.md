@@ -19,10 +19,15 @@
 
 ## Living collection dispatch
 
-- [`scope.rs`](../../src/collection/wire/scope.rs) binds an endpoint to one
-  collection before registration. Gate private calls before dialing and use
-  `PeerContext::peer_id` before inbound dispatch, including object probes and
-  streams. Never infer admission from known peers, request bytes or read keys.
+- [`scope.rs`](../../src/collection/wire/scope.rs) gates all outbound paths
+  below the typed protocols. Select an established session by pool,
+  collection, destination and outbound role. Never dispatch on a fallback
+  transport. Standalone clients use the same gate.
+- [`share.rs`](../../src/collection/wire/share.rs) checks the accepting
+  listener, live admission, operation, decoded resource, consent and limits
+  before storage access. Keep cancellation, byte limits and the concurrency
+  slot through the last stream pull. Never infer authority from a source
+  label, request bytes or read keys.
 - [All four calls](../../src/collection/wire/mod.rs) are control traffic.
   The [handler](../../src/collection/wire/handler.rs) holds the write permit
   only for local reads. Rebuild proof evidence at the requested position,

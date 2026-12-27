@@ -1,14 +1,17 @@
 //! Explicit, multi-hop pulls over real simulated transports. These are not
 //! background discovery workloads and do not contribute scorecard samples.
 
-use std::collections::BTreeSet;
+#[path = "../../collective-transport/tests/support/sessions.rs"]
+mod sessions;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use collective_host::{
     CollectionPeerError, CollectionScope, CollectionStateError, CollectionVerifier, CommitOptions,
     FetchedGovernanceConflict, HeadRejection, Host, HostCapabilities, HostConfig,
-    OP_GET_SIGNED_HEAD, ObjectEncryption, PublishAccessEnvelope, is_collection_control_operation,
-    is_control_operation, is_payload_operation,
+    OP_GET_SIGNED_HEAD, ObjectEncryption, PublishAccessEnvelope, ShareLimits, ShareResource,
+    is_collection_control_operation, is_control_operation, is_payload_operation,
 };
 use collective_object::{
     Cid, CollectionBounds, CollectionError, CollectionId, CollectionIdVersion, CompressionCodec,
@@ -19,14 +22,15 @@ use collective_object::{
     decode_governance_fork_conflict, encode_signed_head, policy_endorsement_signing_transcript,
     signed_head_signing_transcript,
 };
-use collective_runtime::BoxFuture;
+use collective_runtime::{BoxFuture, CancellationToken, DurationNs, InstantNs};
 use collective_sim::{
     HostConfig as SimHostConfig, HostId, LinkProfile, NetworkProfile, SimConfig, SimPeerTransport,
     Simulator, TorCircuitProfile, TraceFingerprint,
 };
 use collective_transport::{
-    BoxChunkStream, Bytes, CallOptions, OperationId, PeerId, PeerTransport, ReachabilityMode,
-    StreamOptions, TransportError,
+    BoxChunkStream, Bytes, CallOptions, ContactScope, OperationId, PeerId, PeerTransport,
+    Permission, ReachabilityMode, RoutedSession, ScopedPeer, ServingRole, StreamOptions,
+    TransportError,
 };
 
 const GENESIS: &[u8] = include_bytes!(
@@ -98,13 +102,22 @@ struct Frame {
     bytes: Bytes,
 }
 
+#[derive(Clone)]
 struct ObservedTransport {
     caller: PeerId,
     inner: SimPeerTransport,
     frames: Arc<Mutex<Vec<Frame>>>,
+    sessions: BTreeMap<PeerId, RoutedSession>,
 }
 
 impl PeerTransport for ObservedTransport {
+    fn scoped_session(
+        &self,
+        query: collective_transport::SessionQuery<'_>,
+    ) -> Option<RoutedSession> {
+        self.sessions.get(query.peer)?.scoped_session(query)
+    }
+
     fn request<'a>(
         &'a self,
         peer: &'a PeerId,
@@ -465,7 +478,7 @@ fn run(private: bool) -> TraceFingerprint {
     .unwrap();
     let pool: BTreeSet<_> = (0..4).map(|i| HostId::new(i).to_peer_id()).collect();
     let frames = Arc::new(Mutex::new(Vec::new()));
-    let hosts = std::array::from_fn(|i| {
+    let endpoints: [_; 5] = std::array::from_fn(|i| {
         let ctx = sim
             .add_host(
                 SimHostConfig::new(4 * 1024 * 1024)
@@ -474,33 +487,84 @@ fn run(private: bool) -> TraceFingerprint {
             )
             .unwrap();
         let scope = if private && i < 4 {
-            CollectionScope::private_community(id.clone(), pool.clone())
+            ContactScope::Private(7)
         } else {
-            CollectionScope::public_commons(id.clone())
+            ContactScope::PublicDirect
         };
-        let transport = ObservedTransport {
-            caller: ctx.peer_id().clone(),
-            inner: ctx.transport().clone(),
-            frames: frames.clone(),
-        };
-        let host = Host::new_for_collection(
-            HostConfig::new(ctx.peer_id().clone())
-                .with_known_peers((0..5).map(|i| HostId::new(i).to_peer_id())),
-            HostCapabilities::new(
-                ctx.clock_arc(),
-                ctx.rng_source_arc(),
-                ctx.tasks().child_group(),
-                Arc::new(transport),
-                ctx.store_arc(),
-            ),
+        let server = ScopedPeer {
             scope,
-            Arc::new(Verify),
-        )
-        .unwrap();
-        assert!(ctx.register_handler(host.peer_handler()));
-        host
+            role: ServingRole::Server,
+            peer_id: ctx.peer_id().clone(),
+        };
+        let service = sessions::Service::new(ctx.clock_arc(), server);
+        (ctx, service)
     });
-    let (keys, first) = sim.block_on(exercise(hosts, id, private)).unwrap();
+    let log = frames.clone();
+    let (keys, first) = sim
+        .block_on(async move {
+            let mut hosts = Vec::new();
+            for (ctx, service) in &endpoints {
+                let pool = service.listener.server().scope;
+                let mut transport = ObservedTransport {
+                    caller: ctx.peer_id().clone(),
+                    inner: ctx.transport().clone(),
+                    frames: log.clone(),
+                    sessions: BTreeMap::new(),
+                };
+                let wire = Arc::new(transport.clone());
+                for (remote, other) in &endpoints {
+                    if ctx.peer_id() != remote.peer_id() && other.listener.server().scope == pool {
+                        let channel = other
+                            .connect(
+                                Some(ctx.peer_id().clone()),
+                                id.as_canonical_bytes(),
+                                wire.clone(),
+                                true,
+                            )
+                            .await
+                            .unwrap();
+                        transport.sessions.insert(remote.peer_id().clone(), channel);
+                    }
+                }
+                let scope = CollectionScope::new(id.clone(), pool)
+                    .with_share(
+                        service.listener.clone(),
+                        ShareLimits {
+                            max_request_bytes: 4096,
+                            max_response_bytes: 4 * 1024 * 1024,
+                            max_stream_bytes: 0,
+                            max_concurrent: 1,
+                        },
+                        |request| {
+                            matches!(request.resource, ShareResource::Collection(_)).then(|| {
+                                Permission {
+                                    until: InstantNs(DurationNs::from_hours(1).0),
+                                    revoked: CancellationToken::new(),
+                                }
+                            })
+                        },
+                    )
+                    .unwrap();
+                let host = Host::new_for_collection(
+                    HostConfig::new(ctx.peer_id().clone())
+                        .with_known_peers((0..5).map(|i| HostId::new(i).to_peer_id())),
+                    HostCapabilities::new(
+                        ctx.clock_arc(),
+                        ctx.rng_source_arc(),
+                        ctx.tasks().child_group(),
+                        Arc::new(transport),
+                        ctx.store_arc(),
+                    ),
+                    scope,
+                    Arc::new(Verify),
+                )
+                .unwrap();
+                assert!(ctx.register_handler(service.handler(host.peer_handler())));
+                hosts.push(host);
+            }
+            exercise(hosts.try_into().unwrap(), id, private).await
+        })
+        .unwrap();
     let frames = frames.lock().unwrap();
     let mut seen = BTreeSet::new();
     let mut first_sources = BTreeSet::new();

@@ -27,7 +27,7 @@ impl CollectionService {
         let host = self.host.upgrade().ok_or(TransportError::Cancelled)?;
         let (id, request) = CollectionRequest::decode(op, payload, host.config.policy)
             .map_err(|_| TransportError::Rejected)?;
-        if &id != self.access.scope.collection_id() {
+        if id != self.access.id {
             return Err(TransportError::Rejected);
         }
         match select_biased(
@@ -48,7 +48,7 @@ impl CollectionService {
     ) -> Result<Bytes, CollectionStateError> {
         let _permit = host.acquire_storage_write_permit().await?;
         let verifier = self.access.verifier.as_ref();
-        let id = self.access.scope.collection_id();
+        let id = &self.access.id;
         let policy = host.config.policy;
         let mut state = host.load_policies_locked(id, verifier).await?;
         let chain = &state.policy_chain;

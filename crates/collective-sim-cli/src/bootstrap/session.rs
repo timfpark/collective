@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use collective_host::contact::{
-    Action, Admission, Contact, ContactCall, IncomingLimits, Introducer, Neighbor, Permission,
-    Pool, Referrals, Restrictions, ScopedSession, ScopedSessions,
+    Action, Admission, Contact, ContactCall, IncomingLimits, IncomingSession, Introducer, Neighbor,
+    Permission, Pool, Referrals, Restrictions, ScopedSession, ScopedSessions,
 };
 use collective_host::{Host, OP_GET_OBJECT, OP_HAS_OBJECT};
 use collective_runtime::{BoxFuture, CancellationToken, Clock, DurationNs, InstantNs};
@@ -99,22 +99,38 @@ pub(super) struct Gate {
     pub approved_caller: Option<CallerProof>,
 }
 
+struct Caller<'a> {
+    context: PeerContext,
+    proof: Option<&'a CallerProof>,
+}
+
+impl IncomingSession for Caller<'_> {
+    fn context(&self) -> &PeerContext {
+        &self.context
+    }
+
+    fn caller(&self, _: Pool, _: &PeerId) -> Result<Option<&PeerId>, TransportError> {
+        Ok(self.proof.map(|proof| &proof.principal))
+    }
+}
+
 impl Gate {
-    fn inbound(&self, ctx: &PeerContext) -> Result<PeerContext, TransportError> {
+    fn inbound(&self, ctx: &PeerContext) -> Result<Caller<'_>, TransportError> {
         if ctx.transport() != super::path(self.pool) {
             return Err(Rejected);
         }
-        let mut caller = PeerContext::new(super::route(self.pool), ctx.cancel().clone());
         if matches!(self.pool, Pool::Private(_)) {
             // A slot can identify which simulated channel this is, but never
             // supply its admission or the principal seen by the host.
             let proof = self.approved_caller.as_ref().ok_or(Rejected)?;
-            if ctx.peer_id() != Some(&proof.channel) {
+            if ctx.source() != Some(&proof.channel) {
                 return Err(Rejected);
             }
-            caller = caller.with_peer_id(Some(proof.principal.clone()));
         }
-        Ok(caller)
+        Ok(Caller {
+            context: PeerContext::new(super::route(self.pool), ctx.cancel().clone()),
+            proof: self.approved_caller.as_ref(),
+        })
     }
 }
 
@@ -449,7 +465,7 @@ impl PeerHandler for Server {
             self.objects
                 .as_ref()
                 .ok_or(Rejected)?
-                .handle_request(&caller, op, payload.slice(HEADER..))
+                .handle_request(&caller.context, op, payload.slice(HEADER..))
                 .await
         })
     }

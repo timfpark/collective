@@ -69,12 +69,14 @@ uncertain checkpoint cannot establish the last issued revision.
   trustworthy time and newly issued evidence.
 - [`receive`](../../src/contact/history/changes.rs) checks signed moves,
   rotations and withdrawals. After eviction or restart, present the signed
-  contact again. `resolve` gives a route to try, not a session. A successor
-  needs its own contact, live proof and admission.
+  contact again. Pass `resolve`'s `Route::session_route()` to the
+  [scoped router](../../../collective-transport/docs/external/README.md#use-a-scoped-connection).
+  A successor needs its own contact, live proof and admission.
 - `consent_to_serve` is an explicit local choice. `issue` passes a local
   update to the emitter only after flush. `stop_serving` cancels consent
-  immediately. Restarting never restores it. Use `retire` on loss or
-  suspected compromise, not a timeout.
+  immediately, including sessions using the issued `serving_route`.
+  Restarting never restores consent. Use `retire` on loss or suspected
+  compromise, not a timeout.
 
 These are injected checks and local metadata, not key storage, a live
 handshake or a change to the public, in-memory loopback preview.

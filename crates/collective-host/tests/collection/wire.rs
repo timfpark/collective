@@ -1,22 +1,70 @@
 //! ADR 0013 peer-boundary checks using the real draft codecs and loopback.
 
+#[path = "../../../collective-transport/tests/support/sessions.rs"]
+mod sessions;
+
 use super::*;
 use collective_host::{
-    CollectionPeerError, CollectionRequest, CollectionScope, MAX_COLLECTION_REQUEST_BYTES,
-    MAX_POLICY_RECORD_BYTES, MAX_SIGNED_HEAD_RESPONSE_BYTES, OP_GET_EQUIVOCATION_PROOF,
-    OP_GET_GOVERNANCE_CONFLICT, OP_GET_POLICY_CHAIN, OP_GET_SIGNED_HEAD,
-    PEER_WIRE_VERSION_DRAFT_V1, POLICIES_PER_PAGE, PeerClient, PeerClientError,
-    is_control_operation, is_payload_operation,
+    CollectionPeerError, CollectionRequest, CollectionScope, HasObjectRequest,
+    MAX_COLLECTION_REQUEST_BYTES, MAX_POLICY_RECORD_BYTES, MAX_SIGNED_HEAD_RESPONSE_BYTES,
+    OP_GET_EQUIVOCATION_PROOF, OP_GET_GOVERNANCE_CONFLICT, OP_GET_OBJECT, OP_GET_POLICY_CHAIN,
+    OP_GET_SIGNED_HEAD, OP_HAS_OBJECT, PEER_WIRE_VERSION_DRAFT_V1, POLICIES_PER_PAGE, PeerClient,
+    PeerClientError, ShardAdmissionOptions, ShareLimits, ShareResource, is_control_operation,
+    is_payload_operation,
 };
 use collective_object::{
-    ConflictBounds, ConflictVersion, GovernanceForkConflict, HashAlgorithm,
-    PolicyEquivocationProof, encode_governance_fork_conflict, encode_policy_endorsement,
-    encode_policy_equivocation_proof, encode_signed_head, encode_uvarint,
+    ConflictBounds, ConflictVersion, GovernanceForkConflict, HashAlgorithm, ManifestEntry,
+    PolicyEquivocationProof, ShardBounds, ShardFormat, build_shard,
+    encode_governance_fork_conflict, encode_policy_endorsement, encode_policy_equivocation_proof,
+    encode_signed_head, encode_uvarint,
 };
-use collective_transport::{CallOptions, FaultAction, OperationId, PeerTransport};
+use collective_runtime::CancellationToken;
+use collective_transport::{
+    CallOptions, ContactScope, FaultAction, OperationId, PeerTransport, Permission, ScopedPeer,
+    ServingRole, TransportKind,
+};
+use sessions::Service;
 
-fn client(f: &Fixture, id: &CollectionId) -> PeerClient<Arc<LoopbackPeerTransport>> {
-    PeerClient::new(f.network.clone()).with_collection_scope(
+const LIMITS: ShareLimits = ShareLimits {
+    max_request_bytes: 4096,
+    max_response_bytes: 4 * 1024 * 1024,
+    max_stream_bytes: 4096,
+    max_concurrent: 1,
+};
+
+fn grant() -> Permission {
+    Permission {
+        until: InstantNs(500),
+        revoked: CancellationToken::new(),
+    }
+}
+
+fn service(f: &Fixture, peer: &PeerId, scope: ContactScope) -> Arc<Service> {
+    Service::new(
+        f.clock.clone(),
+        ScopedPeer {
+            scope,
+            role: ServingRole::Server,
+            peer_id: peer.clone(),
+        },
+    )
+}
+
+fn share(id: &CollectionId, service: &Service) -> CollectionScope {
+    CollectionScope::new(id.clone(), service.listener.server().scope)
+        .with_share(service.listener.clone(), LIMITS, |request| {
+            matches!(request.resource, ShareResource::Collection(_)).then(grant)
+        })
+        .unwrap()
+}
+
+async fn client(f: &Fixture, id: &CollectionId, peer: &PeerId) -> PeerClient {
+    let service = service(f, peer, ContactScope::PublicDirect);
+    let channel = service
+        .connect(None, id.as_canonical_bytes(), f.network.clone(), true)
+        .await
+        .unwrap();
+    PeerClient::new(channel).with_collection_scope(
         CollectionScope::public_commons(id.clone()),
         Arc::new(Verify),
     )
@@ -114,14 +162,24 @@ fn policy_pages_round_trip_exact_objects_and_certificates_across_a_hash_migratio
         let f = Fixture::new();
         let p = &f.genesis;
         let peer = PeerId::new("archive");
+        let service = service(&f, &peer, ContactScope::PublicDirect);
         let host = Host::new_for_collection(
             HostConfig::new(peer.clone()),
             f.capabilities(),
-            CollectionScope::public_commons(p.id.clone()),
+            share(&p.id, &service),
             Arc::new(Verify),
         )
         .unwrap();
-        f.network.register_peer(peer.clone(), host.peer_handler());
+        f.network
+            .register_peer(peer.clone(), service.handler(host.peer_handler()));
+        let channel = service
+            .connect(None, p.id.as_canonical_bytes(), f.network.clone(), true)
+            .await
+            .unwrap();
+        let reader = PeerClient::new(channel).with_collection_scope(
+            CollectionScope::public_commons(p.id.clone()),
+            Arc::new(Verify),
+        );
         let mut epochs = Vec::new();
         for _ in 0..POLICIES_PER_PAGE {
             epochs.push(Epoch::new(Some(epochs.last().unwrap_or(p)), 1));
@@ -136,7 +194,7 @@ fn policy_pages_round_trip_exact_objects_and_certificates_across_a_hash_migratio
             .accept_policy_chain(&p.id, PolicyChainInput::new(&p.raw, &steps), &Verify)
             .await
             .unwrap();
-        let received = client(&f, &p.id).get_policy_chain(&peer).await.unwrap();
+        let received = reader.get_policy_chain(&peer).await.unwrap();
         assert_eq!(f.network.recorded_calls().len(), 2);
         assert_eq!(received.verified.as_anchor(), anchor);
         assert_eq!(received.genesis_raw_bytes, p.raw);
@@ -158,7 +216,7 @@ fn forged_unauthorized_oversized_skipped_and_noncanonical_replies_are_peer_fault
         let p = &f.genesis;
         let host = f.join().await;
         let before = host.collection_state(&p.id, &Verify).await.unwrap();
-        let client = client(&f, &p.id);
+        let client = client(&f, &p.id, &peer).await;
         let successor = Epoch::new(Some(p), 1);
         let skipped = Epoch::new(Some(&successor), 1);
         let mut wrong_hash = Epoch::new(Some(p), 1);
@@ -216,7 +274,7 @@ fn heads_and_proofs_below_policy_min_head_seq_are_peer_faults() {
         let host = f.join().await;
         let before = host.collection_state(&p.id, &Verify).await.unwrap();
         let peer = PeerId::new("hostile");
-        let client = client(&f, &p.id);
+        let client = client(&f, &p.id, &peer).await;
 
         let head_frame = |signer| {
             let head = p.head(4, &p.cid, None, signer);
@@ -272,7 +330,7 @@ fn unsupported_scheduled_format_stops_before_successor_decode_or_fork_classifica
             DRAFT,
         )
         .unwrap();
-        let client = client(&f, &id);
+        let client = client(&f, &id, &peer).await;
         let host = f.host();
         let mut frame = vec![0x81, 1];
         append(&mut frame, genesis);
@@ -314,7 +372,7 @@ fn proof_replies_must_match_the_requested_position_signers_and_ordered_raw_polic
         let p = &f.genesis;
         let host = f.join().await;
         let peer = PeerId::new("relay");
-        let client = client(&f, &p.id);
+        let client = client(&f, &p.id, &peer).await;
         let bounds = ConflictBounds::DRAFT_DEFAULT;
         let first = p.head(5, &p.cid, None, 10);
         let second = p.head(5, &Cid::from_draft_sha256(b"rival"), None, 10);
@@ -400,7 +458,8 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
         let peer = PeerId::new("member");
         let outsider = PeerId::new("uninvited");
         let p = &f.genesis;
-        let scope = CollectionScope::private_community(p.id.clone(), [peer.clone()]);
+        let service = service(&f, &peer, ContactScope::Private(5));
+        let scope = share(&p.id, &service);
         let rejected = CollectionPeerError::Transport(TransportError::Rejected);
         assert_eq!(
             Host::new_for_collection(
@@ -453,7 +512,9 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
             unscoped.get_policy_chain(&peer).await.unwrap_err(),
             rejected
         );
-        let durable = client(&f, &p.id).with_policy(FormatPolicy::DurableOnly);
+        let durable = client(&f, &p.id, &peer)
+            .await
+            .with_policy(FormatPolicy::DurableOnly);
         assert!(matches!(
             durable.get_policy_chain(&peer).await,
             Err(CollectionPeerError::UnsupportedFormat(_))
@@ -461,7 +522,8 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
         let other = Epoch::new(None, 2);
         let state = host.collection_state(&p.id, &Verify).await.unwrap();
         assert_eq!(
-            client(&f, &other.id)
+            client(&f, &other.id, &peer)
+                .await
                 .get_signed_head(&peer, &state.policy_chain)
                 .await
                 .unwrap_err(),
@@ -496,12 +558,27 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
             rejected
         );
         assert_eq!(
-            client(&f, &p.id).get_object(&peer, &p.cid).await,
+            client(&f, &p.id, &peer)
+                .await
+                .get_object(&peer, &p.cid)
+                .await,
             Err(PeerClientError::Transport(TransportError::Rejected))
         );
-        let authenticated =
-            LoopbackPeerTransport::new(f.clock.clone()).with_local_peer(peer.clone());
-        authenticated.register_peer(peer.clone(), host.peer_handler());
+        f.network
+            .register_peer(peer.clone(), service.handler(host.peer_handler()));
+        let admitted = service
+            .connect(None, p.id.as_canonical_bytes(), f.network.clone(), true)
+            .await
+            .unwrap();
+        let valid = CollectionRequest::Policies { after: None }
+            .encode(&p.id, DRAFT)
+            .unwrap();
+        assert!(
+            admitted
+                .request(&peer, OP_GET_POLICY_CHAIN, valid, CallOptions::default())
+                .await
+                .is_ok()
+        );
         let wrong_id = CollectionRequest::Policies { after: None }
             .encode(&other.id, DRAFT)
             .unwrap();
@@ -510,11 +587,250 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
             vec![0x81; MAX_COLLECTION_REQUEST_BYTES + 1].into(),
         ] {
             assert_eq!(
-                authenticated
+                admitted
                     .request(&peer, OP_GET_POLICY_CHAIN, bytes, CallOptions::default())
                     .await,
                 Err(TransportError::Rejected)
             );
         }
+    });
+}
+
+#[test]
+fn anonymous_reads_require_a_confirmed_public_object_and_live_consent_on_reuse() {
+    run(async {
+        let f = Fixture::new();
+        let peer = PeerId::new("archive");
+        let service = service(&f, &peer, ContactScope::PublicDirect);
+        let id = &f.genesis.id;
+        let cid = f.genesis.cid.clone();
+        let bigger = f
+            .host()
+            .write_object(
+                &[],
+                &vec![0; f.genesis.raw.len()],
+                CompressionCodec::NONE,
+                ObjectEncryption::Public,
+                false,
+            )
+            .await
+            .unwrap()
+            .object_ref
+            .cid()
+            .clone();
+        let confirmed = [cid, bigger.clone()];
+        let consent = grant();
+        let allowed = consent.clone();
+        let scope = CollectionScope::public_commons(id.clone())
+            .with_share(service.listener.clone(), ShareLimits {
+                max_response_bytes: f.genesis.raw.len(), ..LIMITS
+            }, move |r| {
+                assert!(r.caller.is_none());
+                (*r.operation == OP_GET_OBJECT && matches!(r.resource, ShareResource::Object(cid) if confirmed.contains(&cid)))
+                    .then(|| allowed.clone())
+            })
+            .unwrap();
+        let host = Host::new_for_collection(
+            HostConfig::new(peer.clone()),
+            f.capabilities(),
+            scope,
+            Arc::new(Verify),
+        )
+        .unwrap();
+        host.accept_policy_chain(id, PolicyChainInput::genesis_only(&f.genesis.raw), &Verify)
+            .await
+            .unwrap();
+        f.network
+            .register_peer(peer.clone(), service.handler(host.peer_handler()));
+        let channel = service
+            .connect(None, id.as_canonical_bytes(), f.network.clone(), false)
+            .await
+            .unwrap();
+        let reader = PeerClient::new(channel.clone()).with_collection_scope(
+            CollectionScope::public_commons(id.clone()),
+            Arc::new(Verify),
+        );
+        assert_eq!(
+            reader.get_object(&peer, &f.genesis.cid).await.unwrap(),
+            f.genesis.raw
+        );
+        let denied = PeerClientError::Transport(TransportError::Rejected);
+        assert_eq!(reader.get_object(&peer, &bigger).await, Err(denied.clone()));
+        assert_eq!(
+            reader
+                .get_object(&peer, &Cid::from_draft_sha256(b"not shared"))
+                .await,
+            Err(denied.clone())
+        );
+        assert_eq!(reader.has_object(&peer, &f.genesis.cid).await, Err(denied));
+        // Even a raw call on the channel cannot bypass the receiver's policy.
+        assert_eq!(
+            channel
+                .request(
+                    &peer,
+                    OP_HAS_OBJECT,
+                    HasObjectRequest::new(f.genesis.cid.clone()).encode(),
+                    CallOptions::default()
+                )
+                .await,
+            Err(TransportError::Rejected),
+        );
+        consent.revoked.cancel();
+        assert_eq!(
+            reader.get_object(&peer, &f.genesis.cid).await,
+            Err(PeerClientError::Transport(TransportError::Cancelled))
+        );
+    });
+}
+
+#[test]
+fn private_blind_helper_checks_each_resource_and_holds_limits_and_consent_through_streams() {
+    run(async {
+        let f = Fixture::new();
+        let pool = ContactScope::Private(5);
+        let peer = PeerId::new("helper");
+        let service = Service::new(
+            f.clock.clone(),
+            ScopedPeer {
+                scope: pool,
+                role: ServingRole::BlindHelper,
+                peer_id: peer.clone(),
+            },
+        );
+        let id = &f.genesis.id;
+        let author = Fixture::new().host();
+        let object = author
+            .write_object(
+                &[],
+                b"opaque",
+                CompressionCodec::NONE,
+                ObjectEncryption::Keyed,
+                false,
+            )
+            .await
+            .unwrap();
+        let cid = object.object_ref.cid().clone();
+        let raw = author.store().get_object(&cid).await.unwrap();
+        let built = build_shard(
+            ShardFormat::DRAFT_V1,
+            vec![ManifestEntry::new(cid.clone(), raw.len() as u64).unwrap()],
+            vec![cid.clone()],
+            vec![],
+            &ShardBounds::DRAFT_DEFAULT,
+            DRAFT,
+        )
+        .unwrap();
+        let shard = built.shard_id().clone();
+        let allowed = cid.clone();
+        let inventory = shard.clone();
+        let streaming = grant();
+        let permit = streaming.clone();
+        let scope = CollectionScope::new(id.clone(), pool)
+            .with_share(service.listener.clone(), LIMITS, move |r| {
+                assert!(r.caller.is_some());
+                match r.resource {
+                    ShareResource::Object(selected)
+                        if selected == allowed && r.operation == &OP_HAS_OBJECT =>
+                    {
+                        Some(grant())
+                    }
+                    ShareResource::ShardObjects(s, objects)
+                        if s == inventory && objects == [allowed.clone()] =>
+                    {
+                        Some(permit.clone())
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let host = Host::new_for_collection(
+            HostConfig::new(peer.clone()),
+            f.capabilities(),
+            scope,
+            Arc::new(Verify),
+        )
+        .unwrap();
+        host.store().put_object(&cid, raw.clone()).await.unwrap();
+        host.store().flush().await.unwrap();
+        host.admit_built_shard(&built, &ShardAdmissionOptions::new())
+            .await
+            .unwrap();
+        let labelled = LoopbackPeerTransport::new(f.clock.clone())
+            .with_transport_kind(TransportKind::Tor)
+            .with_local_peer(peer.clone());
+        labelled.register_peer(peer.clone(), host.peer_handler());
+        let denied = PeerClientError::Transport(TransportError::Rejected);
+        assert_eq!(
+            PeerClient::new(labelled).has_object(&peer, &cid).await,
+            Err(denied.clone())
+        );
+
+        f.network
+            .register_peer(peer.clone(), service.handler(host.peer_handler()));
+        let channel = service
+            .connect(None, id.as_canonical_bytes(), f.network.clone(), true)
+            .await
+            .unwrap();
+        let wrong_pool = PeerClient::new(channel.clone()).with_collection_scope(
+            CollectionScope::new(id.clone(), ContactScope::Private(6)),
+            Arc::new(Verify),
+        );
+        assert_eq!(
+            wrong_pool.has_object(&peer, &cid).await,
+            Err(denied.clone())
+        );
+        let wrong_collection = PeerClient::new(channel.clone()).with_collection_scope(
+            CollectionScope::new(Epoch::new(None, 2).id, pool),
+            Arc::new(Verify),
+        );
+        assert_eq!(
+            wrong_collection.get_object(&peer, &cid).await,
+            Err(denied.clone())
+        );
+        assert!(f.network.recorded_calls().is_empty());
+        let reader = PeerClient::new(channel)
+            .with_collection_scope(CollectionScope::new(id.clone(), pool), Arc::new(Verify));
+        assert!(reader.has_object(&peer, &cid).await.unwrap().is_present());
+        assert_eq!(reader.get_object(&peer, &cid).await, Err(denied.clone()));
+        assert_eq!(
+            reader.has_object(&peer, &f.genesis.cid).await,
+            Err(denied.clone())
+        );
+        assert_eq!(
+            reader
+                .stream_shard_objects(&peer, &shard, vec![cid.clone(), f.genesis.cid.clone()])
+                .await
+                .unwrap_err(),
+            denied,
+        );
+        let open = || reader.stream_shard_objects(&peer, &shard, vec![cid.clone()]);
+        let mut first = open().await.unwrap();
+        assert_eq!(
+            reader.has_object(&peer, &cid).await,
+            Err(PeerClientError::Transport(TransportError::Overloaded))
+        );
+        assert_eq!(
+            first
+                .next_object()
+                .await
+                .unwrap()
+                .unwrap()
+                .raw_bytes
+                .as_ref(),
+            raw.as_ref()
+        );
+        assert_eq!(first.next_object().await.unwrap(), None);
+        let mut second = open().await.unwrap();
+        streaming.revoked.cancel();
+        assert_eq!(
+            second.next_object().await,
+            Err(PeerClientError::Transport(TransportError::Cancelled))
+        );
+        assert!(reader.has_object(&peer, &cid).await.unwrap().is_present());
+        service.listener.withdraw();
+        assert_eq!(
+            reader.has_object(&peer, &cid).await,
+            Err(PeerClientError::Transport(TransportError::Cancelled))
+        );
     });
 }
