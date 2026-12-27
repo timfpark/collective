@@ -63,6 +63,52 @@ live. They are not fallback routes or extra samples.
   `wire_bytes` also includes post-wake session proofs. The messages use
   fixture tickets, not production signature or handshake sizes.
 
+## Audit every scoped emission
+
+```sh
+cargo run --locked -q -p collective-sim-cli -- reconnect-experiment \
+  --audit --seeds 1000..=1004 --output "$TMPDIR/reconnect-audit.json"
+```
+
+`--audit` checks both arms and their replays from startup through session
+closure, including the other hosts, failed lookups, rejected proofs and
+dropped requests. In the reassignment case the new tenant is in the same
+pool but cannot prove the old identity. The audit does not change the
+laptop's choices, trace or timed measurements.
+
+Read `audit` on each arm of each pair. `emitted_events` counts scoped
+trace entries and must equal `inspected_events`. The audit also reconciles
+listener registrations, endpoint lookups, proof tickets, actual frames
+and each host's byte and operation counters. `requests` includes stream
+opens, `replies` includes their acknowledgments, and `connection_reuses`
+counts calls after the first on a verified connection. `advertisements`
+counts forwarded statements and root announcements. Unlike `wire_bytes`,
+`tx_bytes` and `rx_bytes` cover the entire run. A dropped request costs
+sender bytes even if the receiver sees nothing.
+
+`profiles.dual.shared_roles` holds a **separate** replayed trial per seed.
+One library serves direct and Tor-only public collections and two private
+pools. It reads and publishes while serving an open stream. Readers may
+reuse a connection within a window, never across a collection or destination
+switch, reset or idle expiry. Each publication needs a fresh identity,
+connection and circuit even to the same peer.
+
+A coverage gap or any [ADR 0012 violation](../../../../docs/adrs/0012-threat-model-and-privacy-goals.md#2a-deterministic-network-wide-protocol-hygiene-audits)
+stops the command with exit code 1. Check for identity or endpoint overlap,
+private identifiers or visible child links outside the pool, key or pin
+disclosure, shared circuits or connections, and forbidden direct dials.
+Diagnostics use the seed, case and local event or call numbers, not
+credentials or payloads. Only a clean run writes a report.
+
+This checks protocol rules, **not anonymity**. Stage 3 sampled-observer
+scoring remains inactive. Before adoption, [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#scenario-tiers-dual-profiles-paired-seeds-and-holdouts)
+requires paired Full runs (20 seeds), then a frozen candidate and a
+separate protected Holdout (disjoint and unseen seeds). Check gains,
+active floors, integrity, budgets, pins and replay separately on direct,
+simulated Tor and mixed profiles. Never tune on Holdout or rebaseline here.
+Rollout also requires independent human review and live direct and
+bridged-Tor leak checks. The disposable public preview stays loopback-only.
+
 ## Five-seed observations
 
 | Profile | Arm | Verified / eligible | Expected refusals | p50 ms | p95 ms | Update messages / bytes | Retries |

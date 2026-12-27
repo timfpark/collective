@@ -22,7 +22,10 @@ use crate::host::{HostId, HostState};
 
 use super::{SimNetwork, SimPeerTransport};
 
-pub use observation::{CircuitAction, ScopedEvent, ScopedEventKind};
+pub use observation::{
+    CircuitAction, ScopedCapture, ScopedEvent, ScopedEventKind, ScopedFrame, ScopedFrameKind,
+    ScopedLookup,
+};
 
 const HANDSHAKE: OperationId = OperationId::from_static("sim.session");
 
@@ -112,6 +115,10 @@ impl SimPeerTransport {
                     network.remove_service(&service);
                 }
             })?;
+            self.network.capture(|log| {
+                log.listeners
+                    .push((service.host, service.listener.target().clone()));
+            });
             state.scoped.services.insert(endpoint, service)
         };
         drop(old);
@@ -233,6 +240,17 @@ impl SimNetwork {
             .endpoint_labels
             .entry(endpoint.clone())
             .or_insert(next_label);
+        self.capture(|log| {
+            log.lookups.push(ScopedLookup {
+                session: id,
+                from,
+                client: client.clone(),
+                target: target.clone(),
+                resolved: service
+                    .as_ref()
+                    .map(|s| (s.host, s.listener.target().clone())),
+            });
+        });
         self.observe(
             id,
             ScopedEventKind::Dial {
@@ -441,6 +459,13 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
                     };
                     let caller_proof = (self.prove)(&transcript);
                     let bytes = caller_proof.as_ref().map_or(0, Bytes::len);
+                    network.capture_frame(
+                        link.id,
+                        call.call_id,
+                        circuit.as_deref(),
+                        ScopedFrameKind::ClientProof,
+                        caller_proof.as_ref().unwrap_or(&Bytes::new()),
+                    );
                     network
                         .deliver_forward_leg(&call, circuit.as_ref(), bytes as u64, true)
                         .await?;
@@ -467,6 +492,13 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
                             }
                         })?;
                     let session = ctx.admitted_by(listener)?;
+                    network.capture_frame(
+                        link.id,
+                        call.call_id,
+                        circuit.as_deref(),
+                        ScopedFrameKind::ServerProof,
+                        &proofs.server_proof,
+                    );
                     guard_remote(
                         session.validity(),
                         network.deliver_return_leg(

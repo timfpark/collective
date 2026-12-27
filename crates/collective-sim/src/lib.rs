@@ -53,9 +53,9 @@ pub use host::{
 pub use network::{
     CircuitAction, DEFAULT_JITTER_QUANTUM, DropRate, FaultCallContext, FaultDecision,
     HostNetworkTelemetry, LinkProfile, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
-    OperationWireTelemetry, OutboundWireCounter, ScopedEvent, ScopedEventKind, SimFaultAction,
-    SimPeerTransport, TorCircuitProfile, bytes_per_sec, gbps, mbps, serialization_delay_ns,
-    serialized_bytes_in,
+    OperationWireTelemetry, OutboundWireCounter, ScopedCapture, ScopedEvent, ScopedEventKind,
+    ScopedFrame, ScopedFrameKind, ScopedLookup, SimFaultAction, SimPeerTransport,
+    TorCircuitProfile, bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
 pub use simulator::{SimConfig, Simulator};
 pub use store::SimLocalStore;

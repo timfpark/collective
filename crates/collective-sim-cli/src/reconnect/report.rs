@@ -18,7 +18,7 @@ use super::reader::{
 };
 use super::{
     Arm, CASES, CHANGE, Case, Error, LIMITS, Network, Plan, RETURN, Run, SLEEP, STORAGE_BYTES,
-    WINDOW, run,
+    WINDOW, privacy, run,
 };
 
 const ARMS: [(&str, Arm); 2] = [
@@ -26,9 +26,9 @@ const ARMS: [(&str, Arm); 2] = [
     ("scoped_updates", Arm::Scoped),
 ];
 
-fn workload() -> Json {
+fn workload(audit: bool) -> Json {
     let digest = |bytes| Json::string(sha256_hex(bytes));
-    object([
+    let mut workload = object([
         ("name", Json::string("adr-0021-i4-verified-return")),
         ("driver_sha256", digest(include_bytes!("mod.rs"))),
         ("reader_sha256", digest(include_bytes!("reader.rs"))),
@@ -36,7 +36,19 @@ fn workload() -> Json {
         ("network_sha256", digest(include_bytes!("network.rs"))),
         ("audit_sha256", digest(include_bytes!("audit.rs"))),
         ("report_sha256", digest(include_bytes!("report.rs"))),
-    ])
+    ]);
+    if audit && let Json::Object(fields) = &mut workload {
+        fields.insert(
+            "scoped_audit".into(),
+            object([
+                ("driver_sha256", digest(include_bytes!("privacy/mod.rs"))),
+                ("events_sha256", digest(include_bytes!("privacy/events.rs"))),
+                ("wire_sha256", digest(include_bytes!("privacy/wire.rs"))),
+                ("roles_sha256", digest(include_bytes!("privacy/roles.rs"))),
+            ]),
+        );
+    }
+    workload
 }
 
 fn conditions() -> Json {
@@ -91,7 +103,7 @@ impl Run {
                 ("reply_bytes", Json::uint(p.reply_bytes)),
             ])
         });
-        object([
+        let mut row = object([
             ("trace_fingerprint", Json::string(self.trace.to_hex())),
             ("original_service_ns", Json::uint(o.original_service.0)),
             ("remembered_route", Json::string(o.remembered)),
@@ -109,7 +121,11 @@ impl Run {
             ("update_messages", Json::uint(self.traffic.update_messages)),
             ("update_bytes", Json::uint(self.traffic.update_bytes)),
             ("update_attempts", Json::Array(attempts.collect())),
-        ])
+        ]);
+        if let (Some(coverage), Json::Object(fields)) = (&self.privacy, &mut row) {
+            fields.insert("audit".into(), coverage.json());
+        }
+        row
     }
 }
 
@@ -265,7 +281,7 @@ fn case_json(plan: &Plan, pairs: Vec<Json>, counts: &[Counts; 2]) -> Json {
     ])
 }
 
-pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+pub(crate) fn execute(seeds: &[u64], output: Option<&Path>, audit: bool) -> Result<(), Error> {
     let mut text = String::from(
         "Verified reconnects (simulated, replay checked; not a scorecard or privacy assessment)\n",
     );
@@ -288,8 +304,10 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
                 let mut start = None;
                 for (i, (policy, arm)) in ARMS.into_iter().enumerate() {
                     let context = format!("{name} / {label} / seed {seed} / {policy}");
-                    let trial =
-                        || run(&network, &plan, seed, arm).map_err(|e| format!("{context}: {e}"));
+                    let trial = || {
+                        run(&network, &plan, seed, arm, audit)
+                            .map_err(|e| format!("{context}: {e}"))
+                    };
                     let sample = trial()?;
                     if sample != trial()? {
                         return Err(format!("{context}: reconnect replay mismatch").into());
@@ -311,34 +329,51 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
         for ((arm, _), counts) in ARMS.iter().zip(&totals) {
             counts.render(&mut text, &format!("{name} {arm}"))?;
         }
-        profiles.insert(
-            name.into(),
-            object([
-                ("link_profile_sha256", Json::string(profile.sha256)),
-                ("cohort", Json::string(network.cohort)),
-                (
-                    "scope",
-                    Json::string(match network.scope {
-                        collective_transport::ContactScope::PublicDirect => "public_direct",
-                        collective_transport::ContactScope::PublicTorOnly => "public_tor_only",
-                        collective_transport::ContactScope::Private(_) => "private",
-                    }),
-                ),
-                (
-                    "transport",
-                    Json::string(super::evidence::transport(network.scope).to_string()),
-                ),
-                ("cases", Json::Object(cases)),
-                ("summary", summary(&totals)),
-            ]),
-        );
+        let mut profile = object([
+            ("link_profile_sha256", Json::string(profile.sha256)),
+            ("cohort", Json::string(network.cohort)),
+            (
+                "scope",
+                Json::string(match network.scope {
+                    collective_transport::ContactScope::PublicDirect => "public_direct",
+                    collective_transport::ContactScope::PublicTorOnly => "public_tor_only",
+                    collective_transport::ContactScope::Private(_) => "private",
+                }),
+            ),
+            (
+                "transport",
+                Json::string(super::evidence::transport(network.scope).to_string()),
+            ),
+            ("cases", Json::Object(cases)),
+            ("summary", summary(&totals)),
+        ]);
+        if audit
+            && name == "dual"
+            && let Json::Object(fields) = &mut profile
+        {
+            let mut roles = Vec::new();
+            for &seed in seeds {
+                roles.push(
+                    privacy::shared_roles(&network, seed)
+                        .map_err(|e| format!("dual / shared roles / seed {seed}: {e}"))?,
+                );
+            }
+            fields.insert("shared_roles".into(), Json::Array(roles));
+        }
+        profiles.insert(name.into(), profile);
+    }
+    if audit {
+        writeln!(
+            text,
+            "Scoped emission audit: complete coverage, zero violations (including shared roles)."
+        )?;
     }
     if let Some(path) = output {
         let report = object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("reconnect_experiment")),
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
-            ("workload", workload()),
+            ("workload", workload(audit)),
             ("conditions", conditions()),
             (
                 "seeds",

@@ -16,9 +16,86 @@ fn decisions(row: &Row) -> Vec<&str> {
         .collect()
 }
 
+#[test]
+fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
+    let temp = TempTestDir::new("reconnect-audit");
+    let run = |audit| {
+        let path = temp.path("report.json");
+        let mut command = Command::new(BIN_PATH);
+        command
+            .current_dir(repo_root())
+            .args(["reconnect-experiment", "--seeds=1000"]);
+        if audit {
+            command.arg("--audit");
+        }
+        let output = command.arg("--output").arg(&path).output().unwrap();
+        assert_compare_succeeded("reconnect audit", &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let plain = TestJson::parse_and_assert_canonical_key_order(&run(false));
+    let first = run(true);
+    assert_eq!(first, run(true));
+    let report = TestJson::parse_and_assert_canonical_key_order(&first);
+    let check = |audit: &Row| {
+        assert_eq!(audit["emitted_events"], audit["inspected_events"]);
+        assert!(audit["emitted_events"].as_u64() > 0);
+        for field in [
+            "identity_or_endpoint_overlap_count",
+            "outsider_private_leak_count",
+            "wire_key_or_pin_leak_count",
+            "circuit_isolation_violation_count",
+            "forbidden_direct_dials",
+        ] {
+            assert_eq!(audit[field].as_u64(), 0);
+        }
+    };
+    for (name, profile) in report.obj()["profiles"].obj() {
+        let original = plain.obj()["profiles"].obj()[name].obj();
+        for (case, trials) in profile.obj()["cases"].obj() {
+            let baseline = original["cases"].obj()[case].obj()["pairs"].arr()[0].obj();
+            let pair = trials.obj()["pairs"].arr()[0].obj();
+            for arm in ["fixed_contacts", "scoped_updates"] {
+                let row = pair[arm].obj();
+                assert_eq!(
+                    row["trace_fingerprint"],
+                    baseline[arm].obj()["trace_fingerprint"]
+                );
+                let audit = row["audit"].obj();
+                check(audit);
+                assert_eq!(audit["retries"], row["update_retries"]);
+                assert_eq!(
+                    audit["requests"].as_u64(),
+                    row["update_attempts"].arr().len() as u64
+                );
+                assert_eq!(audit["advertisements"], audit["replies"]);
+                assert!(audit["dials"].as_u64() > row["dials"].as_u64());
+                if case == "old_address_reassigned" {
+                    assert!(audit["failed_dials"].as_u64() > 0);
+                    assert_eq!(audit["hosts"].as_u64(), 4);
+                }
+                if case == "sleep_through_expiry" {
+                    assert!(audit["rejected_lookups"].as_u64() > 0);
+                }
+                if case == "move" && arm == "scoped_updates" {
+                    assert!(audit["tx_bytes"].as_u64() > audit["rx_bytes"].as_u64());
+                }
+            }
+        }
+    }
+    let roles = report.obj()["profiles"].obj()["dual"].obj()["shared_roles"].arr()[0].obj();
+    let audit = roles["audit"].obj();
+    check(audit);
+    assert!(audit["chunks"].as_u64() > 0 && audit["circuit_reuses"].as_u64() > 0);
+    assert!(audit["connection_reuses"].as_u64() > 0);
+    assert!(audit["publication_windows"].as_u64() > 1);
+    assert_eq!(audit["advertisements"], audit["publication_windows"]);
+    assert_eq!(audit["tx_bytes"], audit["rx_bytes"]);
+}
+
 fn check_return(case: &str, inputs: &Row, pair: &Row, deadline: u64) {
     let fixed = pair["fixed_contacts"].obj();
     let scoped = pair["scoped_updates"].obj();
+    assert!(!fixed.contains_key("audit") && !scoped.contains_key("audit"));
     assert_eq!(fixed["original_service_ns"], scoped["original_service_ns"]);
     assert_eq!(fixed["remembered_route"], scoped["remembered_route"]);
     assert!(decisions(fixed).is_empty());

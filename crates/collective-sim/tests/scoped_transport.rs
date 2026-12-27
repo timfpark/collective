@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use collective_runtime::{BoxFuture, CancellationToken, Clock, DurationNs, InstantNs, RngSource};
 use collective_sim::{
-    CircuitAction, HostConfig, HostContext, LinkProfile, ScopedEvent, ScopedEventKind, SimConfig,
-    SimFaultAction, Simulator, TorCircuitProfile, TraceFingerprint, TraceMode, bytes_per_sec,
+    CircuitAction, HostConfig, HostContext, LinkProfile, ScopedEvent, ScopedEventKind,
+    ScopedFrameKind, SimConfig, SimFaultAction, Simulator, TorCircuitProfile, TraceFingerprint,
+    TraceMode, bytes_per_sec,
 };
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, ClientIdentity, ClientRole, ClientWindow, ClientWindows,
@@ -531,6 +532,44 @@ fn mixed_roles_share_one_machine_but_only_their_own_verified_channel_and_circuit
     );
     assert_eq!(mixed(TraceMode::Full), (fingerprint, events));
     assert_eq!(mixed(TraceMode::FingerprintOnly), (fingerprint, vec![]));
+}
+
+#[test]
+fn opt_in_capture_observes_the_mutated_reply_and_chunk_not_the_handlers_original_bytes() {
+    let mut sim = Simulator::with_seed(17);
+    assert!(sim.take_scoped_capture().is_none());
+    sim.enable_scoped_capture();
+    let f = Fixture::new(&sim);
+    let pine = sim.add_host(dual()).unwrap();
+    let cedar = sim.add_host(dual()).unwrap();
+    let service = f.serve(&cedar, TOR, ServingRole::Server, b"books");
+    let mut owner = f.windows(&pine, "reader");
+    let window = owner.reader(b"books", service.route.peer());
+    let session = sim
+        .block_on(f.client(&pine).dial(&service, &window))
+        .unwrap()
+        .unwrap();
+    let payload = Bytes::from_static(b"not-for-the-trace");
+    sim.inject_next_fault(None, None, Some(OP), SimFaultAction::bit_flip(0, 1));
+    let reply = sim
+        .block_on(request(&session, payload.clone()))
+        .unwrap()
+        .unwrap();
+    assert_ne!(reply, payload);
+    sim.inject_next_fault(None, None, Some(OP), SimFaultAction::bit_flip(0, 1));
+    let stream = sim.block_on(stream(&session)).unwrap().unwrap();
+    let chunk = sim.block_on(stream.collect_bounded(10)).unwrap().unwrap();
+    assert_ne!(chunk, b"chunk".as_slice());
+    let log = sim.take_scoped_capture().unwrap();
+    let frame = |kind| log.frames.iter().find(|f| f.kind == kind).unwrap();
+    assert_eq!(frame(ScopedFrameKind::Request).bytes, payload);
+    assert_eq!(frame(ScopedFrameKind::Reply).bytes, reply);
+    assert_eq!(frame(ScopedFrameKind::Chunk).bytes, chunk);
+    assert!(
+        sim.trace_events()
+            .iter()
+            .all(|e| !e.detail.contains("not-for-the-trace"))
+    );
 }
 
 #[test]

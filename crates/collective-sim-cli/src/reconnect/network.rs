@@ -7,9 +7,10 @@ use collective_host::contact::history::SignedUpdate;
 use collective_runtime::{BoxFuture, CancellationToken, Clock, InstantNs, RngSource};
 use collective_sim::HostContext;
 use collective_transport::{
-    BoxChunkStream, Bytes, ClientWindows, ContactRoutes, ContactScope, ContactTimeNs, Freshness,
-    OperationId, PeerContext, PeerHandler, ProofDirection, ReachabilityMode, RoutedSession,
-    RoutingPolicy, SessionAcceptor, SessionPolicy, SessionRoute, TransportError, TransportRouter,
+    BoxChunkStream, Bytes, ClientRole, ClientWindow, ClientWindows, ContactRoutes, ContactScope,
+    ContactTimeNs, Freshness, OperationId, PeerContext, PeerHandler, ProofDirection,
+    ReachabilityMode, RoutedSession, RoutingPolicy, SessionAcceptor, SessionPolicy, SessionRoute,
+    TransportError, TransportRouter,
 };
 
 use super::evidence::{Channels, Notice, Statements, transport};
@@ -52,8 +53,7 @@ impl Contact {
 }
 
 pub(super) struct Client {
-    router: TransportRouter,
-    policy: SessionPolicy,
+    connector: Connector,
     windows: ClientWindows,
 }
 
@@ -64,19 +64,7 @@ impl Client {
         scope: ContactScope,
         channels: &Arc<Channels>,
     ) -> Result<Self, Error> {
-        let kind = transport(scope);
-        let router = TransportRouter::new(
-            RoutingPolicy::new([kind]),
-            ReachabilityMode::NatRestricted,
-            clock.clone(),
-        );
-        let policy = channels.policy();
-        let tickets = channels.clone();
-        ctx.transport()
-            .register_session_dialer(&router, kind, move |binding| {
-                matches!(scope, ContactScope::Private(_))
-                    .then(|| tickets.prove(ProofDirection::ClientToServer, binding))
-            })?;
+        let connector = Connector::new(ctx, clock.clone(), scope, channels)?;
         let windows = ClientWindows::new(
             clock,
             ctx.boot_rng_source()
@@ -84,11 +72,7 @@ impl Client {
             LIMITS.contact.max_lifetime,
             LIMITS.contact.max_lifetime,
         );
-        Ok(Self {
-            router,
-            policy,
-            windows,
-        })
+        Ok(Self { connector, windows })
     }
 
     pub async fn dial(
@@ -98,11 +82,50 @@ impl Client {
     ) -> Result<RoutedSession, TransportError> {
         self.windows.reset_reader();
         let window = self.windows.reader(b"archive", route.peer());
+        self.connector.open(route, &window, deadline).await
+    }
+}
+
+pub(super) struct Connector {
+    router: TransportRouter,
+    policy: SessionPolicy,
+}
+
+impl Connector {
+    pub fn new(
+        ctx: &HostContext,
+        clock: Arc<dyn Clock>,
+        scope: ContactScope,
+        channels: &Arc<Channels>,
+    ) -> Result<Self, Error> {
+        let kind = transport(scope);
+        let router = TransportRouter::new(
+            RoutingPolicy::new([kind]),
+            ReachabilityMode::NatRestricted,
+            clock,
+        );
+        let policy = channels.policy();
+        let tickets = channels.clone();
+        ctx.transport()
+            .register_session_dialer(&router, kind, move |binding| {
+                (matches!(scope, ContactScope::Private(_))
+                    || binding.client.role == ClientRole::Publisher)
+                    .then(|| tickets.prove(ProofDirection::ClientToServer, binding))
+            })?;
+        Ok(Self { router, policy })
+    }
+
+    pub async fn open(
+        &self,
+        route: &SessionRoute,
+        window: &ClientWindow,
+        deadline: InstantNs,
+    ) -> Result<RoutedSession, TransportError> {
         self.router
             .open_session(
                 route,
                 0,
-                &window,
+                window,
                 &self.policy,
                 deadline,
                 &CancellationToken::new(),
@@ -125,14 +148,26 @@ impl Service {
         updates: &[Arc<Notice>],
         available: InstantNs,
     ) -> Result<Self, Error> {
+        Self::with_handler(ctx, statements, channels, owner, |listener| {
+            Arc::new(Feed {
+                listener,
+                clock: ctx.clock_arc(),
+                updates: updates.to_vec(),
+                available,
+            })
+        })
+    }
+
+    pub fn with_handler(
+        ctx: &HostContext,
+        statements: &Arc<Statements>,
+        channels: &Arc<Channels>,
+        owner: &Notice,
+        handler: impl FnOnce(SessionAcceptor) -> Arc<dyn PeerHandler>,
+    ) -> Result<Self, Error> {
         let contact = Contact::new(ctx.clock_arc(), statements, owner)?;
         let listener = SessionAcceptor::new(contact.route.clone(), 0, channels.policy())?;
-        let handler = Arc::new(Feed {
-            listener: listener.clone(),
-            clock: ctx.clock_arc(),
-            updates: updates.to_vec(),
-            available,
-        });
+        let handler = handler(listener.clone());
         let tickets = channels.clone();
         ctx.transport()
             .register_service(listener.clone(), handler, move |binding| {
