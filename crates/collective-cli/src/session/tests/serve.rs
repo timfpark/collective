@@ -216,7 +216,9 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         }
         let status = dir.ok("status");
         assert!(status.contains("Reader: joined") && status.contains("Peer listener: none"));
-        assert_eq!(dir.ok("ls town"), format!("cached {}\n", link.root()));
+        let (listed, notice) = dir.spawn("ls town").finish(0);
+        assert_eq!(listed, ".notes/\nmap.bin\n");
+        assert!(notice.contains("Local cache; 0 peer requests"), "{notice}");
 
         let edited = import_directory(&town).unwrap();
         let mut next = dir.spawn_in("serve .", &town, false);

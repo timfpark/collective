@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::sync::Mutex;
 
-use collective_fs::draft::FS_NAMESPACE_UUID;
+use collective_fs::draft::directory::{
+    Directory, DirectoryEntry, EntryKind, MAX_ENTRIES, MAX_NAME_BYTES,
+};
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
+use collective_fs::draft::{FS_NAMESPACE_UUID, encode_entity};
 use collective_host::{OP_GET_OBJECT, decode_get_object_request};
 use collective_http::{LoopbackTcpListener, serve_connection};
 use collective_object::{
-    CompressionCodec, FormatPolicy, ObjectBounds, ObjectEnvelope, SerializationCodec,
+    CompressionCodec, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectRef, SerializationCodec,
     WriteEncryption, encode_envelope, encode_object_with_serialization, verify_and_decode_envelope,
 };
 use collective_runtime::{BoxFuture, CancellationToken, Semaphore};
@@ -22,6 +25,10 @@ use super::*;
 use crate::control::Attachment;
 
 pub(super) const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
+const LOCAL: &str = "Local cache; 0 peer requests";
+const DIRECT: &str = "Network: Direct (loopback only; not anonymous)";
+const ROOT_NAMES: &str = "archive/\npage-07.txt\nshelves/\n";
+const ARCHIVE_NAMES: &str = ".index\nA-2.txt\nempty/\nother.txt\n";
 pub(super) type Objects = BTreeMap<Cid, Bytes>;
 
 fn snapshot() -> (Cid, Objects) {
@@ -31,13 +38,28 @@ fn snapshot() -> (Cid, Objects) {
                 path: "archive/other.txt",
                 bytes: b"unrelated",
             },
+            SnapshotEntry::Directory {
+                path: "archive/empty",
+            },
+            SnapshotEntry::File {
+                path: "archive/A-2.txt",
+                bytes: b"a second book",
+            },
+            SnapshotEntry::File {
+                path: "archive/.index",
+                bytes: b"not directory metadata",
+            },
             SnapshotEntry::File {
                 path: "page-07.txt",
                 bytes: b"1890\n",
             },
+            SnapshotEntry::File {
+                path: "shelves/unrelated.txt",
+                bytes: b"another subtree",
+            },
         ],
         SnapshotLimits {
-            max_entries: 3,
+            max_entries: 8,
             max_content_bytes: 128,
         },
         DRAFT,
@@ -56,19 +78,15 @@ fn snapshot() -> (Cid, Objects) {
     )
 }
 
-fn page(root: &Cid, objects: &Objects) -> Cid {
-    collective_fs::draft::directory::Directory::decode(
-        &collective_object::ObjectRef::public(root.clone()),
-        &objects[root],
-        DRAFT,
-    )
-    .unwrap()
-    .lookup("page-07.txt")
-    .unwrap()
-    .unwrap()
-    .child
-    .cid()
-    .clone()
+fn child(objects: &Objects, parent: &Cid, name: &str) -> Cid {
+    Directory::decode(&ObjectRef::public(parent.clone()), &objects[parent], DRAFT)
+        .unwrap()
+        .lookup(name)
+        .unwrap()
+        .unwrap()
+        .child
+        .cid()
+        .clone()
 }
 
 struct Publisher {
@@ -156,6 +174,21 @@ impl Running {
     }
 }
 
+impl PrivateDir {
+    fn listing(&self, command: &str, names: &str, source: &str) {
+        let (out, notice) = self.spawn(command).finish(0);
+        assert_eq!(out, names);
+        assert!(
+            notice.contains(&format!("DRAFT PUBLIC | {source}")),
+            "{notice}"
+        );
+        assert_eq!(
+            notice.contains("Verified empty directory."),
+            names.is_empty()
+        );
+    }
+}
+
 fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     for required in [
         "DRAFT PUBLIC",
@@ -183,13 +216,13 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
 #[tokio::test]
 async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
     let (root, objects) = snapshot();
-    let expected = vec![root.clone(), page(&root, &objects)];
+    let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let mut reader = dir.spawn(&join(&root, "town", peer));
         check_notice(&reader.prompt(), &root, false, false);
         dir.conflict(&join(&root, "Town", peer));
-        assert_eq!(dir.ok("ls town"), format!("cached {root}\n"));
+        dir.listing("ls town", ROOT_NAMES, LOCAL);
         let (_, failure) = dir.spawn("open town/no.txt").finish(3);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
         input
@@ -222,7 +255,7 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
 #[tokio::test]
 async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_reader() {
     let (root, objects) = snapshot();
-    let expected = vec![root.clone(), page(&root, &objects)];
+    let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let host = dir.spawn("host");
@@ -242,7 +275,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         dir.conflict(&join(&Cid::from_draft_sha256(b"replacement"), "town", peer));
         dir.conflict(&join(&root, "other", peer));
         assert!(dir.spawn("ls other").finish(1).1.contains("Not joined"));
-        assert_eq!(dir.ok("ls town"), format!("cached {root}\n"));
+        dir.listing("ls town", ROOT_NAMES, LOCAL);
         assert_eq!(dir.spawn("open town/page-07.txt").finish(0).0, "1890\n");
         assert!(
             dir.ok("status")
@@ -284,8 +317,97 @@ async fn an_empty_root_does_not_invent_a_file_suggestion() {
         let notice = client.prompt();
         assert!(notice.contains(&format!("Joined empty at {root} (root verified)")));
         assert!(!notice.contains("Try:"));
+        dir.listing("ls empty", "", LOCAL);
         drop(client.0.as_mut().unwrap().stdin.take());
         client.finish(0);
+    })
+    .await;
+    assert_eq!(recorded, (1, vec![expected]));
+}
+
+#[tokio::test]
+async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metadata() {
+    let (root, objects) = snapshot();
+    let archive = child(&objects, &root, "archive");
+    let empty = child(&objects, &archive, "empty");
+    let expected = vec![root.clone(), archive, empty];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&join(&root, "town", peer));
+        reader.prompt();
+        for (command, code, reason) in [
+            ("ls unknown/shelves", 1, "Not joined"),
+            ("ls town/shelves/../not-for-display", 2, "unsafe path"),
+            ("ls town/Archive", 3, "No such name"),
+            ("ls town/page-07.txt", 3, "Not a directory"),
+            ("ls town/page-07.txt/child", 3, "Not a directory"),
+        ] {
+            let (out, error) = dir.spawn(command).finish(code);
+            assert!(out.is_empty() && error.contains(reason), "{error}");
+        }
+        dir.spawn_with_policy("ls town/shelves", true).finish(2);
+        let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        input.write_all(b"ls town/archive\n").unwrap();
+        assert!(reader.prompt().contains(DIRECT));
+        dir.listing("ls town/archive", ARCHIVE_NAMES, LOCAL);
+        dir.listing("ls town/archive/empty", "", DIRECT);
+        dir.listing("ls town/archive/empty", "", LOCAL);
+        let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        input
+            .write_all(b"ls town//archive\nls town/archive/missing\nls town\nleave town\n")
+            .unwrap();
+        let (out, log) = reader.finish(0);
+        assert_eq!(out, format!("{ARCHIVE_NAMES}{ROOT_NAMES}"));
+        assert!(log.contains("unsafe path") && log.contains("exit 2"));
+        assert!(log.contains("No such name") && log.contains("exit 3"));
+        assert!(log.contains(LOCAL));
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
+async fn the_largest_directory_listing_fits_one_attached_reply() {
+    let names: Vec<_> = (0..MAX_ENTRIES)
+        .map(|i| format!("{i:0MAX_NAME_BYTES$}"))
+        .collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|path| SnapshotEntry::Directory { path })
+        .collect();
+    let snapshot = build_snapshot(
+        &entries,
+        SnapshotLimits {
+            max_entries: MAX_ENTRIES,
+            max_content_bytes: 0,
+        },
+        DRAFT,
+    )
+    .unwrap();
+    let root = snapshot.root().cid().clone();
+    let bytes = snapshot.objects().last().unwrap().raw_bytes();
+    let objects = Objects::from([(root.clone(), Bytes::copy_from_slice(bytes))]);
+    let expected = root.clone();
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let host = dir.spawn("host");
+        dir.wait_status("Foreground host");
+        dir.spawn(&join(&root, "town", peer)).finish(0);
+        let listing = Handle::current().block_on(async {
+            let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
+            client
+                .listing(READER_ACTION, b"ls town")
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert!(!listing.from_peer);
+        assert_eq!(
+            listing.lines,
+            format!("{}/\n", names.join("/\n")).as_bytes()
+        );
+        dir.ok("stop");
+        host.finish(0);
     })
     .await;
     assert_eq!(recorded, (1, vec![expected]));
@@ -454,13 +576,21 @@ async fn peer_disconnect_and_client_interruption_release_only_the_provisional_re
     }
 }
 
-#[tokio::test]
-async fn failed_joins_never_bind_and_only_request_the_submitted_root() {
-    let (root, mut objects) = snapshot();
+fn bad_directories(root: &Cid, objects: &mut Objects) -> [(Cid, i32, &'static str); 6] {
     let envelope =
-        verify_and_decode_envelope(&root, &objects[&root], &ObjectBounds::DRAFT_DEFAULT, DRAFT)
+        verify_and_decode_envelope(root, &objects[root], &ObjectBounds::DRAFT_DEFAULT, DRAFT)
             .unwrap();
-    let wrong_kind = page(&root, &objects);
+    let wrong_kind = child(objects, root, "page-07.txt");
+    // A matching CID but an unsafe name after several valid entries.
+    let mut unsafe_bytes = objects[&child(objects, root, "archive")].to_vec();
+    let name = b"other.txt";
+    let offset = unsafe_bytes
+        .windows(name.len())
+        .position(|s| s == name)
+        .unwrap();
+    unsafe_bytes[offset + 1] = 0x1b;
+    let unsafe_name = Cid::from_draft_sha256(&unsafe_bytes);
+    objects.insert(unsafe_name.clone(), unsafe_bytes.into());
     let (version, _, payload) = envelope.into_parts();
     let missing_links = encode_envelope(&ObjectEnvelope::new(version, vec![], payload).unwrap());
     let mismatch = Cid::from_draft_sha256(&missing_links);
@@ -479,13 +609,67 @@ async fn failed_joins_never_bind_and_only_request_the_submitted_root() {
     objects.insert(unsupported.clone(), bytes.into());
     let corrupt = Cid::from_draft_sha256(b"expected different bytes");
     objects.insert(corrupt.clone(), Bytes::from_static(b"\xff"));
-    let cases = [
+    [
         (corrupt, 6, "Integrity failure"),
         (wrong_kind, 7, "valid public directory"),
+        (unsafe_name, 7, "valid public directory"),
         (mismatch, 7, "disagree with links"),
         (unsupported, 5, "cannot read this format"),
         (Cid::from_draft_sha256(b"absent"), 4, "not held"),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn failed_listings_never_print_a_prefix_or_claim_a_name_is_absent() {
+    let (root, mut objects) = snapshot();
+    let cases = bad_directories(&root, &mut objects);
+    let directory = Directory::new(
+        cases
+            .iter()
+            .enumerate()
+            .map(|(i, (cid, _, _))| DirectoryEntry {
+                name: format!("d{i}"),
+                kind: EntryKind::Directory,
+                child: ObjectRef::public(cid.clone()),
+            })
+            .collect(),
+    )
+    .unwrap();
+    let (root, bytes) = encode_entity(
+        &directory,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        DRAFT,
+    )
+    .unwrap()
+    .into_parts();
+    objects.insert(root.clone(), bytes.into());
+    let expected: Vec<_> = std::iter::once(root.clone())
+        .chain(cases.iter().map(|(cid, _, _)| cid.clone()))
+        .collect();
+    let (_, requests) = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let host = dir.spawn("host");
+        dir.wait_status("Foreground host");
+        dir.spawn(&join(&root, "town", peer)).finish(0);
+        for (i, (_, code, reason)) in cases.iter().enumerate() {
+            let (out, error) = dir.spawn(&format!("ls town/d{i}")).finish(*code);
+            assert!(out.is_empty() && error.contains(reason), "{error}");
+            assert!(!error.contains("empty") && !error.contains("No such name"));
+        }
+        dir.listing("ls town", "d0/\nd1/\nd2/\nd3/\nd4/\nd5/\n", LOCAL);
+        dir.ok("stop");
+        let (out, log) = host.finish(0);
+        assert!(out.is_empty() && !log.contains("town") && !log.contains("d0/"));
+    })
+    .await;
+    assert_eq!(requests, expected);
+}
+
+#[tokio::test]
+async fn failed_joins_never_bind_and_only_request_the_submitted_root() {
+    let (root, mut objects) = snapshot();
+    let cases = bad_directories(&root, &mut objects);
     let expected: Vec<_> = cases
         .iter()
         .map(|(cid, _, _)| cid.clone())

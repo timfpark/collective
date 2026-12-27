@@ -50,16 +50,12 @@ impl Handlers for Fixtures {
     }
 
     async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
-        // Only the listing is a stand-in. File reads use the real reader.
-        if !matches!(action, Action::List(_)) {
-            return Preview.read(host, reader, action).await;
-        }
         let cached = host.fetch_object_bytes(&reader.root).await.unwrap();
         assert_eq!(cached.telemetry.local_hits, 1);
         assert_eq!(host.known_peers().len(), 1);
         assert!(host.config().replication.is_none());
         assert!(host.config().shard_replication.is_none());
-        Response::Reply(Ok(format!("cached {}\n", cached.cid).into_bytes()))
+        Preview.read(host, reader, action).await
     }
 }
 
