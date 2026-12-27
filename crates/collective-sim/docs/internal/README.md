@@ -75,6 +75,6 @@ and pins together from `durable`.
   physical topology and observer labels out of handlers and proof checks.
 
 See the [determinism and lifecycle tests](../../tests/deterministic_sim.rs),
-[network transport tests](../../tests/network_transport.rs),
+[network transport tests](../../tests/network_transport/main.rs),
 [scoped session tests](../../tests/scoped_transport.rs), and
 [stream teardown test](../../tests/stream_lifecycle.rs).
