@@ -240,7 +240,7 @@ private or Tor-only traffic.
 
 ## Review and evidence still required
 
-These are prerequisites, not completed tests or new work items.
+These are prerequisites, not authorization to run a lab.
 [Topic 018](./0021-scoped-peer-identities.md#implementation-follow-up)
 owns contact validation [#249](https://github.com/timfpark/collective/issues/249),
 recovery [#260](https://github.com/timfpark/collective/issues/260),
@@ -249,11 +249,13 @@ HTTP pooling [#263](https://github.com/timfpark/collective/issues/263)
 and the common identity tests across adapters.
 
 1. **Isolated binding.** [#240](https://github.com/timfpark/collective/issues/240)
-   uses injected streams and test identities. Require human review of
+   uses [in-memory streams and test identities](../../crates/collective-parity/docs/external/README.md#isolated-tls-binding).
+   Require human review of
    the exact revision, trust configuration, proof inputs and ordering,
    replay rejection, deadlines, cancellation, cleanup and secret handling.
-   Record constraints and demonstrate no application bytes on failed
-   authentication. No external destinations or credentials in logs.
+   Demonstrate no application bytes on failed authentication. Record the
+   reviewed commit, reviewer, verdict and constraints in the pull request
+   before merge. No external destinations or credentials in logs.
 2. **Real loopback.** [#264](https://github.com/timfpark/collective/issues/264)
    combines that reviewed binding with #250 and #263. Review passing
    move, reuse, substitution, replay and withdrawal evidence through
