@@ -28,7 +28,7 @@ collective-storage = { path = "../collective-storage" }
 collective-tokio = { path = "../collective-tokio" }
 collective-transport = { path = "../collective-transport" }
 futures-util = { workspace = true, features = ["alloc"] }
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["fs", "std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [lints]

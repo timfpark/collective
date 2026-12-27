@@ -2,6 +2,8 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod control;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod import;
 pub mod link;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session;
