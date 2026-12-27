@@ -336,7 +336,7 @@ impl Graph {
                 Answer::listing(names, *limit)
             }
             Op::Read => Answer::Bytes(reader.read_file(path).await?),
-            Op::Range(r) => Answer::Bytes(
+            Op::Range(r, _) => Answer::Bytes(
                 reader
                     .read_range(path, r.start as u64..r.end as u64)
                     .await?,

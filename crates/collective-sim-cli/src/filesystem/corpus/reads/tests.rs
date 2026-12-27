@@ -1,0 +1,164 @@
+use super::*;
+use crate::filesystem::corpus::{Case, Origin, PUBLISHER_BUDGET, Source, Workload, flat, ready};
+use crate::json::JsonValue as Json;
+use collective_host::{GetObjectRequest, OP_GET_OBJECT};
+use collective_sim::SimFaultAction;
+use collective_transport::Bytes;
+
+fn plan(origin: Origin) -> Plan {
+    let mut workload = Workload::default();
+    workload.add("test", origin).unwrap();
+    workload.schedule(Case::Quick).unwrap();
+    let control = ready(flat::check(Case::Quick, &workload)).unwrap();
+    Plan::new(workload.requests, control.graphs).unwrap()
+}
+
+fn simulate(sim: &mut Simulator, plan: &Arc<Plan>) -> Result<Run, Error> {
+    run(
+        sim,
+        &HostConfig::new(PUBLISHER_BUDGET),
+        TransportKind::Sim,
+        plan,
+    )
+}
+
+fn group<'a>(report: &'a Json, phase: &str, kind: &str) -> &'a BTreeMap<String, Json> {
+    report.as_object().unwrap()["summary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g.as_object().unwrap())
+        .find(|g| g["phase"].as_str() == Some(phase) && g["operation"].as_str() == Some(kind))
+        .unwrap()
+}
+
+#[test]
+fn a_lost_attempt_and_a_corrupt_last_part_both_cost_wire_but_only_one_page_completes() {
+    let mut workload = Workload::default();
+    workload
+        .add(
+            "page",
+            Origin::Import(vec![("page", Source::Fill(7, 4097))]),
+        )
+        .unwrap();
+    workload.schedule(Case::Quick).unwrap();
+    workload.requests.reverse(); // Fault the open, not the listing.
+    let control = ready(flat::check(Case::Quick, &workload)).unwrap();
+    let plan = Arc::new(Plan::new(workload.requests, control.graphs).unwrap());
+    let mut sim = Simulator::with_seed(1000);
+    sim.inject_next_fault(None, None, Some(OP_GET_OBJECT), SimFaultAction::SilentDrop);
+    let retried = simulate(&mut sim, &plan).unwrap();
+    let good = retried.visits[0].one_shot.as_ref().unwrap();
+    assert_eq!(good.requests.len(), 4);
+    assert_eq!(good.requests[0], good.requests[1]);
+    assert_eq!(good.round_trips, 3);
+    assert_eq!(good.retries, 1);
+    let sent: u64 = good
+        .requests
+        .iter()
+        .map(|cid| GetObjectRequest::new(cid.clone()).encode().len() as u64)
+        .sum();
+    assert_eq!(good.request_bytes, sent);
+    assert_eq!(good.useful_bytes, 4097);
+
+    let mut sim = Simulator::with_seed(1001);
+    for cid in &good.lookups[..2] {
+        sim.inject_next_fault(
+            None,
+            None,
+            Some(OP_GET_OBJECT),
+            SimFaultAction::ReturnBytes(Bytes::copy_from_slice(&plan.objects[cid])),
+        );
+    }
+    sim.inject_next_fault(
+        None,
+        None,
+        Some(OP_GET_OBJECT),
+        SimFaultAction::bit_flip(100, 1),
+    );
+    let rejected = simulate(&mut sim, &plan).unwrap();
+    let bad = rejected.visits[0].one_shot.as_ref().unwrap();
+    assert_eq!(bad.lookups, good.lookups);
+    assert_eq!(bad.corrupt_rejections, 1);
+    assert!(bad.failure.is_some());
+    assert_eq!(bad.useful_bytes, 0);
+    assert_eq!(bad.reply_bytes, good.reply_bytes);
+    let elapsed = good.elapsed_ns;
+    let wire = good.reply_bytes + bad.reply_bytes + good.request_bytes + bad.request_bytes;
+    let runs = [(1000, retried), (1001, rejected)];
+    let report = report::profile("direct", "test", &plan, &runs, &mut String::new()).unwrap();
+    let stats = group(&report, "one_shot", "first_page");
+    assert_eq!(stats["eligible_attempts"], Json::uint(2));
+    assert_eq!(stats["verified_successes"], Json::uint(1));
+    assert_eq!(stats["p50_ns"], Json::uint(elapsed));
+    assert_eq!(stats["p50_censored"], Json::Bool(false));
+    assert_eq!(stats["p95_censored"], Json::Bool(true));
+    let costs = stats["costs"].as_object().unwrap();
+    assert_eq!(costs["wire_bytes"], Json::uint(wire));
+    assert_eq!(
+        costs["wire_bytes_per_useful_byte"],
+        Json::float(wire as f64 / 4097.0)
+    );
+}
+
+#[test]
+fn missing_directory_proof_is_unavailable_and_cannot_prime_a_warm_read() {
+    let mut plan = plan(Origin::Catalog(3));
+    plan.objects.clear();
+    let plan = Arc::new(plan);
+    let run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+    let report =
+        report::profile("direct", "test", &plan, &[(1000, run)], &mut String::new()).unwrap();
+    let stats = group(&report, "one_shot", "lookup_miss");
+    assert_eq!(stats["eligible_attempts"], Json::uint(1));
+    assert_eq!(stats["verified_successes"], Json::uint(0));
+    assert_eq!(stats["p95_ns"], Json::Null);
+    let costs = stats["costs"].as_object().unwrap();
+    assert!(costs["request_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(costs["wire_bytes_per_useful_byte"], Json::Null);
+    let warm = group(&report, "after_listing", "lookup_miss");
+    assert_eq!(warm["eligible_attempts"], Json::uint(0));
+    assert_eq!(warm["costs"], Json::Null);
+    let run = &report.as_object().unwrap()["runs"].as_array().unwrap()[0];
+    let miss = run.as_object().unwrap()["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op.as_object().unwrap())
+        .find(|op| op["operation"].as_str() == Some("lookup_miss"))
+        .unwrap();
+    assert_eq!(miss["outcome"], Json::string("unavailable"));
+}
+
+#[test]
+fn equal_content_on_the_wrong_path_and_an_omitted_name_fail_the_audit() {
+    let mut tree = plan(Origin::Import(vec![
+        ("a/page", Source::Text("shared", 1)),
+        ("b/page", Source::Text("shared", 1)),
+        ("b/other", Source::Directory),
+    ]));
+    let page = tree
+        .targets
+        .iter_mut()
+        .find(|t| t.request.path == "a/page")
+        .unwrap();
+    page.request.path = "b/page".into();
+    let error = simulate(&mut Simulator::with_seed(1000), &Arc::new(tree)).unwrap_err();
+    assert!(
+        error.to_string().contains("unexpected lookup path"),
+        "{error}"
+    );
+
+    let mut catalog = plan(Origin::Catalog(3));
+    let listing = catalog
+        .targets
+        .iter_mut()
+        .find(|t| matches!(t.request.op, Op::List(None)))
+        .unwrap();
+    listing.request.op = Op::List(Some(2));
+    let error = simulate(&mut Simulator::with_seed(1000), &Arc::new(catalog)).unwrap_err();
+    assert!(
+        error.to_string().contains("disagrees with logical archive"),
+        "{error}"
+    );
+}

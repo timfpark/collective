@@ -2,14 +2,19 @@
 //! unsupported results for corpus inputs above the flat draft limits.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use collective_fs::draft::directory::MAX_ENTRIES;
+use collective_fs::draft::directory::{EntryKind, MAX_ENTRIES};
 use collective_fs::draft::file::MAX_FILE_PARTS;
+use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
+use collective_object::Cid;
 
 use super::graph::{Graph, Profile};
 use super::identity::compare;
-use super::{Case, Error, FIXTURE_ID, Inventory, Json, Node, Origin, Report, Workload, object};
+use super::{
+    Answer, Case, Error, FIXTURE_ID, Inventory, Json, Node, Op, Origin, Report, Workload, object,
+};
 use crate::filesystem::{DRAFT, PATH_CIDS};
 
 #[derive(PartialEq, Eq)]
@@ -70,6 +75,46 @@ pub(super) fn unsupported(profile: Profile, inventory: &Inventory) -> Option<Lim
     }
 }
 
+pub(super) async fn answer<F, E>(
+    reader: &mut Reader<F>,
+    path: &str,
+    op: &Op,
+) -> Result<Answer, Error>
+where
+    F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    Ok(match op {
+        Op::Lookup => match reader.resolve(path).await {
+            Ok(Resolved::File(file)) => {
+                if file.parts().len() != Profile::Flat.parts(usize::try_from(file.byte_len())?) {
+                    return Err(format!("unexpected flat part count at {path}").into());
+                }
+                Answer::File(file.byte_len())
+            }
+            Ok(Resolved::Directory(_)) => Answer::Directory,
+            Err(ReadError::NameAbsent { name, .. }) if path.rsplit('/').next() == Some(&name) => {
+                Answer::Absent
+            }
+            Err(error) => return Err(error.into()),
+        },
+        Op::List(limit) => {
+            let listing = reader.list(path).await?;
+            let names = listing
+                .entries()
+                .iter()
+                .map(|e| (&e.name, e.kind == EntryKind::Directory));
+            Answer::listing(names, *limit)
+        }
+        Op::Read => Answer::Bytes(reader.read_file(path).await?),
+        Op::Range(r, _) => Answer::Bytes(
+            reader
+                .read_range(path, r.start as u64..r.end as u64)
+                .await?,
+        ),
+    })
+}
+
 pub(super) fn build(rows: impl Iterator<Item = (String, Node)>) -> Result<Graph, Error> {
     let rows: Vec<_> = rows.collect();
     // The flat writer needs contiguous slices. Expand only a supported
@@ -104,7 +149,12 @@ pub(super) fn build(rows: impl Iterator<Item = (String, Node)>) -> Result<Graph,
     Graph::reachable(Profile::Flat, root, objects)
 }
 
-pub(super) async fn check(case: Case, workload: &Workload) -> Result<Report, Error> {
+pub(super) struct Control {
+    pub report: Report,
+    pub graphs: Vec<Option<Graph>>,
+}
+
+pub(super) async fn check(case: Case, workload: &Workload) -> Result<Control, Error> {
     let mut editions: Vec<Result<Graph, Limit>> = Vec::new();
     for checkpoint in &workload.checkpoints {
         if let Some(limit) = unsupported(Profile::Flat, &checkpoint.inventory) {
@@ -152,9 +202,10 @@ pub(super) async fn check(case: Case, workload: &Workload) -> Result<Report, Err
     }
     let mut summary = String::new();
     let mut rows = Vec::new();
+    let mut graphs = Vec::new();
     for ((checkpoint, edition), count) in workload.checkpoints.iter().zip(editions).zip(checked) {
         let id = checkpoint.id;
-        rows.push(match edition {
+        rows.push(match &edition {
             Err(limit) => limit.report(id, &mut summary)?,
             Ok(graph) => {
                 let root = graph.root.cid().to_text();
@@ -181,15 +232,19 @@ pub(super) async fn check(case: Case, workload: &Workload) -> Result<Report, Err
                 ])
             }
         });
+        graphs.push(edition.ok());
     }
     let json = object([
         ("policy", Json::string(Profile::Flat.id())),
         ("checkpoints", Json::Array(rows)),
     ]);
-    Ok(Report {
-        summary,
-        json,
-        passed: true,
+    Ok(Control {
+        report: Report {
+            summary,
+            json,
+            passed: true,
+        },
+        graphs,
     })
 }
 

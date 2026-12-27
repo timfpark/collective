@@ -63,6 +63,9 @@ These commands produce separate reports, never inputs to `compare`:
   edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
   to check public snapshot identity or [the fill case](./filesystem-corpus.md#measuring-file-edits)
   to compare local edits with the work needed to publish them.
+- [`filesystem-experiment`](./filesystem-experiment.md) measures the same
+  requests from an empty cache, after listing and with all needed objects
+  retained.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

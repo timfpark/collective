@@ -37,6 +37,11 @@ pub enum CliCommand {
         case: Case,
         output: Option<PathBuf>,
     },
+    FilesystemExperiment {
+        case: Case,
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     BootstrapExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -186,6 +191,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -212,11 +218,12 @@ pub fn usage_text() -> &'static str {
        --seed-set-id <id>         Optional provenance seed set identifier override\n  \
        --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
-     Public archive inputs (local only, outside the scorecard):\n  \
-       filesystem-corpus          Generate logical editions and check public snapshot identity\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), history (identity gate), fill (fixed vs local cuts)\n\n\
+     Public archive inputs (outside the scorecard):\n  \
+       filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
+       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
+       filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        reconnect-experiment       Compare fixed contacts and scoped updates on direct, Tor and mixed hosts\n  \
        --audit                    Check all scoped emissions and shared-host roles (reconnect-experiment only)\n  \
@@ -293,6 +300,7 @@ where
         }
         cmd @ ("filesystem-read"
         | "filesystem-corpus"
+        | "filesystem-experiment"
         | "bootstrap-experiment"
         | "reconnect-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
@@ -301,7 +309,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -320,7 +328,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
-            "--case" if command == "filesystem-corpus" => {
+            "--case" if matches!(command, "filesystem-corpus" | "filesystem-experiment") => {
                 if case.is_some() {
                     return Err(CliError::new("duplicate --case"));
                 }
@@ -330,8 +338,8 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "edits" => Case::Edits,
                     "parts" => Case::Parts,
                     "million" => Case::Million,
-                    "history" => Case::History,
-                    "fill" => Case::Fill,
+                    "history" if command == "filesystem-corpus" => Case::History,
+                    "fill" if command == "filesystem-corpus" => Case::Fill,
                     _ => return Err(CliError::new(format!("unknown corpus case '{name}'"))),
                 });
             }
@@ -391,6 +399,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             pipeline,
         },
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
+        "filesystem-experiment" => CliCommand::FilesystemExperiment {
+            case: case.unwrap_or(Case::Quick),
+            seeds,
+            output,
+        },
         _ => unreachable!("only supplemental fixture commands use this parser"),
     })
 }

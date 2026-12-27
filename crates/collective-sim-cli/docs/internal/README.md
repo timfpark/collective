@@ -130,11 +130,20 @@ graphs in later trials. The [local editor](../../src/filesystem/corpus/fill/layo
 branches from the prior draft, not its canonical copy. The [measurements](../../src/filesystem/corpus/fill/measure.rs)
 separate the difference between reachable maps from all encoder work.
 The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs) pin the
-inputs. Run the larger cases explicitly:
+inputs.
+
+The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
+publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
+out of `Session::fetch`: derive them from directory entries and fixed
+offsets, then check the host lookups, simulated calls and flushed cache.
+The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
+priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
+and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)
+with the small fixture. Run the larger cases explicitly:
 
 ```sh
 cargo test --locked --release -p collective-sim-cli \
-  --test sim_cli_e2e filesystem_corpus -- --ignored
+  --test sim_cli_e2e filesystem_ -- --ignored
 ```
 
 ## Follow a shard experiment

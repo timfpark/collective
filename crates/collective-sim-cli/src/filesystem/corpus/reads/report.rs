@@ -1,0 +1,304 @@
+//! Keep each profile, operation and cache state separate. Replays check all
+//! the evidence but contribute no samples. Only verified file bytes count
+//! toward throughput; only remote completions can offset traffic (ADR 0008).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use collective_sim::Simulator;
+use collective_transport::DEFAULT_CALL_TIMEOUT;
+
+use super::{Answer, Error, Plan, RETRIES, Run, Sample, run};
+use crate::experiment::object;
+use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET};
+use crate::filesystem::{COHORT, PROFILES, broadband};
+use crate::json::JsonValue as Json;
+use crate::scorecard::{
+    RatioPair, SIMULATOR_VERSION, is_percentile_censored, nanos_to_ms, nearest_rank_u64,
+};
+
+fn costs(samples: &[&Sample]) -> Json {
+    if samples.is_empty() {
+        return Json::Null;
+    }
+    let sum = |f: fn(&Sample) -> u64| samples.iter().map(|s| f(s)).sum::<u64>();
+    let elapsed = sum(|s| s.elapsed_ns);
+    let useful = sum(|s| s.useful_bytes);
+    let remote = sum(|s| {
+        if s.requests.is_empty() {
+            0
+        } else {
+            s.useful_bytes
+        }
+    });
+    let tx = sum(|s| s.request_bytes);
+    let rx = sum(|s| s.reply_bytes);
+    let per_byte = |n| Json::opt_float(RatioPair::new(n, remote).as_f64());
+    let throughput = RatioPair::new(useful, elapsed)
+        .as_f64()
+        .filter(|_| useful > 0)
+        .map(|n| n * 1e9);
+    object([
+        ("elapsed_ns", Json::uint(elapsed)),
+        ("useful_bytes", Json::uint(useful)),
+        ("remote_useful_bytes", Json::uint(remote)),
+        ("useful_bytes_per_second", Json::opt_float(throughput)),
+        ("local_hits", Json::uint(sum(|s| s.local_hits))),
+        (
+            "object_requests",
+            Json::uint(sum(|s| s.requests.len() as u64)),
+        ),
+        ("round_trips", Json::uint(sum(|s| s.round_trips))),
+        ("retries", Json::uint(sum(|s| s.retries))),
+        (
+            "corrupt_rejections",
+            Json::uint(sum(|s| s.corrupt_rejections)),
+        ),
+        ("metadata_objects", Json::uint(sum(|s| s.metadata_objects))),
+        ("metadata_bytes", Json::uint(sum(|s| s.metadata_bytes))),
+        (
+            "metadata_reply_bytes",
+            Json::uint(sum(|s| s.metadata_reply_bytes)),
+        ),
+        ("request_bytes", Json::uint(tx)),
+        ("reply_bytes", Json::uint(rx)),
+        ("wire_bytes", Json::uint(tx + rx)),
+        ("request_bytes_per_useful_byte", per_byte(tx)),
+        ("reply_bytes_per_useful_byte", per_byte(rx)),
+        ("wire_bytes_per_useful_byte", per_byte(tx + rx)),
+    ])
+}
+
+#[derive(Default)]
+struct Group<'a> {
+    scheduled: u64,
+    samples: Vec<&'a Sample>,
+    latencies: Vec<u64>,
+}
+
+impl<'a> Group<'a> {
+    fn record(&mut self, sample: Option<&'a Sample>) {
+        self.scheduled += 1;
+        if let Some(s) = sample {
+            self.samples.push(s);
+            if s.failure.is_none() {
+                self.latencies.push(s.elapsed_ns);
+            }
+        }
+    }
+
+    fn percentile(&self, p: u8) -> (Option<u64>, bool) {
+        (
+            nearest_rank_u64(&self.latencies, p),
+            is_percentile_censored(self.latencies.len() as u64, self.samples.len() as u64, p),
+        )
+    }
+
+    fn json(&self, phase: &str, operation: &str) -> Json {
+        let eligible = self.samples.len() as u64;
+        let verified = self.latencies.len() as u64;
+        let (p50, c50) = self.percentile(50);
+        let (p95, c95) = self.percentile(95);
+        object([
+            ("phase", Json::string(phase)),
+            ("operation", Json::string(operation)),
+            ("scheduled", Json::uint(self.scheduled)),
+            ("eligible_attempts", Json::uint(eligible)),
+            ("verified_successes", Json::uint(verified)),
+            (
+                "success_rate",
+                Json::opt_float(RatioPair::new(verified, eligible).as_f64()),
+            ),
+            ("p50_ns", Json::opt_uint(p50)),
+            ("p50_censored", Json::Bool(c50)),
+            ("p95_ns", Json::opt_uint(p95)),
+            ("p95_censored", Json::Bool(c95)),
+            ("costs", costs(&self.samples)),
+        ])
+    }
+}
+
+type Groups<'a> = BTreeMap<(&'static str, &'static str), Group<'a>>;
+
+fn summary(groups: &Groups<'_>) -> Json {
+    Json::Array(
+        groups
+            .iter()
+            .map(|(&(phase, kind), g)| g.json(phase, kind))
+            .collect(),
+    )
+}
+
+fn observation(sample: &Sample) -> Json {
+    let cids = |ids: &[collective_object::Cid]| {
+        Json::Array(ids.iter().map(|id| Json::string(id.to_text())).collect())
+    };
+    object([
+        ("start_ns", Json::uint(sample.start_ns)),
+        (
+            "latency_ns",
+            Json::opt_uint(sample.failure.is_none().then_some(sample.elapsed_ns)),
+        ),
+        (
+            "failure",
+            sample.failure.as_ref().map_or(Json::Null, Json::string),
+        ),
+        ("lookup_cids", cids(&sample.lookups)),
+        ("requested_cids", cids(&sample.requests)),
+        ("costs", costs(&[sample])),
+    ])
+}
+
+fn run_json<'a>(plan: &Plan, seed: u64, run: &'a Run, totals: &mut Groups<'a>) -> Json {
+    let mut groups = Groups::new();
+    let mut operations = Vec::new();
+    for (index, visit) in run.visits.iter().enumerate() {
+        let listing = plan.targets[index].parent_listing;
+        for (phase, cache, input, sample) in [
+            ("one_shot", "empty", index, &visit.one_shot),
+            ("cold_list", "empty", listing, &visit.cold_list),
+            (
+                "after_listing",
+                "metadata_warm",
+                index,
+                &visit.after_listing,
+            ),
+            ("repeat", "retained", index, &visit.repeat),
+        ] {
+            let target = &plan.targets[input];
+            let kind = target.kind();
+            let outcome = match sample {
+                None if target.access.is_none() => "unsupported",
+                None => "prerequisite_failed",
+                Some(s) if s.corrupt_rejections > 0 => "corrupt_rejected",
+                Some(s) if s.failure.is_some() => "unavailable",
+                Some(_) if target.request.expected == Answer::Absent => "proven_miss",
+                Some(_) => "verified",
+            };
+            for map in [&mut groups, &mut *totals] {
+                map.entry((phase, kind))
+                    .or_default()
+                    .record(sample.as_ref());
+            }
+            operations.push(object([
+                ("target_index", Json::uint(index as u64)),
+                ("request_index", Json::uint(input as u64)),
+                ("operation", Json::string(kind)),
+                ("phase", Json::string(phase)),
+                ("cache_state", Json::string(cache)),
+                ("outcome", Json::string(outcome)),
+                ("eligible", Json::Bool(sample.is_some())),
+                (
+                    "verified",
+                    Json::Bool(sample.as_ref().is_some_and(|s| s.failure.is_none())),
+                ),
+                (
+                    "observation",
+                    sample.as_ref().map_or(Json::Null, observation),
+                ),
+            ]));
+        }
+    }
+    object([
+        ("seed", Json::uint(seed)),
+        ("trace_fingerprint", Json::string(run.trace.to_hex())),
+        ("operations", Json::Array(operations)),
+        ("summary", summary(&groups)),
+    ])
+}
+
+pub(super) fn profile(
+    name: &str,
+    hash: &str,
+    plan: &Plan,
+    runs: &[(u64, Run)],
+    text: &mut String,
+) -> Result<Json, Error> {
+    let mut groups = Groups::new();
+    let observations = runs
+        .iter()
+        .map(|(seed, run)| run_json(plan, *seed, run, &mut groups))
+        .collect();
+    for ((phase, kind), group) in &groups {
+        let latency = |p| match group.percentile(p) {
+            (Some(ns), c) => format!("{:.3}{}", nanos_to_ms(ns), if c { "*" } else { "" }),
+            (None, _) => "n/a*".into(),
+        };
+        writeln!(
+            text,
+            "{name} {phase} {kind} {}/{} {} {}",
+            group.latencies.len(),
+            group.samples.len(),
+            latency(50),
+            latency(95)
+        )?;
+    }
+    Ok(object([
+        ("link_profile_sha256", Json::string(hash)),
+        ("runs", Json::Array(observations)),
+        ("summary", summary(&groups)),
+    ]))
+}
+
+pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+    let Corpus {
+        inputs,
+        fingerprint,
+        requests,
+        control,
+    } = Corpus::checked(case)?;
+    let plan = Arc::new(Plan::new(requests, control.graphs)?);
+    let mut profiles = BTreeMap::new();
+    let mut text = format!(
+        "Public archive {} {fingerprint} (flat control, replay checked; not scored)\n\
+         profile phase operation verified/eligible p50_ms p95_ms (* censored)\n",
+        case.name()
+    );
+    for (name, transport) in PROFILES {
+        let (profile_hash, config) = broadband(name, PUBLISHER_BUDGET)?;
+        let mut runs = Vec::new();
+        for &seed in seeds {
+            let replay = || {
+                run(&mut Simulator::with_seed(seed), &config, transport, &plan)
+                    .map_err(|e| format!("{name} / seed {seed}: {e}"))
+            };
+            let first = replay()?;
+            if first != replay()? {
+                return Err(format!("{name} / seed {seed}: archive replay mismatch").into());
+            }
+            runs.push((seed, first));
+        }
+        profiles.insert(
+            name.to_owned(),
+            profile(name, &profile_hash, &plan, &runs, &mut text)?,
+        );
+    }
+    if let Some(path) = output {
+        let report = object([
+            ("schema_version", Json::uint(1)),
+            ("kind", Json::string("filesystem_experiment")),
+            ("simulator_version", Json::string(SIMULATOR_VERSION)),
+            ("fixture_sha256", Json::string(fingerprint)),
+            ("workload", inputs),
+            ("control", control.report.json),
+            ("cohort", Json::string(COHORT)),
+            ("providers", Json::uint(1)),
+            ("cache_policy", Json::string("opportunistic_durable")),
+            ("max_retries_per_peer", Json::uint(RETRIES.into())),
+            ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
+            (
+                "seeds",
+                Json::Array(seeds.iter().copied().map(Json::uint).collect()),
+            ),
+            ("duplicate_seed_trace_check", Json::Bool(true)),
+            ("profiles", Json::Object(profiles)),
+        ]);
+        fs::write(path, report.to_canonical_pretty()?)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    print!("{text}");
+    Ok(())
+}

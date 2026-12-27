@@ -7,6 +7,7 @@ mod graph;
 mod history;
 mod identity;
 mod logical;
+pub(crate) mod reads;
 
 use std::fs;
 use std::path::Path;
@@ -27,6 +28,8 @@ const DATA_SEED: u64 = 205;
 const REQUEST_SEED: u64 = 285;
 const MIB: usize = 1 << 20;
 const WINDOW: usize = 64 * 1024;
+const PUBLISHER_BUDGET: u64 = 1 << 30;
+const READER_BUDGET: u64 = 64 << 20;
 const SCAN: &str = "scan.bin";
 const PATCH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -231,15 +234,15 @@ impl Workload {
                                     ask(path, Op::Read)?;
                                 }
                                 let tail = file.len() - WINDOW;
-                                for start in [
-                                    0,
-                                    MIB,
-                                    MIB - WINDOW / 2,
-                                    4 * MIB,
-                                    tail,
-                                    rng.gen_range_usize(0, tail + 1),
+                                for (label, start) in [
+                                    ("first_64_kib", 0),
+                                    ("aligned_range", MIB),
+                                    ("cross_boundary_range", MIB - WINDOW / 2),
+                                    ("aligned_range", 4 * MIB),
+                                    ("tail_range", tail),
+                                    ("random_range", rng.gen_range_usize(0, tail + 1)),
                                 ] {
-                                    ask(path, Op::Range(start..start + WINDOW))?;
+                                    ask(path, Op::Range(start..start + WINDOW, label))?;
                                 }
                             }
                             Node::File(file) => {
@@ -249,7 +252,7 @@ impl Workload {
                                     && file.len() >= MIB
                                 {
                                     for range in history::ranges(file.len()) {
-                                        ask(path, Op::Range(range))?;
+                                        ask(path, Op::Range(range, "history_range"))?;
                                     }
                                 }
                             }
@@ -318,8 +321,8 @@ impl Workload {
             (
                 "host_budgets_bytes",
                 object([
-                    ("publisher", Json::uint(1 << 30)),
-                    ("reader", Json::uint(64 << 20)),
+                    ("publisher", Json::uint(PUBLISHER_BUDGET)),
+                    ("reader", Json::uint(READER_BUDGET)),
                 ]),
             ),
             ("failure_schedule", Json::Array(vec![])),
@@ -342,6 +345,36 @@ fn ready<T>(run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     result
 }
 
+struct Corpus {
+    inputs: Json,
+    fingerprint: String,
+    requests: Vec<Request>,
+    control: flat::Control,
+}
+
+impl Corpus {
+    fn checked(case: Case) -> Result<Self, Error> {
+        if matches!(case, Case::History | Case::Fill) {
+            return Err(format!(
+                "{} is a local corpus case; run filesystem-corpus --case {}",
+                case.name(),
+                case.name()
+            )
+            .into());
+        }
+        let workload = Workload::generate(case)?;
+        let inputs = workload.json(case);
+        let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+        let control = ready(flat::check(case, &workload))?;
+        Ok(Self {
+            inputs,
+            fingerprint,
+            requests: workload.requests,
+            control,
+        })
+    }
+}
+
 pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
     let workload = Workload::generate(case)?;
     let inputs = workload.json(case);
@@ -349,7 +382,7 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
     let (section, control) = match case {
         Case::History => ("history_independence", ready(history::check(&workload))?),
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
-        _ => ("control", ready(flat::check(case, &workload))?),
+        _ => ("control", ready(flat::check(case, &workload))?.report),
     };
     if let Some(path) = output {
         let report = object([

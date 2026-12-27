@@ -45,24 +45,28 @@ fn rebuild(fixture: &BTreeMap<String, TestJson>) -> Snapshot {
     snapshot
 }
 
+fn run_report(command: &str, args: &[&str]) -> String {
+    let temp = TempTestDir::new("filesystem-read");
+    let output = temp.path("reads.json");
+    let result = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .arg(command)
+        .args(args)
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_compare_succeeded(command, &result);
+    fs::read_to_string(&output).unwrap()
+}
+
 #[test]
 fn filesystem_read_replays_and_reports_only_the_verified_path() {
-    let temp = TempTestDir::new("filesystem-read");
-    let run = |name, args: &[&str]| {
-        let output = temp.path(name);
-        let result = Command::new(BIN_PATH)
-            .current_dir(repo_root())
-            .arg("filesystem-read")
-            .args(args)
-            .arg("--output")
-            .arg(&output)
-            .output()
-            .unwrap();
-        assert_compare_succeeded("filesystem-read", &result);
-        fs::read_to_string(&output).unwrap()
-    };
-    let text = run("reads.json", &[]);
-    assert_eq!(text, run("replay.json", &["--seeds", "1000..=1004"]));
+    let text = run_report("filesystem-read", &[]);
+    assert_eq!(
+        text,
+        run_report("filesystem-read", &["--seeds", "1000..=1004"])
+    );
     let json = TestJson::parse_and_assert_canonical_key_order(&text);
     let report = json.obj();
     assert!(report["duplicate_seed_trace_check"].as_bool());
@@ -142,8 +146,155 @@ fn filesystem_read_replays_and_reports_only_the_verified_path() {
 
 #[test]
 fn filesystem_read_does_not_accept_other_suites_or_seeds() {
-    for flag in ["holdout", "--seeds=42", "--scenario=stage1-opening-speed"] {
-        let output = run_cli(&["filesystem-read", flag]);
-        assert_eq!(output.status.code(), Some(2), "{flag}");
+    for command in ["filesystem-read", "filesystem-experiment"] {
+        for flag in ["holdout", "--seeds=42", "--scenario=stage1-opening-speed"] {
+            let output = run_cli(&[command, flag]);
+            assert_eq!(output.status.code(), Some(2), "{flag}");
+        }
+    }
+    for flag in ["--case=history", "--case=fill"] {
+        assert_eq!(
+            run_cli(&["filesystem-experiment", flag]).status.code(),
+            Some(2),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn filesystem_experiment_pairs_every_request_and_preserves_the_town_browse() {
+    let text = run_report("filesystem-experiment", &["--seeds=1000"]);
+    assert_eq!(
+        text,
+        run_report("filesystem-experiment", &["--case=quick", "--seeds=1000"])
+    );
+    let archive = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = archive.obj();
+    let small = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-read",
+        &["--seeds=1000"],
+    ));
+    let fixture = small.obj()["fixture"].obj();
+    assert_eq!(
+        report["fixture_sha256"].as_str(),
+        "870cfc274b5eec470757409ddf9aa73c225da802551208629ab8c0d6497f075a"
+    );
+    let checkpoints = report["control"].obj()["checkpoints"].arr();
+    assert_eq!(checkpoints[0].obj()["root_cid"], fixture["root_cid"]);
+    let requests = report["workload"].obj()["requests"].arr();
+    let page = requests
+        .iter()
+        .position(|r| r.obj()["path"] == fixture["file_path"])
+        .unwrap();
+    assert_eq!(
+        requests[page].obj()["expected"].obj()["sha256"],
+        fixture["file_sha256"]
+    );
+    let mut traces = BTreeSet::new();
+    for name in ["direct", "tor"] {
+        let profile = report["profiles"].obj()[name].obj();
+        let legacy = small.obj()["profiles"].obj()[name].obj();
+        assert_eq!(
+            profile["link_profile_sha256"],
+            legacy["link_profile_sha256"]
+        );
+        let old = legacy["runs"].arr()[0].obj()["phases"].obj();
+        let run = profile["runs"].arr()[0].obj();
+        assert_eq!(run["seed"].as_u64(), 1000);
+        assert!(traces.insert(run["trace_fingerprint"].as_str()));
+        let operations = run["operations"].arr();
+        assert_eq!(operations.len(), 4 * requests.len());
+        for (i, visit) in operations.as_chunks::<4>().0.iter().enumerate() {
+            let unsupported = requests[i].obj()["checkpoint"].as_str() == "names-257";
+            for (row, (phase, cache)) in visit.iter().zip([
+                ("one_shot", "empty"),
+                ("cold_list", "empty"),
+                ("after_listing", "metadata_warm"),
+                ("repeat", "retained"),
+            ]) {
+                let row = row.obj();
+                assert_eq!(row["target_index"].as_u64(), i as u64);
+                assert_eq!(row["phase"].as_str(), phase);
+                assert_eq!(row["cache_state"].as_str(), cache);
+                assert_eq!(row["eligible"].as_bool(), !unsupported);
+                assert_eq!(row["verified"].as_bool(), !unsupported);
+                if unsupported {
+                    assert_eq!(row["outcome"].as_str(), "unsupported");
+                    assert!(row["observation"].is_null());
+                    continue;
+                }
+                if row["operation"].as_str() == "lookup_miss" {
+                    assert_eq!(row["outcome"].as_str(), "proven_miss");
+                }
+                if phase == "repeat" {
+                    let sample = row["observation"].obj();
+                    assert!(sample["requested_cids"].arr().is_empty());
+                    assert_eq!(sample["costs"].obj()["wire_bytes"].as_u64(), 0);
+                    assert!(sample["costs"].obj()["useful_bytes_per_second"].is_null());
+                }
+            }
+        }
+        let visit = &operations[4 * page..4 * page + 4];
+        let cold = visit[0].obj()["observation"].obj();
+        assert_eq!(
+            cold["requested_cids"],
+            old["first_open"].obj()["lookup_cids"]
+        );
+        assert_eq!(cold["costs"].obj()["useful_bytes"], fixture["file_bytes"]);
+        assert_eq!(cold["costs"].obj()["round_trips"].as_u64(), 4);
+        assert!(
+            cold["latency_ns"].as_u64()
+                > visit[2].obj()["observation"].obj()["latency_ns"].as_u64()
+        );
+        for (row, phase) in visit[1..]
+            .iter()
+            .zip(["cold_list", "first_open", "repeat_read"])
+        {
+            let sample = row.obj()["observation"].obj();
+            let prior = old[phase].obj();
+            for field in ["lookup_cids", "requested_cids"] {
+                assert_eq!(sample[field], prior[field]);
+            }
+            assert_eq!(sample["costs"].obj()["request_bytes"], prior["tx_bytes"]);
+            assert_eq!(sample["costs"].obj()["reply_bytes"], prior["rx_bytes"]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-03 multipart range and sequential read measurements"]
+fn filesystem_experiment_measures_only_the_intersecting_parts() {
+    let text = run_report("filesystem-experiment", &["--case=edits", "--seeds=1000"]);
+    let archive = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = archive.obj();
+    assert_eq!(
+        report["fixture_sha256"].as_str(),
+        "5ead2190d4d62035bbc5bce3f058844c0fa94e9765a767b9b983be72d494685e"
+    );
+    for name in ["direct", "tor"] {
+        let operations =
+            report["profiles"].obj()[name].obj()["runs"].arr()[0].obj()["operations"].arr();
+        let sample = |kind| {
+            let row = operations
+                .iter()
+                .map(TestJson::obj)
+                .find(|r| r["phase"].as_str() == "one_shot" && r["operation"].as_str() == kind)
+                .unwrap();
+            assert!(row["verified"].as_bool());
+            row["observation"].obj()
+        };
+        let seq = sample("sequential_read");
+        let all = seq["requested_cids"].arr();
+        assert_eq!(all.len(), 10);
+        assert_eq!(seq["costs"].obj()["useful_bytes"].as_u64(), 8 << 20);
+        assert_eq!(sample("first_64_kib")["requested_cids"].arr(), &all[..3]);
+        let cross = sample("cross_boundary_range");
+        assert_eq!(cross["requested_cids"].arr(), &all[..4]);
+        for row in [cross, sample("random_range")] {
+            let costs = row["costs"].obj();
+            assert_eq!(costs["useful_bytes"].as_u64(), 64 << 10);
+            assert_eq!(costs["metadata_objects"].as_u64(), 2);
+            assert!(costs["wire_bytes_per_useful_byte"].as_f64() > 16.0);
+        }
     }
 }

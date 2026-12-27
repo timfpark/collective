@@ -302,7 +302,9 @@ impl Image {
             (Op::Read, Some(Node::File(file))) => {
                 Answer::Bytes(file.range(0..file.len()).into_owned())
             }
-            (Op::Range(r), Some(Node::File(file))) if r.start <= r.end && r.end <= file.len() => {
+            (Op::Range(r, _), Some(Node::File(file)))
+                if r.start <= r.end && r.end <= file.len() =>
+            {
                 Answer::Bytes(file.range(r.clone()).into_owned())
             }
             _ => return Err(format!("invalid corpus request {op:?} at {path}").into()),
@@ -315,7 +317,7 @@ pub(super) enum Op {
     Lookup,
     List(Option<usize>),
     Read,
-    Range(Range<usize>),
+    Range(Range<usize>, &'static str),
 }
 
 impl Op {
@@ -324,7 +326,7 @@ impl Op {
             Self::Lookup => Json::string("lookup"),
             Self::List(limit) => object([("list", Json::opt_uint(limit.map(|n| n as u64)))]),
             Self::Read => Json::string("read"),
-            Self::Range(r) => object([
+            Self::Range(r, _) => object([
                 ("start", Json::uint(r.start as u64)),
                 ("end", Json::uint(r.end as u64)),
             ]),
