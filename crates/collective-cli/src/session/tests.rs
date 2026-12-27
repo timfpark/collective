@@ -1,11 +1,13 @@
 //! Run each owner and client in its own process. Only this test executable
 //! accepts a fixture, and every case uses a new private IPC namespace.
 
+mod join;
+
 use std::env;
 use std::fs::{self, Permissions};
 use std::future::pending;
 use std::io::Read;
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{self, Child, Command, ExitCode, Stdio};
@@ -21,6 +23,38 @@ use crate::control::PrivateDir;
 const WAIT: Duration = Duration::from_secs(6);
 const PRIVATE: &[u8] = b"not-for-display/path collective://public/cid?peer=127.0.0.1:1234";
 const REJECT: &[u8] = b"not-for-display: unconfirmed";
+
+struct Fixtures;
+
+impl Handlers for Fixtures {
+    async fn prepare(
+        &self,
+        role: Role,
+        input: &[u8],
+        parent: Option<&Host>,
+    ) -> Result<(Session, u64), Rejection> {
+        if role == Role::Reader && !matches!(input, PRIVATE | REJECT) {
+            return Preview.prepare(role, input, parent).await;
+        }
+        let host = engine(parent, None)?;
+        let bytes = fixture(role, input, &host).await?;
+        Ok((Session { host, reader: None }, bytes))
+    }
+
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply {
+        // Stand in for file operations without fetching any file objects.
+        let cached = host.fetch_object_bytes(&reader.root).await.unwrap();
+        assert_eq!(cached.telemetry.local_hits, 1);
+        assert_eq!(host.known_peers().len(), 1);
+        assert!(host.config().replication.is_none());
+        assert!(host.config().shard_replication.is_none());
+        match action {
+            Action::Open(path) if path.ends_with("/page-07.txt") => Ok(b"opened\n".to_vec()),
+            Action::List(_) => Ok(format!("cached {}\n", cached.cid).into_bytes()),
+            _ => Err(Rejection::NotHeld),
+        }
+    }
+}
 
 async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Rejection> {
     let usage = session.store().storage_usage().await.unwrap();
@@ -68,35 +102,37 @@ async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Reject
 #[test]
 #[ignore = "invoked by the isolated process tests"]
 fn process_entry() {
+    // Delimit the test harness's own preamble from actual command stdout.
+    println!("--command--");
     let operation = match env::var("COLLECTIVE_TEST_OPERATION").unwrap().as_str() {
-        name @ ("host" | "status" | "stop") => {
-            let Ok(crate::Command::Local(command)) =
-                crate::parse_command([name.into()].into_iter())
-            else {
-                panic!("expected local control command");
-            };
-            command
-        }
         "reader" => Operation::Start(Owner::Standalone(Role::Reader), PRIVATE),
         "failed-join" => Operation::Start(Owner::Standalone(Role::Reader), REJECT),
         "share" => Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
         "reject" => Operation::Start(Owner::Standalone(Role::Share), REJECT),
         "listener" => Operation::Start(Owner::Standalone(Role::Share), b"listener"),
         "wait" => Operation::Start(Owner::Standalone(Role::Share), b"wait"),
-        _ => unreachable!(),
+        command => {
+            let args = command
+                .split_ascii_whitespace()
+                .map(Into::into)
+                .collect::<Vec<_>>();
+            match crate::parse_command(args.into_iter()) {
+                Ok(crate::Command::Local(command)) => command,
+                Err(error) => exit(crate::command_error(error).unwrap()),
+                _ => panic!("expected local control command"),
+            }
+        }
     };
-    // Delimit the test harness's own preamble from actual command stdout.
-    println!("--command--");
     let root = env::current_dir().unwrap().join("a");
-    let code = crate::finish_session(run_in(&root, operation, fixture)).unwrap();
-    process::exit(if code == ExitCode::SUCCESS {
-        0
-    } else if code == ExitCode::from(130) {
-        130
-    } else {
-        assert_eq!(code, ExitCode::FAILURE);
-        1
-    });
+    exit(crate::finish_session(run_in(&root, operation, Fixtures)).unwrap());
+}
+
+fn exit(code: ExitCode) -> ! {
+    let value = [0, 1, 2, 3, 4, 5, 6, 7, 130]
+        .into_iter()
+        .find(|&value| code == ExitCode::from(value))
+        .unwrap();
+    process::exit(value.into());
 }
 
 fn wait_until(mut ready: impl FnMut() -> bool) {
@@ -145,7 +181,16 @@ impl Drop for Running {
 
 impl PrivateDir {
     fn spawn(&self, operation: &str) -> Running {
-        let child = Command::new(env::current_exe().unwrap())
+        self.spawn_with_policy(operation, false)
+    }
+
+    fn spawn_with_policy(&self, operation: &str, tor_only: bool) -> Running {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.env_remove("COLLECTIVE_TOR_ONLY");
+        if tor_only {
+            command.env("COLLECTIVE_TOR_ONLY", "1");
+        }
+        let child = command
             .args([
                 "--ignored",
                 "--exact",
@@ -154,7 +199,7 @@ impl PrivateDir {
             ])
             .env("COLLECTIVE_TEST_OPERATION", operation)
             .current_dir(&self.0)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -170,6 +215,14 @@ impl PrivateDir {
 
     fn wait_status(&self, text: &str) {
         wait_until(|| self.ok("status").contains(text));
+    }
+
+    fn start_listener(&self) -> SocketAddr {
+        let notice = UnixListener::bind(self.0.join("notice")).unwrap();
+        assert!(self.ok("listener").is_empty());
+        let mut port = [0; 2];
+        notice.accept().unwrap().0.read_exact(&mut port).unwrap();
+        (Ipv4Addr::LOCALHOST, u16::from_be_bytes(port)).into()
     }
 
     fn conflict(&self, operation: &str) {
@@ -211,11 +264,7 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     assert_eq!(dir.ok("status"), idle);
     assert!(dir.ok("reader").is_empty());
     dir.conflict("reader");
-    let notice = UnixListener::bind(dir.0.join("notice")).unwrap();
-    assert!(dir.ok("listener").is_empty());
-    let mut port = [0; 2];
-    notice.accept().unwrap().0.read_exact(&mut port).unwrap();
-    let address = (Ipv4Addr::LOCALHOST, u16::from_be_bytes(port));
+    let address = dir.start_listener();
     let mut connection = TcpStream::connect(address).unwrap();
     connection.set_read_timeout(Some(WAIT)).unwrap();
     connection.read_exact(&mut [0]).unwrap();

@@ -126,7 +126,7 @@ fn loopback_peer(peer: SocketAddr) -> bool {
         }
 }
 
-fn safe_alias(name: &str) -> bool {
+pub(crate) fn safe_alias(name: &str) -> bool {
     name.len() <= MAX_ALIAS_BYTES
         && name
             .as_bytes()

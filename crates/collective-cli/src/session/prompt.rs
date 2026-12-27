@@ -1,0 +1,91 @@
+//! Standalone `join` owns the terminal. Only the owner task sees session state.
+
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use collective_fs::draft::MAX_PATH_BYTES;
+use tokio::sync::mpsc;
+
+use super::{Action, Error, Handlers, Response, Sessions, registry};
+
+const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
+
+fn read_line(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    input
+        .take((MAX_LINE + 1) as u64)
+        .read_until(b'\n', &mut line)?;
+    if line.len() > MAX_LINE && !line.ends_with(b"\n") {
+        input.skip_until(b'\n')?;
+    }
+    Ok(line)
+}
+
+// Tokio waits for blocking stdin reads on runtime shutdown. Instead, give
+// this process's stdin to a thread holding only a bounded sender. A stop or
+// signal can then drain the owner and exit even with an open, idle terminal.
+fn stdin_lines() -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
+    let (send, receive) = mpsc::channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut input = io::stdin().lock();
+            loop {
+                let line = read_line(&mut input);
+                let done = !matches!(&line, Ok(bytes) if !bytes.is_empty());
+                if send.blocking_send(line).is_err() || done {
+                    break;
+                }
+            }
+        })
+        .map_err(|_| Error::Input)?;
+    Ok(receive)
+}
+
+pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Result<(), Error> {
+    let mut lines = stdin_lines()?;
+    loop {
+        write!(io::stderr(), "reader> ")?;
+        io::stderr().flush()?;
+        let line = lines
+            .recv()
+            .await
+            .ok_or(Error::Input)?
+            .map_err(|_| Error::Input)?;
+        if line.is_empty() {
+            return Ok(());
+        }
+        let words = str::from_utf8(&line)
+            .ok()
+            .filter(|_| line.len() <= MAX_LINE)
+            .map(|text| text.split_ascii_whitespace().take(3).collect::<Vec<_>>());
+        let result = match words.as_deref() {
+            Some([]) => continue,
+            Some(["leave"]) => return Ok(()),
+            Some(["status"]) => registry::Status::for_reader(root)
+                .await
+                .map(|status| status.display().into_bytes()),
+            Some([verb, target]) if let Some(action) = Action::parse(verb, target) => {
+                match sessions.dispatch(&action).await {
+                    Response::Stop => return Ok(()),
+                    Response::Reply(reply) => reply.map_err(Error::from),
+                }
+            }
+            _ => {
+                writeln!(io::stderr(), "Invalid reader command (exit 2).")?;
+                continue;
+            }
+        };
+        match result {
+            Ok(output) => {
+                if crate::write_output(&output)? != ExitCode::SUCCESS {
+                    writeln!(io::stderr(), "Output failed (exit 1).")?;
+                }
+            }
+            Err(error) => {
+                let (code, message) = error.diagnostic();
+                writeln!(io::stderr(), "{message} (exit {code})")?;
+            }
+        }
+    }
+}

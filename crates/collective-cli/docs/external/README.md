@@ -1,11 +1,11 @@
 # Trying the experimental `collective` command
 
-This build prints help and its version. On Linux and macOS you can also
-run, check and stop a foreground host. **It cannot read or share files
-yet.** No command installs a service, starts one automatically or contacts
-peers.
+On Linux and macOS you can join a snapshot from a compatible publisher
+on this machine. Verify its root directory in one terminal or keep the
+reader in a foreground host. **This build cannot open files, list folders
+or publish a snapshot yet.** No command installs or starts a service.
 
-**DRAFT PUBLIC** means the [planned preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
+**DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 is for disposable public data in memory only. Loopback limits connections
 to this machine, not to your account. It offers no privacy, anonymity or
 durable storage. Private and Tor-only inputs are unsupported.
@@ -42,16 +42,15 @@ mkdir "$HOME/collective-preview" &&
 - `help`, `-h`, `--help`: show usage and preview limits.
 - `version`, `-V`, `--version`: print the executable name and version.
 - `host` (Linux and macOS): keep a host running in this terminal.
+- `join <public-link>` (Linux and macOS): verify the root directory and
+  keep one temporary reader.
 - `status` (Linux and macOS): check this account's sessions.
 - `stop` (Linux and macOS): close this account's sessions.
 
-These commands take no other arguments. Help, version, status and stop
-write results to standard output. Normal completion exits `0`.
-Invalid input and unavailable commands (including `serve` and `join`)
-write only to standard error and exit `2`.
-An unrecognized identifier version or hash in an otherwise valid link
-requires a compatible build (exit `5`). If writing the result fails,
-check the destination and retry (exit `1`).
+Help, version, status and stop write results to standard output. Prompts,
+join details and diagnostics go to standard error. Normal completion
+exits `0`. Invalid input and unavailable commands exit `2`. If writing a
+result fails, check the destination and retry (exit `1`).
 
 ## Try the foreground host
 
@@ -79,32 +78,54 @@ or lost, expect `UNKNOWN: check the owning terminal` (exit `1`), **not**
 confirmation that the host stopped. Check that terminal before retrying.
 The command will not take over a stale socket or replay a request.
 
-## Draft public links
+## Join a draft public snapshot
 
-This build checks link syntax for `join <link>` and `open <link> <path>`.
-Even a valid link returns `Not available in draft preview`. No snapshot
-is fetched or verified and no name is saved.
+Use the complete link from the publisher, quoted in the shell. This
+example shows the shape of the command, not a live link:
 
 ```text
-collective://public/<cid>?draft=1&name=town&peer=127.0.0.1:49152
+collective join 'collective://public/<cid>?draft=1&name=town&peer=127.0.0.1:49152'
 ```
 
-Copy the entire link, quoted in the shell. `<cid>` stands for the full
-lowercase hexadecimal content identifier of the snapshot root. Only that
-identifier selects the edition. `town` is a suggested local name, not a
-path. Names start with an ASCII letter or digit and allow only those
-characters, `-` and `_` (32 characters maximum). Device names such as
-`CON` are invalid. A collision, even with `Town`, would suggest `town-2`,
-then `town-3`, without replacing an existing name.
+`<cid>` stands for the full lowercase hexadecimal content identifier of
+the snapshot root. `join` checks that the received bytes match it and
+that the directory agrees with its list of children. That does not prove
+the publisher's identity or that the files are available. Only the root
+is fetched. No files, subdirectories or peer addresses are saved to disk.
+
+- **Without a host**, `join` stays at `reader>`. Type `status` to check
+  participation. A failed command shows its exit code and leaves the
+  prompt open. Type `leave town` or end input to close the reader.
+- **With a host**, `join` returns to your shell. The host keeps the
+  reader until stopped. Closing the calling tab does not end it.
+
+For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
+at the prompt or `Try: collective open town/page-07.txt` in the shell.
+These are path suggestions for the upcoming `open` command. No file
+contents have been read. Joining never opens a peer listener, serves
+cached bytes, donates space or changes a separate share.
+
+`town` is a temporary local name, not a path. Names start with an ASCII
+letter or digit and allow only those characters, `-` and `_` (32 characters
+maximum). Device names such as `CON` are invalid. A second join, even
+with a different name, fails without replacing the reader (exit `1`).
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,
 without escapes, extra fields, credentials or fragments. Never put a key in a link.
-Private, Tor-only and living collection links are unsupported.
+Private, Tor-only and living collection links are unsupported. `--tor-only`
+or the presence of `COLLECTIVE_TOR_ONLY` in the client or host environment
+blocks direct access. There is no fallback.
+
+An unavailable peer or root exits `4`. An unsupported identifier, hash
+or object format requires a compatible build (exit `5`). Mismatched
+bytes are discarded (exit `6`). Intact bytes that do not describe a
+valid public directory, including mismatched child links, exit `7`.
+None of these failures establishes a reader.
 
 ## Remove
 
-Stop the host first. Removing the executable does not stop a running
+Stop any sessions first. Removing the executable does not stop a running
 process. Then remove the executable and its empty installation directory:
 
 ```sh
