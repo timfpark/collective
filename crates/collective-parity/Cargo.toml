@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Non-shipping loopback TCP integration harness for Collective hosts."
+description = "Non-shipping harness for verified object exchange and filesystem read parity."
 publish = false
 
 [package.metadata.collective]
@@ -25,6 +25,13 @@ collective-storage = { path = "../collective-storage" }
 collective-tokio = { path = "../collective-tokio" }
 collective-transport = { path = "../collective-transport" }
 tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+collective-fs = { path = "../collective-fs" }
+collective-sim = { path = "../collective-sim" }
+futures-io = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process"] }
 
 [lints]
 workspace = true
