@@ -6,6 +6,7 @@ mod fill;
 mod flat;
 mod graph;
 mod history;
+mod hybrid;
 mod identity;
 mod logical;
 pub(crate) mod reads;
@@ -44,6 +45,7 @@ pub(crate) enum Case {
     History,
     Fill,
     Chunks,
+    Hybrid,
     Trees,
 }
 
@@ -57,6 +59,7 @@ impl Case {
             Self::History => "history",
             Self::Fill => "fill",
             Self::Chunks => "chunks",
+            Self::Hybrid => "hybrid",
             Self::Trees => "trees",
         }
     }
@@ -204,6 +207,7 @@ impl Workload {
             Case::History => history::populate(&mut w)?,
             Case::Fill => fill::populate(&mut w)?,
             Case::Chunks => chunks::populate(&mut w)?,
+            Case::Hybrid => hybrid::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
         }
         w.schedule(case)?;
@@ -244,7 +248,9 @@ impl Workload {
                             }
                             Node::File(file) if file.len() >= 8 * MIB => {
                                 ask(path, Op::Lookup)?;
-                                if matches!(case, Case::Fill | Case::Chunks) && path == SCAN {
+                                if matches!(case, Case::Fill | Case::Chunks | Case::Hybrid)
+                                    && path == SCAN
+                                {
                                     ask(path, Op::Read)?;
                                 }
                                 let tail = file.len() - WINDOW;
@@ -369,7 +375,10 @@ struct Corpus {
 
 impl Corpus {
     fn checked(case: Case) -> Result<Self, Error> {
-        if matches!(case, Case::History | Case::Fill | Case::Chunks) {
+        if matches!(
+            case,
+            Case::History | Case::Fill | Case::Chunks | Case::Hybrid
+        ) {
             return Err(format!(
                 "{} is a local corpus case; run filesystem-corpus --case {}",
                 case.name(),
@@ -402,6 +411,7 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::History => ("history_independence", ready(history::check(&workload))?),
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
         Case::Chunks => ("chunking", ready(chunks::check(&workload))?),
+        Case::Hybrid => ("rechunking", ready(hybrid::check(&workload))?),
         Case::Trees => ("file_trees", trees::local(ready(trees::check(&workload))?)),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };

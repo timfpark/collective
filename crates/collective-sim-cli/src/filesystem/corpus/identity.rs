@@ -103,6 +103,32 @@ pub(super) struct Comparison {
     pub evidence: Json,
 }
 
+#[derive(Default)]
+pub(super) struct Gate {
+    pub comparisons: Vec<Json>,
+    pub failures: Vec<String>,
+}
+
+impl Gate {
+    pub fn check(
+        &mut self,
+        case: Case,
+        left: (&str, &Graph),
+        right: (&str, &Graph),
+    ) -> Result<Option<Difference>, Error> {
+        let check = compare(case, left, right)?;
+        self.comparisons.push(check.evidence);
+        Ok(check.failure.map(|(kind, reason)| {
+            self.failures.push(reason);
+            kind
+        }))
+    }
+
+    pub fn independent(&self) -> bool {
+        self.failures.is_empty() && !self.comparisons.is_empty()
+    }
+}
+
 impl Comparison {
     pub fn require_match(self) -> Result<(), Error> {
         match self.failure {

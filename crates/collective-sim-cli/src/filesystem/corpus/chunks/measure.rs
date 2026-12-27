@@ -10,14 +10,14 @@ use super::super::fill::measure::{Delta, part_bytes};
 use super::super::identity::parts_json;
 use super::{Error, Graph, Json, SCAN, Scan, object, scan};
 
-struct Suffix {
-    unchanged: u64,
-    reused: u64,
+pub(in crate::filesystem::corpus) struct Suffix {
+    pub unchanged: u64,
+    pub reused: u64,
     parts: u64,
 }
 
 impl Suffix {
-    fn between(before: &File, after: &File, edit: Edit) -> Result<Self, Error> {
+    pub fn between(before: &File, after: &File, edit: Edit) -> Result<Self, Error> {
         let Edit::Splice {
             path: SCAN,
             offset,
@@ -57,7 +57,7 @@ impl Suffix {
         (self.reused != 0).then_some(self.unchanged - self.reused)
     }
 
-    fn json(&self) -> Json {
+    pub fn json(&self) -> Json {
         let status = if self.unchanged == 0 {
             "no_suffix"
         } else if self.reused == 0 {

@@ -62,8 +62,10 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
   edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
   to check public snapshot identity, [fill](./filesystem-corpus.md#measuring-file-edits)
-  to compare editing and publication costs or [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
-  to see when an insertion stops changing downstream file parts.
+  to compare editing and publication costs, [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
+  to see when an insertion stops changing downstream file parts or
+  [hybrid](./filesystem-corpus.md#incremental-rechunking) to measure how much
+  of a file the publisher actually rescans.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
   retained. Pass [`--case trees`](./filesystem-trees.md) here or to

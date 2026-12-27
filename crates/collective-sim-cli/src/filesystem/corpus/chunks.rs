@@ -20,6 +20,7 @@ use super::{
     Workload, history, object, splice,
 };
 pub(super) use cutter::{Algorithm, Policy, Scan};
+pub(super) use measure::Suffix;
 
 pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
     use Origin::{Change, Import};
@@ -239,12 +240,20 @@ pub(super) async fn evaluate(
     Ok((report.passed.then_some(trial), report))
 }
 
+pub(super) fn policies() -> Result<[Policy; 3], Error> {
+    let bounded = |algorithm| Policy::new(algorithm, 64 * 1024, 256 * 1024, MAX_DATA_BYTES);
+    Ok([
+        bounded(Algorithm::Fixed)?,
+        bounded(Algorithm::Gear)?,
+        bounded(Algorithm::Rabin)?,
+    ])
+}
+
 pub(super) async fn check(workload: &Workload) -> Result<Report, Error> {
     let mut profiles = Vec::new();
     let mut summary = String::new();
     let mut passed = true;
-    for algorithm in [Algorithm::Fixed, Algorithm::Gear, Algorithm::Rabin] {
-        let policy = Policy::new(algorithm, 64 * 1024, 256 * 1024, MAX_DATA_BYTES)?;
+    for policy in policies()? {
         let (_, report) = evaluate(policy, workload)
             .await
             .map_err(|e| format!("chunks seed {DATA_SEED} {}: {e}", policy.id()))?;

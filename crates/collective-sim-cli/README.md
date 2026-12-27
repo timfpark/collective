@@ -27,7 +27,7 @@ baselines, and records scorecard milestones. Opt-in
 use the same simulator but produce separate, non-scorecard reports.
 The [public archive corpus](./docs/external/filesystem-corpus.md) generates
 shared filesystem inputs, checks the draft reader, compares fixed and
-content-defined file cuts and tests whether different edit histories
+content-defined file cuts and tests whether [incremental edits](./docs/external/filesystem-corpus.md#incremental-rechunking)
 publish the same snapshot as a clean import.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
