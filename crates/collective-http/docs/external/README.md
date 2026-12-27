@@ -19,6 +19,22 @@ clock, connection semaphore and shutdown token across calls. Only the
 accepting transport can supply an authenticated peer ID. HTTP headers are
 never credentials.
 
+## Loopback TCP
+
+For public tests on one machine, enable Tokio I/O and timers. Await
+[`LoopbackTcpListener::bind`](../../src/loopback.rs) with `127.0.0.1` or
+`::1`. The socket is then listening on an OS-assigned port. Pass its
+`local_endpoints()` to the reader's router under a logical peer ID.
+Use `LoopbackTcpDialer` with the HTTP client and a direct-only policy.
+
+Only canonical numeric `127.0.0.1:port` and `[::1]:port` descriptors with
+a nonzero port work. Refuse private or Tor-only requirements before
+configuring a route. TCP here is plaintext and authenticates no peer.
+Cancel pending accepts and drop the listener to stop listening. See the
+[two-host harness](../../../collective-parity/README.md).
+
+## HTTP mapping
+
 Use the [wire contract](../../src/wire.rs) at both ends:
 
 - Pass the operation and binary payload to the router without HTTP framing.

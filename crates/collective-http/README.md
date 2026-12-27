@@ -9,8 +9,10 @@
 
 `collective-http` sends and serves bounded HTTP/1.1 peer requests over
 supplied byte streams. The client pools connections from a `StreamDialer`;
-the server passes opaque bytes to a `PeerHandler`. Socket setup,
-authentication, object verification and bulk transfers stay outside this crate
+the server passes opaque bytes to a `PeerHandler`. The crate also supplies
+a plain TCP dialer and listener for the same-machine public preview
+([ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)).
+Authentication, object verification and bulk transfers stay outside this crate
 ([ADR 0006](../../docs/adrs/0006-transport-independent-service-interfaces.md),
 [ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).
 

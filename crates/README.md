@@ -14,8 +14,9 @@ a crate.
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore`, checks storage budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces and routes bounded requests and chunked byte streams. |
 | [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, and verified replication between peers. |
-| [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Serves bounded HTTP/1.1 peer requests over supplied byte streams through a `PeerHandler`. |
+| [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Sends and serves bounded HTTP/1.1 peer requests over supplied streams and provides loopback TCP connections. |
 | [`collective-sim`](./collective-sim/README.md) | `implementation` | `deterministic` | Simulates time, task scheduling, storage, and peer traffic for repeatable experiments. |
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
 | [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Builds the experimental `collective` executable with help, version, a public snapshot link codec, and a private local control channel for future sessions. |
+| [`collective-parity`](./collective-parity/README.md) | `binary` | `io` | Checks verified object exchange between two in-memory hosts over real loopback TCP. Not shipped. |
 | [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Runs host workloads in the simulator and compares results against scorecard baselines. |

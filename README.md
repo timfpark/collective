@@ -61,9 +61,12 @@ and single-name lookup). Path traversal is not yet implemented. The
 [Tokio adapter](./crates/collective-tokio/README.md)
 supplies clocks, randomness, and task scheduling for standalone hosts, and the
 [HTTP/1.1 peer client and server](./crates/collective-http/README.md) exchange
-bounded requests and replies on supplied byte streams. TCP and Tor connections,
-bulk HTTP transfers, disk storage, frozen durable stored formats, and
-filesystem mounts are not yet built. The
+bounded requests and replies on supplied byte streams. A
+[non-shipping harness](./crates/collective-parity/docs/external/README.md)
+uses loopback TCP to transfer and verify a public draft object between two
+in-memory hosts on one machine. Non-loopback TCP, Tor, bulk HTTP transfers,
+disk storage, frozen durable stored formats, and filesystem mounts are not
+yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 

@@ -1,4 +1,3 @@
-use std::io;
 use std::sync::Arc;
 
 use collective_runtime::{BoxFuture, Clock, select_biased};
@@ -10,6 +9,7 @@ use collective_transport::{
 use futures_util::FutureExt;
 use futures_util::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::io_error;
 use crate::wire::{self, HeadError};
 
 mod pool;
@@ -115,13 +115,6 @@ impl<D: StreamDialer> EndpointTransport for HttpPeerTransport<D> {
         _: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async { Err(TransportError::Rejected) })
-    }
-}
-
-fn io_error(error: io::Error) -> TransportError {
-    match error.kind() {
-        io::ErrorKind::TimedOut => TransportError::TimedOut,
-        _ => TransportError::Unreachable,
     }
 }
 
