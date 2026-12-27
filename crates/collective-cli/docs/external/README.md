@@ -51,6 +51,29 @@ cargo test --locked -p collective-cli --test walkthrough
 not human completion time. [Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)
 remains inactive.
 
+## Optional: try an outage after the first page
+
+Keep `reader>` open. Type `ls town`, then `ls town/archive`. Leave
+`other.txt` unopened. Type `status`: the cache uses some of its 16 MiB
+limit, but you donated 0 B. There is no peer listener, announcement or
+share. Listing a file did not download its contents.
+
+Ask the publisher to press Ctrl-C in the `serve` terminal. At the same
+`reader>` prompt, compare these results:
+
+| Command | What to expect |
+| --- | --- |
+| `open town/page-07.txt` | `1890` again, verified from the cache with no peer requests. |
+| `open town/archive/other.txt` | Unavailable (exit `4`). `ls town/archive` still lists it. |
+| `open town/archive/absent.txt` | No such name (exit `3`). The verified directory proves it was never in this snapshot. |
+
+The cache is temporary, not a promise of offline access. If a peer sends
+bytes that don't match the link or a required object, the reader discards
+them and prints no file contents (exit `6`).
+
+Type `leave town` to discard the cache and return to the shell. You can
+now [remove the executable](#remove). The publisher's files stay in place.
+
 ## Prepare a local build
 
 If you already have a trusted `collective` executable for your system, skip
@@ -311,8 +334,13 @@ before using a redirected copy.
 
 ## Remove
 
-Stop any sessions first. Removing the executable does not stop a running
-process. Remove the copy you installed. If you used the separate preview
+Run `collective stop` to end all sessions for your account, then check
+`collective status` for `Stopped`. Repeating `stop` is safe. Removing the
+executable alone does not stop a running process.
+
+Delete just the copy you installed (`~/collective` if you used your home
+folder). There is no startup item to disable. Empty temporary directories
+used for local coordination may remain. If you used the separate preview
 directory above, remove it once empty:
 
 ```sh
