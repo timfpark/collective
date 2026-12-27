@@ -185,7 +185,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -214,7 +214,7 @@ pub fn usage_text() -> &'static str {
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (local only, outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), history (identity gate)\n\n\
+       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), history (identity gate), fill (fixed vs local cuts)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
@@ -331,6 +331,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "parts" => Case::Parts,
                     "million" => Case::Million,
                     "history" => Case::History,
+                    "fill" => Case::Fill,
                     _ => return Err(CliError::new(format!("unknown corpus case '{name}'"))),
                 });
             }

@@ -12,14 +12,48 @@ use super::identity::compare;
 use super::{Case, Error, FIXTURE_ID, Inventory, Json, Node, Origin, Report, Workload, object};
 use crate::filesystem::{DRAFT, PATH_CIDS};
 
-struct Limit {
+#[derive(PartialEq, Eq)]
+pub(super) struct Limit {
     path: String,
     unit: &'static str,
     required: usize,
     maximum: usize,
 }
 
-fn unsupported(inventory: &Inventory) -> Option<Limit> {
+impl Limit {
+    pub fn parts(path: &str, required: usize) -> Self {
+        Self {
+            path: path.into(),
+            unit: "file_parts",
+            required,
+            maximum: MAX_FILE_PARTS,
+        }
+    }
+
+    pub fn report(&self, id: &str, summary: &mut String) -> Result<Json, Error> {
+        let Self {
+            path,
+            unit,
+            required,
+            maximum,
+        } = self;
+        let location = if path.is_empty() { "root" } else { path };
+        writeln!(
+            summary,
+            "{id}: unsupported {unit} {required} > {maximum} at {location}"
+        )?;
+        Ok(object([
+            ("id", Json::string(id)),
+            ("status", Json::string("unsupported")),
+            ("path", Json::string(path)),
+            ("limit", Json::string(*unit)),
+            ("required", Json::uint(*required as u64)),
+            ("maximum", Json::uint(*maximum as u64)),
+        ]))
+    }
+}
+
+pub(super) fn unsupported(profile: Profile, inventory: &Inventory) -> Option<Limit> {
     let (directory, width) = &inventory.widest;
     let (file, length) = &inventory.largest;
     if *width > MAX_ENTRIES {
@@ -29,13 +63,8 @@ fn unsupported(inventory: &Inventory) -> Option<Limit> {
             required: *width,
             maximum: MAX_ENTRIES,
         })
-    } else if Profile::Flat.parts(*length) > MAX_FILE_PARTS {
-        Some(Limit {
-            path: file.clone(),
-            unit: "file_parts",
-            required: Profile::Flat.parts(*length),
-            maximum: MAX_FILE_PARTS,
-        })
+    } else if profile.parts(*length) > MAX_FILE_PARTS {
+        Some(Limit::parts(file, profile.parts(*length)))
     } else {
         None
     }
@@ -78,7 +107,7 @@ pub(super) fn build(rows: impl Iterator<Item = (String, Node)>) -> Result<Graph,
 pub(super) async fn check(case: Case, workload: &Workload) -> Result<Report, Error> {
     let mut editions: Vec<Result<Graph, Limit>> = Vec::new();
     for checkpoint in &workload.checkpoints {
-        if let Some(limit) = unsupported(&checkpoint.inventory) {
+        if let Some(limit) = unsupported(Profile::Flat, &checkpoint.inventory) {
             editions.push(Err(limit));
             continue;
         }
@@ -126,26 +155,7 @@ pub(super) async fn check(case: Case, workload: &Workload) -> Result<Report, Err
     for ((checkpoint, edition), count) in workload.checkpoints.iter().zip(editions).zip(checked) {
         let id = checkpoint.id;
         rows.push(match edition {
-            Err(Limit {
-                path,
-                unit,
-                required,
-                maximum,
-            }) => {
-                let location = if path.is_empty() { "root" } else { &path };
-                writeln!(
-                    summary,
-                    "{id}: unsupported {unit} {required} > {maximum} at {location}"
-                )?;
-                object([
-                    ("id", Json::string(id)),
-                    ("status", Json::string("unsupported")),
-                    ("path", Json::string(path)),
-                    ("limit", Json::string(unit)),
-                    ("required", Json::uint(required as u64)),
-                    ("maximum", Json::uint(maximum as u64)),
-                ])
-            }
+            Err(limit) => limit.report(id, &mut summary)?,
             Ok(graph) => {
                 let root = graph.root.cid().to_text();
                 write!(summary, "{id}: {count} requests verified")?;

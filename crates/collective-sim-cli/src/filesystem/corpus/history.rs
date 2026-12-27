@@ -35,9 +35,9 @@ pub(super) fn ranges(length: usize) -> [Range<usize>; 4] {
 }
 
 pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
-    use Edit::{Create, Remove, Rename, Splice};
+    use Edit::{Create, Remove, Rename};
     use Origin::{Change, Import};
-    use Source::{Binary, Directory, Fill, Text};
+    use Source::{Binary, Directory, Text};
 
     let a = ("a.bin", Binary(4097));
     let b = Text("second", 1);
@@ -49,15 +49,21 @@ pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
     let staged = w.add("staged", Import(vec![c, ("draft", b), z, a]))?;
     w.add("renamed", Change(staged, Rename("draft", "b.txt")))?;
 
-    let scan = |kib| Import(vec![(SCAN, Fill(0x5a, kib * KIB))]);
-    let splice = |remove, insert, copies| Splice {
+    scans(w, "original")
+}
+
+pub(super) fn scans(w: &mut Workload, original_id: &'static str) -> Result<(), Error> {
+    use Origin::{Change, Import};
+
+    let scan = |kib| Import(vec![(SCAN, Source::Fill(0x5a, kib * KIB))]);
+    let splice = |remove, insert, copies| Edit::Splice {
         path: SCAN,
         offset: OFFSET,
         remove,
         insert,
         copies,
     };
-    let original = w.add("original", scan(1280))?;
+    let original = w.add(original_id, scan(1280))?;
     let grown = w.add("grown", Change(original, splice(0, "X", GROWTH)))?;
     w.add("undone", Change(grown, splice(GROWTH, "", 1)))?;
     let longer = w.add("longer", scan(1380))?;
@@ -261,7 +267,7 @@ async fn run(profile: Profile, workload: &Workload) -> Result<Trial, Error> {
 }
 
 /// A writer drifting in both arms must not silently change the pinned policy.
-fn check_fresh(graph: &Graph) -> Result<(), Error> {
+pub(super) fn check_fresh(graph: &Graph) -> Result<(), Error> {
     let directory = graph.listing()?;
     if let Some(capacity) = graph.profile.page_capacity() {
         let index = graph.directory(&graph.root)?;
@@ -422,31 +428,7 @@ pub(super) async fn check(workload: &Workload) -> Result<Report, Error> {
     let json = object([
         ("case", Json::string(Case::History.name())),
         ("seed", Json::uint(DATA_SEED)),
-        (
-            "encoding",
-            object([
-                (
-                    "names",
-                    Json::string("draft-directory-v0: exact ASCII, unsigned byte order"),
-                ),
-                ("kinds", Json::string("directory,file")),
-                ("semantic_metadata", Json::Array(vec![])),
-                (
-                    "namespace_uuid",
-                    Json::string(format!("{:032x}", u128::from_be_bytes(FS_NAMESPACE_UUID))),
-                ),
-                ("schemas", Json::string("directory/1,file/1,data/1")),
-                ("cid", Json::string("draft-cid-v1")),
-                ("envelope", Json::string("draft-envelope-v1")),
-                ("codec", Json::string("draft-codec-v1")),
-                ("serialization", Json::string("draft-namespaced-v1")),
-                ("compression", Json::string("none")),
-                ("encryption", Json::string("none")),
-                ("hash", Json::string("draft-sha256")),
-                ("inline_limit_bytes", Json::uint(MAX_INLINE_BYTES as u64)),
-                ("max_part_bytes", Json::uint(MAX_DATA_BYTES as u64)),
-            ]),
-        ),
+        ("encoding", encoding()),
         ("replay_passed", Json::Bool(true)),
         ("safety_passed", Json::Bool(true)),
         ("expectations_met", Json::Bool(passed)),
@@ -457,4 +439,29 @@ pub(super) async fn check(workload: &Workload) -> Result<Report, Error> {
         json,
         passed,
     })
+}
+
+pub(super) fn encoding() -> Json {
+    object([
+        (
+            "names",
+            Json::string("draft-directory-v0: exact ASCII, unsigned byte order"),
+        ),
+        ("kinds", Json::string("directory,file")),
+        ("semantic_metadata", Json::Array(vec![])),
+        (
+            "namespace_uuid",
+            Json::string(format!("{:032x}", u128::from_be_bytes(FS_NAMESPACE_UUID))),
+        ),
+        ("schemas", Json::string("directory/1,file/1,data/1")),
+        ("cid", Json::string("draft-cid-v1")),
+        ("envelope", Json::string("draft-envelope-v1")),
+        ("codec", Json::string("draft-codec-v1")),
+        ("serialization", Json::string("draft-namespaced-v1")),
+        ("compression", Json::string("none")),
+        ("encryption", Json::string("none")),
+        ("hash", Json::string("draft-sha256")),
+        ("inline_limit_bytes", Json::uint(MAX_INLINE_BYTES as u64)),
+        ("max_part_bytes", Json::uint(MAX_DATA_BYTES as u64)),
+    ])
 }

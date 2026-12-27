@@ -5,47 +5,13 @@
 use std::ops::Range;
 
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
-use collective_fs::draft::file::{Data, File, FilePart, MAX_INLINE_BYTES};
+use collective_fs::draft::file::File;
 use collective_object::ObjectRef;
 
-use super::{DRAFT, Error, Graph, Node, Objects, Profile, write};
+use super::{DRAFT, Error, Graph, Objects, Profile, part, write};
 
 pub(super) const TARGET: usize = 768 * 1024;
 pub(super) const CAPACITY: usize = 3;
-
-fn part(store: &mut Objects, bytes: &[u8]) -> Result<FilePart, Error> {
-    Ok(FilePart {
-        length: bytes.len() as u64,
-        child: write(store, &Data::new(bytes)?)?,
-    })
-}
-
-pub(super) fn entry(
-    store: &mut Objects,
-    name: String,
-    node: Node,
-) -> Result<DirectoryEntry, Error> {
-    let (kind, child) = match node {
-        Node::Directory => (
-            EntryKind::Directory,
-            write(store, &Directory::new(vec![])?)?,
-        ),
-        Node::File(content) => {
-            let bytes = content.range(0..content.len());
-            let file = if bytes.len() <= MAX_INLINE_BYTES {
-                File::inline(&bytes)?
-            } else {
-                let parts = bytes
-                    .chunks(TARGET)
-                    .map(|b| part(store, b))
-                    .collect::<Result<_, _>>()?;
-                File::from_parts(parts)?
-            };
-            (EntryKind::File, write(store, &file)?)
-        }
-    };
-    Ok(DirectoryEntry { name, kind, child })
-}
 
 /// Negative control: rewrite only the affected old part, keeping the other
 /// references exactly as stored. The fixture edits fit within one data object.
