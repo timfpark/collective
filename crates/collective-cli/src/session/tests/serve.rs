@@ -294,17 +294,19 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
             Some(publisher)
         };
         let serving = dir.ok("status");
-        assert!(serving.contains("Reader: none | Serving: 1 snapshot"));
+        assert!(serving.contains("Reader: none") && serving.contains("Serving: 1 snapshot"));
         assert!(serving.contains(&format!("Snapshot: town at {}", link.root())));
         assert!(serving.contains(&link.peer().to_string()));
         assert!(serving.contains("0 B used /"));
 
         let mut client = dir.spawn(&format!("join {link}"));
         let reader = if attached {
-            client.finish(0);
+            let (out, notice) = client.finish(0);
+            assert!(out.is_empty());
+            join::check_existing_share(&notice, true);
             None
         } else {
-            client.prompt();
+            join::check_existing_share(&client.prompt(), false);
             Some(client)
         };
         let cold = dir.ok("status");
@@ -329,7 +331,7 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
             err.is_empty() && left.contains("Left town.") && left.contains("Serving: 1 snapshot")
         );
         if let Some(reader) = reader {
-            reader.finish(0);
+            assert!(reader.finish(0).0.is_empty());
             let mut prompt = dir.spawn(&format!("join {link}"));
             prompt.prompt();
             prompt.answer(b"status\nleave town\n");

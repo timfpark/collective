@@ -160,7 +160,8 @@ pub(super) fn report(
         return Err(Error::Unknown);
     }
     let (mode, prefix, sharing) = match standalone_share {
-        Some(state) => ("Standalone reader", "", state),
+        Some(state @ 0..=2) => ("Standalone reader", "", state),
+        Some(_) => return Err(Error::Unknown),
         None => ("Attached to host", "collective ", *share),
     };
     let mut err = io::stderr().lock();
@@ -168,10 +169,26 @@ pub(super) fn report(
         err,
         "DRAFT PUBLIC | {mode} | Network: Direct (loopback only; not anonymous)\n\
         Joined {alias} at {} (root verified).\n\
-        Cache: temporary RAM only, never served | Donated: 0 B | Announcing: no\n{}",
-        link.root(),
-        status::sharing(sharing)
+        Reader only: never serves its temporary RAM cache | Donated: 0 B | Announcing: no",
+        link.root()
     )?;
+    if sharing == 1 {
+        let owner = if standalone_share.is_some() {
+            "'collective serve' in another terminal"
+        } else {
+            "the same foreground host"
+        };
+        writeln!(
+            err,
+            "This account is already serving a separately confirmed snapshot.\n\
+             It may not be the one you joined.\n\
+             Share owner: {owner}. Check with '{prefix}status'.\n\
+             '{prefix}leave {alias}' closes the reader, not the share.\n\
+             To withdraw the share, run 'collective unserve' in a shell."
+        )?;
+    } else {
+        writeln!(err, "{}", status::sharing(sharing))?;
+    }
     if !name.is_empty() {
         writeln!(err, "Try: {prefix}open {alias}/{name}")?;
     }

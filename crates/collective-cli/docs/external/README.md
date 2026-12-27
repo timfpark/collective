@@ -29,8 +29,8 @@ beginning with `collective://public/`, exactly as printed.
    `~/collective` for `collective` below.
 2. Copy the publisher's one public link.
 3. Run `collective join '<link>'`, pasting the whole link between the
-   quotes. Leave it running. Look for `root verified`, `Donated: 0 B`
-   and `Peer listener: none | Serving: nothing`.
+   quotes. Leave it running. Look for `root verified`, `Reader only`,
+   `Donated: 0 B` and `Peer listener: none | Serving: nothing`.
 4. At that same `reader>` prompt, enter the command after `Try:`. Here
    it's `open town/page-07.txt`. The verified directory supplies the name.
 
@@ -40,6 +40,12 @@ both show the full root content identifier from the link. Joining fetched
 only the root directory; opening fetched only the page, not `archive/`.
 Afterward, Ctrl-D leaves the reader. Ctrl-C in the publisher's terminal
 ends sharing.
+
+**Trying both roles on one account?** `Reader only` describes this join,
+not everything running on the account. If you're already sharing, the
+notice identifies the owner: `collective serve` in another terminal or
+the same foreground host. That separately confirmed share may be a
+different snapshot. [Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
 
 **For contributors:** Reproduce the walkthrough from the repository root:
 
@@ -151,17 +157,20 @@ foreground host is still running. Without a host, `join` and `serve` each
 own their session in a separate terminal. `Stopped` means neither a host
 nor a standalone session is running for this account.
 
-Compare the joined name and root with the **served snapshot** and peer
-listener. Only that confirmed snapshot is available to others, even if
-you joined a different one under the same name. The reader's evictable
-RAM cache shows bytes used and its 16 MiB limit, **not** the size of a
-share or a promise of offline access. This preview keeps no offline
-copies, donates 0 B and makes no announcements.
+`Serving: pending` means a separate `serve` request is not yet active.
+Joining cannot approve it. For an active share, compare the root on the
+`Joined` line with the one on the `Snapshot` line. Only the separately
+confirmed snapshot is available to others, even if you joined a different
+one under the same name.
+
+The reader's evictable RAM cache shows bytes used and its 16 MiB limit,
+**not** the size of a share or a promise of offline access. This preview
+keeps no offline copies, donates 0 B and makes no announcements.
 
 | Action | What ends |
 | --- | --- |
 | `collective leave town` or `leave town` at `reader>` | Cancel reads and discard the reader's name, peer hints and cache. End standalone `join`, not a host or share. End of input at the prompt also leaves. |
-| `collective unserve` | Close the public listener and connections and discard the snapshot. The reader can still use cached files. |
+| `collective unserve` from a shell | Close the public listener and connections and discard the snapshot. The reader can still use cached files. |
 | Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or **both roles** if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
 
@@ -230,8 +239,9 @@ only the root. No files, subdirectories or peer addresses are saved to disk.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.
-No file contents have been read yet. Joining never opens a peer listener, serves
-cached bytes, donates space or changes a separate share.
+No file contents have been read yet. Joining never opens a peer listener,
+serves cached bytes, donates space, announces holdings or changes a separate
+share.
 
 `town` is a temporary local name, not a path. Names start with an ASCII
 letter or digit and allow only those characters, `-` and `_` (32 characters

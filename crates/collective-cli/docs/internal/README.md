@@ -123,8 +123,11 @@ the account lock. Prompt leave and end of input exit the owner directly.
   their children. Only a verified parent can establish an absent name.
 - Commit the binding only after verification and, when attached, client
   confirmation. Check the receipt against the requested root and alias
-  before printing it in the calling terminal. A standalone reader checks
-  the independent share when reporting participation.
+  before printing it on stderr in the calling terminal. Use the host's
+  share state from the receipt or the standalone reader's account check
+  at reporting time. Distinguish a pending request from a confirmed share
+  without copying the share's link, name or root into the join notice.
+  Failed ownership checks mean unknown, not absent.
 - The [prompt](../../src/session/prompt.rs) and shell use the same alias
   checks and owner dispatch. Both check the complete listing before
   printing names on stdout and the cache or loopback notice on stderr.
@@ -148,7 +151,9 @@ publisher's link unchanged. A second visit keeps its root but routes the
 reader through a [loopback observer](../../tests/walkthrough/peer.rs).
 It checks each `GetObject` and the end of each connection, forwards reads
 without caching, and stays up after the publisher exits to catch unexpected
-dials. Separate checks inject corrupt bytes, exceed the reader's cache
+dials. A separate same-account test joins a different snapshot under the
+same name and checks that only the confirmed share remains fetchable.
+Other checks inject corrupt bytes, exceed the reader's cache
 limit and ask for a cached object back over an outbound connection.
 
 Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,

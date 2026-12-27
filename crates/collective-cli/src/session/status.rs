@@ -130,7 +130,7 @@ impl Status {
             (false, false, false) => "none",
         };
         let reader = match self.reader {
-            1 => "joined",
+            1 => "joined (cache never served)",
             2 => "joining",
             _ => "none",
         };
@@ -145,8 +145,7 @@ impl Status {
         }
         status.push_str(&format!(
             "DRAFT PUBLIC | Owner: {owner} | Control: this account only\n\
-             Reader: {reader} | {}\n",
-            sharing(self.share)
+             Reader: {reader}\n"
         ));
         let (used, limit) = if let Some(joined) = &self.joined {
             status.push_str(&format!("Joined {} at {}\n", joined.alias, joined.root));
@@ -157,7 +156,9 @@ impl Status {
         status.push_str(&format!(
             "Cache: evictable RAM only | {used} B used / {limit} B limit per reader\n\
              Offline copies: none | Donated: 0 B | Announcing: no\n\
-             Network: {network}\n"
+             Network: {network}\n\
+             {}\n",
+            sharing(self.share)
         ));
         if let Some(link) = &self.link {
             status.push_str(&format!(
@@ -174,8 +175,9 @@ impl Status {
 
 pub(super) fn sharing(state: u8) -> &'static str {
     match state {
-        1 => "Serving: 1 snapshot",
-        2 => "Peer listener: none | Serving: pending",
-        _ => "Peer listener: none | Serving: nothing",
+        0 => "Peer listener: none | Serving: nothing",
+        1 => "Serving: 1 snapshot (separately confirmed on this account)",
+        2 => "Peer listener: none | Serving: pending (separate 'serve' request on this account)",
+        _ => Error::Unknown.diagnostic().1,
     }
 }
