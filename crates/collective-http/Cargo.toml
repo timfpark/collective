@@ -17,11 +17,12 @@ collective-transport = { path = "../collective-transport" }
 futures-util = { workspace = true, features = ["io"] }
 http = { workspace = true, features = ["std"] }
 httparse = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["net"] }
+tokio-util = { workspace = true, features = ["compat"] }
 
 [dev-dependencies]
 collective-object = { path = "../collective-object" }
-tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
-tokio-util = { workspace = true, features = ["compat"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
 
 [lints]
 workspace = true

@@ -81,6 +81,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "collective-parity"
+version = "0.1.0"
+dependencies = [
+ "collective-host",
+ "collective-http",
+ "collective-object",
+ "collective-runtime",
+ "collective-storage",
+ "collective-tokio",
+ "collective-transport",
+ "tokio",
+]
+
+[[package]]
 name = "collective-runtime"
 version = "0.1.0"
 dependencies = [
