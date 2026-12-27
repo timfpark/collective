@@ -394,6 +394,118 @@ fn chunks_compare_matched_bounds_and_positional_suffix_reuse() {
 }
 
 #[test]
+#[ignore = "opt-in FSX-06 incremental publication and long draft histories"]
+fn hybrid_checks_every_publication_and_charges_scans_through_eof() {
+    let text = run(&["--case=hybrid"]);
+    assert_eq!(text, run(&["--case", "hybrid"]));
+    let report = pinned(
+        &text,
+        "2473ab7bd8c57060ef3aef2270a22f92da7dd93850e22eb889db2b75c9086727",
+    );
+    let experiment = report.obj()["rechunking"].obj();
+    assert!(experiment["expectations_met"].as_bool());
+    let profiles = experiment["profiles"].arr();
+    assert_eq!(profiles.len(), 3);
+    let inputs = report.obj()["workload"].obj()["checkpoints"].arr();
+    let mib = 1 << 20;
+    for profile in profiles {
+        let policy = profile.obj();
+        assert!(policy["eligible"].as_bool() && policy["history_independent"].as_bool());
+        for input in inputs.iter().map(TestJson::obj) {
+            let id = input["id"].as_str();
+            let mut required = vec![format!("fresh:{id}")];
+            if !input["same_as"].is_null() {
+                required.push(input["same_as"].as_str().into());
+            }
+            for left in required {
+                let pair = comparison(policy, &left, &format!("published:{id}"));
+                for field in [
+                    "ordered_parts_equal",
+                    "file_nodes_equal",
+                    "directory_nodes_equal",
+                    "root_equal",
+                    "reachable_bytes_equal",
+                ] {
+                    assert!(pair[field].as_bool());
+                }
+            }
+        }
+        for (control, stage) in [("local_control", "local"), ("hybrid_control", "draft")] {
+            let control = policy[control].obj();
+            assert!(!control["eligible"].as_bool() && !control["history_independent"].as_bool());
+            let drift = comparison(control, "periodic", &format!("{stage}:trim-32"));
+            assert!(!drift["root_equal"].as_bool() && !drift["reachable_bytes_equal"].as_bool());
+        }
+        let row = |id| checkpoint(profile, id);
+        let last = row("trim-32");
+        assert!(last["draft"].obj()["extra_parts_over_fresh"].as_u64() >= 31);
+        assert_eq!(
+            last["published"].obj()["parts"],
+            row("periodic")["published"].obj()["parts"]
+        );
+        let costs = policy["costs"].obj();
+        assert_eq!(costs["reuse_mismatches"].as_u64(), 0);
+        let mut scans = 0;
+        let mut bytes = 0;
+        for edit in policy["checkpoints"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .filter(|r| r.contains_key("draft"))
+        {
+            let fresh = edit["fresh_work"].obj()["bytes_scanned"].as_u64();
+            let published = edit["published"].obj();
+            let window = published["window"].obj();
+            let scanned = published["work"].obj()["bytes_scanned"].as_u64();
+            let draft = edit["draft"].obj()["work"].obj()["bytes_scanned"].as_u64();
+            assert_eq!(
+                edit["total_work"].obj()["bytes_scanned"].as_u64(),
+                scanned + draft
+            );
+            assert_eq!(window["cutter_bytes"].as_u64(), scanned);
+            assert_eq!(
+                window["suffix_bytes_skipped"],
+                edit["suffix"].obj()["reused_bytes"]
+            );
+            assert_eq!(
+                window["start"].as_u64() + scanned + window["suffix_bytes_skipped"].as_u64(),
+                fresh
+            );
+            if scanned == fresh {
+                scans += 1;
+                bytes += scanned;
+            }
+        }
+        assert_eq!(costs["full_scans"].as_u64(), scans);
+        assert_eq!(costs["full_scan_bytes"].as_u64(), bytes);
+        let insert = row("insert");
+        let scanned = insert["published"].obj()["work"].obj()["bytes_scanned"].as_u64();
+        match policy["algorithm"].as_str() {
+            "fixed" => assert_eq!(scanned, 8 * mib + 64),
+            "fastcdc-gear" => assert_eq!(scanned, 81_521 + 64),
+            "rabin64" => assert_eq!(scanned, 187_080 + 64),
+            other => panic!("unexpected algorithm {other}"),
+        }
+        let shifted = row("constant-insert");
+        assert_eq!(shifted["suffix"].obj()["status"].as_str(), "no_resync");
+        let published = shifted["published"].obj();
+        assert!(published["delta"].obj()["retained_cids"].as_u64() > 0);
+        assert_eq!(
+            published["work"].obj()["bytes_scanned"].as_u64(),
+            2 * mib + 81
+        );
+        assert_eq!(
+            row("append")["suffix"].obj()["status"].as_str(),
+            "no_suffix"
+        );
+        assert_eq!(
+            row("whole-part-undo")["published"].obj()["work"].obj()["bytes_scanned"].as_u64(),
+            0
+        );
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-01 edit, file and catalog scaling inputs"]
 fn larger_cases_keep_original_ranges_and_do_not_shrink_unsupported_inputs() {
     let edits = pinned(

@@ -25,10 +25,10 @@ impl Algorithm {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
-    pub(super) algorithm: Algorithm,
-    pub(super) min: usize,
-    pub(super) target: usize,
-    pub(super) max: usize,
+    pub(in crate::filesystem::corpus) algorithm: Algorithm,
+    pub(in crate::filesystem::corpus) min: usize,
+    pub(in crate::filesystem::corpus) target: usize,
+    pub(in crate::filesystem::corpus) max: usize,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -72,51 +72,81 @@ impl Policy {
     /// Keep only the rolling window and the emitted lengths. In particular,
     /// don't stop counting at the flat writer's part limit.
     pub fn scan(self, buffers: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Scan {
-        let mut lengths = Vec::new();
-        let mut bytes_scanned = 0;
-        let mut forced_cuts = 0;
-        let mut len = 0;
-        let mut hash = 0_u64;
-        let mut window = [0_u8; WINDOW];
+        let mut cutter = self.cutter();
+        for buffer in buffers {
+            cutter.feed(buffer.as_ref());
+        }
+        cutter.finish()
+    }
+
+    pub fn cutter(self) -> Cutter {
+        Cutter {
+            policy: self,
+            scan: Scan::default(),
+            len: 0,
+            hash: 0,
+            window: [0; WINDOW],
+        }
+    }
+}
+
+pub struct Cutter {
+    policy: Policy,
+    scan: Scan,
+    len: usize,
+    hash: u64,
+    window: [u8; WINDOW],
+}
+
+impl Cutter {
+    /// Only the initial state or a real cut. A buffered EOF remainder
+    /// cannot be used to establish this state for the next input.
+    pub fn at_cut(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let policy = self.policy;
         // FastCDC-style normalization: test one more high bit before the
         // target and one fewer from the target onward.
-        let strict = u64::MAX / (2 * self.target as u64);
-        let loose = u64::MAX / (self.target as u64 / 2);
-        for buffer in buffers {
-            let bytes = buffer.as_ref();
-            bytes_scanned += bytes.len();
-            for &byte in bytes {
-                len += 1;
-                let hit = match self.algorithm {
-                    Algorithm::Fixed => len == self.target,
-                    Algorithm::Gear => {
-                        hash = (hash << 1).wrapping_add(GEAR[byte as usize]);
-                        hash <= if len < self.target { strict } else { loose }
-                    }
-                    Algorithm::Rabin => {
-                        let slot = (len - 1) % WINDOW;
-                        hash = append(hash, byte) ^ OUT[window[slot] as usize];
-                        window[slot] = byte;
-                        hash & (self.target as u64 - 1) == 0
-                    }
-                };
-                if len == self.max || (len >= self.min && hit) {
-                    forced_cuts += usize::from(!hit);
-                    lengths.push(len);
-                    len = 0;
-                    hash = 0;
-                    window = [0; WINDOW];
+        let strict = u64::MAX / (2 * policy.target as u64);
+        let loose = u64::MAX / (policy.target as u64 / 2);
+        self.scan.bytes_scanned += bytes.len();
+        for &byte in bytes {
+            self.len += 1;
+            let hit = match policy.algorithm {
+                Algorithm::Fixed => self.len == policy.target,
+                Algorithm::Gear => {
+                    self.hash = (self.hash << 1).wrapping_add(GEAR[byte as usize]);
+                    let threshold = if self.len < policy.target {
+                        strict
+                    } else {
+                        loose
+                    };
+                    self.hash <= threshold
                 }
+                Algorithm::Rabin => {
+                    let slot = (self.len - 1) % WINDOW;
+                    self.hash = append(self.hash, byte) ^ OUT[self.window[slot] as usize];
+                    self.window[slot] = byte;
+                    self.hash & (policy.target as u64 - 1) == 0
+                }
+            };
+            if self.len == policy.max || (self.len >= policy.min && hit) {
+                self.scan.forced_cuts += usize::from(!hit);
+                self.scan.lengths.push(self.len);
+                self.len = 0;
+                self.hash = 0;
+                self.window = [0; WINDOW];
             }
         }
-        if len != 0 {
-            lengths.push(len);
+    }
+
+    pub fn finish(mut self) -> Scan {
+        if self.len != 0 {
+            self.scan.lengths.push(self.len);
         }
-        Scan {
-            lengths,
-            bytes_scanned,
-            forced_cuts,
-        }
+        self.scan
     }
 }
 

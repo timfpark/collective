@@ -10,12 +10,12 @@ use std::fmt::Write as _;
 
 use super::flat::{Limit, unsupported};
 use super::graph::{Graph, Profile};
-use super::identity::{Difference, compare};
+use super::identity::{Difference, Gate};
 use super::{
     Case, DATA_SEED, Error, Json, MIB, Origin, PATCH, Report, SCAN, Source, Workload, history,
     object,
 };
-use layout::{Layout, Output, Pass, Work, rewrite};
+use layout::{Layout, Output, Pass, rewrite};
 
 pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
     use Origin::{Change, Import};
@@ -79,10 +79,9 @@ fn run(profile: Profile, workload: &Workload) -> Result<Trial, Error> {
         }
         let mut draft = None;
         let published = match &c.origin {
-            Origin::Import(rows) => Output::Written(Layout {
-                graph: profile.import(rows.iter().map(|(p, s)| (p.to_string(), s.node())))?,
-                work: Work::default(),
-            }),
+            Origin::Import(rows) => Output::Written(Layout::imported(
+                profile.import(rows.iter().map(|(p, s)| (p.to_string(), s.node())))?,
+            )),
             Origin::Change(parent, edit) => {
                 let base = get(&trial, *parent)?;
                 if matches!(profile, Profile::Local(_)) {
@@ -106,29 +105,6 @@ fn run(profile: Profile, workload: &Workload) -> Result<Trial, Error> {
         });
     }
     Ok(trial)
-}
-
-/// The fixed arm publishes its edit directly. For a local edit compare both
-/// the hypothetical direct publication (diagnostic only) and the actual one.
-#[derive(Default)]
-struct Gate {
-    comparisons: Vec<Json>,
-    failures: Vec<String>,
-}
-
-impl Gate {
-    fn check(
-        &mut self,
-        left: (&str, &Graph),
-        right: (&str, &Graph),
-    ) -> Result<Option<Difference>, Error> {
-        let check = compare(Case::Fill, left, right)?;
-        self.comparisons.push(check.evidence);
-        Ok(check.failure.map(|(kind, reason)| {
-            self.failures.push(reason);
-            kind
-        }))
-    }
 }
 
 async fn verify(workload: &Workload, trial: &Trial) -> Result<Vec<u64>, Error> {
@@ -197,9 +173,14 @@ async fn judge(profile: Profile, workload: &Workload, trial: &Trial) -> Result<R
             ));
         }
         for (name, prior, working) in references {
-            public.check((&name, prior), (&format!("published:{id}"), published))?;
+            public.check(
+                Case::Fill,
+                (&name, prior),
+                (&format!("published:{id}"), published),
+            )?;
             if local
                 && let Some(kind) = diagnostic.check(
+                    Case::Fill,
                     (&name, working),
                     (&format!("draft:{id}"), edition.working()),
                 )?
@@ -218,7 +199,7 @@ async fn judge(profile: Profile, workload: &Workload, trial: &Trial) -> Result<R
     for reason in &public.failures {
         writeln!(summary, "{reason}")?;
     }
-    let independent = public.failures.is_empty() && !public.comparisons.is_empty();
+    let independent = public.independent();
     let passed = expected && independent;
     let disposition = if passed {
         "eligible"

@@ -104,7 +104,17 @@ impl Delta {
 }
 
 impl Work {
-    fn json(&self) -> Json {
+    pub(in crate::filesystem::corpus) fn combined(mut self, other: Self) -> Self {
+        self.prior_bytes_decoded += other.prior_bytes_decoded;
+        self.bytes_scanned += other.bytes_scanned;
+        self.parts_encoded += other.parts_encoded;
+        self.data_bytes_encoded += other.data_bytes_encoded;
+        self.ancestors_touched += other.ancestors_touched;
+        self.metadata_bytes_encoded += other.metadata_bytes_encoded;
+        self
+    }
+
+    pub(in crate::filesystem::corpus) fn json(&self) -> Json {
         object([
             ("prior_bytes_decoded", Json::uint(self.prior_bytes_decoded)),
             ("bytes_scanned", Json::uint(self.bytes_scanned)),
@@ -134,7 +144,10 @@ pub(in crate::filesystem::corpus) fn part_bytes(mut sizes: Vec<u64>) -> Result<J
 }
 
 impl Layout {
-    fn report(&self, prior: Option<&Graph>) -> Result<(Json, Delta), Error> {
+    pub(in crate::filesystem::corpus) fn report(
+        &self,
+        prior: Option<&Graph>,
+    ) -> Result<(Json, Delta), Error> {
         let graph = &self.graph;
         let delta = Delta::between(prior, graph)?;
         let (cid, file) = scan(graph)?;
@@ -185,16 +198,10 @@ impl Layout {
 
 impl Edition {
     pub fn total_work(&self) -> Work {
-        let mut total = self.published.work;
-        if let Some(draft) = &self.draft {
-            total.prior_bytes_decoded += draft.work.prior_bytes_decoded;
-            total.bytes_scanned += draft.work.bytes_scanned;
-            total.parts_encoded += draft.work.parts_encoded;
-            total.data_bytes_encoded += draft.work.data_bytes_encoded;
-            total.ancestors_touched += draft.work.ancestors_touched;
-            total.metadata_bytes_encoded += draft.work.metadata_bytes_encoded;
-        }
-        total
+        let work = self.published.work;
+        self.draft
+            .as_ref()
+            .map_or(work, |draft| work.combined(draft.work))
     }
 
     pub(super) fn report(

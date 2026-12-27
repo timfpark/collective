@@ -20,6 +20,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `history` | [Compare equivalent histories](#testing-history-independence) from different starting directories and scans, including two deliberately history-dependent writers. |
 | `fill` | [Measure file edits](#measuring-file-edits) at four initial fills, including a 64-byte prepend, overwrite and insertion, repeated edits, deletion, undo and publication. |
 | `chunks` | [Compare fixed, Gear and Rabin cuts](#comparing-content-defined-cuts) after repeated insertions near the beginning, middle and end of the same scan. |
+| `hybrid` | [Check incremental rechunking](#incremental-rechunking) on overlapping and reordered edits, shifted repeats, undo and 32 prepend/delete cycles. |
 | `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
@@ -31,7 +32,7 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
 `control`, `history_independence` for `history`, `fill_factors` for `fill`,
-`chunking` for `chunks` or `file_trees` for `trees`.
+`chunking` for `chunks`, `rechunking` for `hybrid` or `file_trees` for `trees`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
@@ -51,9 +52,10 @@ The [directory experiment](./directory-experiment.md) reuses `quick` and
 2. `input.from` selects an earlier edition. Apply its `edit` to a copy:
    create, remove, rename or splice. At byte `offset` replace `remove_bytes`
    bytes with UTF-8 `insert_text` (a string, or `text` repeated `copies`
-   times in `history`, `fill` and `trees`). `same_as` identifies the first earlier
-   edition with exactly equal paths, kinds and bytes, including empty
-   directories. There is no other metadata. `null` means no earlier match.
+   times in `history`, `fill`, `hybrid` and `trees`). `same_as` identifies
+   the first earlier edition with exactly equal paths, kinds and bytes,
+   including empty directories. There is no other metadata. `null` means no
+   earlier match.
 3. Run `requests` in order at their named checkpoints. `""` means root.
    `lookup` expects a kind and file length or proven absence. `list`
    takes a name count or `null` for all. `read` returns the whole file;
@@ -228,3 +230,60 @@ On 16 MiB + 1 zero bytes Rabin cuts at every minimum. Even with repeated
 CIDs, 257 parts exceed the flat limit of 256. That row is `unsupported`,
 not a smaller successful trial. Fixed and Gear need 65 and 17 parts.
 These local measurements select no winner or default.
+
+## Incremental rechunking
+
+```sh
+cargo run --locked --release -q -p collective-sim-cli -- filesystem-corpus \
+  --case hybrid --output "$TMPDIR/hybrid.json"
+```
+
+Can an editor skip unchanged bytes and still publish exactly the snapshot a
+new importer would write? Each `rechunking.profiles` entry uses one of the
+[three policies above](#comparing-content-defined-cuts) for all histories.
+Start from the same cuts and apply each recorded splice three ways:
+
+- `local` keeps the [local growth, even split and merge rules](#measuring-file-edits).
+- `draft` keeps those boundaries too, but recuts an overflowing window
+  with the selected chunker instead of splitting evenly. Both editors
+  continue from their own drafts, not the last publication.
+- `published` replays the splice against the previous **canonical**
+  publication. Restart at the last part start at or before the edit.
+  On append, reopen the last part: end of file (EOF) may have flushed an
+  unfinished chunk. After the entire splice, test before each untouched
+  old part. The splice proves the remaining bytes are identical in order.
+  Reuse them only if the new cutter has also reset its length, fingerprint
+  and window there. Otherwise continue to EOF. No second pass or lookup by
+  repeated CID is needed.
+
+After all edits, reopen the retained snapshots. Compare each with a clean
+import and each `same_as` history under the [identity gate](#comparing-histories).
+Only incremental publication passed. `local_control` and `hybrid_control`
+show why publishing either draft directly is ineligible: a 64-byte prepend
+can preserve every old part but produce a different root. After 32 cycles
+on a periodic file, the bytes were back to the original but the drafts had
+31 (fixed) or 32 (Gear and Rabin) extra parts. No cited root is replaced.
+
+Compare bytes scanned for `insert` (64 bytes at offset 64 in the 8 MiB
+scan). A fresh import scanned 8,388,672 bytes. The last two columns cover
+**all 79 edits**, including the cycles.
+
+| Policy | Local | Hybrid draft | Additional publication | Full scans | Largest publication scan |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 262,208 | 262,208 | 8,388,672 | 40 | 8,388,736 |
+| Gear | 81,585 | 81,585 | 81,585 | 34 | 2,097,233 |
+| Rabin | 187,144 | 187,144 | 187,144 | 34 | 2,097,233 |
+
+`window` replaces `[start, old_end)` with `[start, new_end)`.
+`work.bytes_scanned` counts the new window; `cutter_bytes` counts only
+input to the chunker. `suffix` checks actual skips against aligned ordered
+references, separately from CID and byte reuse in `delta`. `part_count_growth`
+counts increases over the parent. `costs` reports per-pass peaks, scans
+from zero through EOF and their full byte cost. Even without a matching
+suffix, the publisher can skip the prefix before the restart point.
+
+`total_work` adds draft and publication, not the local control or the
+independent `fresh_work` reference. Count all encoded occurrences, including
+unchanged siblings on a clean import. Verification of the full reachable
+map, reader checks and replay are outside writer work. These are local byte
+counts, not elapsed times, network measurements or a change to defaults.

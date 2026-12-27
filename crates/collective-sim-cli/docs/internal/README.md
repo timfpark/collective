@@ -140,6 +140,15 @@ not file length divided by the target. The editor receives only the old
 graph and splice. Keep [aligned suffix reuse](../../src/filesystem/corpus/chunks/measure.rs)
 separate from retained CIDs, especially for repeated bytes.
 
+The [hybrid trial](../../src/filesystem/corpus/hybrid.rs) branches both
+drafts and the published graph independently. In the [shared editor](../../src/filesystem/corpus/fill/layout.rs),
+`resume_cuts` must start from a canonical parent. Feed whole untouched
+parts until the cutter resets at an old boundary. Never use `finish` to
+test for a reset. The [audit](../../src/filesystem/corpus/hybrid/measure.rs)
+compares skipped bytes with the suffix reconstructed from stored parts.
+See the [negative tests](../../src/filesystem/corpus/hybrid/tests.rs)
+and [paired results](../external/filesystem-corpus.md#incremental-rechunking).
+
 The [tree trial](../../src/filesystem/corpus/trees.rs) shares one ordered
 leaf sequence across policies and keeps each prior index for splices.
 [Measure](../../src/filesystem/corpus/trees/measure.rs) actual encodes
