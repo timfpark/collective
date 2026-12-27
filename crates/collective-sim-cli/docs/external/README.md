@@ -66,6 +66,8 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
   retained.
+- [`directory-experiment`](./directory-experiment.md) pairs directory
+  proofs, listing windows and edits on flat and ordered public catalogs.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

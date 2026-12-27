@@ -1,6 +1,7 @@
 //! Freeze the public workload and its answers before running any writer.
 //! The flat control, history checks and edit measurements are local, not scorecards.
 
+pub(crate) mod directories;
 mod fill;
 mod flat;
 mod graph;

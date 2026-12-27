@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{EntityError, RequiredRefs, Schema};
 
+pub mod catalog;
 pub mod directory;
 pub mod file;
 pub mod reader;

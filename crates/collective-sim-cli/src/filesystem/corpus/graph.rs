@@ -80,7 +80,12 @@ impl Profile {
         self.finish(Directory::new(entries)?, store, None)
     }
 
-    fn entry(self, store: &mut Objects, name: String, node: Node) -> Result<DirectoryEntry, Error> {
+    pub(super) fn entry(
+        self,
+        store: &mut Objects,
+        name: String,
+        node: Node,
+    ) -> Result<DirectoryEntry, Error> {
         let (kind, child) = match node {
             Node::Directory => (
                 EntryKind::Directory,
@@ -135,16 +140,16 @@ pub(super) fn write(store: &mut Objects, value: &impl EncodeEntity) -> Result<Ob
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct Graph {
-    pub profile: Profile,
+pub(super) struct Graph<P = Profile> {
+    pub profile: P,
     pub root: ObjectRef,
     pub objects: Objects,
 }
 
-impl Graph {
+impl<P> Graph<P> {
     /// Follow only verified links, not the writer's allocation list. Old roots
     /// and temporary batches can share the store without entering the comparison.
-    pub fn reachable(profile: Profile, root: ObjectRef, mut store: Objects) -> Result<Self, Error> {
+    pub fn reachable(profile: P, root: ObjectRef, mut store: Objects) -> Result<Self, Error> {
         if !root.is_public() {
             return Err("the public corpus requires a plaintext root".into());
         }
@@ -183,6 +188,18 @@ impl Graph {
         })
     }
 
+    pub fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for (cid, raw) in &self.objects {
+            hash.update(cid.as_canonical_bytes());
+            hash.update((raw.len() as u64).to_be_bytes());
+            hash.update(raw);
+        }
+        format!("{:x}", hash.finalize())
+    }
+}
+
+impl Graph {
     pub fn raw(&self, reference: &ObjectRef) -> Result<&[u8], Error> {
         let cid = reference.cid();
         self.objects
@@ -294,16 +311,6 @@ impl Graph {
         }
         self.profile
             .finish(Directory::new(entries)?, store, Some(width))
-    }
-
-    pub fn digest(&self) -> String {
-        let mut hash = Sha256::new();
-        for (cid, raw) in &self.objects {
-            hash.update(cid.as_canonical_bytes());
-            hash.update((raw.len() as u64).to_be_bytes());
-            hash.update(raw);
-        }
-        format!("{:x}", hash.finalize())
     }
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {

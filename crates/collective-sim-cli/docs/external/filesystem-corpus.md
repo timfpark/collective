@@ -36,6 +36,8 @@ seeds 1000 through 1004, publisher and reader budgets (1 GiB and 64 MiB)
 and an empty failure schedule. The [paired read experiment](./filesystem-experiment.md)
 uses these same inputs and keeps direct and simulated Tor separate under
 [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md).
+The [directory experiment](./directory-experiment.md) reuses `quick` and
+`million` but asks for a file reference rather than opening the file.
 
 1. Replay `checkpoints` in order, retaining each `id`. `input.import`
    infers parents. A `source` is `"directory"`, UTF-8 `text` or one

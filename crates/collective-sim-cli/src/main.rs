@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`,
+//!   `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
@@ -133,6 +133,17 @@ fn main() -> ExitCode {
             output,
         }) => finish_experiment(filesystem::corpus::reads::execute(
             case,
+            &seeds,
+            output.as_deref(),
+        )),
+        Ok(CliCommand::DirectoryExperiment {
+            case,
+            layout,
+            seeds,
+            output,
+        }) => finish_experiment(filesystem::corpus::directories::execute(
+            case,
+            layout,
             &seeds,
             output.as_deref(),
         )),

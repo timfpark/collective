@@ -10,7 +10,7 @@ a crate.
 | --- | --- | --- | --- |
 | [`collective-runtime`](./collective-runtime/README.md) | `kit` | `deterministic` | Provides clocks, seeded randomness, cancellation, and bounded concurrency independent of the executor. |
 | [`collective-object`](./collective-object/README.md) | `contract` | `no_std` | Encodes and verifies stored objects, access envelopes, commit history, collection policies, signed heads, and shard manifests. |
-| [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Checks namespaced entities and required children, builds public snapshots in memory, and resolves draft paths for directory listings and file or range reads. |
+| [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Checks namespaced entities and required children, builds and reads draft snapshots, and provides experimental directory proofs and edits. |
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore`, checks storage budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces, checks scoped contacts and session proofs, and routes bounded requests and chunked byte streams. |
 | [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, and verified replication between peers. Experiments can find a first peer and remember scoped serving keys across restarts. |
@@ -19,4 +19,4 @@ a crate.
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
 | [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Joins, lists verified directories in, reads verified files from, and shares confirmed public directory snapshots over loopback, standalone or with an explicit foreground host and account-local control. |
 | [`collective-parity`](./collective-parity/README.md) | `binary` | `io` | Checks loopback object exchange, filesystem read parity and scoped TLS on in-memory streams. Not shipped. |
-| [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Generates public filesystem inputs and runs simulations for scorecards, peer discovery and recognition, filesystem reads, shard partitioning, transfer, and recovery. |
+| [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Generates public filesystem inputs and runs simulations for scorecards, peer discovery and recognition, filesystem reads and edits, shard partitioning, transfer, and recovery. |

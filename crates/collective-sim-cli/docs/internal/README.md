@@ -146,6 +146,16 @@ cargo test --locked --release -p collective-sim-cli \
   --test sim_cli_e2e filesystem_ -- --ignored
 ```
 
+The [directory experiment](../external/directory-experiment.md) freezes
+[directory questions](../../src/filesystem/corpus/directories.rs) from
+the same logical inputs. Extend the filesystem
+[layout interface](../../../collective-fs/src/draft/catalog.rs), not
+the host or the three-entry history witness. The [gate](../../src/filesystem/corpus/directories/history.rs)
+compares complete reachable maps, then passes only metadata to the
+[network trials](../../src/filesystem/corpus/directories/network.rs).
+Replay the actual edit against its prior root. Check each encode against
+the gated batch, not just the new root or the number of writes.
+
 ## Follow a shard experiment
 
 - [`experiment`](../../src/experiment/mod.rs) uses the suite loader and

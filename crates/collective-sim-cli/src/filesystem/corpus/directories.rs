@@ -1,0 +1,311 @@
+//! FSX-09. Freeze directory-only questions and their answers before choosing
+//! a layout. A hit asks for a named reference, not the file's length or body.
+
+mod history;
+mod network;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use collective_fs::draft::catalog::{Edit, FANOUT, Layout, MAX_HEIGHT, PAGE_SIZE, Work};
+use collective_fs::draft::directory::DirectoryEntry;
+use collective_object::{Cid, ObjectRef};
+use collective_transport::DEFAULT_CALL_TIMEOUT;
+
+use super::graph::{Graph, Objects, Profile};
+use super::logical::{hash_name, split};
+use super::{
+    Answer, Case, Error, Image, Json, Node, Op, PUBLISHER_BUDGET, READER_BUDGET, Source, Workload,
+    flat, identity, object, ready,
+};
+use crate::config::sha256_hex;
+use crate::filesystem::{COHORT, DRAFT};
+use crate::scorecard::SIMULATOR_VERSION;
+
+const DEEP: &str = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p";
+const SKEWED: &str = "library/county/titles";
+
+fn skewed() -> Result<Image, Error> {
+    let mut rows = vec![(format!("{SKEWED}/A"), Source::Directory)];
+    for i in 0..64 {
+        rows.push((
+            format!("{SKEWED}/{}{i:03}", "s".repeat(252)),
+            Source::Fill(i % 3, 4097),
+        ));
+    }
+    let inputs: Vec<_> = rows.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+    Image::import(&inputs)
+}
+
+fn join(directory: &str, name: &str) -> String {
+    if directory.is_empty() {
+        name.into()
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
+#[derive(Clone)]
+struct Update {
+    index: usize,
+    before: ObjectRef,
+    edit: Edit,
+    encoded: Vec<Cid>,
+    rewritten_objects: u64,
+    rewritten_bytes: u64,
+}
+
+#[derive(Clone)]
+enum Goal {
+    Lookup(Option<DirectoryEntry>),
+    List { first: bool, expected: Answer },
+    Edit(Update),
+}
+
+#[derive(Clone)]
+struct Probe {
+    path: String,
+    goal: Goal,
+}
+
+impl Probe {
+    fn operation(&self) -> &'static str {
+        match &self.goal {
+            Goal::Lookup(Some(_)) => "hit",
+            Goal::Lookup(None) => "proven_miss",
+            Goal::List { first: true, .. } => "first_page",
+            Goal::List { first: false, .. } => "complete_listing",
+            Goal::Edit(update) => match update.edit {
+                Edit::Insert(_) => "insert",
+                Edit::Remove(_) => "delete",
+                Edit::Rename { .. } => "rename",
+            },
+        }
+    }
+
+    fn rewrites(&self) -> (Option<u64>, u64, u64) {
+        match &self.goal {
+            Goal::Edit(u) => (Some(u.index as u64), u.rewritten_objects, u.rewritten_bytes),
+            _ => (None, 0, 0),
+        }
+    }
+
+    fn json(&self) -> Json {
+        let expected = match &self.goal {
+            Goal::Lookup(Some(e)) => object([
+                ("name", Json::string(&e.name)),
+                ("kind", Json::string("file")),
+                ("child_cid", Json::string(e.child.cid().to_text())),
+            ]),
+            Goal::Lookup(None) => Answer::Absent.json(),
+            Goal::List { expected, .. } => expected.json(),
+            Goal::Edit(update) => object([("edit_index", Json::uint(update.index as u64))]),
+        };
+        object([
+            ("operation", Json::string(self.operation())),
+            ("path", Json::string(&self.path)),
+            ("expected", expected),
+        ])
+    }
+}
+
+struct Catalog<'a> {
+    id: &'static str,
+    directory: &'static str,
+    image: &'a Image,
+    probes: Vec<Probe>,
+}
+
+impl<'a> Catalog<'a> {
+    fn new(
+        id: &'static str,
+        directory: &'static str,
+        image: &'a Image,
+        hit: Option<&str>,
+        miss: &str,
+    ) -> Result<Self, Error> {
+        let mut probes = Vec::new();
+        if let Some(name) = hit {
+            let path = join(directory, name);
+            let (_, node @ Node::File(_)) = image
+                .entries()
+                .find(|(p, _)| p == &path)
+                .ok_or("missing hit")?
+            else {
+                return Err("catalog hit must name a file".into());
+            };
+            let entry = Profile::Flat.entry(&mut Objects::new(), name.into(), node)?;
+            probes.push(Probe {
+                path,
+                goal: Goal::Lookup(Some(entry)),
+            });
+        }
+        let path = join(directory, miss);
+        if image.answer(&path, &Op::Lookup)? != Answer::Absent {
+            return Err(format!("{id}: expected an absent name").into());
+        }
+        probes.push(Probe {
+            path,
+            goal: Goal::Lookup(None),
+        });
+        for first in [true, false] {
+            let expected = image.answer(directory, &Op::List(first.then_some(PAGE_SIZE)))?;
+            probes.push(Probe {
+                path: directory.into(),
+                goal: Goal::List { first, expected },
+            });
+        }
+        Ok(Self {
+            id,
+            directory,
+            image,
+            probes,
+        })
+    }
+
+    fn report(
+        &self,
+        only: Option<Layout>,
+        seeds: &[u64],
+        text: &mut String,
+    ) -> Result<Json, Error> {
+        let inventory = self.image.inventory();
+        let mut layouts = BTreeMap::new();
+        for (name, layout) in [("flat", Layout::Flat), ("ordered", Layout::Ordered)] {
+            if only.is_some_and(|selected| selected != layout) {
+                continue;
+            }
+            writeln!(text, "{} {name}", self.id)?;
+            if layout == Layout::Flat
+                && let Some(limit) = flat::unsupported(Profile::Flat, &inventory)
+            {
+                layouts.insert(name.into(), limit.report(self.id, text)?);
+                continue;
+            }
+            let (publication, gate) = ready(history::check(self, layout))
+                .map_err(|e| format!("{} {name}: {e}; comparison-only, ineligible", self.id))?;
+            let profiles = network::measure(Arc::new(publication), seeds, text)?;
+            layouts.insert(
+                name.into(),
+                object([
+                    ("status", Json::string("verified")),
+                    ("history", gate),
+                    ("profiles", profiles),
+                ]),
+            );
+        }
+        Ok(object([
+            ("id", Json::string(self.id)),
+            ("directory", Json::string(self.directory)),
+            ("logical_sha256", Json::string(inventory.sha256)),
+            (
+                "probes",
+                Json::Array(self.probes.iter().map(Probe::json).collect()),
+            ),
+            ("layouts", Json::Object(layouts)),
+        ]))
+    }
+}
+
+/// Only directory metadata crosses the experiment's simulated peer seam.
+struct Publication {
+    layout: Layout,
+    root: ObjectRef,
+    pages: Objects,
+    probes: Vec<Probe>,
+}
+
+fn work_json(w: Work) -> Json {
+    object([
+        ("metadata_objects", Json::uint(w.pages_read as u64)),
+        ("metadata_bytes", Json::uint(w.metadata_bytes as u64)),
+        ("peak_page_bytes", Json::uint(w.peak_page_bytes as u64)),
+        ("peak_leaf_entries", Json::uint(w.peak_leaf_entries as u64)),
+        (
+            "peak_pending_pages",
+            Json::uint(w.peak_pending_pages as u64),
+        ),
+        (
+            "peak_collision_names",
+            Json::uint(w.peak_collision_names as u64),
+        ),
+        ("peak_child_cids", Json::uint(w.peak_child_cids as u64)),
+        ("peak_edit_entries", Json::uint(w.peak_edit_entries as u64)),
+    ])
+}
+
+pub(crate) fn execute(
+    case: Case,
+    only: Option<Layout>,
+    seeds: &[u64],
+    output: Option<&Path>,
+) -> Result<(), Error> {
+    let workload = Workload::generate(case)?;
+    let inputs = workload.json(case);
+    let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+    let mut text = format!(
+        "Directory comparison {} {fingerprint} (replay checked, not scored)\n\
+        profile operation phase p50_ms p95_ms round_trips wire_bytes metadata_bytes rewritten_objects rewritten_bytes\n",
+        case.name()
+    );
+    let mut catalogs = Vec::new();
+    for (i, checkpoint) in workload.checkpoints.iter().enumerate() {
+        let image = &checkpoint.image;
+        if matches!(image, Image::Catalog(_)) {
+            let hit = workload
+                .requests
+                .iter()
+                .find(|r| r.target == i && matches!(r.expected, Answer::File(_)))
+                .ok_or("catalog lacks a seeded hit")?;
+            catalogs.push(
+                Catalog::new(checkpoint.id, "", image, Some(&hit.path), "item-missing")?
+                    .report(only, seeds, &mut text)?,
+            );
+        } else if checkpoint.id == "pages" {
+            for (id, path, hit) in [("empty", "empty", None), ("deep", DEEP, Some("leaf.txt"))] {
+                catalogs.push(
+                    Catalog::new(id, path, image, hit, "missing")?
+                        .report(only, seeds, &mut text)?,
+                );
+            }
+        }
+    }
+    if case == Case::Quick {
+        let image = skewed()?;
+        let last = format!("{}063", "s".repeat(252));
+        catalogs.push(
+            Catalog::new("skewed", SKEWED, &image, Some(&last), "a")?
+                .report(only, seeds, &mut text)?,
+        );
+    }
+    if let Some(path) = output {
+        let report = object([
+            ("schema_version", Json::uint(1)),
+            ("kind", Json::string("directory_experiment")),
+            ("simulator_version", Json::string(SIMULATOR_VERSION)),
+            ("fixture_sha256", Json::string(fingerprint)),
+            ("workload", inputs),
+            ("cohort", Json::string(COHORT)),
+            (
+                "seeds",
+                Json::Array(seeds.iter().copied().map(Json::uint).collect()),
+            ),
+            ("cache_policy", Json::string("opportunistic")),
+            ("providers", Json::uint(1)),
+            ("max_retries_per_peer", Json::uint(0)),
+            ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
+            ("duplicate_seed_trace_check", Json::Bool(true)),
+            ("listing_window", Json::uint(PAGE_SIZE as u64)),
+            ("ordered_fanout", Json::uint(FANOUT as u64)),
+            ("ordered_max_height", Json::uint(MAX_HEIGHT as u64)),
+            ("catalogs", Json::Array(catalogs)),
+        ]);
+        fs::write(path, report.to_canonical_pretty()?)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    print!("{text}");
+    Ok(())
+}
