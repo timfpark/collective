@@ -11,6 +11,7 @@ mod hybrid;
 mod identity;
 mod logical;
 pub(crate) mod reads;
+mod sizes;
 mod trees;
 
 use std::fs;
@@ -47,6 +48,7 @@ pub(crate) enum Case {
     Fill,
     Chunks,
     Hybrid,
+    Sizes,
     Trees,
 }
 
@@ -61,6 +63,7 @@ impl Case {
             Self::Fill => "fill",
             Self::Chunks => "chunks",
             Self::Hybrid => "hybrid",
+            Self::Sizes => "sizes",
             Self::Trees => "trees",
         }
     }
@@ -209,6 +212,7 @@ impl Workload {
             Case::Fill => fill::populate(&mut w)?,
             Case::Chunks => chunks::populate(&mut w)?,
             Case::Hybrid => hybrid::populate(&mut w)?,
+            Case::Sizes => sizes::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
         }
         w.schedule(case)?;
@@ -242,6 +246,13 @@ impl Workload {
                     for (path, node) in rows {
                         match node {
                             Node::Directory => ask(path, Op::List(None))?,
+                            Node::File(file) if case == Case::Sizes => {
+                                if path == SCAN {
+                                    for op in sizes::requests(checkpoint.id, file.len(), &mut rng) {
+                                        ask(path, op)?;
+                                    }
+                                }
+                            }
                             Node::File(file) if case == Case::Trees => {
                                 for op in trees::requests(file.len(), &mut rng) {
                                     ask(path, op)?;
@@ -390,10 +401,10 @@ impl Corpus {
         let workload = Workload::generate(case)?;
         let inputs = workload.json(case);
         let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
-        let controls = if case == Case::Trees {
-            ready(trees::check(&workload))?
-        } else {
-            vec![ready(flat::check(case, &workload))?]
+        let controls = match case {
+            Case::Trees => ready(trees::check(&workload))?,
+            Case::Sizes => ready(sizes::check(&workload))?,
+            _ => vec![ready(flat::check(case, &workload))?],
         };
         Ok(Self {
             inputs,
@@ -401,6 +412,17 @@ impl Corpus {
             requests: workload.requests,
             controls,
         })
+    }
+}
+
+fn layout_report(controls: Vec<flat::Control>) -> Report {
+    let passed = controls.iter().all(|c| c.report.passed);
+    let summary = controls.iter().map(|c| c.report.summary.as_str()).collect();
+    let layouts = controls.into_iter().map(|c| c.report.json).collect();
+    Report {
+        summary,
+        passed,
+        json: object([("layouts", Json::Array(layouts))]),
     }
 }
 
@@ -413,7 +435,8 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
         Case::Chunks => ("chunking", ready(chunks::check(&workload))?),
         Case::Hybrid => ("rechunking", ready(hybrid::check(&workload))?),
-        Case::Trees => ("file_trees", trees::local(ready(trees::check(&workload))?)),
+        Case::Sizes => ("file_sizes", layout_report(ready(sizes::check(&workload))?)),
+        Case::Trees => ("file_trees", layout_report(ready(trees::check(&workload))?)),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };
     if let Some(path) = output {

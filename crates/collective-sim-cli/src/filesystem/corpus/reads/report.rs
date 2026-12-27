@@ -11,9 +11,9 @@ use std::sync::Arc;
 use collective_sim::Simulator;
 use collective_transport::DEFAULT_CALL_TIMEOUT;
 
-use super::{Answer, Error, Plan, RETRIES, Run, Sample, run};
+use super::{Answer, Error, Plan, Profile, RETRIES, Run, Sample, run};
 use crate::experiment::object;
-use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET};
+use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, sizes};
 use crate::filesystem::{COHORT, PROFILES, broadband};
 use crate::json::JsonValue as Json;
 use crate::scorecard::{
@@ -41,16 +41,15 @@ fn costs(samples: &[&Sample]) -> Json {
         .as_f64()
         .filter(|_| useful > 0)
         .map(|n| n * 1e9);
-    object([
+    let requests = sum(|s| s.requests.len() as u64);
+    let metadata_rx = sum(|s| s.metadata_reply_bytes);
+    let mut result = object([
         ("elapsed_ns", Json::uint(elapsed)),
         ("useful_bytes", Json::uint(useful)),
         ("remote_useful_bytes", Json::uint(remote)),
         ("useful_bytes_per_second", Json::opt_float(throughput)),
         ("local_hits", Json::uint(sum(|s| s.local_hits))),
-        (
-            "object_requests",
-            Json::uint(sum(|s| s.requests.len() as u64)),
-        ),
+        ("object_requests", Json::uint(requests)),
         ("round_trips", Json::uint(sum(|s| s.round_trips))),
         ("retries", Json::uint(sum(|s| s.retries))),
         (
@@ -59,17 +58,44 @@ fn costs(samples: &[&Sample]) -> Json {
         ),
         ("metadata_objects", Json::uint(sum(|s| s.metadata_objects))),
         ("metadata_bytes", Json::uint(sum(|s| s.metadata_bytes))),
-        (
-            "metadata_reply_bytes",
-            Json::uint(sum(|s| s.metadata_reply_bytes)),
-        ),
+        ("metadata_reply_bytes", Json::uint(metadata_rx)),
         ("request_bytes", Json::uint(tx)),
         ("reply_bytes", Json::uint(rx)),
         ("wire_bytes", Json::uint(tx + rx)),
         ("request_bytes_per_useful_byte", per_byte(tx)),
         ("reply_bytes_per_useful_byte", per_byte(rx)),
         ("wire_bytes_per_useful_byte", per_byte(tx + rx)),
-    ])
+    ]);
+    if matches!(samples[0].profile, Profile::Sizes(..))
+        && let Json::Object(fields) = &mut result
+    {
+        let metadata_requests = sum(|s| s.metadata_requests);
+        let metadata_tx = sum(|s| s.metadata_request_bytes);
+        let leaves = sum(|s| s.leaf_payload_bytes);
+        let body = sum(|s| s.remote_body_bytes);
+        fields.extend([
+            ("metadata_requests".into(), Json::uint(metadata_requests)),
+            ("metadata_request_bytes".into(), Json::uint(metadata_tx)),
+            (
+                "data_requests".into(),
+                Json::uint(requests - metadata_requests),
+            ),
+            ("data_request_bytes".into(), Json::uint(tx - metadata_tx)),
+            ("data_reply_bytes".into(), Json::uint(rx - metadata_rx)),
+            (
+                "inline_payload_bytes".into(),
+                Json::uint(sum(|s| s.inline_payload_bytes)),
+            ),
+            ("leaf_payload_bytes".into(), Json::uint(leaves)),
+            (
+                "leaf_payload_bytes_per_useful_byte".into(),
+                Json::opt_float(RatioPair::new(leaves, useful).as_f64()),
+            ),
+            ("remote_body_bytes".into(), Json::uint(body)),
+            ("wire_overhead_bytes".into(), Json::uint(tx + rx - body)),
+        ]);
+    }
+    result
 }
 
 #[derive(Default)]
@@ -279,17 +305,21 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
         requests,
         mut controls,
     } = Corpus::checked(case)?;
-    let label = if case == Case::Trees {
-        "file trees"
-    } else {
-        "flat control"
+    let label = match case {
+        Case::Trees => "file trees",
+        Case::Sizes => "inline cutoffs and chunk targets",
+        _ => "flat control",
     };
     let mut text = format!(
         "Public archive {} {fingerprint} ({label}, replay checked; not scored)\n",
         case.name()
     );
     let passed = controls.iter().all(|c| c.report.passed);
-    let results = if case == Case::Trees {
+    let mut results = Vec::new();
+    if case == Case::Sizes {
+        results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
+    }
+    if matches!(case, Case::Trees | Case::Sizes) {
         let mut layouts = Vec::new();
         for control in controls {
             text.push_str(&control.report.summary);
@@ -307,12 +337,12 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
                 ("profiles", profiles),
             ]));
         }
-        vec![("layouts", Json::Array(layouts))]
+        results.push(("layouts", Json::Array(layouts)));
     } else {
         let control = controls.pop().ok_or("missing flat control")?;
         let profiles = paired(Plan::new(requests, control.graphs)?, seeds, &mut text)?;
-        vec![("control", control.report.json), ("profiles", profiles)]
-    };
+        results.extend([("control", control.report.json), ("profiles", profiles)]);
+    }
     if let Some(path) = output {
         let common = [
             ("schema_version", Json::uint(1)),

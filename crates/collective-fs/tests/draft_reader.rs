@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 
 use collective_fs::EntityError;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind as Kind};
-use collective_fs::draft::file::{Data, File, FilePart};
+use collective_fs::draft::file::{Data, File, FilePart, FileSchema};
 use collective_fs::draft::file_index::{FileIndex, Grouping, IndexNode};
 use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, FS_NAMESPACE_UUID, encode_entity};
@@ -98,6 +98,58 @@ fn indexed(source: &mut Source, tree: &FileIndex) -> ObjectRef {
         source.store(object.clone());
     }
     source.add(&directory(&[("scan", Kind::File, tree.root())]))
+}
+
+#[test]
+fn experimental_files_are_opt_in_and_verify_even_the_unsliced_bytes() {
+    for schema in [FileSchema::Inline1KiB, FileSchema::Inline16KiB] {
+        let mut source = Source::default();
+        let limit = schema.inline_limit();
+        let first = source.add(&Data::new(&vec![1; limit]).unwrap());
+        let last = source.add(&Data::new(b"end").unwrap());
+        let head = part(&first, limit as u64);
+        assert!(schema.multipart(vec![head.clone()]).is_err());
+        assert!(schema.inline(&vec![1; limit + 1]).is_err());
+        let file = source.add(&schema.multipart(vec![head, part(&last, 3)]).unwrap());
+        let other = source.add(&schema.inline(&vec![2; limit]).unwrap());
+        let root = source.add(&directory(&[
+            ("scan", Kind::File, &file),
+            ("sibling", Kind::File, &other),
+        ]));
+        assert!(matches!(
+            ready(source.reader(&root).read_file("scan")),
+            Err(ReadError::Entity {
+                source: EntityError::UnsupportedSchema { .. },
+                ..
+            })
+        ));
+        source.fetched(&[&root, &file]);
+        let read = |source: &mut Source| {
+            ready(
+                source
+                    .reader(&root)
+                    .with_file_schema(schema)
+                    .read_range("scan", 0..1),
+            )
+        };
+        assert_eq!(read(&mut source), Ok(vec![1]));
+        source.fetched(&[&root, &file, &first]);
+        let raw = source
+            .objects
+            .get_mut(first.cid())
+            .unwrap()
+            .as_mut()
+            .unwrap();
+        *Arc::make_mut(raw).last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            read(&mut source),
+            Err(ReadError::Entity {
+                source: EntityError::Object(ObjectError::CidMismatch { .. }),
+                ..
+            })
+        ));
+        source.fetched(&[&root, &file, &first]);
+    }
 }
 
 #[test]

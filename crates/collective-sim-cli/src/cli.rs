@@ -198,8 +198,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|trees>] [--output <json>]\n  \
-     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|trees>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
@@ -229,7 +229,7 @@ pub fn usage_text() -> &'static str {
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), trees (flat vs fixed and anchored indexes), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
+       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
@@ -355,6 +355,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "quick" => Case::Quick,
                     "edits" if command != "directory-experiment" => Case::Edits,
                     "parts" if command != "directory-experiment" => Case::Parts,
+                    "sizes" if command != "directory-experiment" => Case::Sizes,
                     "trees" if command != "directory-experiment" => Case::Trees,
                     "million" => Case::Million,
                     "history" if command == "filesystem-corpus" => Case::History,

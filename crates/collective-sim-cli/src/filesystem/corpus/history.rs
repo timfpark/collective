@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use collective_fs::draft::FS_NAMESPACE_UUID;
 use collective_fs::draft::directory::EntryKind;
-use collective_fs::draft::file::{File, MAX_DATA_BYTES, MAX_INLINE_BYTES};
+use collective_fs::draft::file::{File, FileSchema, MAX_DATA_BYTES};
 
 use super::graph::{Graph, Profile};
 use super::identity::{Difference, compare};
@@ -442,6 +442,10 @@ pub(super) async fn check(workload: &Workload) -> Result<Report, Error> {
 }
 
 pub(super) fn encoding() -> Json {
+    file_encoding(FileSchema::V1)
+}
+
+pub(super) fn file_encoding(schema: FileSchema) -> Json {
     object([
         (
             "names",
@@ -453,7 +457,10 @@ pub(super) fn encoding() -> Json {
             "namespace_uuid",
             Json::string(format!("{:032x}", u128::from_be_bytes(FS_NAMESPACE_UUID))),
         ),
-        ("schemas", Json::string("directory/1,file/1,data/1")),
+        (
+            "schemas",
+            Json::string(format!("directory/1,file/{},data/1", schema.version())),
+        ),
         ("cid", Json::string("draft-cid-v1")),
         ("envelope", Json::string("draft-envelope-v1")),
         ("codec", Json::string("draft-codec-v1")),
@@ -461,7 +468,10 @@ pub(super) fn encoding() -> Json {
         ("compression", Json::string("none")),
         ("encryption", Json::string("none")),
         ("hash", Json::string("draft-sha256")),
-        ("inline_limit_bytes", Json::uint(MAX_INLINE_BYTES as u64)),
+        (
+            "inline_limit_bytes",
+            Json::uint(schema.inline_limit() as u64),
+        ),
         ("max_part_bytes", Json::uint(MAX_DATA_BYTES as u64)),
     ])
 }

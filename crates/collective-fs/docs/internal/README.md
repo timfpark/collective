@@ -11,6 +11,9 @@
 - [File and data codecs](../../src/draft/file.rs) share construction checks
   on read and write. Check the declared count before allocating the part
   list. Check each child's actual length only when opening that part.
+  Preserve the selected `FileSchema` through encoding. Each experimental
+  [cutoff](../../../../spec/vectors/draft-file-cutoffs-v0/README.md) has
+  its own decoder. Keep `FILE_V1` and the default path reader pinned to v1.
 - The opt-in [index codec](../../src/draft/file_index.rs) checks grouping
   in context. Only the global right edge may end short. The
   [builder](../../src/draft/file_index/build.rs) rescans each level but

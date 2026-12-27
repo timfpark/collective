@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
-use collective_fs::draft::file::{Data, File, FilePart, MAX_DATA_BYTES, MAX_INLINE_BYTES};
+use collective_fs::draft::file::{Data, File, FilePart, FileSchema, MAX_DATA_BYTES};
 use collective_fs::draft::file_index::{Grouping, IndexEntry, IndexNode};
 use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, encode_entity};
@@ -34,6 +34,7 @@ pub(super) enum Profile {
     Fixed(u8),
     Local(u8),
     Chunks(chunks::Policy),
+    Sizes(chunks::Policy, FileSchema),
     Trees(Option<Grouping>),
 }
 
@@ -46,7 +47,8 @@ impl Profile {
             Self::SplitPage => "public-pages3-local-split-768kib-v1".into(),
             Self::Fixed(p) => format!("public-flat-v0-fixed-{p}pct-v1"),
             Self::Local(p) => format!("public-flat-v0-local-{p}pct-recut-v1"),
-            Self::Chunks(policy) => policy.id(),
+            Self::Chunks(policy) | Self::Sizes(policy, FileSchema::V1) => policy.id(),
+            Self::Sizes(policy, schema) => format!("{}-file-v{}", policy.id(), schema.version()),
             Self::Trees(None) => "public-flat-v0-fixed-64kib-v1".into(),
             Self::Trees(Some(Grouping::Fixed)) => "public-file-index-fixed16-64kib-v1".into(),
             Self::Trees(Some(Grouping::Anchored)) => {
@@ -59,22 +61,36 @@ impl Profile {
         match self {
             Self::Flat => MAX_DATA_BYTES,
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
-            Self::Chunks(policy) => policy.target(),
+            Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
             _ => pages::TARGET,
         }
     }
 
+    pub fn file_schema(self) -> FileSchema {
+        match self {
+            Self::Sizes(_, schema) => schema,
+            _ => FileSchema::V1,
+        }
+    }
+
+    pub fn chunk_policy(self) -> Option<chunks::Policy> {
+        match self {
+            Self::Chunks(policy) | Self::Sizes(policy, _) => Some(policy),
+            _ => None,
+        }
+    }
+
     pub fn page_capacity(self) -> Option<usize> {
         match self {
-            Self::Flat | Self::Fixed(_) | Self::Local(_) | Self::Chunks(_) | Self::Trees(_) => None,
             Self::Packed | Self::GrowPart | Self::SplitPage => Some(pages::CAPACITY),
+            _ => None,
         }
     }
 
     /// Count at the fixed stride only. Content-defined capacity requires a scan.
     pub fn fixed_parts(self, length: usize) -> usize {
-        if length <= MAX_INLINE_BYTES {
+        if length <= self.file_schema().inline_limit() {
             0
         } else {
             length.div_ceil(self.target())
@@ -108,10 +124,11 @@ impl Profile {
             ),
             Node::File(content) => {
                 let bytes = content.range(0..content.len());
-                let file = if bytes.len() <= MAX_INLINE_BYTES {
-                    File::inline(&bytes)?
-                } else if let Self::Chunks(policy) = self {
-                    chunks::encode(policy, store, &bytes)?
+                let schema = self.file_schema();
+                let file = if bytes.len() <= schema.inline_limit() {
+                    schema.inline(&bytes)?
+                } else if let Some(policy) = self.chunk_policy() {
+                    chunks::encode(policy, schema, store, &bytes)?
                 } else {
                     let parts = bytes
                         .chunks(self.target())
@@ -260,7 +277,10 @@ impl Graph {
     }
 
     pub fn file(&self, reference: &ObjectRef) -> Result<File, Error> {
-        Ok(File::decode(reference, self.raw(reference)?, DRAFT)?)
+        Ok(self
+            .profile
+            .file_schema()
+            .decode(reference, self.raw(reference)?, DRAFT)?)
     }
 
     pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {
@@ -308,7 +328,8 @@ impl Graph {
                 .get(cid)
                 .cloned()
                 .ok_or(LocalStoreError::UnavailableLocally)
-        })?)
+        })?
+        .with_file_schema(self.profile.file_schema()))
     }
 
     /// Combine separately encoded batches of root entries, preserving the
@@ -383,7 +404,7 @@ impl Graph {
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
         let mut reader = self.reader(path)?;
-        if matches!(self.profile, Profile::Trees(_)) {
+        if matches!(self.profile, Profile::Trees(_) | Profile::Sizes(..)) {
             return reader_answer(&mut reader, self.profile, path, op).await;
         }
         Ok(match op {

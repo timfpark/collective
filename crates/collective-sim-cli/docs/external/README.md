@@ -68,7 +68,9 @@ These commands produce separate reports, never inputs to `compare`:
   of a file the publisher actually rescans.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
-  retained. Pass [`--case trees`](./filesystem-trees.md) here or to
+  retained. Pass [`--case sizes`](./filesystem-sizes.md) here or to
+  `filesystem-corpus` to compare inline cutoffs and chunk targets.
+  Pass [`--case trees`](./filesystem-trees.md) here or to
   `filesystem-corpus` to compare file indexes over identical data leaves.
 - [`directory-experiment`](./directory-experiment.md) pairs directory
   proofs, listing windows and edits on flat and ordered public catalogs.

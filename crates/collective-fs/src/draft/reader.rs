@@ -11,7 +11,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use zeroize::Zeroizing;
 
 use super::directory::{Directory, EntryKind};
-use super::file::{File, FilePart};
+use super::file::{File, FilePart, FileSchema};
 use super::{path_components, require_draft};
 use crate::EntityError;
 
@@ -110,6 +110,7 @@ impl Target {
 pub struct Reader<F> {
     root: ObjectRef,
     policy: FormatPolicy,
+    file_schema: FileSchema,
     fetch: F,
 }
 
@@ -127,8 +128,17 @@ where
         Ok(Self {
             root,
             policy,
+            file_schema: FileSchema::V1,
             fetch,
         })
+    }
+
+    /// Simulation only: pin the exact flat file schema for this trial.
+    /// Directory and data schemas are unchanged. There is no fallback to v1.
+    #[must_use]
+    pub fn with_file_schema(mut self, schema: FileSchema) -> Self {
+        self.file_schema = schema;
+        self
     }
 
     /// Verify the path through its final directory or file, but no data parts.
@@ -194,8 +204,11 @@ where
     }
 
     async fn file(&mut self, target: &Target) -> Result<File, ReadError<E>> {
-        self.load(target.require(EntryKind::File)?, File::decode)
-            .await
+        let schema = self.file_schema;
+        self.load(target.require(EntryKind::File)?, |r, raw, policy| {
+            schema.decode(r, raw, policy)
+        })
+        .await
     }
 
     async fn load<T>(

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::Path;
 
-use collective_fs::draft::file::{DATA_V1, Data, FILE_V1, File, FilePart};
+use collective_fs::draft::file::{DATA_V1, Data, FILE_V1, File, FilePart, FileSchema};
 use collective_fs::draft::{Decoder, EncodeEntity, decode_entity, encode_entity};
 use collective_fs::{EntityError, RequiredRefs};
 use collective_object::{
@@ -15,7 +15,7 @@ use collective_object::{
     decode_object_with_serialization, verify_and_decode_envelope,
 };
 use serde_json::Value;
-use support::{assert_step_six_error, cids, hex};
+use support::{assert_step_six_error, cids, hex, vectors};
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
@@ -154,6 +154,64 @@ fn repeated_parts_recover_x_y_x_from_two_objects_despite_link_order() {
 
 fn public(entity: &impl EncodeEntity) -> EncodedObject {
     encode_entity(entity, CompressionCodec::NONE, WriteEncryption::None, DRAFT).unwrap()
+}
+
+#[test]
+fn experimental_cutoffs_require_the_exact_version_and_form() {
+    let (dir, manifest) = vectors("draft-file-cutoffs-v0");
+    assert_eq!(
+        manifest["namespace_uuid"],
+        hex(&FILE_V1.schema.namespace_uuid)
+    );
+    for group in ["valid", "boundary", "malformed"] {
+        for row in manifest[group].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let raw = |key: &str| std::fs::read(dir.join(row[key].as_str().unwrap())).expect(id);
+            let bytes = raw("file");
+            let reference =
+                ObjectRef::public(Cid::from_text(row["cid"].as_str().unwrap()).unwrap());
+            let envelope =
+                verify_and_decode_envelope(reference.cid(), &bytes, &BOUNDS, DRAFT).expect(id);
+            assert_eq!(envelope.links(), cids(&row["links"]));
+            assert!(matches!(
+                File::decode(&reference, &bytes, DRAFT),
+                Err(EntityError::UnsupportedSchema { .. })
+            ));
+            let (schema, other) = match row["schema_version"].as_u64() {
+                Some(2) => (FileSchema::Inline1KiB, FileSchema::Inline16KiB),
+                Some(3) => (FileSchema::Inline16KiB, FileSchema::Inline1KiB),
+                _ => panic!("{id}: unexpected version"),
+            };
+            assert!(matches!(
+                other.decode(&reference, &bytes, DRAFT),
+                Err(EntityError::UnsupportedSchema { .. })
+            ));
+            assert!(matches!(
+                schema.decode(&reference, &bytes, DURABLE),
+                Err(EntityError::Object(
+                    ObjectError::UnsupportedCidVersion { .. }
+                ))
+            ));
+            let decoded = schema.decode(&reference, &bytes, DRAFT);
+            if group == "malformed" {
+                assert_step_six_error(row, decoded.expect_err(id));
+                continue;
+            }
+            let file = decoded.expect(id);
+            assert_eq!(file.byte_len(), row["length"].as_u64().unwrap());
+            if let Some(inline) = file.inline_bytes() {
+                check_content(row, inline);
+                assert!(row["child_file"].is_null());
+            } else {
+                let [part] = file.parts() else {
+                    panic!("{id}: expected one part")
+                };
+                let data = part.decode_data(&raw("child_file"), DRAFT).expect(id);
+                check_content(row, data.as_bytes());
+            }
+            assert_eq!(public(&file).raw_bytes(), bytes);
+        }
+    }
 }
 
 #[test]

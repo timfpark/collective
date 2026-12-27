@@ -17,7 +17,8 @@ reads, hits, misses and the first 32 or all names of a catalog. `edits`
 includes the first 64 KiB, aligned, boundary-crossing, tail and seeded
 random ranges, and a full read of the original 8 MiB file. `parts` tests
 repeated data. `million` exceeds the flat directory limit.
-[`trees`](./filesystem-trees.md) compares three file layouts. It reports
+[`sizes`](./filesystem-sizes.md) varies chunk targets and inline cutoffs.
+[`trees`](./filesystem-trees.md) compares three file indexes. Both report
 `control` and `profiles` under each `layouts[]` entry instead of once.
 
 ## Pairing the observations
