@@ -180,13 +180,17 @@ pub(super) fn describe(fields: &mut BTreeMap<String, Json>, policy: Policy, sche
 pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {
     let mut controls = Vec::new();
     for profile in profiles()? {
-        let (trial, report) = chunks::evaluate(profile, workload)
-            .await
-            .map_err(|e| format!("sizes seed {DATA_SEED} {}: {e}", profile.id()))?;
-        let graphs = trial.into_iter().flatten().map(|e| e.graph.ok()).collect();
-        controls.push(Control { report, graphs });
+        controls.push(evaluate(profile, workload).await?);
     }
     Ok(controls)
+}
+
+pub(super) async fn evaluate(profile: Profile, workload: &Workload) -> Result<Control, Error> {
+    let (trial, report) = chunks::evaluate(profile, workload)
+        .await
+        .map_err(|e| format!("sizes seed {DATA_SEED} {}: {e}", profile.id()))?;
+    let graphs = trial.into_iter().flatten().map(|e| e.graph.ok()).collect();
+    Ok(Control { report, graphs })
 }
 
 /// Index the local and network measurements together, without copying them.

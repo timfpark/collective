@@ -333,7 +333,18 @@ impl Arm {
 }
 
 pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {
-    let mut arms = [None, Some(Grouping::Fixed), Some(Grouping::Anchored)].map(Arm::new);
+    evaluate(
+        workload,
+        [None, Some(Grouping::Fixed), Some(Grouping::Anchored)],
+    )
+    .await
+}
+
+pub(super) async fn evaluate<const N: usize>(
+    workload: &Workload,
+    groupings: [Option<Grouping>; N],
+) -> Result<Vec<Control>, Error> {
+    let mut arms = groupings.map(Arm::new);
     let mut histories = Vec::<Leaves>::new();
     for c in &workload.checkpoints {
         let (actual, edit) = match &c.origin {

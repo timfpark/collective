@@ -27,7 +27,7 @@ fn store_batch(store: &mut Objects, batch: Vec<EncodedObject>) -> Result<ObjectR
     Ok(root)
 }
 
-fn build(
+pub(in crate::filesystem::corpus) fn build(
     layout: Layout,
     rows: impl Iterator<Item = Row>,
     reverse: bool,
@@ -89,21 +89,30 @@ fn require_match(fresh: &Snapshot, edited: &Snapshot) -> Result<(), Error> {
     Ok(())
 }
 
-enum Change<'a> {
+pub(in crate::filesystem::corpus) enum Change<'a> {
     Insert(&'a str, &'a Node),
     Delete(&'a str),
     Rename(&'a str, &'a str),
 }
 
-struct History<'a> {
+pub(in crate::filesystem::corpus) struct History<'a> {
     directory: &'a str,
-    edits: Vec<Json>,
+    pub(in crate::filesystem::corpus) edits: Vec<Json>,
     probes: Vec<Probe>,
     pages: Objects,
 }
 
-impl History<'_> {
-    async fn apply(
+impl<'a> History<'a> {
+    pub(in crate::filesystem::corpus) fn new(directory: &'a str) -> Self {
+        Self {
+            directory,
+            edits: Vec::new(),
+            probes: Vec::new(),
+            pages: Objects::new(),
+        }
+    }
+
+    pub(in crate::filesystem::corpus) async fn apply(
         &mut self,
         prior: &Snapshot,
         change: Change<'_>,
@@ -245,7 +254,10 @@ impl History<'_> {
 /// Reopen all directories, comparing one row at a time with the independent
 /// path model. Derive each expected file reference from the fixed file policy,
 /// not the directory writer. Retain only verified directory pages for timing.
-async fn metadata(image: &Image, graph: &Snapshot) -> Result<Objects, Error> {
+pub(in crate::filesystem::corpus) async fn metadata(
+    image: &Image,
+    graph: &Snapshot,
+) -> Result<Objects, Error> {
     let mut pages = Objects::new();
     let mut directories = vec![""];
     if let Image::Tree(rows) = image {
@@ -289,6 +301,14 @@ async fn metadata(image: &Image, graph: &Snapshot) -> Result<Objects, Error> {
     Ok(pages)
 }
 
+pub(in crate::filesystem::corpus) fn policy(layout: Layout) -> String {
+    match layout {
+        Layout::Flat => Profile::Flat.id(),
+        Layout::Ordered => "public-ordered-v0-32x8-fixed-1mib-v1".into(),
+        Layout::Prefix => "public-prefix-v0-sha256-5x3-32-256-fixed-1mib-v1".into(),
+    }
+}
+
 pub(super) async fn check(
     catalog: &Catalog<'_>,
     layout: Layout,
@@ -297,20 +317,13 @@ pub(super) async fn check(
     let base = build(layout, image.entries(), false)?;
     require_match(&base, &build(layout, image.entries(), true)?)?;
     let mut history = History {
-        directory: catalog.directory,
-        edits: Vec::new(),
         probes: catalog.probes.clone(),
-        pages: Objects::new(),
+        ..History::new(catalog.directory)
     };
     history.exercise(image, &base).await?;
     let mut pages = metadata(image, &base).await?;
-    let policy = match layout {
-        Layout::Flat => Profile::Flat.id(),
-        Layout::Ordered => "public-ordered-v0-32x8-fixed-1mib-v1".into(),
-        Layout::Prefix => "public-prefix-v0-sha256-5x3-32-256-fixed-1mib-v1".into(),
-    };
     let evidence = object([
-        ("policy", Json::string(policy)),
+        ("policy", Json::string(policy(layout))),
         ("root_cid", Json::string(base.root.cid().to_text())),
         ("reachable_sha256", Json::string(base.digest())),
         ("objects", Json::uint(base.objects.len() as u64)),

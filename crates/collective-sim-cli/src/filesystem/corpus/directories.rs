@@ -1,7 +1,7 @@
 //! FSX-09/10. Freeze directory-only questions and their answers before choosing
 //! a layout. A hit asks for a named reference, not the file's length or body.
 
-mod history;
+pub(super) mod history;
 mod network;
 
 use std::collections::BTreeMap;
