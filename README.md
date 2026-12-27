@@ -66,8 +66,9 @@ supplies clocks, randomness, and task scheduling for standalone hosts, and the
 bounded requests and replies on supplied byte streams. An opt-in bulk
 stream experiment uses in-memory connections, not the CLI preview. A
 [non-shipping harness](./crates/collective-parity/docs/external/README.md)
-uses loopback TCP to transfer and verify a public draft object between two
-in-memory hosts on one machine. Non-loopback TCP, Tor, disk storage,
+checks loopback TCP object exchange and compares verified filesystem reads
+in simulation with separate `collective` processes on one machine.
+Non-loopback TCP, Tor, disk storage,
 frozen durable stored formats, and filesystem mounts are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
