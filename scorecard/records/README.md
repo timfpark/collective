@@ -148,3 +148,58 @@ Each decoded shard appears in exactly one margin bucket, including zero
 when it has no spare disk. Insufficient inputs earn no entry. Use
 `repair_window` for union totals, never the sum of overlapping waves.
 `default_scorecard` covers only the ordinary whole-graph runs.
+
+### ADR 0020: first verified page after publisher loss
+
+**Verdict: accept bounded exchange for the B2 simulation only.** It
+helped when a surviving anchor had no copy but could introduce a holder.
+It did not get more readers to a first peer, rescue a reader with no
+reachable contact or establish a speedup. Keep the existing defaults
+and loopback-only preview. [ADR 0020](../../docs/adrs/0020-joining-bootstrap-and-network-membership.md#rollout-and-reasons-to-reconsider)
+still requires independent review and real network evidence.
+
+The [frozen Full run](./adr-0020/full.json) and the
+[protected gate](./adr-0020/holdout.json) each tested 20 paired seeds.
+The gate also tested 20 fresh local draws separately, without retuning.
+The counts below held in **each** batch, not summed across batches.
+Read each pair as **hints alone / bounded exchange**.
+
+| Profile | Cold attempts per arm | Reached peer | Verified root | Verified page | Failed | Median page gain [95% interval], percentage points |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 220 | 160 / 160 | 60 / 80 | 0 / 20 | 220 / 200 | +9.09 [+9.09, +9.09] |
+| Simulated Tor | 220 | 160 / 160 | 60 / 80 | 0 / 20 | 220 / 200 | +9.09 [+9.09, +9.09] |
+| Mixed `dual` | 240 | 160 / 160 | 60 / 80 | 0 / 20 | 240 / 220 | +8.33 [+8.33, +8.33] |
+
+Every gain cleared the predeclared five-point minimum (two-sided
+Wilcoxon `p = 0.00000190735`). The intervals collapse to points because
+every seed gained **one** page in the same case. Seeds varied timing
+and search order, not how often readers face these conditions. The
+result does not estimate success on a live network.
+
+Control latency was unmeasurable. Both percentiles for exchange were
+**censored**: fewer than half the readers finished. Times below are
+virtual milliseconds among completions only.
+
+| Profile | Full p50 / p95 | Locked Holdout p50 / p95 | Fresh draws p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Direct | 219.650 / 224.216 | 219.900 / 222.623 | 219.756 / 223.242 |
+| Simulated Tor | 3504.507 / 3530.665 | 3494.301 / 3527.901 | 3496.204 / 3541.034 |
+| Mixed `dual` | 3504.507 / 3530.665 | 3494.301 / 3527.901 | 3496.204 / 3541.034 |
+
+For those 20 extra pages, each profile spent 100 more dials and
+15,860 more peer bytes, including 620 additional control messages
+(6,200 bytes). All accepted cold contacts traced to one source, even
+after exchange. More destinations did not mean more independent sources.
+
+All replay and safety checks passed. `default_scorecard` checks only
+ordinary workloads: 38 Smoke, 219 Full and 132 Holdout rows passed.
+The Holdout comparison hash matches [ADR 0017](./adr-0017/holdout.json),
+including its within-floor retirement storage increases on direct and
+`dual`. Those are not effects of bootstrap.
+
+To reproduce at an acceptance gate, follow the
+[experiment commands](../../crates/collective-sim-cli/docs/external/bootstrap-experiment.md#freeze-and-check-the-candidate)
+at `git_commit`, supplying `holdout_unseen.seeds` in recorded order for
+this replay. `frozen_full_sha256` covers the entire Full file. Each
+`source_sha256` covers the temporary `bootstrap-<seed_set_id>.json`.
+Neither snapshot is a baseline or a `history` milestone.

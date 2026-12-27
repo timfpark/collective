@@ -1,0 +1,358 @@
+{
+  "analysis": {
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261223,
+    "delta": "bounded_exchange_minus_hints_only",
+    "eligible": "first_cold_visit_of_every_case",
+    "min_gain": 0.05,
+    "primary": "verified_page_rate",
+    "require_improvement": "each_profile_in_each_batch",
+    "wilcoxon_alpha": 0.05
+  },
+  "conditions": {
+    "attempt_charge_bytes": 38,
+    "book": "Town history",
+    "contact_lifetime_ns": 600000000000,
+    "exchange_depth": 3,
+    "hints_only_depth": 0,
+    "max_attempts": 8,
+    "max_concurrent": 1,
+    "max_contact_bytes": 64,
+    "max_contacts": 12,
+    "max_control_bytes": 1024,
+    "max_pending": 6,
+    "max_per_source": 5,
+    "max_referrals": 3,
+    "max_retries_per_peer": 1,
+    "neighbor_goal": 3,
+    "provider_query": "has_first_missing_then_get_path",
+    "request_timeout_ns": 2000000000,
+    "search_timeout_ns": 6000000000,
+    "storage_budget_bytes": 65536,
+    "visit_timeout_ns": 30000000000
+  },
+  "full_adr": {
+    "profiles": {
+      "direct": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 219650406,
+            "p95_censored": true,
+            "p95_ns": 224216406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "private": false
+      },
+      "dual": {
+        "cohort": "tor",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20840,
+            "control_messages": 1520,
+            "dials": 960,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3504507406,
+            "p95_censored": true,
+            "p95_ns": 3530665406,
+            "peers_tried": 480,
+            "search_retries": 280,
+            "sources": {
+              "accepted_contacts": 480,
+              "distinct_sources": 1,
+              "largest_source_contacts": 480,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.08333333333333333,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.3333333333333333,
+            "verified_roots": 80,
+            "wire_bytes": 65200
+          },
+          "hints_only": {
+            "control_bytes": 14640,
+            "control_messages": 900,
+            "dials": 860,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 240,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.25,
+            "verified_roots": 60,
+            "wire_bytes": 49340
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 8.333333333333334,
+            "ci95_low_pp": 8.333333333333334,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 8.333333333333334,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "private": true
+      },
+      "tor": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3504507406,
+            "p95_censored": true,
+            "p95_ns": 3530665406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "private": false
+      }
+    },
+    "seed_set_id": "full-adr-v1",
+    "seeds": [
+      10000,
+      10001,
+      10002,
+      10003,
+      10004,
+      10005,
+      10006,
+      10007,
+      10008,
+      10009,
+      10010,
+      10011,
+      10012,
+      10013,
+      10014,
+      10015,
+      10016,
+      10017,
+      10018,
+      10019
+    ],
+    "source_sha256": "b8379254e8eb372dee9a1853bdf97200d59ca7f22bf91c56aeb3aaf9fcfcea7f"
+  },
+  "git_commit": "887e0d8239cfc970e248383b83f6253da9133dd4",
+  "kind": "bootstrap_full",
+  "safety_and_replay_passed": true,
+  "schema_version": 1,
+  "simulator_version": "0.1.0",
+  "workload": {
+    "audit_sha256": "615f31a5794b1710192cb04a0b23db27ac12dfc26bb1d521faae8b1c96fa3b58",
+    "cases": ["surviving_anchor", "replacement", "no_hints", "biased_cycle", "outbound_only", "no_holder", "missing_page", "not_listed", "corrupt_root", "corrupt_page", "invalid_links", "denied"],
+    "driver_sha256": "5dfd57faa0f6392dd059c0624a8e8e13e666244c4420169a0324f10f1a946375",
+    "fixture_sha256": "95b5a1a4c1c3049fcb7dea7207bfb09baf2d9b6752594769468f2c8c4e563eae",
+    "name": "adr-0020-b2-publisher-loss",
+    "reader_sha256": "8df474144627cc4dee52a8bfb2353d5ecdcb5d77ede6a9b2caed65f8d4a00402",
+    "scoring_sha256": "027e99334ebc886056d87727927bfc281aa9ef9f5865a0842adcf3530dc14e96",
+    "sessions_sha256": "2de4f5ef74e5a54acd17650562c1f0ca955445aabf928b86d19bc889e04b5782"
+  }
+}
