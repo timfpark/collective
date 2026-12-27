@@ -16,6 +16,7 @@ use collective_storage::{LocalStoreError, ShardVerificationError};
 use collective_transport::{PeerId, TransportError};
 
 use crate::peer::validate_cid_verifiable;
+use crate::shard::ShardFetchPipeline;
 use crate::shard::config::{
     ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionTelemetry, ShardIntakeCaps,
 };
@@ -311,19 +312,29 @@ pub(crate) fn verify_page_cid_within_bounds(
         })
 }
 
-pub(crate) fn record_retry(
+pub(super) enum ObjectFailure {
+    Fetch(ShardFetchError),
+    Verification(ShardError),
+}
+
+pub(super) fn record_retry(
     shard_id: &ShardId,
     item_cid: &Cid,
     per_item_retries: &mut BTreeMap<Cid, u32>,
     telemetry: &mut ShardAdmissionTelemetry,
     intake_caps: ShardIntakeCaps,
-    last_fetch_error: Option<ShardFetchError>,
-    last_shard_error: Option<ShardError>,
+    pipeline: Option<&mut ShardFetchPipeline<'_>>,
+    failure: ObjectFailure,
 ) -> Result<(), ShardAdmissionError> {
     let item_count = per_item_retries.get(item_cid).copied().unwrap_or(0);
-    if item_count >= intake_caps.max_retries_per_item
+    if pipeline.is_some_and(|p| p.exhausted(&telemetry.penalized_peers))
+        || item_count >= intake_caps.max_retries_per_item
         || telemetry.total_retries >= intake_caps.max_total_retries
     {
+        let (last_fetch_error, last_shard_error) = match failure {
+            ObjectFailure::Fetch(error) => (Some(error), None),
+            ObjectFailure::Verification(error) => (None, Some(error)),
+        };
         return Err(ShardAdmissionError::peer_fetch_exhausted(
             shard_id,
             last_fetch_error,
@@ -435,6 +446,13 @@ impl ShardRuntime {
                 }
                 Either::Second(Ok(rec)) => rec,
                 Either::Second(Err(fetch_err)) => {
+                    account_wire_bytes(
+                        shard_id,
+                        telemetry,
+                        intake_caps,
+                        WireStage::Descriptor,
+                        fetch_err.received_bytes,
+                    )?;
                     if fetch_err.error == TransportError::Cancelled {
                         return Err(ShardAdmissionError::cancelled(telemetry.clone()));
                     }
@@ -652,6 +670,13 @@ impl ShardRuntime {
                 }
                 Either::Second(Ok(rec)) => rec,
                 Either::Second(Err(fetch_err)) => {
+                    account_wire_bytes(
+                        shard_id,
+                        telemetry,
+                        intake_caps,
+                        WireStage::Manifest,
+                        fetch_err.received_bytes,
+                    )?;
                     if fetch_err.error == TransportError::Cancelled {
                         return Err(ShardAdmissionError::cancelled(telemetry.clone()));
                     }

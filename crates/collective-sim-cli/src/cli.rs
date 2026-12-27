@@ -38,6 +38,7 @@ pub enum CliCommand {
     TransferExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
+        pipeline: bool,
     },
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
@@ -173,7 +174,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli transfer-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
@@ -199,6 +200,7 @@ pub fn usage_text() -> &'static str {
        filesystem-read            List, open and reread a verified file\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        transfer-experiment        Compare point pulls and one active stream with zero, one or two provider departures\n  \
+       --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
      Shard experiments (paired direct and tor, outside the scorecard):\n  \
@@ -275,6 +277,7 @@ where
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
     let mut output = None;
+    let mut pipeline = false;
     let mut idx = 0;
     while let Some(token) = items.get(idx) {
         let (flag, inline) = token
@@ -282,6 +285,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--pipeline" if command == "transfer-experiment" && inline.is_none() => {
+                if pipeline {
+                    return Err(CliError::new("duplicate --pipeline"));
+                }
+                pipeline = true;
+            }
             "--seeds" if seeds.is_none() => {
                 let selected = parse_seed_list(&take_flag_value(items, &mut idx, inline, flag)?)?;
                 if selected.iter().any(|s| !DEFAULT_PR_SMOKE_SEEDS.contains(s)) {
@@ -306,7 +315,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     let seeds = seeds.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEEDS.to_vec());
     Ok(match command {
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
-        "transfer-experiment" => CliCommand::TransferExperiment { seeds, output },
+        "transfer-experiment" => CliCommand::TransferExperiment {
+            seeds,
+            output,
+            pipeline,
+        },
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
         _ => unreachable!("only supplemental fixture commands use this parser"),
     })

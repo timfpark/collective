@@ -45,7 +45,7 @@ use crate::shard::config::{ShardAdmissionOptions, ShardAdmissionOutcome, ShardAd
 use crate::shard::error::{ShardAdmissionError, ShardFetchError};
 use crate::shard::fetch::{PeerObjectShardFetchSource, ShardFetchRequest, ShardFetchSource};
 use crate::shard::intake::{
-    AdmissionCancel, ShardTrackGuard, WireStage, account_wire_bytes,
+    AdmissionCancel, ObjectFailure, ShardTrackGuard, WireStage, account_wire_bytes,
     check_descriptor_acceptance_caps, check_manifest_acceptance_caps,
     map_verifiability_to_shard_error, overflow_admission_err, record_retry,
 };
@@ -395,70 +395,94 @@ impl ShardRuntime {
         let batch_cap = intake_caps.effective_batch_items();
         let stage3_fetch_cancel = cancel.fetch_token();
         let _stage3_fetch_guard = stage3_fetch_cancel.drop_guard();
+        let mut pipeline = source.object_pipeline();
+        let mut checked_retries = telemetry.total_retries;
 
-        while !pending_objects.is_empty() {
+        let fetch_result = 'fetch: loop {
+            if pending_objects.is_empty() {
+                break Ok(telemetry);
+            }
             if cancel.is_cancelled() || !self.is_track_guard_current(shard_id, track_guard.as_ref())
             {
-                return Err(self
-                    .abort_with_rollback(
-                        shard_id,
-                        ShardAdmissionError::cancelled(telemetry),
-                        &mut uncommitted,
-                        &reservation_guard,
-                    )
-                    .await);
+                break Err(ShardAdmissionError::cancelled(telemetry));
             }
 
-            let batch_cids: Vec<Cid> = pending_objects.keys().take(batch_cap).cloned().collect();
-            let focus_cid = batch_cids[0].clone();
-            let focus_attempt = per_item_retries.get(&focus_cid).copied().unwrap_or(0);
-            let mut excluded_peers = telemetry.penalized_peers.clone();
-            if let Some(extra) = per_item_excluded.get(&focus_cid) {
-                excluded_peers.extend(extra.iter().cloned());
-            }
-
-            let request = ShardFetchRequest {
-                shard_id: shard_id.clone(),
-                // ADR 0014 Stage 3: ALWAYS normative max_raw_object_bytes —
-                // never narrowed to untrusted manifest raw_byte_length or
-                // remaining delta_bytes!
-                max_item_bytes: shard_bounds.max_raw_object_bytes,
-                attempt: focus_attempt,
-                excluded_peers,
-                cancel: stage3_fetch_cancel.clone(),
-            };
-
-            let fetch_res = match select_biased(
-                pin!(cancel.cancelled()),
-                pin!(source.fetch_objects(&batch_cids, request)),
-            )
-            .await
-            {
-                Either::First(()) => {
-                    return Err(self
-                        .abort_with_rollback(
-                            shard_id,
-                            ShardAdmissionError::cancelled(telemetry),
-                            &mut uncommitted,
-                            &reservation_guard,
-                        )
-                        .await);
+            if pipeline.is_some() && checked_retries != telemetry.total_retries {
+                let retained = deduplicated_objects
+                    .iter()
+                    .chain(&fetched_missing_objects)
+                    .chain(&repaired_corrupt_objects);
+                match select_biased(
+                    pin!(cancel.cancelled()),
+                    pin!(self.reverify_progress(retained)),
+                )
+                .await
+                {
+                    Either::First(()) => break Err(ShardAdmissionError::cancelled(telemetry)),
+                    Either::Second(Err(err)) => {
+                        break Err(ShardAdmissionError::local_store(shard_id, err, telemetry));
+                    }
+                    Either::Second(Ok(())) => checked_retries = telemetry.total_retries,
                 }
-                Either::Second(res) => res,
+            }
+
+            let pending: Vec<_> = pending_objects.keys().take(batch_cap).cloned().collect();
+            let request = |focus: &Cid| {
+                let mut excluded_peers = telemetry.penalized_peers.clone();
+                if let Some(extra) = per_item_excluded.get(focus) {
+                    excluded_peers.extend(extra.iter().cloned());
+                }
+                ShardFetchRequest {
+                    shard_id: shard_id.clone(),
+                    // Never narrow intake to a claimed length or remaining storage.
+                    max_item_bytes: shard_bounds.max_raw_object_bytes,
+                    attempt: per_item_retries.get(focus).copied().unwrap_or(0),
+                    excluded_peers,
+                    cancel: stage3_fetch_cancel.clone(),
+                }
             };
+            let fetch = select_biased(
+                pin!(cancel.cancelled()),
+                pin!(async {
+                    if let Some(pipeline) = &mut pipeline {
+                        pipeline
+                            .next(&pending, &telemetry.penalized_peers, request)
+                            .await
+                    } else {
+                        let reply = source.fetch_objects(&pending, request(&pending[0])).await;
+                        Some((pending, reply))
+                    }
+                }),
+            )
+            .await;
+            let (batch_cids, fetch_res) = match fetch {
+                Either::First(()) => break Err(ShardAdmissionError::cancelled(telemetry)),
+                Either::Second(Some(res)) => res,
+                Either::Second(None) => {
+                    break Err(ShardAdmissionError::peer_fetch_exhausted(
+                        shard_id,
+                        Some(ShardFetchError::transport(TransportError::Unreachable)),
+                        None,
+                        telemetry,
+                    ));
+                }
+            };
+            let focus_cid = &batch_cids[0];
 
             let batch = match fetch_res {
                 Ok(batch) => batch,
                 Err(fetch_err) => {
+                    if let Err(err) = account_wire_bytes(
+                        shard_id,
+                        &mut telemetry,
+                        intake_caps,
+                        WireStage::Object,
+                        fetch_err.received_bytes,
+                    ) {
+                        break Err(err);
+                    }
                     if fetch_err.error == TransportError::Cancelled {
-                        return Err(self
-                            .abort_with_rollback(
-                                shard_id,
-                                ShardAdmissionError::cancelled(telemetry),
-                                &mut uncommitted,
-                                &reservation_guard,
-                            )
-                            .await);
+                        break Err(ShardAdmissionError::cancelled(telemetry));
                     }
                     if fetch_err.error == TransportError::MalformedResponse {
                         telemetry.record_peer_penalty(fetch_err.peer.clone());
@@ -477,21 +501,14 @@ impl ShardRuntime {
 
                     if let Err(exhausted) = record_retry(
                         shard_id,
-                        &focus_cid,
+                        focus_cid,
                         &mut per_item_retries,
                         &mut telemetry,
                         intake_caps,
-                        Some(fetch_err),
-                        None,
+                        pipeline.as_mut(),
+                        ObjectFailure::Fetch(fetch_err),
                     ) {
-                        return Err(self
-                            .abort_with_rollback(
-                                shard_id,
-                                exhausted,
-                                &mut uncommitted,
-                                &reservation_guard,
-                            )
-                            .await);
+                        break Err(exhausted);
                     }
                     continue;
                 }
@@ -501,103 +518,69 @@ impl ShardRuntime {
                 telemetry.record_peer_penalty(batch.peer.clone());
                 if let Err(exhausted) = record_retry(
                     shard_id,
-                    &focus_cid,
+                    focus_cid,
                     &mut per_item_retries,
                     &mut telemetry,
                     intake_caps,
-                    Some(ShardFetchError::new(
+                    pipeline.as_mut(),
+                    ObjectFailure::Fetch(ShardFetchError::new(
                         batch.peer,
                         TransportError::MalformedResponse,
                     )),
-                    None,
                 ) {
-                    return Err(self
-                        .abort_with_rollback(
-                            shard_id,
-                            exhausted,
-                            &mut uncommitted,
-                            &reservation_guard,
-                        )
-                        .await);
+                    break Err(exhausted);
                 }
                 continue;
             }
 
-            let batch_wire_bytes: u64 = batch.items.iter().fold(0u64, |acc, item| {
-                acc.saturating_add(item.raw_bytes.len() as u64)
-            });
             if let Err(wire_err) = account_wire_bytes(
                 shard_id,
                 &mut telemetry,
                 intake_caps,
                 WireStage::Object,
-                batch_wire_bytes,
+                batch.wire_bytes(),
             ) {
-                return Err(self
-                    .abort_with_rollback(shard_id, wire_err, &mut uncommitted, &reservation_guard)
-                    .await);
+                break Err(wire_err);
             }
 
             let batch_peer = batch.peer;
             for item in batch.items {
-                // Reject unsolicited CIDs absent from M(S) as peer MalformedResponse.
-                if verified_manifest.get_entry(&item.cid).is_none() {
-                    telemetry.unsolicited_objects_rejected =
-                        telemetry.unsolicited_objects_rejected.saturating_add(1);
-                    telemetry.record_peer_penalty(batch_peer.clone());
-                    let retry_cid = pending_objects.keys().next().unwrap_or(&focus_cid).clone();
-                    if let Err(exhausted) = record_retry(
-                        shard_id,
-                        &retry_cid,
-                        &mut per_item_retries,
-                        &mut telemetry,
-                        intake_caps,
-                        Some(ShardFetchError::new(
-                            batch_peer.clone(),
-                            TransportError::MalformedResponse,
-                        )),
-                        None,
-                    ) {
-                        return Err(self
-                            .abort_with_rollback(
-                                shard_id,
-                                exhausted,
-                                &mut uncommitted,
-                                &reservation_guard,
-                            )
-                            .await);
+                // A pending CID assigned to the other stream is unsolicited
+                // here too. Never let one peer consume another peer's work.
+                let Some(plan_entry) = pending_objects
+                    .get(&item.cid)
+                    .filter(|_| pipeline.is_none() || batch_cids.binary_search(&item.cid).is_ok())
+                else {
+                    if !pending_objects.contains_key(&item.cid)
+                        && verified_manifest.get_entry(&item.cid).is_some()
+                    {
+                        telemetry.duplicate_objects_rejected =
+                            telemetry.duplicate_objects_rejected.saturating_add(1);
+                    } else {
+                        telemetry.unsolicited_objects_rejected =
+                            telemetry.unsolicited_objects_rejected.saturating_add(1);
                     }
-                    break;
-                }
-
-                // Reject unsolicited duplicate CIDs (already intact locally or
-                // already accepted earlier in this admission) as peer
-                // MalformedResponse.
-                let Some(plan_entry) = pending_objects.get(&item.cid) else {
-                    telemetry.duplicate_objects_rejected =
-                        telemetry.duplicate_objects_rejected.saturating_add(1);
                     telemetry.record_peer_penalty(batch_peer.clone());
-                    let retry_cid = pending_objects.keys().next().unwrap_or(&focus_cid).clone();
+                    let retry_cid = if pipeline.is_some() {
+                        batch_cids
+                            .iter()
+                            .find(|cid| pending_objects.contains_key(*cid))
+                    } else {
+                        pending_objects.keys().next()
+                    };
                     if let Err(exhausted) = record_retry(
                         shard_id,
-                        &retry_cid,
+                        retry_cid.unwrap_or(focus_cid),
                         &mut per_item_retries,
                         &mut telemetry,
                         intake_caps,
-                        Some(ShardFetchError::new(
+                        pipeline.as_mut(),
+                        ObjectFailure::Fetch(ShardFetchError::new(
                             batch_peer.clone(),
                             TransportError::MalformedResponse,
                         )),
-                        None,
                     ) {
-                        return Err(self
-                            .abort_with_rollback(
-                                shard_id,
-                                exhausted,
-                                &mut uncommitted,
-                                &reservation_guard,
-                            )
-                            .await);
+                        break 'fetch Err(exhausted);
                     }
                     break;
                 };
@@ -624,28 +607,21 @@ impl ShardRuntime {
                             _ => {}
                         }
                         telemetry.record_peer_penalty(batch_peer.clone());
-                        let failed_cid = item.cid.clone();
                         if let Err(exhausted) = record_retry(
                             shard_id,
-                            &failed_cid,
+                            &item.cid,
                             &mut per_item_retries,
                             &mut telemetry,
                             intake_caps,
-                            None,
-                            Some(shard_err),
+                            pipeline.as_mut(),
+                            ObjectFailure::Verification(shard_err),
                         ) {
-                            return Err(self
-                                .abort_with_rollback(
-                                    shard_id,
-                                    exhausted,
-                                    &mut uncommitted,
-                                    &reservation_guard,
-                                )
-                                .await);
+                            break 'fetch Err(exhausted);
                         }
                         break;
                     }
 
+                    drop(pipeline);
                     return Err(self
                         .handle_verification_failure(
                             shard_id,
@@ -676,16 +652,7 @@ impl ShardRuntime {
                     .await
                 {
                     Ok(growth) => growth,
-                    Err(store_err) => {
-                        return Err(self
-                            .abort_with_rollback(
-                                shard_id,
-                                store_err,
-                                &mut uncommitted,
-                                &reservation_guard,
-                            )
-                            .await);
-                    }
+                    Err(store_err) => break 'fetch Err(store_err),
                 };
 
                 accepted_object_delta_bytes =
@@ -709,7 +676,16 @@ impl ShardRuntime {
                 per_item_retries.remove(&item.cid);
                 per_item_excluded.remove(&item.cid);
             }
-        }
+        };
+        drop(pipeline);
+        let telemetry = match fetch_result {
+            Ok(telemetry) => telemetry,
+            Err(err) => {
+                return Err(self
+                    .abort_with_rollback(shard_id, err, &mut uncommitted, &reservation_guard)
+                    .await);
+            }
+        };
 
         // ===================================================================
         // Stage 3b & Stage 4: Metadata writes, #94 structural link audit,

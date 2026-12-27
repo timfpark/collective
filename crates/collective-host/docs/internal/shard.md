@@ -18,6 +18,15 @@ pipeline for initial admission, seeding, and repair.
    by page CID and `shard.descriptors`, `shard.retained`, and
    `shard.quarantine` by shard ID.
 
+For the [two-provider experiment](../../src/shard/pipeline.rs), split
+one bounded window of pending CIDs between two independent streams.
+Poll one frame per peer. Keep the other pull alive across admission
+checks. Only removal from the pending set acknowledges progress. Reject
+a sibling's pending CID as unsolicited and charge failures to the
+stream's peer and its own retry item. Drop failed sources, recheck local
+progress and drain the survivor before assigning the remaining holes.
+Drop both streams before rollback or flush. See the [pipeline tests](../../tests/shard_admission/pipeline.rs).
+
 On a [publisher fault](../../src/shard/error.rs), block re-admission in
 memory immediately. [`quarantine.rs`](../../src/shard/quarantine.rs) rolls
 back uncommitted writes and defers quarantine persistence when space is

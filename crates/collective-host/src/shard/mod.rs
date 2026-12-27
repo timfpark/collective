@@ -14,6 +14,7 @@ pub mod error;
 pub mod fetch;
 pub mod intake;
 pub mod metadata;
+mod pipeline;
 pub mod quarantine;
 pub mod release;
 pub mod state;
@@ -38,4 +39,5 @@ pub use metadata::{
     SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_QUARANTINE_NAMESPACE,
     SHARD_RETENTION_NAMESPACE, ShardQuarantineReason, ShardQuarantineRecord,
 };
+pub use pipeline::ShardFetchPipeline;
 pub use state::CacheReservationGuard;
