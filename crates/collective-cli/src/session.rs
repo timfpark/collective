@@ -1,6 +1,8 @@
 //! Foreground ownership (ADR 0019). The host and each provisional or
 //! accepted role have separate volatile stores and cancellable task groups.
 
+mod prompt;
+mod reader;
 mod registry;
 #[cfg(test)]
 mod tests;
@@ -10,20 +12,26 @@ use std::path::Path;
 use std::sync::Arc;
 
 use collective_host::{Host, HostCapabilities, HostConfig};
-use collective_runtime::{DeterministicRng, RngSource, TaskGroup};
+use collective_http::{HttpPeerTransport, LoopbackTcpDialer};
+use collective_runtime::{DeterministicRng, DurationNs, RngSource, TaskGroup};
 use collective_storage::MemoryLocalStore;
 use collective_tokio::{TokioClock, TokioTaskSpawner, os_rng_source};
-use collective_transport::{PeerId, ReachabilityMode, RoutingPolicy, TransportRouter};
+use collective_transport::{
+    EndpointDescriptor, PeerId, ReachabilityMode, RoutingPolicy, TransportKind, TransportRouter,
+};
 use tokio::runtime::{Builder, Handle};
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::control::{Confirmation, Rejection, Reply, Request, Response};
+use crate::link::PublicLink;
+pub(super) use reader::Action;
 use registry::Selection;
 
 const STORE_BYTES: u64 = 16 * 1024 * 1024;
 const STATUS: u8 = 1;
 const STOP: u8 = 2;
+const READER_ACTION: u8 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -48,6 +56,8 @@ impl Owner {
 
 pub(super) enum Operation<'a> {
     Start(Owner, &'a [u8]),
+    Join(PublicLink),
+    Reader(Action),
     Status,
     Stop,
 }
@@ -55,9 +65,9 @@ pub(super) enum Operation<'a> {
 #[derive(Debug)]
 pub(super) enum Error {
     Unknown,
-    Conflict,
     Interrupted,
-    Failed,
+    Input,
+    Rejected(Rejection),
 }
 
 impl From<io::Error> for Error {
@@ -66,16 +76,28 @@ impl From<io::Error> for Error {
     }
 }
 
-fn accepted(reply: Reply) -> Result<(), Error> {
-    match reply {
-        Ok(bytes) if bytes.is_empty() => Ok(()),
-        Err(Rejection::Conflict) => Err(Error::Conflict),
-        Err(Rejection::Failed) => Err(Error::Failed),
-        _ => Err(Error::Unknown),
+impl From<Rejection> for Error {
+    fn from(reason: Rejection) -> Self {
+        Self::Rejected(reason)
     }
 }
 
-pub(super) fn run(operation: Operation<'_>) -> Result<Option<String>, Error> {
+impl Error {
+    pub(super) fn diagnostic(&self) -> (u8, &'static str) {
+        match self {
+            Self::Unknown => (1, "UNKNOWN: check the owning terminal"),
+            Self::Interrupted => (130, "Interrupted."),
+            Self::Input => (1, "Cannot read reader commands."),
+            Self::Rejected(reason) => reader::diagnostic(*reason),
+        }
+    }
+}
+
+pub(super) fn tor_only() -> bool {
+    std::env::var_os("COLLECTIVE_TOR_ONLY").is_some()
+}
+
+pub(super) fn run(operation: Operation<'_>) -> Result<Option<Vec<u8>>, Error> {
     // One location per effective account, independent of the invoking
     // shell's working directory, HOME, TMPDIR or other configuration.
     #[cfg(target_os = "linux")]
@@ -86,11 +108,7 @@ pub(super) fn run(operation: Operation<'_>) -> Result<Option<String>, Error> {
         "collective-{}",
         rustix::process::geteuid().as_raw()
     ));
-    // No peer workflows are installed yet. An IPC message alone cannot
-    // stand in for a verified join or consent to serve a snapshot.
-    run_in(&root, operation, async |_, _, _| {
-        Err(Rejection::Unsupported)
-    })
+    run_in(&root, operation, Preview)
 }
 
 struct Interrupt {
@@ -117,61 +135,91 @@ impl Interrupt {
     }
 }
 
-/// `prepare` must validate the entire operation and use only the proposed
-/// role's resources. Return a byte count, never the contents, for activity.
 fn run_in(
     root: &Path,
     operation: Operation<'_>,
-    prepare: impl AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>,
-) -> Result<Option<String>, Error> {
+    handlers: impl Handlers,
+) -> Result<Option<Vec<u8>>, Error> {
     Builder::new_current_thread().enable_all().build()?.block_on(async {
         let mut interrupt = Interrupt::install()?;
         let selection = tokio::select! {
             biased;
             () = interrupt.received() => return Err(Error::Interrupted),
-            result = registry::select(root, operation) => result?,
+            result = registry::select(root, &operation) => result?,
         };
         let (server, owner, input) = match selection {
             Selection::Output(output) => return Ok(Some(output)),
             Selection::Prepared(client) => {
                 // Past this point we must await the outcome or report
                 // uncertainty, not mistake a late interrupt for cancellation.
-                accepted(client.commit().await?)?;
+                let receipt = client.commit().await??;
+                if let Operation::Join(link) = &operation {
+                    reader::report(link, &receipt, None)?;
+                } else if !receipt.is_empty() {
+                    return Err(Error::Unknown);
+                }
                 return Ok(None);
             }
             Selection::Own(server, owner, input) => (server, owner, input),
         };
 
-        let sessions = Sessions::new(owner, prepare)?;
+        let sessions = Sessions::new(owner, handlers)?;
         let result = tokio::select! {
             biased;
             () = interrupt.received() => Err(Error::Interrupted),
-            Err(error) = sessions.start(input) => Err(error),
-            result = server.serve(async |request| sessions.handle(request).await) => result.map_err(Error::from),
+            result = sessions.start(root, &operation, &input) => result.map(|()| None),
+            result = server.serve(async |request| sessions.handle(request).await) => result.map(Some).map_err(Error::from),
         };
         let count = sessions.shutdown().await;
         server.close()?;
         writeln!(io::stderr(), "Connections closed. Sessions discarded: {count}.")?;
-        result?.acknowledge().await?;
+        if let Some(stop) = result? {
+            stop.acknowledge().await?;
+        }
         Ok(None)
     })
 }
 
-fn engine(parent: Option<&Host>) -> Result<Host, Error> {
+fn engine(parent: Option<&Host>, link: Option<&PublicLink>) -> Result<Host, Rejection> {
+    let policy = match link {
+        None => RoutingPolicy::new([]),
+        Some(_) if tor_only() => return Err(Rejection::TorOnly),
+        Some(_) => RoutingPolicy::direct_only(),
+    };
     let clock = Arc::new(TokioClock::new());
-    let rng = Arc::new(os_rng_source().map_err(|_| Error::Failed)?);
+    let rng = Arc::new(os_rng_source().map_err(|_| Rejection::Failed)?);
     let id = PeerId::from_u64(rng.substream("preview").next_u64());
     let tasks = match parent {
         Some(host) => host.tasks().child_group(),
         None => TaskGroup::new(Arc::new(TokioTaskSpawner::new(Handle::current()))),
     };
-    let transport = TransportRouter::new(
-        RoutingPolicy::new([]),
-        ReachabilityMode::NatRestricted,
-        clock.clone(),
-    );
+    let transport = TransportRouter::new(policy, ReachabilityMode::NatRestricted, clock.clone());
+    let mut config = HostConfig::new(id).with_pin_published_roots(false);
+    if let Some(link) = link {
+        let peer = PeerId::from_static(b"snapshot-source");
+        transport
+            .register_backend(Arc::new(HttpPeerTransport::new(
+                LoopbackTcpDialer,
+                clock.clone(),
+                1,
+                1,
+            )))
+            .map_err(|_| Rejection::Failed)?;
+        transport.set_peer_endpoints(
+            peer.clone(),
+            vec![EndpointDescriptor::new(
+                TransportKind::DirectTcp,
+                link.peer().to_string(),
+            )],
+        );
+        // Leave time for the local READY/COMMIT exchange within its deadline.
+        config = config
+            .with_known_peers([peer])
+            .with_request_timeout(DurationNs::from_secs(1))
+            .with_max_retries_per_peer(0);
+    }
     Ok(Host::new(
-        HostConfig::new(id).with_pin_published_roots(false),
+        config,
         HostCapabilities::new(
             clock,
             rng,
@@ -182,21 +230,58 @@ fn engine(parent: Option<&Host>) -> Result<Host, Error> {
     ))
 }
 
-type Slot = Mutex<Option<Host>>;
+struct Session {
+    host: Host,
+    reader: Option<reader::Joined>,
+}
+
+trait Handlers {
+    /// Validate the entire operation using only the proposed role's resources.
+    /// Return a byte count, never the contents, for activity.
+    async fn prepare(
+        &self,
+        role: Role,
+        input: &[u8],
+        parent: Option<&Host>,
+    ) -> Result<(Session, u64), Rejection>;
+    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Reply;
+}
+
+struct Preview;
+
+impl Handlers for Preview {
+    async fn prepare(
+        &self,
+        role: Role,
+        input: &[u8],
+        parent: Option<&Host>,
+    ) -> Result<(Session, u64), Rejection> {
+        match role {
+            Role::Reader => reader::join(input, parent).await,
+            Role::Share => Err(Rejection::Unsupported),
+        }
+    }
+
+    async fn read(&self, _: &Host, _: &reader::Joined, _: &Action) -> Reply {
+        Err(Rejection::Unavailable)
+    }
+}
+
+type Slot = RwLock<Option<Session>>;
 
 struct Sessions<F> {
     owner: Owner,
     foreground: Option<Host>,
     reader: Slot,
     share: Slot,
-    prepare: F,
+    handlers: F,
 }
 
-impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
-    fn new(owner: Owner, prepare: F) -> Result<Self, Error> {
+impl<F: Handlers> Sessions<F> {
+    fn new(owner: Owner, handlers: F) -> Result<Self, Error> {
         let foreground = if owner == Owner::Host {
-            let host = engine(None)?;
-            host.start().map_err(|_| Error::Failed)?;
+            let host = engine(None, None)?;
+            host.start().map_err(|_| Rejection::Failed)?;
             writeln!(
                 io::stderr(),
                 "DRAFT PUBLIC | Foreground host. Ctrl-C here or collective stop to exit.\n\
@@ -212,15 +297,25 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
             foreground,
             reader: Slot::default(),
             share: Slot::default(),
-            prepare,
+            handlers,
         })
     }
 
-    async fn start(&self, input: &[u8]) -> Result<(), Error> {
+    async fn start(
+        &self,
+        root: &Path,
+        operation: &Operation<'_>,
+        input: &[u8],
+    ) -> Result<(), Error> {
         if let Owner::Standalone(role) = self.owner {
-            accepted(self.activate(role, input, None).await?)?;
+            let receipt = self.activate(role, input, None).await??;
+            if let Operation::Join(link) = operation {
+                let status = registry::Status::for_reader(root).await?;
+                reader::report(link, &receipt, Some(status.share))?;
+                return prompt::run(root, self).await;
+            }
         }
-        Ok(())
+        std::future::pending().await
     }
 
     async fn handle(&self, request: Request<'_>) -> io::Result<Response> {
@@ -234,6 +329,10 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
                 return Ok(Response::Stop);
             }
             Request::Command(STATUS | STOP, _) => Err(Rejection::Malformed),
+            Request::Command(READER_ACTION, input) => match Action::decode(input) {
+                Some(action) => return Ok(self.dispatch(&action).await),
+                None => Err(Rejection::Malformed),
+            },
             Request::Stage(op, input, confirm) if self.owner == Owner::Host => {
                 let role = match op {
                     1 => Role::Reader,
@@ -245,6 +344,29 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
             _ => Err(Rejection::Unsupported),
         };
         Ok(Response::Reply(reply))
+    }
+
+    async fn dispatch(&self, action: &Action) -> Response {
+        if action.needs_network() && tor_only() {
+            return Response::Reply(Err(Rejection::TorOnly));
+        }
+        let Ok(slot) = self.reader.try_read() else {
+            return Response::Reply(Err(Rejection::Conflict));
+        };
+        let Some(Session {
+            host,
+            reader: Some(reader),
+        }) = &*slot
+        else {
+            return Response::Reply(Err(Rejection::NotJoined));
+        };
+        if reader.alias != action.alias() {
+            return Response::Reply(Err(Rejection::NotJoined));
+        }
+        if matches!(action, Action::Leave(_)) && self.owner == Owner::Standalone(Role::Reader) {
+            return Response::Stop;
+        }
+        Response::Reply(self.handlers.read(host, reader, action).await)
     }
 
     async fn activate(
@@ -260,12 +382,14 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
             };
             // Reserve before doing any work. Cancellation releases the
             // reservation and drops just this operation's task group.
-            let guard = slot.try_lock().map_err(|_| Rejection::Conflict)?;
+            let guard = slot.try_write().map_err(|_| Rejection::Conflict)?;
             if guard.is_some() {
                 return Err(Rejection::Conflict);
             }
-            let session = engine(self.foreground.as_ref()).map_err(|_| Rejection::Failed)?;
-            let bytes = (self.prepare)(role, input, &session).await?;
+            let (session, bytes) = self
+                .handlers
+                .prepare(role, input, self.foreground.as_ref())
+                .await?;
             Ok((guard, session, bytes))
         };
         let prepared = match confirm {
@@ -276,19 +400,30 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
             Ok(session) => session,
             Err(error) => return Ok(Err(error)),
         };
-        let notice = match role {
-            Role::Reader => "Reader joined: 1 reader",
-            Role::Share => "Sharing confirmed: 1 snapshot",
-        };
-        writeln!(io::stderr(), "{notice} | Transferred: {bytes} B")?;
+        let receipt = session
+            .reader
+            .as_ref()
+            .map_or_else(Vec::new, |reader| reader.receipt(slot_status(&self.share)));
+        if self.owner == Owner::Host {
+            let notice = match role {
+                Role::Reader => "Reader joined: root verified",
+                Role::Share => "Sharing confirmed: 1 snapshot",
+            };
+            writeln!(io::stderr(), "{notice} | Transferred: {bytes} B")?;
+        }
         *guard = Some(session);
-        Ok(Ok(vec![]))
+        Ok(Ok(receipt))
     }
 
     async fn shutdown(self) -> usize {
         let roles = [self.reader.into_inner(), self.share.into_inner()];
         let count = roles.iter().flatten().count();
-        for host in roles.into_iter().flatten().chain(self.foreground) {
+        for host in roles
+            .into_iter()
+            .flatten()
+            .map(|session| session.host)
+            .chain(self.foreground)
+        {
             host.shutdown();
             host.wait_idle().await;
         }
@@ -297,7 +432,7 @@ impl<F: AsyncFn(Role, &[u8], &Host) -> Result<u64, Rejection>> Sessions<F> {
 }
 
 fn slot_status(slot: &Slot) -> u8 {
-    match slot.try_lock() {
+    match slot.try_read() {
         Ok(guard) => u8::from(guard.is_some()),
         Err(_) => 2, // Preparing, not yet active.
     }
