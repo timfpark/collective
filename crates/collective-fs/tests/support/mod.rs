@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use collective_fs::EntityError;
 use collective_object::{
@@ -14,6 +16,14 @@ use serde_json::Value;
 pub const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 #[allow(dead_code)]
 pub const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
+
+#[allow(dead_code)]
+pub fn ready<F: Future>(future: F) -> F::Output {
+    let Poll::Ready(result) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("in-memory lookup blocked");
+    };
+    result
+}
 
 pub fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);

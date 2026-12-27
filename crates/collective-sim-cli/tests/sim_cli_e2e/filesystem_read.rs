@@ -168,7 +168,7 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
             "{flag}"
         );
     }
-    for flag in ["--case=parts", "--layout=prefix"] {
+    for flag in ["--case=parts", "--layout=unknown"] {
         assert_eq!(
             run_cli(&["directory-experiment", flag]).status.code(),
             Some(2)
@@ -178,28 +178,43 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
 
 #[test]
 fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() {
-    let text = run_report("directory-experiment", &["--seeds=1000"]);
-    let full = TestJson::parse_and_assert_canonical_key_order(&text);
-    let alone = TestJson::parse_and_assert_canonical_key_order(&run_report(
-        "directory-experiment",
-        &["--seeds=1000", "--layout=ordered", "--case=quick"],
-    ));
+    let run = |flags: &[&str]| {
+        TestJson::parse_and_assert_canonical_key_order(&run_report("directory-experiment", flags))
+    };
+    let controls = run(&["--seeds=1000"]);
+    let full = run(&["--seeds=1000", "--layout=all"]);
+    let isolated = [
+        (
+            "ordered",
+            run(&["--seeds=1000", "--layout=ordered", "--case=quick"]),
+        ),
+        ("prefix", run(&["--seeds=1000", "--layout=prefix"])),
+    ];
     let report = full.obj();
+    assert_eq!(report["workload"], controls.obj()["workload"]);
     assert_eq!(
         report["fixture_sha256"].as_str(),
         "870cfc274b5eec470757409ddf9aa73c225da802551208629ab8c0d6497f075a"
     );
     let catalogs = report["catalogs"].arr();
     let mut checked = BTreeSet::new();
-    for (catalog, isolated) in catalogs.iter().zip(alone.obj()["catalogs"].arr()) {
+    for (i, catalog) in catalogs.iter().enumerate() {
         let row = catalog.obj();
         let id = row["id"].as_str();
         checked.insert(id);
         let layouts = row["layouts"].obj();
-        assert_eq!(
-            layouts["ordered"],
-            isolated.obj()["layouts"].obj()["ordered"]
-        );
+        let baseline = controls.obj()["catalogs"].arr()[i].obj();
+        assert_eq!(row["probes"], baseline["probes"]);
+        assert_eq!(row["logical_sha256"], baseline["logical_sha256"]);
+        assert_eq!(baseline["layouts"].obj().len(), 2);
+        for arm in ["flat", "ordered"] {
+            assert_eq!(layouts[arm], baseline["layouts"].obj()[arm]);
+        }
+        for (arm, alone) in &isolated {
+            let individual = alone.obj()["catalogs"].arr()[i].obj()["layouts"].obj();
+            assert_eq!(individual.len(), 1);
+            assert_eq!(layouts[*arm], individual[*arm]);
+        }
         let probes = row["probes"].arr();
         if id.starts_with("names-") {
             let sources: Vec<_> = report["workload"].obj()["requests"]
@@ -213,7 +228,7 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
                 assert_eq!(probes[i].obj()["expected"], sources[i]["expected"]);
             }
         }
-        for arm in ["flat", "ordered"] {
+        for arm in ["flat", "ordered", "prefix"] {
             let layout = layouts[arm].obj();
             if arm == "flat" && id == "names-257" {
                 assert_eq!(layout["status"].as_str(), "unsupported");
@@ -229,13 +244,20 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
             }
             assert_eq!(edits.last().unwrap().obj()["root_cid"], history["root_cid"]);
             if id == "names-257" {
-                // Both insert orders cross the height change at 257.
                 assert_eq!(edits[3].obj()["root_cid"], history["root_cid"]);
                 assert_eq!(edits[5].obj()["root_cid"], history["root_cid"]);
-                assert!(
-                    edits[3].obj()["rewritten_bytes"].as_u64()
-                        < edits[5].obj()["rewritten_bytes"].as_u64()
-                );
+                if arm == "ordered" {
+                    // Both insert orders cross the ordered height change at 257.
+                    assert!(
+                        edits[3].obj()["rewritten_bytes"].as_u64()
+                            < edits[5].obj()["rewritten_bytes"].as_u64()
+                    );
+                } else {
+                    // The cross-slot rename replaces both buckets and the index.
+                    let rename = edits[6].obj();
+                    assert_eq!(rename["new_directory_pages"].as_u64(), 3);
+                    assert_eq!(rename["directory_encodes"], history["directory_pages"]);
+                }
             }
             for name in ["direct", "tor"] {
                 let profile = layout["profiles"].obj()[name].obj();
@@ -267,7 +289,23 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
                         assert_eq!(warm["rewritten_bytes"], edit["rewritten_bytes"]);
                     }
                 }
-                if id == "names-256" {
+                if arm == "prefix" && id.starts_with("names-") {
+                    let count = &probes[3].obj()["expected"].obj()["names"];
+                    for i in [0, 2] {
+                        let point = operations[i].obj();
+                        assert_eq!(point["round_trips"].as_u64(), 2);
+                        assert_eq!(point["work"].obj()["sort_entries"].as_u64(), 0);
+                    }
+                    let first = operations[4].obj();
+                    assert_eq!(first["work"], operations[6].obj()["work"]);
+                    assert_eq!(first["round_trips"], history["directory_pages"]);
+                    assert_eq!(first["reply_bytes"], history["directory_bytes"]);
+                    let work = first["work"].obj();
+                    for key in ["entries_checked", "sort_entries", "peak_sort_entries"] {
+                        assert_eq!(&work[key], count);
+                    }
+                    assert!(work["sort_comparisons"].as_u64() > 0);
+                } else if id == "names-256" {
                     let complete = operations[6].obj()["round_trips"].as_u64();
                     for i in [0, 2, 4] {
                         let calls = operations[i].obj()["round_trips"].as_u64();
@@ -294,30 +332,44 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
 }
 
 #[test]
-#[ignore = "opt-in FSX-09 million-name cursor and edit replays"]
+#[ignore = "opt-in million-name cursor and edit replays"]
 fn filesystem_directories_report_partial_cache_residency_without_truncation() {
-    let text = run_report("directory-experiment", &["--case=million", "--seeds=1000"]);
+    let text = run_report(
+        "directory-experiment",
+        &["--case=million", "--seeds=1000", "--layout=all"],
+    );
     let report = TestJson::parse_and_assert_canonical_key_order(&text);
     let catalog = report.obj()["catalogs"].arr()[0].obj();
-    let layout = catalog["layouts"].obj()["ordered"].obj();
+    let layouts = catalog["layouts"].obj();
+    assert_eq!(layouts["flat"].obj()["status"].as_str(), "unsupported");
     assert_eq!(
         catalog["probes"].arr()[3].obj()["expected"].obj()["names"].as_u64(),
         1_000_000
     );
-    for name in ["direct", "tor"] {
-        let rows = layout["profiles"].obj()[name].obj()["runs"].arr()[0].obj()["operations"].arr();
-        let cold = rows[6].obj();
-        let warm = rows[7].obj();
-        assert_eq!(
-            cold["round_trips"],
-            layout["history"].obj()["directory_pages"]
-        );
-        assert!(warm["verified"].as_bool() && warm["wire_bytes"].as_u64() > 0);
-        assert_eq!(
-            warm["local_hits"].as_u64() + warm["round_trips"].as_u64(),
-            cold["round_trips"].as_u64()
-        );
-        assert_eq!(rows[1].obj()["wire_bytes"].as_u64(), 0);
+    for arm in ["ordered", "prefix"] {
+        let layout = layouts[arm].obj();
+        for name in ["direct", "tor"] {
+            let rows =
+                layout["profiles"].obj()[name].obj()["runs"].arr()[0].obj()["operations"].arr();
+            let cold = rows[6].obj();
+            let warm = rows[7].obj();
+            assert_eq!(
+                cold["round_trips"],
+                layout["history"].obj()["directory_pages"]
+            );
+            assert!(warm["verified"].as_bool() && warm["wire_bytes"].as_u64() > 0);
+            assert_eq!(
+                warm["local_hits"].as_u64() + warm["round_trips"].as_u64(),
+                cold["round_trips"].as_u64()
+            );
+            assert_eq!(rows[1].obj()["wire_bytes"].as_u64(), 0);
+            if arm == "prefix" {
+                assert_eq!(rows[0].obj()["round_trips"].as_u64(), 4);
+                assert_eq!(rows[4].obj()["work"], cold["work"]);
+                assert_eq!(rows[5].obj()["wire_bytes"], warm["wire_bytes"]);
+                assert_eq!(cold["work"].obj()["sort_entries"].as_u64(), 1_000_000);
+            }
+        }
     }
 }
 

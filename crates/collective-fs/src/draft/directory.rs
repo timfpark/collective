@@ -123,6 +123,10 @@ impl Directory {
         &self.entries
     }
 
+    pub(super) fn into_entries(self) -> Vec<DirectoryEntry> {
+        self.entries
+    }
+
     /// Match one name exactly. Only `Ok(None)` establishes absence; an
     /// invalid component is an error, not a miss or a path to traverse.
     pub fn lookup(&self, name: &str) -> Result<Option<&DirectoryEntry>, ObjectError> {

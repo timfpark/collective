@@ -180,6 +180,12 @@ compares complete reachable maps, then passes only metadata to the
 [network trials](../../src/filesystem/corpus/directories/network.rs).
 Replay the actual edit against its prior root. Check each encode against
 the gated batch, not just the new root or the number of writes.
+Keep `--layout all` and `--layout prefix` on those same probes. The
+[prefix reader](../../../collective-fs/src/draft/catalog/prefix.rs)
+selects a hash route only for point proofs. Charge the full scan and
+name sort to the first window, including when all pages are cached.
+The [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) compare
+the paired controls against the unchanged default run.
 
 ## Follow a shard experiment
 

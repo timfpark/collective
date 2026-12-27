@@ -72,6 +72,7 @@ These commands produce separate reports, never inputs to `compare`:
   `filesystem-corpus` to compare file indexes over identical data leaves.
 - [`directory-experiment`](./directory-experiment.md) pairs directory
   proofs, listing windows and edits on flat and ordered public catalogs.
+  Add `--layout all` to compare a hash-prefix index on the same inputs.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual
