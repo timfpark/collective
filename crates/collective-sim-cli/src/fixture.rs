@@ -1125,7 +1125,7 @@ pub async fn publish_collection(
     })
 }
 
-fn build_library_path_step<'a>(
+pub(crate) fn build_library_path_step<'a>(
     book_title: &'a str,
     page_number: u64,
     bounds: ObjectBounds,

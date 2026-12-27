@@ -31,6 +31,10 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    BootstrapExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     TransferExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -168,6 +172,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli transfer-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -190,7 +195,9 @@ pub fn usage_text() -> &'static str {
        --seed-set-id <id>         Optional provenance seed set identifier override\n  \
        --jobs <n>                 Bounded parallel worker threads (1..=256, default: 1)\n  \
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
-     Filesystem reads and shard transfer (paired direct and simulated Tor, outside the scorecard):\n  \
+     Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
+       filesystem-read            List, open and reread a verified file\n  \
+       bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
        transfer-experiment        Compare point pulls and one active stream with zero, one or two provider departures\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
@@ -251,13 +258,15 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
-        cmd @ ("filesystem-read" | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
+        cmd @ ("filesystem-read" | "bootstrap-experiment" | "transfer-experiment") => {
+            parse_fixture_args(cmd, &items[1..])
+        }
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'bootstrap-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -295,10 +304,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         idx += 1;
     }
     let seeds = seeds.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEEDS.to_vec());
-    Ok(if command == "transfer-experiment" {
-        CliCommand::TransferExperiment { seeds, output }
-    } else {
-        CliCommand::FilesystemRead { seeds, output }
+    Ok(match command {
+        "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
+        "transfer-experiment" => CliCommand::TransferExperiment { seeds, output },
+        "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
+        _ => unreachable!("only supplemental fixture commands use this parser"),
     })
 }
 
