@@ -18,6 +18,26 @@ exit codes and the two output streams separately. Follow
 [ADR 0019](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 when adding commands.
 
+## Local directory import
+
+On Linux and macOS the [importer](../../src/import.rs) passes relative
+names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft/snapshot.rs).
+Include hidden entries and empty directories. Leave out the source
+directory's own name, timestamps, permissions and other OS metadata.
+The importer is not a command or permission to serve.
+
+- Open the caller's directory without following links. Open children
+  by one checked name relative to the parent handle, never by rebuilding
+  an OS path. Reject special files, links and filesystem crossings.
+- Enforce [draft limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
+  during traversal. Allow up to 4,096 entries below the root and 16 MiB
+  of file bytes before deduplication. The encoded objects together must
+  also fit the 16 MiB preview store.
+- Use a quiet source tree. A second bounded pass checks names, file
+  identities and bytes. Any read error or detected change fails the
+  entire import. This is not an atomic OS snapshot. The [import tests](../../src/import/tests.rs)
+  compare the frozen batch with an in-memory tree.
+
 ## Account-only control
 
 On Linux and macOS, [local control](../../src/control.rs) uses filesystem

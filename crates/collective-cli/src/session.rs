@@ -29,7 +29,7 @@ use crate::link::PublicLink;
 pub(super) use reader::Action;
 use registry::Selection;
 
-const STORE_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const STORE_BYTES: u64 = 16 * 1024 * 1024;
 const STATUS: u8 = 1;
 const STOP: u8 = 2;
 const READER_ACTION: u8 = 3;
