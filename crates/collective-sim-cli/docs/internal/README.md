@@ -67,6 +67,22 @@ keeps cold starts apart from returning readers. Only the explicit
 to Holdout. See the [experiment guide](../external/bootstrap-experiment.md)
 and [cross-process tests](../../tests/sim_cli_e2e/bootstrap.rs).
 
+## Follow a verified return
+
+The [reconnect driver](../../src/reconnect/mod.rs) fixes the listeners,
+introductions, faults and expected identity before either arm runs.
+Keep that answer out of the [laptop](../../src/reconnect/reader.rs).
+Its host task retains contact history across simulator sleep, not a
+reusable connection. The [network adapter](../../src/reconnect/network.rs)
+uses scoped sessions for both the update feed and the library. Keep
+[statement and channel tickets](../../src/reconnect/evidence.rs) separate.
+
+The [checks](../../src/reconnect/audit.rs) compare live proof, lineage
+and revision with the schedule and reconcile sender bytes by call. The
+[report](../../src/reconnect/report.rs) counts a replayed pair once.
+See the [trial guide](../external/reconnect-experiment.md) and
+[process tests](../../tests/sim_cli_e2e/reconnect.rs).
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)

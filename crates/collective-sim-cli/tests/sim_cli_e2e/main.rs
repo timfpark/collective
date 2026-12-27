@@ -16,6 +16,7 @@
 //!   manifest validation, isolation, and determinism tests.
 //! - `filesystem_read`: independent snapshot reconstruction and paired replay.
 //! - `bootstrap`: first-peer reachability, path verification and wire audit.
+//! - `reconnect`: scoped identity, return deadlines and update accounting.
 //! - `transfer`: public shard reconstruction and paired source-loss accounting.
 
 #[allow(dead_code)]
@@ -35,6 +36,7 @@ mod bootstrap;
 mod committed_scenarios;
 mod filesystem_read;
 mod harness;
+mod reconnect;
 mod recovery;
 mod shard_experiment;
 mod smoke_and_compare;

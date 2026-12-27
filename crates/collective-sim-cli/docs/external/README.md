@@ -53,6 +53,8 @@ These commands produce separate reports, never inputs to `compare`:
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
   requires a frozen Full result before running Holdout.
+- [`reconnect-experiment`](./reconnect-experiment.md) measures whether a
+  returning laptop verifies the intended service after a move or key change.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
