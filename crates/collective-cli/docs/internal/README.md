@@ -51,9 +51,12 @@ Other platforms have no control channel or network fallback.
   keep that stream; never look up a replacement or replay a command.
 - [Endpoints](../../src/control/endpoint.rs) require checked ancestors,
   private `0700` directories, `0600` sockets and matching user IDs on
-  both ends. Owners lock their subdirectories through cleanup. Session
-  commands never enable stale socket recovery. Empty lock directories
-  can remain; they contain no session records.
+  both ends. Use the same [lease guard](../../src/control/endpoint/lease.rs)
+  for the account gate, occupancy probes and owners. It explicitly unlocks
+  even on early returns so a forked child cannot prolong the lock. Owners
+  verify and unlink their socket before releasing the lease. Session commands
+  never enable stale socket recovery. Empty lock directories can remain;
+  they contain no session records.
 - The default registry depends on the effective user ID, not `HOME` or
   `TMPDIR`. Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
   The [real-process walkthrough](../../tests/walkthrough.rs) sets it separately

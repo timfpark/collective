@@ -30,6 +30,8 @@ use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
 pub(super) use reader::Action;
 use registry::Selection;
+#[cfg(test)]
+pub(super) use registry::account_lock;
 use status::Status;
 
 pub(super) const STORE_BYTES: u64 = 16 * 1024 * 1024;

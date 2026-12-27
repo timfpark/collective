@@ -1,7 +1,9 @@
 //! Filesystem Unix sockets on Linux and macOS. The caller supplies a
 //! dedicated local directory; neither client nor server discovers a host.
 
-use std::fs::{self, File, Metadata, Permissions, TryLockError};
+mod lease;
+
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -11,12 +13,14 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
 use super::DEADLINE;
+pub(crate) use lease::Lease;
 
 pub(super) const NAME: &str = "control.sock";
 
-/// Only a missing final component under checked ancestors is an absent
-/// directory. Never follow a link or repair an existing directory's mode.
-pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<Option<File>> {
+/// Open a checked directory without locking it. Only a missing final
+/// component under checked ancestors is an absent directory. Never follow
+/// a link or repair an existing directory's mode.
+pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<Option<Lease>> {
     if !dir.is_absolute() {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -54,7 +58,9 @@ pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<Option<File>> {
         if path == dir {
             let file = File::open(&path)?;
             check_same(&file.metadata()?, identity(&meta))?;
-            return Ok(Some(file));
+            #[cfg(test)]
+            super::tests::duplicate_lease(&file);
+            return Ok(Some(Lease::new(file)));
         }
     }
     Err(ErrorKind::InvalidInput.into())
@@ -63,17 +69,15 @@ pub(crate) fn directory(dir: &Path, create: bool) -> io::Result<Option<File>> {
 /// Called under the account lock. A lease without its socket, or a socket
 /// without its lease (including after a crash), is not proof of absence.
 pub(crate) fn occupied(dir: &Path) -> io::Result<bool> {
-    let Some(lease) = directory(dir, false)? else {
+    let Some(mut lease) = directory(dir, false)? else {
         return Ok(false);
     };
-    let locked = match lease.try_lock() {
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(error)) => return Err(error),
-    };
-    match private_socket(&dir.join(NAME)) {
-        Ok(_) if locked => Ok(true),
-        Err(error) if !locked && error.kind() == ErrorKind::NotFound => Ok(false),
+    let busy = !lease.try_lock()?;
+    let socket = private_socket(&dir.join(NAME));
+    lease.release()?;
+    match socket {
+        Ok(_) if busy => Ok(true),
+        Err(error) if !busy && error.kind() == ErrorKind::NotFound => Ok(false),
         _ => Err(ErrorKind::InvalidData.into()),
     }
 }
@@ -124,22 +128,20 @@ pub(crate) async fn connect(dir: &Path) -> io::Result<UnixStream> {
 
 pub(crate) struct Server {
     pub(super) listener: UnixListener,
-    lease: File,
+    lease: Option<Lease>,
     path: PathBuf,
-    bound: Option<(u64, u64)>,
+    bound: (u64, u64),
 }
 
 impl Server {
     /// Hold the directory lock from before stale-socket inspection until
     /// after cleanup. A refused connection alone never authorizes takeover.
     pub(crate) async fn bind(dir: &Path, recover_stale: bool) -> io::Result<Self> {
-        let lease = directory(dir, true)?.ok_or(ErrorKind::NotFound)?;
-        let path = dir.join(NAME);
-        match lease.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(ErrorKind::AddrInUse.into()),
-            Err(TryLockError::Error(error)) => return Err(error),
+        let mut lease = directory(dir, true)?.ok_or(ErrorKind::NotFound)?;
+        if !lease.try_lock()? {
+            return Err(ErrorKind::AddrInUse.into());
         }
+        let path = dir.join(NAME);
         match private_socket(&path) {
             Ok(_) if !recover_stale => return Err(ErrorKind::AddrInUse.into()),
             Ok(stale) => {
@@ -158,9 +160,9 @@ impl Server {
         let bound = owned_socket(&path)?;
         let server = Self {
             listener,
-            lease,
+            lease: Some(lease),
             path,
-            bound: Some(identity(&bound)),
+            bound: identity(&bound),
         };
         fs::set_permissions(&server.path, Permissions::from_mode(0o600))?;
         Ok(server)
@@ -171,13 +173,11 @@ impl Server {
     }
 
     fn cleanup(&mut self) -> io::Result<()> {
-        if let Some(bound) = self.bound.take() {
+        if let Some(mut lease) = self.lease.take() {
             // Also clean up if setting the initial permissions failed.
-            check_same(&owned_socket(&self.path)?, bound)?;
+            check_same(&owned_socket(&self.path)?, self.bound)?;
             fs::remove_file(&self.path)?;
-            // A concurrent fork can briefly retain a copy of this file
-            // descriptor. Release the lock explicitly before acknowledging.
-            self.lease.unlock()?;
+            lease.release()?;
         }
         Ok(())
     }

@@ -2,8 +2,6 @@
 //! owner holds its own subdirectory lock through teardown. No PID, address,
 //! consent or session records are written to disk.
 
-use std::fs::{File, TryLockError};
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,7 +11,7 @@ use super::{
     Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
     UNSERVE, reader, share, status,
 };
-use crate::control::{self, Attachment, Rejection, Server};
+use crate::control::{self, Attachment, Lease, Rejection, Server};
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
 const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
@@ -42,24 +40,18 @@ pub(super) enum Selection {
     Own(Server, Owner, Vec<u8>),
 }
 
-async fn lock(directory: &File) -> io::Result<()> {
-    loop {
-        match directory.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::WouldBlock) => sleep(Duration::from_millis(5)).await,
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
-}
-
-async fn account_lock(root: &Path, create: bool) -> Result<Option<File>, Error> {
-    let Some(gate) = control::directory(root, create)? else {
+pub(crate) async fn account_lock(root: &Path, create: bool) -> Result<Option<Lease>, Error> {
+    let Some(mut gate) = control::directory(root, create)? else {
         return Ok(None);
     };
-    timeout(control::DEADLINE, lock(&gate))
-        .await
-        .map_err(|_| Error::Unknown)??;
-    Ok(Some(gate))
+    timeout(control::DEADLINE, async {
+        while !gate.try_lock()? {
+            sleep(Duration::from_millis(5)).await;
+        }
+        Ok(Some(gate))
+    })
+    .await
+    .map_err(|_| Error::Unknown)?
 }
 
 pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Selection, Error> {
