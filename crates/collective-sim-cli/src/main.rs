@@ -10,9 +10,10 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `bootstrap-experiment`, `transfer-experiment`, `compare`,
-//!   `record`, and `history`.
+//!   `filesystem-read`, `bootstrap-experiment`, `reconnect-experiment`,
+//!   `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
+//! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
@@ -82,6 +83,7 @@ mod fixture;
 mod fixture_tests;
 mod json;
 mod milestone;
+mod reconnect;
 mod recovery;
 mod runner;
 mod scorecard;
@@ -125,6 +127,9 @@ fn main() -> ExitCode {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::BootstrapEvidence(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::ReconnectExperiment { seeds, output }) => {
+            finish_experiment(reconnect::execute(&seeds, output.as_deref()))
+        }
         Ok(CliCommand::TransferExperiment {
             seeds,
             output,
