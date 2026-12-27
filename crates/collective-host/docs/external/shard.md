@@ -28,6 +28,21 @@ Check [`ShardAdmissionError::fault_attribution`](../../src/shard/error.rs)
 on failure. Only proven publisher faults quarantine a shard ID. Unfamiliar
 envelopes yield `UnknownChildren`, not quarantine or a complete replica.
 
+## Two-provider experiment
+
+The [transfer simulation](../../../collective-sim-cli/docs/external/transfer-experiment.md)
+opts in through `ShardFetchSource::object_pipeline`. Supply a fresh
+[`ShardFetchPipeline`](../../src/shard/pipeline.rs) with two fixed peers,
+each serving only its assigned CIDs. Both share one admission, not two
+storage reservations. Report discarded intake with `ShardFetchError::with_received_bytes`.
+Ordinary peer pulls still use one stream.
+
+On interruption the host rechecks retained bytes before continuing. A
+local change invalidates the plan: start a new admission to recalculate
+missing and repair costs. For orderly rollback, cancel and await
+`admit_shard_with_cancel`. Dropping the future releases the streams and
+reservation but can leave verified, unflushed objects, not a replica.
+
 ## Opt-in shard replication
 
 Enable full-copy shard discovery, replication to `k_target`, and

@@ -170,9 +170,9 @@ pub use shard::{
     SHARD_DESCRIPTORS_NAMESPACE, SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_QUARANTINE_NAMESPACE,
     SHARD_RETENTION_NAMESPACE, ShardAcceptanceCapKind, ShardAcceptanceCaps, ShardAdmissionError,
     ShardAdmissionOptions, ShardAdmissionOutcome, ShardAdmissionTelemetry, ShardFetchError,
-    ShardFetchRequest, ShardFetchSource, ShardIntakeCaps, ShardQuarantineReason,
-    ShardQuarantineRecord, ShardReleaseError, ShardReleaseOptions, ShardReleaseOutcome,
-    ShardRetentionStatus, ShardRollbackFailure, ShardRollbackOperation,
+    ShardFetchPipeline, ShardFetchRequest, ShardFetchSource, ShardIntakeCaps,
+    ShardQuarantineReason, ShardQuarantineRecord, ShardReleaseError, ShardReleaseOptions,
+    ShardReleaseOutcome, ShardRetentionStatus, ShardRollbackFailure, ShardRollbackOperation,
 };
 pub use shard_replication::{
     AnnounceShardOutcome, BuiltShardFetchSource, DEFAULT_MAX_RELEASED_SHARDS,

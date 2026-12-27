@@ -171,8 +171,8 @@ pub struct ShardIntakeCaps {
     pub max_retries_per_item: u32,
     /// Maximum cumulative retries across the entire shard admission.
     pub max_total_retries: u32,
-    /// Maximum number of pending object CIDs passed to one
-    /// [`crate::shard::ShardFetchSource::fetch_objects`] call (clamped to `>= 1`).
+    /// Maximum number of pending object CIDs in a fetch window (clamped to
+    /// `>= 1`). The optional pipeline splits this limit across providers.
     pub max_batch_items: usize,
 }
 
@@ -298,8 +298,8 @@ impl ShardAdmissionOptions {
 /// `delta_bytes`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShardAdmissionTelemetry {
-    /// Cumulative raw wire bytes received across descriptor, manifest pages,
-    /// and object fetches (including discarded corrupt or unsolicited frames).
+    /// Raw bytes returned by descriptor, manifest page and object fetches,
+    /// including rejected batches, plus any measured intake from failed calls.
     pub wire_bytes_received: u64,
     /// Cumulative raw wire bytes received for descriptor fetch attempts.
     pub descriptor_wire_bytes: u64,
@@ -310,7 +310,8 @@ pub struct ShardAdmissionTelemetry {
     /// External recovery metadata and symbols never count as edition objects.
     pub recovery_record_wire_bytes: u64,
     pub fragment_wire_bytes: u64,
-    /// Total retry attempts performed across transient or peer-fault failures.
+    /// Retry slots charged across all providers. A pipeline can lose its
+    /// remaining provider before a charged retry starts.
     pub total_retries: u32,
     /// Total provable peer faults observed across this admission.
     pub peer_faults: u32,

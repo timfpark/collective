@@ -43,7 +43,7 @@ use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
 };
-use self::wire::AttemptScopedTransport;
+pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
 use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,
     publish_initial_dataset, schedule_reader_workload,

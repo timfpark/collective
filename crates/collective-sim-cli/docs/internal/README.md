@@ -80,14 +80,19 @@ rebuilds the snapshot from the report and checks both profiles against it.
 through `Host::admit_shard` with the partition experiment's
 [`PointPull`](../../src/experiment/transfer.rs) or
 [`PeerShardFetchSource`](../../../collective-host/src/shard_wire/client.rs).
-Only the two providers register handlers. Advance to each fixed departure
-while the next object is in flight, not after a chosen number of objects.
+`--pipeline` adds a [two-provider admission](../../../collective-host/src/shard/pipeline.rs)
+using one single-peer fetch source per stream. Only the two providers
+register handlers. Never move a departure to match progress: a faster
+arm can finish before a scheduled loss.
 
 The [audit](../../src/transfer/audit.rs) checks decoded requests against
-the remaining inventory. With no concurrent traffic, per-pull uplink
-deltas include interruptions that never reached admission. Keep these
-separate from storage growth and from complete raw bodies. The
-[report](../../src/transfer/report.rs) checks replay before scoring a pair.
+the remaining inventory and measures overlap of successful pulls. Under
+concurrency use [scoped reader counters](../../src/runner/wire.rs) and
+each provider's own uplink, not deltas across both streams. Charge
+interrupted intake to admission and count sent bytes once, including
+bytes still in flight. See the [fault and cancellation tests](../../src/transfer/tests.rs).
+
+The [report](../../src/transfer/report.rs) checks replay before scoring a pair.
 The [process test](../../tests/sim_cli_e2e/transfer.rs) reconstructs the
 shard and checks wire charges against the [contract](../external/transfer-experiment.md).
 

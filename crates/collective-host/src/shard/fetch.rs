@@ -15,6 +15,7 @@ use collective_object::{Cid, FormatPolicy, ShardId};
 use collective_runtime::{BoxFuture, CancellationToken, DurationNs};
 use collective_transport::{Bytes, CallOptions, PeerId, PeerTransport, TransportError};
 
+use crate::shard::ShardFetchPipeline;
 use crate::shard::error::ShardFetchError;
 use crate::wire::{GetObjectRequest, OP_GET_OBJECT, encode_get_object_request_with_policy};
 
@@ -109,6 +110,12 @@ impl FetchedShardObjectBatch {
     pub const fn batch(peer: Option<PeerId>, items: Vec<FetchedShardObject>) -> Self {
         Self { peer, items }
     }
+
+    pub(super) fn wire_bytes(&self) -> u64 {
+        self.items.iter().fold(0u64, |total, item| {
+            total.saturating_add(item.raw_bytes.len() as u64)
+        })
+    }
 }
 
 /// Runtime-neutral async fetch seam supplying unverified raw shard
@@ -129,6 +136,14 @@ pub trait ShardFetchSource: Send + Sync {
         request: ShardFetchRequest,
     ) -> BoxFuture<'a, Result<FetchedShardRecord, ShardFetchError>>;
 
+    /// Opt into the two-provider transfer experiment. Return fresh, peer-bound
+    /// sources for this admission only. They replace this source's object
+    /// pulls, not its descriptor or manifest fetches. By default the host
+    /// makes one `fetch_objects` call at a time.
+    fn object_pipeline(&self) -> Option<ShardFetchPipeline<'_>> {
+        None
+    }
+
     /// Fetch raw unverified edition objects for one or more pending bare
     /// `cids` (all members of `M(S)` that are absent or locally corrupted).
     ///
@@ -147,6 +162,10 @@ pub trait ShardFetchSource: Send + Sync {
 }
 
 impl<T: ShardFetchSource + ?Sized> ShardFetchSource for &T {
+    fn object_pipeline(&self) -> Option<ShardFetchPipeline<'_>> {
+        (**self).object_pipeline()
+    }
+
     fn fetch_descriptor<'a>(
         &'a self,
         shard_id: &'a ShardId,
@@ -173,6 +192,10 @@ impl<T: ShardFetchSource + ?Sized> ShardFetchSource for &T {
 }
 
 impl<T: ShardFetchSource + ?Sized> ShardFetchSource for Arc<T> {
+    fn object_pipeline(&self) -> Option<ShardFetchPipeline<'_>> {
+        (**self).object_pipeline()
+    }
+
     fn fetch_descriptor<'a>(
         &'a self,
         shard_id: &'a ShardId,

@@ -55,6 +55,7 @@ These commands produce separate reports, never inputs to `compare`:
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual
   object requests and one active shard stream as providers leave.
+  Add `--pipeline` to compare two concurrent providers on the same inputs.
 - [`recovery-experiment`](./recovery-experiments.md) compares full-copy
   and hybrid storage on fixed cuts.
 
