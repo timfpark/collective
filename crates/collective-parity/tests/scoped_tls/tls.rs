@@ -1,19 +1,19 @@
-//! One injected duplex endpoint. The service name is checked, never resolved.
+//! TLS over a supplied stream. The test service name is checked, never resolved.
 
+use std::fmt::Debug;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use collective_runtime::{CancellationToken, Clock, DurationNs, InstantNs};
-use collective_tokio::TokioClock;
 use collective_transport::{
-    Bytes, ChannelBinding, ContactEndpoint, EndpointDescriptor, TransportError, TransportKind,
+    Bytes, ChannelBinding, ContactEndpoint, EndpointDescriptor, TransportError,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,
 };
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::rustls::{
     ClientConfig, HandshakeKind, ProtocolVersion, RootCertStore, ServerConfig,
     client::Resumption,
@@ -26,20 +26,17 @@ use tokio_rustls::rustls::{
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 pub const SERVICE: &str = "parity.invalid";
-pub const ENDPOINT: EndpointDescriptor =
-    EndpointDescriptor::from_static(TransportKind::DirectTcp, SERVICE.as_bytes());
 pub const ALPN: &[u8] = b"collective-parity/1";
 const EXPORTER: &[u8] = b"EXPORTER-Channel-Binding";
-pub type Stream = TlsStream<DuplexStream>;
 
 #[derive(Debug)]
-struct TestTime(Arc<TokioClock>);
+struct TestTime<C>(Arc<C>);
 
 fn epoch() -> i64 {
     rcgen::date_time_ymd(2026, 1, 1).unix_timestamp()
 }
 
-impl TimeProvider for TestTime {
+impl<C: Clock + Debug> TimeProvider for TestTime<C> {
     fn current_time(&self) -> Option<UnixTime> {
         Some(UnixTime::since_unix_epoch(
             Duration::from_secs(epoch().try_into().ok()?)
@@ -48,25 +45,33 @@ impl TimeProvider for TestTime {
     }
 }
 
+#[derive(Clone)]
 pub struct Server {
     tls: TlsAcceptor,
     pub endpoint: ContactEndpoint,
     pub valid_until: InstantNs,
 }
 
-fn endpoint(leaf: &CertificateDer<'_>) -> Result<ContactEndpoint, TransportError> {
+fn endpoint(
+    descriptor: EndpointDescriptor,
+    leaf: &CertificateDer<'_>,
+) -> Result<ContactEndpoint, TransportError> {
     let key = ParsedCertificate::try_from(leaf)
         .map_err(|_| TransportError::Rejected)?
         .subject_public_key_info();
     Ok(ContactEndpoint {
-        descriptor: ENDPOINT,
+        descriptor,
         adapter_id: Some(Bytes::copy_from_slice(key.as_ref())),
     })
 }
 
 /// Generate a dedicated trust root and one leaf in memory. Only the leaf's
 /// public key (SubjectPublicKeyInfo) is selected by the contact policy.
-pub fn issue(clock: Arc<TokioClock>, mut leaf: CertificateParams) -> (ClientConfig, Server) {
+pub fn issue(
+    clock: Arc<impl Clock + Debug + 'static>,
+    descriptor: EndpointDescriptor,
+    mut leaf: CertificateParams,
+) -> (ClientConfig, Server) {
     let mut ca = CertificateParams::default();
     ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -74,7 +79,7 @@ pub fn issue(clock: Arc<TokioClock>, mut leaf: CertificateParams) -> (ClientConf
     let key = KeyPair::generate().unwrap();
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let certificate = leaf.signed_by(&key, &issuer).unwrap();
-    let endpoint = endpoint(certificate.der()).unwrap();
+    let endpoint = endpoint(descriptor, certificate.der()).unwrap();
     // The fixture knows the exact issued leaf. Cap the session as well as
     // letting rustls validate the certificate during the handshake.
     let lifetime = leaf.not_after.unix_timestamp() - epoch();
@@ -126,11 +131,12 @@ pub fn failure(error: io::Error) -> TransportError {
     }
 }
 
-pub async fn connect(
+pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     config: &Arc<ClientConfig>,
-    io: DuplexStream,
+    io: S,
+    descriptor: &EndpointDescriptor,
     expected: &ContactEndpoint,
-) -> Result<(Stream, ChannelBinding), TransportError> {
+) -> Result<(TlsStream<S>, ChannelBinding), TransportError> {
     let name = ServerName::try_from(SERVICE).expect("fixed test service name");
     let tls = TlsConnector::from(config.clone())
         .connect(name, io)
@@ -142,7 +148,7 @@ pub async fn connect(
         .peer_certificates()
         .and_then(|chain| chain.first())
         .ok_or(TransportError::Rejected)?;
-    let actual = endpoint(leaf)?;
+    let actual = endpoint(descriptor.clone(), leaf)?;
     if &actual != expected {
         return Err(TransportError::Rejected);
     }
@@ -150,10 +156,10 @@ pub async fn connect(
 }
 
 impl Server {
-    pub async fn accept(
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        io: DuplexStream,
-    ) -> Result<(Stream, ChannelBinding), TransportError> {
+        io: S,
+    ) -> Result<(TlsStream<S>, ChannelBinding), TransportError> {
         let tls = self.tls.accept(io).await.map_err(failure)?;
         if tls.get_ref().1.server_name() != Some(SERVICE) {
             return Err(TransportError::Rejected);
@@ -162,7 +168,10 @@ impl Server {
     }
 }
 
-fn bind(io: Stream, endpoint: ContactEndpoint) -> Result<(Stream, ChannelBinding), TransportError> {
+fn bind<S>(
+    io: TlsStream<S>,
+    endpoint: ContactEndpoint,
+) -> Result<(TlsStream<S>, ChannelBinding), TransportError> {
     let state = io.get_ref().1;
     if state.protocol_version() != Some(ProtocolVersion::TLSv1_3)
         || state.handshake_kind() != Some(HandshakeKind::Full)
