@@ -10,7 +10,9 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `transfer-experiment`, `compare`, `record`, and `history`.
+//!   `filesystem-read`, `bootstrap-experiment`, `transfer-experiment`, `compare`,
+//!   `record`, and `history`.
+//! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
 //!   (`record`) and deterministic `markdownlint-cli2`-clean `scorecard/HISTORY.md`
 //!   progression ledger generation and `--check` drift verification (`history`).
@@ -68,6 +70,7 @@
 //!   duplicate-seed trace repeatability checks, and bounded `--jobs` parallel
 //!   execution reassembled in canonical sorted order.
 
+mod bootstrap;
 mod cli;
 mod compare;
 mod config;
@@ -117,6 +120,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
         Ok(CliCommand::FilesystemRead { seeds, output }) => {
             finish_experiment(filesystem::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::BootstrapExperiment { seeds, output }) => {
+            finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::TransferExperiment {
             seeds,

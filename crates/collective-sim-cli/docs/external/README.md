@@ -49,6 +49,8 @@ ledger, see [`record` and `history`](./milestones.md).
 
 These commands produce separate reports, never inputs to `compare`:
 
+- [`bootstrap-experiment`](./bootstrap-experiment.md) checks whether a
+  reader can find and verify a cited page after the publisher leaves.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
