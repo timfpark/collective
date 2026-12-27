@@ -1,8 +1,8 @@
 //! Application-side entity contracts for the read-only filesystem.
 //!
-//! Callers supply exact object bytes for reads or in-memory entries for
-//! [`draft::snapshot`] construction. Only applications know which schemas
-//! they understand and which references are required (ADR 0016).
+//! Callers supply exact object bytes by CID to [`draft::reader`] or in-memory
+//! entries for [`draft::snapshot`] construction. Only applications know which
+//! schemas they understand and which references are required (ADR 0016).
 
 use std::fmt;
 

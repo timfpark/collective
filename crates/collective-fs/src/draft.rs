@@ -1,6 +1,6 @@
 //! Non-durable `draft-entity-v0` framing and application field codecs.
-//! See [`directory`] and [`mod@file`] for individual objects and [`snapshot`]
-//! for building a public filesystem from in-memory entries.
+//! See [`directory`] and [`mod@file`] for individual objects, [`reader`] for
+//! verified paths and [`snapshot`] for building a public filesystem in memory.
 
 use std::collections::BTreeMap;
 
@@ -16,12 +16,35 @@ use crate::{EntityError, RequiredRefs, Schema};
 
 pub mod directory;
 pub mod file;
+pub mod reader;
 pub mod snapshot;
 
 /// Shared by the draft filesystem schemas, not other applications.
 pub const FS_NAMESPACE_UUID: [u8; 16] = 0xe37cce6b_9a64_4e45_b790_f50720473168_u128.to_be_bytes();
 
+pub const MAX_PATH_BYTES: usize = 4_096;
+pub const MAX_PATH_COMPONENTS: usize = 64;
+
 const SERIALIZATION: SerializationCodec = SerializationCodec::DRAFT_NAMESPACED_V1;
+
+// Check the entire nonempty relative path before the caller uses its first name.
+fn path_components(path: &str) -> Result<impl Iterator<Item = &str>, ObjectError> {
+    if path.len() > MAX_PATH_BYTES {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "relative path exceeds 4096 bytes",
+        });
+    }
+    let names = path.split('/');
+    for (depth, name) in names.clone().enumerate() {
+        if depth >= MAX_PATH_COMPONENTS {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "relative path exceeds 64 components",
+            });
+        }
+        directory::validate_name(name)?;
+    }
+    Ok(names)
+}
 
 /// Writers own the canonical field encoding. Retaining an older decoder
 /// does not require retaining its writer.
@@ -41,6 +64,18 @@ pub type FieldDecoder<T> = fn(&[u8]) -> Result<(T, &[u8]), ObjectError>;
 pub struct Decoder<T> {
     pub schema: Schema<'static>,
     pub decode_fields: FieldDecoder<T>,
+}
+
+// A known but misplaced schema is a writer error, not an unknown schema.
+fn wrong_kind<T>(schema: Schema<'static>) -> Decoder<T> {
+    Decoder {
+        schema,
+        decode_fields: |_| {
+            Err(ObjectError::MalformedEncoding {
+                detail: "filesystem object does not match the required kind",
+            })
+        },
+    }
 }
 
 fn require_draft(policy: FormatPolicy) -> Result<(), ObjectError> {

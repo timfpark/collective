@@ -8,7 +8,8 @@ use collective_object::{
     decode_uvarint, encode_object_ref_into, encode_uvarint,
 };
 
-use super::{Decoder, EncodeEntity, FS_NAMESPACE_UUID, decode_entity};
+use super::file::{DATA_V1, FILE_V1};
+use super::{Decoder, EncodeEntity, FS_NAMESPACE_UUID, decode_entity, wrong_kind};
 use crate::{EntityError, RequiredRefs, Schema};
 
 pub const SCHEMA: Schema<'static> = Schema {
@@ -107,7 +108,12 @@ impl Directory {
             schema: SCHEMA,
             decode_fields,
         };
-        decode_entity(reference, raw_bytes, &[decoder], policy)
+        let decoders = [
+            decoder,
+            wrong_kind(FILE_V1.schema),
+            wrong_kind(DATA_V1.schema),
+        ];
+        decode_entity(reference, raw_bytes, &decoders, policy)
     }
 
     /// List names and declared kinds in canonical order. Child capabilities

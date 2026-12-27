@@ -1,8 +1,8 @@
 //! Bounded `draft-file-v0` files and data leaves (ADR 0018).
 //!
-//! Use [`super::encode_entity`] to write either value and [`decode_entity`]
-//! with [`FILE_V1`] or [`DATA_V1`] to read a single object. Opening a file
-//! checks all its references, not the contents of the referenced objects.
+//! Use [`super::encode_entity`] to write either value. [`File::decode`]
+//! checks all file references without opening children. Use
+//! [`FilePart::decode_data`] to verify a referenced child and its length.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +13,7 @@ use collective_object::{
 };
 use zeroize::Zeroizing;
 
-use super::{Decoder, EncodeEntity, FS_NAMESPACE_UUID, decode_entity};
+use super::{Decoder, EncodeEntity, FS_NAMESPACE_UUID, decode_entity, directory, wrong_kind};
 use crate::{EntityError, RequiredRefs, Schema};
 
 pub const MAX_INLINE_BYTES: usize = 4_096;
@@ -56,18 +56,15 @@ pub struct FilePart {
 
 impl FilePart {
     /// Verify the exact bytes supplied for `child.cid()` before exposing
-    /// any content. A known file in this position is a wrong-kind writer
-    /// error, not an unsupported schema.
+    /// any content. A known file or directory in this position is a wrong-kind
+    /// writer error, not an unsupported schema.
     pub fn decode_data(&self, raw: &[u8], policy: FormatPolicy) -> Result<Data, EntityError> {
-        let wrong_kind = Decoder {
-            schema: FILE_V1.schema,
-            decode_fields: |_| {
-                Err(ObjectError::MalformedEncoding {
-                    detail: "file part references a file instead of data",
-                })
-            },
-        };
-        let data = decode_entity(&self.child, raw, &[DATA_V1, wrong_kind], policy)?;
+        let decoders = [
+            DATA_V1,
+            wrong_kind(FILE_V1.schema),
+            wrong_kind(directory::SCHEMA),
+        ];
+        let data = decode_entity(&self.child, raw, &decoders, policy)?;
         if data.as_bytes().len() as u64 != self.length {
             return Err(ObjectError::MalformedEncoding {
                 detail: "data length does not match file part length",
@@ -93,6 +90,21 @@ enum Contents {
 }
 
 impl File {
+    /// Verify a stored file and all its required links without reading data
+    /// objects. Reject a known directory or data leaf in place of a file.
+    pub fn decode(
+        reference: &ObjectRef,
+        raw_bytes: &[u8],
+        policy: FormatPolicy,
+    ) -> Result<Self, EntityError> {
+        let decoders = [
+            FILE_V1,
+            wrong_kind(directory::SCHEMA),
+            wrong_kind(DATA_V1.schema),
+        ];
+        decode_entity(reference, raw_bytes, &decoders, policy)
+    }
+
     /// Store zero through [`MAX_INLINE_BYTES`] bytes in the file itself.
     pub fn inline(bytes: &[u8]) -> Result<Self, ObjectError> {
         if bytes.len() > MAX_INLINE_BYTES {

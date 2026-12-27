@@ -15,7 +15,7 @@ namespace UUID, local type name and version. A child has its own schema.
   4,096 bytes. For larger files, encode each `Data` leaf and pass its
   decoded length and reference to `File::from_parts` in file order.
   This single-object writer leaves part boundaries to the caller.
-- Read the file with `decode_entity` and `&[FILE_V1]`. Use `inline_bytes`
+- Read one file object with `File::decode`. Use `inline_bytes`
   if present, including for an empty file. Otherwise walk `parts()` in
   order, **not** the visible links. Supply the raw bytes for each needed
   `part.child.cid()` to `part.decode_data` to verify the child and its
@@ -33,6 +33,22 @@ Use `validate_name` for a single component, not a path. `lookup` matches
 case exactly. Only `Ok(None)` means the name is absent. A hit gives the
 declared kind and child reference, not a guarantee that the child is
 available or has that kind.
+
+## Reading a path
+
+Give the [path reader](../../src/draft/reader.rs) a directory `ObjectRef`,
+draft permission and an async local-first lookup. The lookup gets a bare
+CID and returns exact stored bytes, not a decoded entity. Use `""` for
+the root or a relative path such as `town-history/page-07.txt`.
+
+- `resolve` verifies the path and final object, not a file's data parts.
+- `list` returns a verified `Directory`. Its entries need no child reads.
+- `read_file` and `read_range` return bytes in file order. A range needs
+  only the data objects it intersects, each verified in full.
+
+Only `ReadError::NameAbsent` proves a miss. `Fetch` preserves the source's
+error, including local unavailability or unreachable peers. `Entity` keeps
+the failing CID and the original integrity, schema, permission or link error.
 
 ## A public snapshot
 
