@@ -48,7 +48,7 @@ struct TorCircuitInner {
 }
 
 pub(super) struct TorCircuit {
-    id: u64,
+    pub(super) id: u64,
     from: HostId,
     to: HostId,
     session: Option<u64>,

@@ -5,6 +5,7 @@
 mod audit;
 mod evidence;
 mod network;
+mod privacy;
 mod reader;
 mod report;
 
@@ -253,14 +254,20 @@ struct Run {
     observation: Observation,
     traffic: Traffic,
     other_live_sessions: usize,
+    privacy: Option<privacy::Coverage>,
 }
 
-fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm) -> Result<Run, Error> {
+fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm, audit: bool) -> Result<Run, Error> {
     let mut sim = Simulator::with_seed(seed);
+    let tap = audit.then(|| privacy::start(&mut sim));
     let laptop = sim.add_host(network.config.clone())?;
     let library = sim.add_host(network.config.clone())?;
     let source = sim.add_host(network.config.clone())?;
     let mut admitted = vec![peer(network.scope, CEDAR), peer(network.scope, FORWARDER)];
+    if plan.case == Case::Reassigned {
+        // The new tenant is a member of the same pool, not the same peer.
+        admitted.push(peer(network.scope, TENANT));
+    }
     if matches!(plan.case, Case::Rotation | Case::Reintroduced) {
         admitted.push(peer(network.scope, SUCCESSOR));
     }
@@ -310,6 +317,7 @@ fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm) -> Result<Run, Error
     sim.sleep_host(laptop.host_id())?;
     sim.run_until(CHANGE)?;
     let mut listeners = Vec::new();
+    let mut tenant_id = None;
     if plan.case != Case::Unchanged {
         original.listener.withdraw();
         if let Some(notice) = &plan.service {
@@ -318,6 +326,7 @@ fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm) -> Result<Run, Error
         }
         if let Some(notice) = &plan.tenant {
             let tenant = sim.add_host(network.config.clone())?;
+            tenant_id = Some(tenant.host_id());
             listeners.push(serve(&tenant, notice)?);
         }
     }
@@ -332,6 +341,19 @@ fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm) -> Result<Run, Error
     let other_live_sessions = live.len();
     drop(live);
     sim.run_until_stalled()?;
+    let privacy = if let Some(tap) = tap {
+        let rules = privacy::Rules::for_return(
+            plan,
+            &observation,
+            laptop.host_id(),
+            library.host_id(),
+            source.host_id(),
+            tenant_id,
+        )?;
+        Some(privacy::Evidence::take(&mut sim, &channels, tap)?.inspect(&rules)?)
+    } else {
+        None
+    };
     let traffic = audit::check(
         &sim,
         plan,
@@ -344,5 +366,6 @@ fn run(network: &Network, plan: &Plan, seed: u64, arm: Arm) -> Result<Run, Error
         observation,
         traffic,
         other_live_sessions,
+        privacy,
     })
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use collective_object::Cid;
 use collective_sim::{HostId, ScopedEventKind, Simulator};
 use collective_transport::{CallKind, ContactScope};
 
@@ -52,18 +53,18 @@ fn check_identity(plan: &Plan, observation: &Observation) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_stores(sim: &Simulator, laptop: HostId, observation: &Observation) -> Result<(), Error> {
+pub(super) fn check_stores(sim: &Simulator, owner: HostId, pin: &Cid) -> Result<(), Error> {
     for id in sim.host_ids() {
         let store = sim.host_store(id)?;
         let usage = store.usage_snapshot();
         if !usage.is_within_budget() || usage.has_unflushed_changes {
             return Err("unflushed or over-budget reconnect store".into());
         }
-        if id == laptop
-            && (!store.durable_pinned_cids().contains(&observation.pin)
-                || !store.contains_durable_object(&observation.pin))
+        let pins = store.durable_pinned_cids();
+        if pins.len() != usize::from(id == owner)
+            || (id == owner && (!pins.contains(pin) || !store.contains_durable_object(pin)))
         {
-            return Err("lost offline pin or pinned bytes".into());
+            return Err("unexpected pin set or lost pinned bytes".into());
         }
         for cid in store.durable_object_cids() {
             cid.verify_raw_bytes(
@@ -84,7 +85,7 @@ pub(super) fn check(
     source: HostId,
 ) -> Result<Traffic, Error> {
     check_identity(plan, observation)?;
-    check_stores(sim, laptop, observation)?;
+    check_stores(sim, laptop, &observation.pin)?;
     let scope = plan.inputs.initial.body().subject.scope;
     let forwarder = &plan.inputs.forwarder.body().subject;
     let mut traffic = Traffic::default();
@@ -227,7 +228,7 @@ mod tests {
         // Inject a second listener still able to prove the original contact.
         // The laptop has not seen the move yet; the independent oracle has.
         plan.tenant = Some(plan.inputs.initial.clone());
-        let error = run(&network, &plan, 1000, Arm::Scoped)
+        let error = run(&network, &plan, 1000, Arm::Scoped, false)
             .err()
             .expect("accepted stale listener");
         assert!(error.to_string().contains("false continuity"), "{error}");
@@ -237,7 +238,9 @@ mod tests {
     fn a_correct_replacement_key_cannot_inherit_the_lost_keys_service() {
         let network = direct();
         let plan = Plan::new(network.scope, Case::Reintroduced);
-        let mut sample = run(&network, &plan, 1000, Arm::Fixed).unwrap().observation;
+        let mut sample = run(&network, &plan, 1000, Arm::Fixed, false)
+            .unwrap()
+            .observation;
         let Outcome::Verified(v) = &mut sample.outcome else {
             panic!("replacement was not verified")
         };

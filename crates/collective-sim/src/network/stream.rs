@@ -17,7 +17,7 @@ use super::profile::{NetworkProfile, ResolvedPath};
 use super::queue::{CancelTracker, HostLinkQueues, NetworkDelay};
 use super::tor::TorCircuit;
 use super::transfer::{PreparedCall, TransferLease, TransferRegistrationGuard};
-use super::{ScopedEventKind, SimNetwork};
+use super::{ScopedEventKind, ScopedFrameKind, SimNetwork};
 
 pub(super) enum StreamFault {
     None,
@@ -384,6 +384,15 @@ impl ChunkStream for SimChunkStream {
                             .as_ref()
                             .expect("stream resources present while active"),
                     );
+                    if let Some(session) = res.session {
+                        res.network.capture_frame(
+                            session,
+                            res.call_id,
+                            res.circuit.as_deref(),
+                            ScopedFrameKind::Chunk,
+                            &chunk,
+                        );
+                    }
                     let deliver_fut = Box::pin(async move {
                         res.network
                             .deliver_return_leg(

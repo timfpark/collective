@@ -73,6 +73,11 @@ and pins together from `durable`.
   [scenario observations](../../src/network/scoped/observation.rs) from
   those same commit points, never from intended payload lengths. Keep
   physical topology and observer labels out of handlers and proof checks.
+- [Scoped capture](../../src/network/scoped/observation.rs) is a separate
+  opt-in buffer. Record each offered frame with its actual channel and
+  circuit after mutation but before delivery, including silent drops.
+  Keep these sensitive bytes out of trace details and `Debug`. An offer
+  never replaces the committed `Wire` byte counts.
 
 See the [determinism and lifecycle tests](../../tests/deterministic_sim.rs),
 [network transport tests](../../tests/network_transport.rs),

@@ -16,7 +16,7 @@ mod transfer;
 mod transport;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use collective_runtime::{CancellationToken, ChaCha20Rng, ChaCha20RngSource, Semaphore};
 use collective_transport::{OperationId, PeerHandler, PeerId, ReachabilityMode};
@@ -36,7 +36,10 @@ pub use profile::{
     DEFAULT_JITTER_QUANTUM, DropRate, LinkProfile, NetworkProfile, TorCircuitProfile,
     bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
-pub use scoped::{CircuitAction, ScopedEvent, ScopedEventKind};
+pub use scoped::{
+    CircuitAction, ScopedCapture, ScopedEvent, ScopedEventKind, ScopedFrame, ScopedFrameKind,
+    ScopedLookup,
+};
 pub use telemetry::{
     HostNetworkTelemetry, NetworkTelemetrySnapshot, OperationWireTelemetry, OutboundWireCounter,
 };
@@ -65,6 +68,7 @@ pub(crate) struct SimNetwork {
     scheduler: SimScheduler,
     state: Mutex<SimNetworkState>,
     scoped_events: Option<Mutex<Vec<ScopedEvent>>>,
+    scoped_capture: OnceLock<Mutex<ScopedCapture>>,
 }
 
 /// Host registration parameters passed from [`crate::Simulator`] to
@@ -98,6 +102,7 @@ impl SimNetwork {
             core,
             scheduler,
             scoped_events: (trace_mode == TraceMode::Full).then(Mutex::default),
+            scoped_capture: OnceLock::new(),
             state: Mutex::new(SimNetworkState {
                 next_call_id: 0,
                 next_transfer_id: 0,

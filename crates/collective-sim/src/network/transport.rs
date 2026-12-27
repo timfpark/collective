@@ -26,7 +26,9 @@ use super::transfer::{
     CancelFirstFuture, PreparedCall, RequestOutcomeGuard, StreamOpenOutcomeGuard, TransferPhase,
     TransferPhaseGuard,
 };
-use super::{HostNetworkTelemetry, OperationWireTelemetry, OutboundWireCounter, SimNetwork};
+use super::{
+    HostNetworkTelemetry, OperationWireTelemetry, OutboundWireCounter, ScopedFrameKind, SimNetwork,
+};
 
 /// Simulated runtime-neutral [`PeerTransport`] bound to one simulated host boot
 /// generation (ADRs 0005 and 0006).
@@ -232,7 +234,7 @@ impl SimPeerTransport {
 
             let call_inner = async {
                 let (circuit, validity) =
-                    send_call(&self.network, &prepared, payload.len(), fault.as_ref()).await?;
+                    send_call(&self.network, &prepared, &payload, fault.as_ref()).await?;
                 let response = receive_request(
                     self.network.clone(),
                     prepared,
@@ -321,7 +323,7 @@ impl SimPeerTransport {
 
             let open_inner = async {
                 let (circuit, validity) =
-                    send_call(&self.network, &prepared, payload.len(), fault.as_ref()).await?;
+                    send_call(&self.network, &prepared, &payload, fault.as_ref()).await?;
                 let open =
                     receive_stream(self, prepared, circuit, op, payload, opts.clone(), fault);
                 if let Some(lease) = validity {
@@ -420,7 +422,7 @@ async fn execute_silent_drop(
 async fn send_call(
     network: &Arc<SimNetwork>,
     prepared: &PreparedCall,
-    payload_len: usize,
+    payload: &Bytes,
     fault: Option<&SimFaultAction>,
 ) -> Result<(Option<Arc<TorCircuit>>, Option<SessionValidity>), TransportError> {
     if let Some(SimFaultAction::Fail(err)) = fault {
@@ -428,6 +430,16 @@ async fn send_call(
     }
 
     let circuit = network.ensure_tor_circuit(prepared).await?;
+    let payload_len = payload.len();
+    if let Some(link) = &prepared.connection {
+        network.capture_frame(
+            link.id,
+            prepared.call_id,
+            circuit.as_deref(),
+            ScopedFrameKind::Request,
+            payload,
+        );
+    }
 
     if matches!(fault, Some(SimFaultAction::SilentDrop)) {
         execute_silent_drop(network, prepared, circuit.as_ref(), payload_len as u64).await?;
@@ -693,6 +705,15 @@ async fn send_request_response(
     response: Bytes,
     max_response_bytes: usize,
 ) -> Result<Bytes, TransportError> {
+    if let Some(link) = &prepared.connection {
+        network.capture_frame(
+            link.id,
+            prepared.call_id,
+            circuit.map(Arc::as_ref),
+            ScopedFrameKind::Reply,
+            &response,
+        );
+    }
     let oversized = response.len() > max_response_bytes;
     let wire_bytes = if oversized {
         (max_response_bytes as u64)
@@ -868,6 +889,15 @@ async fn receive_stream(
     };
 
     // Initial stream acceptance return propagation (1/2 RTT, 0 payload bytes).
+    if let Some(link) = &prepared.connection {
+        network.capture_frame(
+            link.id,
+            prepared.call_id,
+            circuit.as_deref(),
+            ScopedFrameKind::Reply,
+            &Bytes::new(),
+        );
+    }
     network
         .deliver_return_leg(
             prepared.transfer_id,
