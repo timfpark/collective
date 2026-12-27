@@ -77,7 +77,7 @@ impl Content {
     }
 
     // Bound scratch space even for inputs that no current writer can accept.
-    fn batches(&self) -> impl Iterator<Item = Cow<'_, [u8]>> {
+    pub(super) fn batches(&self) -> impl Iterator<Item = Cow<'_, [u8]>> {
         const BATCH: usize = 64 * 1024;
         (0..self.len())
             .step_by(BATCH)

@@ -1,6 +1,7 @@
 //! Freeze the public workload and its answers before running any writer.
 //! The flat control, history checks and edit measurements are local, not scorecards.
 
+mod chunks;
 mod fill;
 mod flat;
 mod graph;
@@ -42,6 +43,7 @@ pub(crate) enum Case {
     Million,
     History,
     Fill,
+    Chunks,
     Trees,
 }
 
@@ -54,6 +56,7 @@ impl Case {
             Self::Million => "million",
             Self::History => "history",
             Self::Fill => "fill",
+            Self::Chunks => "chunks",
             Self::Trees => "trees",
         }
     }
@@ -200,6 +203,7 @@ impl Workload {
             }
             Case::History => history::populate(&mut w)?,
             Case::Fill => fill::populate(&mut w)?,
+            Case::Chunks => chunks::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
         }
         w.schedule(case)?;
@@ -240,7 +244,7 @@ impl Workload {
                             }
                             Node::File(file) if file.len() >= 8 * MIB => {
                                 ask(path, Op::Lookup)?;
-                                if case == Case::Fill && path == SCAN {
+                                if matches!(case, Case::Fill | Case::Chunks) && path == SCAN {
                                     ask(path, Op::Read)?;
                                 }
                                 let tail = file.len() - WINDOW;
@@ -365,7 +369,7 @@ struct Corpus {
 
 impl Corpus {
     fn checked(case: Case) -> Result<Self, Error> {
-        if matches!(case, Case::History | Case::Fill) {
+        if matches!(case, Case::History | Case::Fill | Case::Chunks) {
             return Err(format!(
                 "{} is a local corpus case; run filesystem-corpus --case {}",
                 case.name(),
@@ -397,6 +401,7 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
     let (section, control) = match case {
         Case::History => ("history_independence", ready(history::check(&workload))?),
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),
+        Case::Chunks => ("chunking", ready(chunks::check(&workload))?),
         Case::Trees => ("file_trees", trees::local(ready(trees::check(&workload))?)),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };

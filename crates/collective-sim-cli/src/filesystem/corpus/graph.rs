@@ -19,7 +19,7 @@ use collective_object::{
 use collective_storage::LocalStoreError;
 use sha2::{Digest, Sha256};
 
-use super::{Answer, Edit, Error, Node, Op, flat, trees};
+use super::{Answer, Edit, Error, Node, Op, chunks, flat, trees};
 use crate::filesystem::DRAFT;
 
 pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
@@ -33,6 +33,7 @@ pub(super) enum Profile {
     SplitPage,
     Fixed(u8),
     Local(u8),
+    Chunks(chunks::Policy),
     Trees(Option<Grouping>),
 }
 
@@ -45,6 +46,7 @@ impl Profile {
             Self::SplitPage => "public-pages3-local-split-768kib-v1".into(),
             Self::Fixed(p) => format!("public-flat-v0-fixed-{p}pct-v1"),
             Self::Local(p) => format!("public-flat-v0-local-{p}pct-recut-v1"),
+            Self::Chunks(policy) => policy.id(),
             Self::Trees(None) => "public-flat-v0-fixed-64kib-v1".into(),
             Self::Trees(Some(Grouping::Fixed)) => "public-file-index-fixed16-64kib-v1".into(),
             Self::Trees(Some(Grouping::Anchored)) => {
@@ -57,6 +59,7 @@ impl Profile {
         match self {
             Self::Flat => MAX_DATA_BYTES,
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
+            Self::Chunks(policy) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
             _ => pages::TARGET,
         }
@@ -64,12 +67,13 @@ impl Profile {
 
     pub fn page_capacity(self) -> Option<usize> {
         match self {
-            Self::Flat | Self::Fixed(_) | Self::Local(_) | Self::Trees(_) => None,
+            Self::Flat | Self::Fixed(_) | Self::Local(_) | Self::Chunks(_) | Self::Trees(_) => None,
             Self::Packed | Self::GrowPart | Self::SplitPage => Some(pages::CAPACITY),
         }
     }
 
-    pub fn parts(self, length: usize) -> usize {
+    /// Count at the fixed stride only. Content-defined capacity requires a scan.
+    pub fn fixed_parts(self, length: usize) -> usize {
         if length <= MAX_INLINE_BYTES {
             0
         } else {
@@ -101,6 +105,8 @@ impl Profile {
                 let bytes = content.range(0..content.len());
                 let file = if bytes.len() <= MAX_INLINE_BYTES {
                     File::inline(&bytes)?
+                } else if let Self::Chunks(policy) = self {
+                    chunks::encode(policy, store, &bytes)?
                 } else {
                     let parts = bytes
                         .chunks(self.target())
@@ -376,9 +382,11 @@ impl Graph {
         Ok(match op {
             Op::Lookup => match reader.resolve(path).await {
                 Ok(Resolved::File(file)) => {
-                    if !matches!(self.profile, Profile::GrowPart | Profile::Local(_))
-                        && file.parts().len()
-                            != self.profile.parts(usize::try_from(file.byte_len())?)
+                    if !matches!(
+                        self.profile,
+                        Profile::GrowPart | Profile::Local(_) | Profile::Chunks(_)
+                    ) && file.parts().len()
+                        != self.profile.fixed_parts(usize::try_from(file.byte_len())?)
                     {
                         return Err(format!("unexpected part count at {path}").into());
                     }

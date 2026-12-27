@@ -132,6 +132,14 @@ separate the difference between reachable maps from all encoder work.
 The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs) pin the
 inputs.
 
+For [content-defined cuts](../external/filesystem-corpus.md#comparing-content-defined-cuts),
+use [`chunks::Policy`](../../src/filesystem/corpus/chunks/cutter.rs) for
+matched bounds and [`chunks::evaluate`](../../src/filesystem/corpus/chunks.rs)
+for replayed, gated graphs. Count actual streamed cuts before encoding,
+not file length divided by the target. The editor receives only the old
+graph and splice. Keep [aligned suffix reuse](../../src/filesystem/corpus/chunks/measure.rs)
+separate from retained CIDs, especially for repeated bytes.
+
 The [tree trial](../../src/filesystem/corpus/trees.rs) shares one ordered
 leaf sequence across policies and keeps each prior index for splices.
 [Measure](../../src/filesystem/corpus/trees/measure.rs) actual encodes
