@@ -18,6 +18,9 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 mod support;
 use support::{Endpoint, Reply, poll};
 
+#[path = "client/streams.rs"]
+mod streams;
+
 const GET: OperationId = OperationId::from_static("v1.object.get");
 static ADDRESS: EndpointDescriptor =
     EndpointDescriptor::from_static(TransportKind::Tor, b"\xffopaque\r\naddress");

@@ -14,7 +14,7 @@ a crate.
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore`, checks storage budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces and routes bounded requests and chunked byte streams. |
 | [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, and verified replication between peers. Includes an opt-in first-peer search for experiments. |
-| [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Sends and serves bounded HTTP/1.1 peer requests over supplied streams and provides loopback TCP connections. |
+| [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Sends and serves bounded HTTP/1.1 peer calls and opt-in bulk transfers over supplied streams. Provides loopback TCP for the request-only preview. |
 | [`collective-sim`](./collective-sim/README.md) | `implementation` | `deterministic` | Simulates time, task scheduling, storage, and peer traffic for repeatable experiments. |
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
 | [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Joins, lists verified directories in, reads verified files from, and shares confirmed public directory snapshots over loopback, standalone or with an explicit foreground host and account-local control. |
