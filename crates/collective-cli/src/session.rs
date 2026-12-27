@@ -6,6 +6,7 @@ mod prompt;
 mod reader;
 mod registry;
 mod share;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,7 @@ use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
 pub(super) use reader::Action;
 use registry::Selection;
+use status::Status;
 
 pub(super) const STORE_BYTES: u64 = 16 * 1024 * 1024;
 const STATUS: u8 = 1;
@@ -178,8 +180,6 @@ fn run_in(
                 let receipt = client.commit().await??;
                 if let Operation::Join(link) = &operation {
                     reader::report(link, &receipt, None)?;
-                } else if !receipt.is_empty() {
-                    return Err(Error::Unknown);
                 }
                 return Ok(None);
             }
@@ -198,6 +198,8 @@ fn run_in(
         writeln!(io::stderr(), "Connections closed. Sessions discarded: {count}.")?;
         if let Some(stop) = result? {
             stop.acknowledge().await?;
+        } else if let Operation::Join(link) = &operation {
+            writeln!(io::stderr(), "{}", reader::left(&link.available_alias(&[])))?;
         }
         Ok(None)
     })
@@ -261,8 +263,6 @@ struct Session {
 enum Binding {
     Reader(reader::Joined),
     Share(PublicLink),
-    #[cfg(test)]
-    Fixture,
 }
 
 trait Handlers {
@@ -311,6 +311,7 @@ struct Sessions<F> {
     foreground: Option<Host>,
     reader: Slot,
     share: Slot,
+    leave: Notify,
     withdraw: Notify,
     handlers: F,
 }
@@ -335,6 +336,7 @@ impl<F: Handlers> Sessions<F> {
             foreground,
             reader: Slot::default(),
             share: Slot::default(),
+            leave: Notify::new(),
             withdraw: Notify::new(),
             handlers,
         })
@@ -351,7 +353,7 @@ impl<F: Handlers> Sessions<F> {
         } else if let Owner::Standalone(role) = self.owner {
             let receipt = self.activate(role, input, None).await??;
             if let Operation::Join(link) = operation {
-                let status = registry::Status::for_reader(root).await?;
+                let status = Status::for_reader(root, self).await?;
                 reader::report(link, &receipt, Some(status.share))?;
                 return prompt::run(root, self).await;
             }
@@ -361,22 +363,7 @@ impl<F: Handlers> Sessions<F> {
 
     async fn handle(&self, request: Request<'_>) -> io::Result<Response> {
         let reply = match request {
-            Request::Command(STATUS, []) => {
-                let mut status = vec![
-                    self.owner.tag(),
-                    slot_status(&self.reader),
-                    slot_status(&self.share),
-                ];
-                if let Ok(slot) = self.share.try_read()
-                    && let Some(Session {
-                        binding: Binding::Share(link),
-                        ..
-                    }) = &*slot
-                {
-                    status.extend_from_slice(link.to_string().as_bytes());
-                }
-                Ok(status)
-            }
+            Request::Command(STATUS, []) => self.status().await,
             Request::Command(STOP, [owner]) if *owner == self.owner.tag() => {
                 return Ok(Response::Stop);
             }
@@ -384,7 +371,7 @@ impl<F: Handlers> Sessions<F> {
             Request::Command(STATUS | STOP | UNSERVE, _) => Err(Rejection::Malformed),
             Request::Command(READER_ACTION, input) => match Action::decode(input) {
                 Some(Action::Open(_)) | None => Err(Rejection::Malformed),
-                Some(action) => return Ok(self.dispatch(&action).await),
+                Some(action) => return self.dispatch(&action).await,
             },
             Request::Open(input) => return self.open(input).await,
             Request::Stage(op, input, confirm) if self.owner == Owner::Host => {
@@ -405,27 +392,53 @@ impl<F: Handlers> Sessions<F> {
         Ok(Response::Reply(reply))
     }
 
-    async fn dispatch(&self, action: &Action) -> Response {
+    async fn dispatch(&self, action: &Action) -> io::Result<Response> {
         if action.needs_network() && tor_only() {
-            return Response::Reply(Err(Rejection::TorOnly));
+            return Ok(Response::Reply(Err(Rejection::TorOnly)));
         }
         let Ok(slot) = self.reader.try_read() else {
-            return Response::Reply(Err(Rejection::Conflict));
+            return Ok(Response::Reply(Err(Rejection::Conflict)));
         };
         let Some(Session {
             host,
             binding: Binding::Reader(reader),
         }) = &*slot
         else {
-            return Response::Reply(Err(Rejection::NotJoined));
+            return Ok(Response::Reply(Err(Rejection::NotJoined)));
         };
         if reader.alias != action.alias() {
-            return Response::Reply(Err(Rejection::NotJoined));
+            return Ok(Response::Reply(Err(Rejection::NotJoined)));
         }
-        if matches!(action, Action::Leave(_)) && self.owner == Owner::Standalone(Role::Reader) {
-            return Response::Stop;
+        if matches!(action, Action::Leave(_)) {
+            if self.owner == Owner::Standalone(Role::Reader) {
+                return Ok(Response::Stop);
+            }
+            drop(slot);
+            if !Self::clear(&self.reader, &self.leave).await {
+                return Ok(Response::Reply(Err(Rejection::NotJoined)));
+            }
+            let share = slot_status(&self.share);
+            writeln!(io::stderr(), "Reader left | {}", status::sharing(share))?;
+            return Ok(Response::Reply(Ok(vec![share])));
         }
-        self.handlers.read(host, reader, action).await
+        tokio::select! {
+            biased;
+            () = self.leave.notified() => Ok(Response::Reply(Err(Rejection::NotJoined))),
+            response = self.handlers.read(host, reader, action) => Ok(response),
+        }
+    }
+
+    // Cancel work borrowing the slot before waiting for exclusive access.
+    // Keep the reservation through teardown, without touching the other role.
+    async fn clear(slot: &Slot, cancel: &Notify) -> bool {
+        cancel.notify_waiters();
+        let mut slot = slot.write().await;
+        let Some(session) = slot.take() else {
+            return false;
+        };
+        session.host.shutdown();
+        session.host.wait_idle().await;
+        true
     }
 
     async fn activate(
@@ -456,7 +469,7 @@ impl<F: Handlers> Sessions<F> {
         };
         let receipt = match &session.binding {
             Binding::Reader(reader) => reader.receipt(slot_status(&self.share)),
-            _ => Vec::new(),
+            Binding::Share(_) => Vec::new(),
         };
         if self.owner == Owner::Host {
             let notice = match role {

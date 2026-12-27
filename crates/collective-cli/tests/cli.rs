@@ -52,6 +52,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     assert!(help.contains("foreground host"));
     assert!(help.contains("open <public-link> <path>"));
     assert!(help.contains("open <alias>/<path>"));
+    assert!(help.contains("leave <alias>"));
     assert!(help.contains("serve <directory>"));
     assert!(help.contains("unserve"));
     assert_eq!(run("help"), help);
@@ -89,6 +90,14 @@ fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
     for command in ["host", "status", "stop", "unserve"] {
         assert_rejected(&[command, "not-for-display"], "additional arguments");
         assert_rejected(&[command, "--tor-only"], "additional arguments");
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for args in [
+        &["leave"][..],
+        &["leave", "not-for-display/page"],
+        &["leave", "not-for-display", "another"],
+    ] {
+        assert_rejected(args, "leave <alias>");
     }
 }
 

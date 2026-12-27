@@ -47,13 +47,14 @@ mkdir "$HOME/collective-preview" &&
   keep one temporary reader.
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
 - `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
+- `leave <alias>` (Linux and macOS): close only the named reader.
 - `serve <directory>` (Linux and macOS): review one snapshot and decide
   whether to share it.
 - `unserve` (Linux and macOS): withdraw the share, not the reader or host.
-- `status` (Linux and macOS): check this account's sessions.
+- `status` (Linux and macOS): see who owns each session and what is shared.
 - `stop` (Linux and macOS): close this account's sessions.
 
-Help, version, status, unserve and stop write results to standard output.
+Help, version, status, leave, unserve and stop write shell results to standard output.
 `serve` writes only the public link there, and `open` writes only file
 bytes there. Prompts, join details and diagnostics go to standard error.
 Normal completion exits `0`. Invalid input and unavailable commands exit
@@ -75,16 +76,39 @@ collective stop
 collective status
 ```
 
-`stop` waits for work to end and connections to close. If nothing is
-running, `status` and `stop` both report `Stopped` without starting a host.
-Ctrl-C in the owning terminal, termination (`SIGTERM`) or terminal loss
-(`SIGHUP`) also ends the host (interruption exits `130`). Starting again
-restores no data or permissions.
+A second host reports a conflict (exit `1`). Starting again restores no
+data or permissions.
 
-A second host reports a conflict (exit `1`). If control is unsafe, stale
-or lost, expect `UNKNOWN: check the owning terminal` (exit `1`), **not**
-confirmation that the host stopped. Check that terminal before retrying.
-The command will not take over a stale socket or replay a request.
+## Check participation and stop just what you intend
+
+Run `collective status` in a shell or type `status` at `reader>`. An idle
+foreground host is still running. Without a host, `join` and `serve` each
+own their session in a separate terminal. `Stopped` means neither a host
+nor a standalone session is running for this account.
+
+Compare the joined name and root with the **served snapshot** and peer
+listener. Only that confirmed snapshot is available to others, even if
+you joined a different one under the same name. The reader's evictable
+RAM cache shows bytes used and its 16 MiB limit, **not** the size of a
+share or a promise of offline access. This preview keeps no offline
+copies, donates 0 B and makes no announcements.
+
+| Action | What ends |
+| --- | --- |
+| `collective leave town` or `leave town` at `reader>` | Cancel reads and discard the reader's name, peer hints and cache. End standalone `join`, not a host or share. End of input at the prompt also leaves. |
+| `collective unserve` | Close the public listener and connections and discard the snapshot. The reader can still use cached files. |
+| Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or **both roles** if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
+| `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
+
+`status` and `leave` neither contact peers nor start a host. A wrong name
+or repeated `leave` reports `Not joined` (exit `1`) without changing
+anything. If local control is unsafe, stale or lost, expect
+`UNKNOWN: check the owning terminal` (exit `1`), **not** confirmation of
+shutdown. Check that terminal and `status` before retrying. The command
+will not take over a stale socket or replay a request.
+
+Stopping requires no uninstall. It does not remove source files, redirected
+output or copies held by others. Other accounts keep their sessions.
 
 ## Share a directory and withdraw it
 
@@ -136,7 +160,8 @@ is fetched. No files, subdirectories or peer addresses are saved to disk.
   participation. A failed command shows its exit code and leaves the
   prompt open. Type `leave town` or end input to close the reader.
 - **With a host**, `join` returns to your shell. The host keeps the
-  reader until stopped. Closing the calling tab does not end it.
+  reader until `collective leave town` or host exit. Closing the calling
+  tab does not end it.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.

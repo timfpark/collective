@@ -183,30 +183,43 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
 #[tokio::test]
 async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
     let (root, objects) = snapshot();
+    let root_bytes = objects[&root].len();
     let expected = vec![root.clone(), page(&root, &objects)];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let mut reader = dir.spawn(&join(&root, "town", peer));
         check_notice(&reader.prompt(), &root, false, false);
+        let status = dir.ok("status");
+        for field in [
+            "Standalone reader",
+            &format!("Joined town at {root}"),
+            &format!("{root_bytes} B used / {STORE_BYTES} B limit"),
+            "Network: Direct (loopback only; not anonymous)",
+            "Peer listener: none | Serving: nothing",
+        ] {
+            assert!(status.contains(field), "{status}");
+        }
+        assert!(!status.contains("page-07"));
         dir.conflict(&join(&root, "Town", peer));
         assert_eq!(dir.ok("ls town"), format!("cached {root}\n"));
         let (_, failure) = dir.spawn("open town/no.txt").finish(3);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
         input
-            .write_all(b"open town/no.txt\nleave not-for-display\n\xff\n")
+            .write_all(b"status\nopen town/no.txt\nleave not-for-display\nleave\n\xff\n")
             .unwrap();
         input.write_all(&[b'x'; 5000]).unwrap();
         input
             .write_all(b"leave town\nopen town/page-07.txt\nleave town\n")
             .unwrap();
         let (out, log) = reader.finish(0);
-        assert_eq!(out, "1890\n");
+        assert_eq!(out, format!("{status}1890\n"));
+        assert!(log.contains("Left town.") && log.contains("hints and cache discarded"));
         assert!(
             log.contains(&format!("{} (exit 3)", failure.trim())),
             "{log}"
         );
         assert!(log.contains("Not joined") && log.contains("exit 1"));
-        assert_eq!(log.matches("exit 2").count(), 2);
+        assert_eq!(log.matches("exit 2").count(), 3);
         assert!(dir.ok("status").starts_with("Stopped."));
         assert!(
             fs::read_dir(dir.0.join("a/reader"))
@@ -222,7 +235,7 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
 #[tokio::test]
 async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_reader() {
     let (root, objects) = snapshot();
-    let expected = vec![root.clone(), page(&root, &objects)];
+    let expected = vec![root.clone(), page(&root, &objects), root.clone()];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
         let host = dir.spawn("host");
@@ -231,6 +244,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         let (out, notice) = dir.spawn(&join(&root, "town", peer)).finish(0);
         assert!(out.is_empty());
         check_notice(&notice, &root, true, true);
+        let cold = dir.ok("status");
         let mut connection = TcpStream::connect(share).unwrap();
         connection.set_read_timeout(Some(WAIT)).unwrap();
         let mut reply = [0];
@@ -248,6 +262,12 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
             dir.ok("status")
                 .contains("Reader: joined | Serving: 1 snapshot")
         );
+        dir.ok("leave town");
+        let status = dir.ok("status");
+        assert!(status.contains("Reader: none | Serving: 1 snapshot"));
+        assert!(!status.contains("town") && !status.contains(&root.to_text()));
+        dir.spawn(&again).finish(0);
+        assert_eq!(dir.ok("status"), cold);
         dir.ok("stop");
         assert_eq!(connection.read(&mut reply).unwrap(), 0);
         let (stdout, log) = host.finish(0);
@@ -260,7 +280,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         assert!(fs::read_dir(dir.0.join("a/host")).unwrap().next().is_none());
     })
     .await;
-    assert_eq!(recorded, (1, expected));
+    assert_eq!(recorded, (2, expected));
 }
 
 #[tokio::test]
@@ -284,6 +304,10 @@ async fn an_empty_root_does_not_invent_a_file_suggestion() {
         let notice = client.prompt();
         assert!(notice.contains(&format!("Joined empty at {root} (root verified)")));
         assert!(!notice.contains("Try:"));
+        assert!(
+            dir.ok("status")
+                .contains(&format!("Joined empty at {root}"))
+        );
         drop(client.0.as_mut().unwrap().stdin.take());
         client.finish(0);
     })

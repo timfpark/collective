@@ -39,18 +39,16 @@ impl Handlers for Fixtures {
             return Preview.prepare(role, input, parent).await;
         }
         let host = engine(parent, None)?;
-        let bytes = fixture(role, input, &host).await?;
-        Ok((
-            Session {
-                host,
-                binding: Binding::Fixture,
-            },
-            bytes,
-        ))
+        let binding = fixture(role, input, &host).await?;
+        Ok((Session { host, binding }, PRIVATE.len() as u64))
     }
 
     async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
-        // Only the listing is a stand-in. File reads use the real reader.
+        if matches!(action, Action::Open(path) if path == "fixture/pending") {
+            let _reading = UnixStream::connect("reading").unwrap();
+            return pending().await;
+        }
+        // Real snapshots use the file reader. Only listings are a stand-in.
         if !matches!(action, Action::List(_)) {
             return Preview.read(host, reader, action).await;
         }
@@ -63,7 +61,7 @@ impl Handlers for Fixtures {
     }
 }
 
-async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Rejection> {
+async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<Binding, Rejection> {
     let usage = session.store().storage_usage().await.unwrap();
     assert_eq!(usage.live_bytes(), 0);
     assert_eq!(usage.budget_bytes, STORE_BYTES);
@@ -77,19 +75,26 @@ async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Reject
         .await
         .unwrap();
     match input {
-        REJECT => return Err(Rejection::Failed),
-        b"wait" => return pending().await,
-        b"listener" if role == Role::Share => {
+        REJECT => Err(Rejection::Failed),
+        b"wait" => pending().await,
+        PRIVATE if role == Role::Reader => Ok(Binding::Reader(reader::Joined {
+            alias: "fixture".into(),
+            root: cid,
+            first_file: None,
+        })),
+        PRIVATE | b"listener" if role == Role::Share => {
             // A real loopback listener and an in-flight connection, scoped to
             // the share. Give the test the port out of band, never in logs.
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
-            let port = listener.local_addr().unwrap().port();
-            UnixStream::connect("notice")
-                .unwrap()
-                .write_all(&port.to_be_bytes())
-                .unwrap();
+            let address = listener.local_addr().unwrap();
+            if input == b"listener" {
+                UnixStream::connect("notice")
+                    .unwrap()
+                    .write_all(&address.port().to_be_bytes())
+                    .unwrap();
+            }
             drop(
                 session
                     .spawn_background(async move {
@@ -99,11 +104,12 @@ async fn fixture(role: Role, input: &[u8], session: &Host) -> Result<u64, Reject
                     })
                     .unwrap(),
             );
+            Ok(Binding::Share(
+                PublicLink::new(cid, "fixture", address).unwrap(),
+            ))
         }
-        PRIVATE => {}
-        _ => return Err(Rejection::Malformed),
+        _ => Err(Rejection::Malformed),
     }
-    Ok(PRIVATE.len() as u64)
 }
 
 #[test]
@@ -225,8 +231,11 @@ impl Running {
     fn finish(self, expected: i32) -> (String, String) {
         let (bytes, stderr) = self.finish_bytes(expected);
         let stdout = String::from_utf8(bytes).unwrap();
-        for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
+        for marker in ["not-for-display", "collective://", "cid?"] {
             assert!(!stdout.contains(marker));
+        }
+        for line in stdout.lines().filter(|line| line.contains("127.0.0.1")) {
+            assert!(line.starts_with("Peer listener: 127.0.0.1:"), "{line}");
         }
         (stdout, stderr)
     }
@@ -312,10 +321,17 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
         assert!(dir.ok(command).starts_with("Stopped."));
         assert!(!dir.0.join("a").exists());
     }
+    assert!(dir.spawn("leave town").finish(1).1.contains("Not joined"));
+    assert!(!dir.0.join("a").exists());
     let host = dir.spawn("host");
     dir.wait_status("Foreground host");
     let idle = dir.ok("status");
     for field in [
+        "Foreground host (idle)",
+        "Cache: evictable RAM only",
+        "0 B used",
+        "Offline copies: none",
+        "Network: inactive",
         "Donated: 0 B",
         "Peer listener: none",
         "Serving: nothing",
@@ -441,6 +457,48 @@ fn standalone_owners_have_separate_lifetimes_and_stop_reaches_both() {
     separate.finish(0);
 }
 
+#[tokio::test]
+async fn leave_cancels_pending_reads_only_for_the_selected_account() {
+    let other = PrivateDir::new();
+    let unrelated = other.spawn("reader");
+    other.wait_status("Reader: joined");
+    let before = other.ok("status");
+    for attached in [false, true] {
+        let dir = PrivateDir::new();
+        let owner = if attached {
+            let host = dir.spawn("host");
+            dir.wait_status("Foreground host");
+            dir.ok("reader");
+            host
+        } else {
+            dir.spawn("reader")
+        };
+        dir.wait_status("Reader: joined");
+        let notice = tokio::net::UnixListener::bind(dir.0.join("reading")).unwrap();
+        let mut read = dir.spawn("open fixture/pending");
+        let _started = tokio::time::timeout(WAIT, notice.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dir.spawn("leave other").finish(1).1.contains("Not joined"));
+        assert!(!read.exited());
+        dir.ok("leave fixture");
+        if attached {
+            let (out, err) = read.finish(1);
+            assert!(out.is_empty() && err.contains("Not joined"));
+            assert!(dir.ok("status").contains("Foreground host (idle)"));
+            dir.ok("stop");
+        } else {
+            unknown(read);
+        }
+        owner.finish(0);
+        assert!(dir.ok("status").starts_with("Stopped."));
+        assert_eq!(other.ok("status"), before);
+    }
+    other.ok("stop");
+    unrelated.finish(0);
+}
+
 #[test]
 fn racing_starts_get_one_owner_and_one_conflict() {
     for operation in ["host", "reader", "share"] {
@@ -508,6 +566,62 @@ async fn stop_requires_both_an_acknowledgement_and_endpoint_release() {
     }
 }
 
+#[tokio::test]
+async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
+    for attached in [false, true] {
+        let dir = PrivateDir::new();
+        let root = dir.0.join("a");
+        crate::control::directory(&root, true).unwrap().unwrap();
+        let (owner, name) = if attached {
+            (Owner::Host, "host")
+        } else {
+            (Owner::Standalone(Role::Reader), "reader")
+        };
+        let server = crate::control::Server::bind(&root.join(name), false)
+            .await
+            .unwrap();
+        let sessions = Sessions::new(owner, Fixtures).unwrap();
+        sessions
+            .activate(Role::Reader, PRIVATE, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let client = dir.spawn("leave fixture");
+        let reply = tokio::time::timeout(
+            WAIT,
+            server.serve(async |request| {
+                if let Request::Command(READER_ACTION, b"leave fixture") = request {
+                    return Ok(Response::Stop);
+                }
+                sessions.handle(request).await
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if attached {
+            server.close().unwrap();
+            drop(reply);
+            unknown(client);
+            assert!(!root.join("reader").exists());
+        } else {
+            reply.acknowledge().await.unwrap();
+            unknown(client);
+            server.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_role_flag_without_checked_details_is_not_a_status_report() {
+    for reply in [&[0, 1, 0][..], &[0, 0, 1], &[0, 0, 2, 42], &[0, 1, 1, 0]] {
+        assert!(matches!(
+            Status::default().include(Owner::Host, reply),
+            Err(Error::Unknown)
+        ));
+    }
+}
+
 #[test]
 fn a_stale_reader_cannot_prevent_stopping_a_reachable_share() {
     let dir = PrivateDir::new();
@@ -528,7 +642,7 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
     let path = dir.0.join("a/host/control.sock");
     fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
     let uncertain = || {
-        for command in ["host", "status", "stop", "reader", "share"] {
+        for command in ["host", "status", "leave fixture", "stop", "reader", "share"] {
             unknown(dir.spawn(command));
         }
     };

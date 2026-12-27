@@ -81,9 +81,11 @@ on this machine. For repeated reads, `collective join <link>` keeps a reader
 in memory at a prompt (`open <alias>/<path>`) or in an explicitly started
 foreground `collective host` (`collective open <alias>/<path>`). `join` and
 `serve` stay in the foreground unless you already started `collective host`.
-Check sessions with `collective status` and end them with `collective stop` or
-Ctrl-C in the owning terminal. Reading donates no space and serves nothing.
-Directory listings are not available yet.
+`collective status` shows who owns each session and what others can fetch.
+`collective leave <alias>` closes just the reader, even if you are sharing
+the same snapshot. Ctrl-C ends what that terminal owns; `collective stop`
+ends all sessions for your account. Reading donates no space and serves
+nothing. Directory listings are not available yet.
 
 ## Repository layout
 

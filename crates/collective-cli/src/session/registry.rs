@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 
-use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP, UNSERVE, share};
+use super::{
+    Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
+    UNSERVE, reader, share, status,
+};
 use crate::control::{self, Attachment, Rejection, Server};
-use crate::link::PublicLink;
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
 const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
@@ -70,7 +72,9 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             Operation::OneShot(..) => Ok(Selection::Open(None)),
             Operation::Reader(_) => Err(Rejection::NotJoined.into()),
             Operation::Unserve => Ok(Selection::Output(NOT_SERVING.into())),
-            _ => Ok(Selection::Output(STOPPED.into())),
+            Operation::Status => Ok(Selection::Output(Status::default().display().into_bytes())),
+            Operation::Stop => Ok(Selection::Output(STOPPED.into())),
+            _ => Err(Error::Unknown),
         };
     };
 
@@ -126,7 +130,12 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             } else {
                 Owner::Standalone(Role::Reader)
             };
-            let client = Attachment::connect(&root.join(owner.directory())).await?;
+            let dir = root.join(owner.directory());
+            if matches!(action, Action::Leave(_)) {
+                // As for stop, keep the account gate through endpoint release.
+                return leave(&dir, &status, action).await;
+            }
+            let client = Attachment::connect(&dir).await?;
             drop(gate);
             if matches!(action, Action::Open(_)) {
                 return Ok(Selection::Open(Some((client, owner))));
@@ -169,6 +178,23 @@ async fn stop(dir: &Path, owner: Owner) -> Result<bool, Error> {
     Ok(true)
 }
 
+async fn leave(dir: &Path, status: &Status, action: &Action) -> Result<Selection, Error> {
+    let reply = control::request(dir, READER_ACTION, &action.encode()).await?;
+    let (owner, share) = match (status.host, reply.as_deref()) {
+        (true, Ok([share @ 0..=2])) if control::occupied(dir)? => {
+            ("Foreground host still running.", *share)
+        }
+        (false, Ok([])) if !control::occupied(dir)? => ("Standalone join ended.", status.share),
+        (_, Err(Rejection::NotJoined)) => return Err(Rejection::NotJoined.into()),
+        _ => return Err(Error::Unknown),
+    };
+    let left = reader::left(action.alias());
+    let sharing = status::sharing(share);
+    Ok(Selection::Output(
+        format!("{left}\n{owner} {sharing}\n").into_bytes(),
+    ))
+}
+
 async fn unserve(root: &Path) -> Result<Selection, Error> {
     let host = root.join(Owner::Host.directory());
     let message = if control::occupied(&host)? {
@@ -195,23 +221,22 @@ async fn unserve(root: &Path) -> Result<Selection, Error> {
     ))
 }
 
-#[derive(Default)]
-pub(super) struct Status {
-    host: bool,
-    reader: u8,
-    pub(super) share: u8,
-    link: Option<PublicLink>,
-}
-
 impl Status {
-    /// A standalone reader knows its own state. Check the independent share
-    /// at reporting time, not just before starting a potentially slow join.
-    pub(super) async fn for_reader(root: &Path) -> Result<Self, Error> {
+    /// Use the prompt's own reader and check the independent share at
+    /// reporting time, not just before starting a potentially slow join.
+    pub(super) async fn for_reader(
+        root: &Path,
+        sessions: &Sessions<impl Handlers>,
+    ) -> Result<Self, Error> {
         let _gate = account_lock(root, false).await?.ok_or(Error::Unknown)?;
-        let mut status = Self {
-            reader: 1,
-            ..Self::default()
-        };
+        if control::occupied(&root.join(Owner::Host.directory()))?
+            || !control::occupied(&root.join(sessions.owner.directory()))?
+        {
+            return Err(Error::Unknown);
+        }
+        let mut status = Self::default();
+        let reply = sessions.status().await.map_err(|_| Error::Unknown)?;
+        status.include(sessions.owner, &reply)?;
         status.check(root, Owner::Standalone(Role::Share)).await?;
         Ok(status)
     }
@@ -223,70 +248,5 @@ impl Status {
             self.include(owner, &reply.map_err(|_| Error::Unknown)?)?;
         }
         Ok(())
-    }
-
-    fn include(&mut self, owner: Owner, reply: &[u8]) -> Result<(), Error> {
-        let &[tag, reader @ 0..=2, share @ 0..=2, ref details @ ..] = reply else {
-            return Err(Error::Unknown);
-        };
-        if tag != owner.tag() || self.host {
-            return Err(Error::Unknown);
-        }
-        match owner {
-            Owner::Host if self.reader == 0 && self.share == 0 => {
-                self.host = true;
-                self.reader = reader;
-                self.share = share;
-            }
-            Owner::Standalone(Role::Reader) if reader != 0 && share == 0 => self.reader = reader,
-            Owner::Standalone(Role::Share) if share != 0 && reader == 0 => self.share = share,
-            _ => return Err(Error::Unknown),
-        }
-        if !details.is_empty() {
-            if share != 1 {
-                return Err(Error::Unknown);
-            }
-            let text = str::from_utf8(details).map_err(|_| Error::Unknown)?;
-            self.link = Some(text.parse().map_err(|_| Error::Unknown)?);
-        }
-        Ok(())
-    }
-
-    pub(super) fn display(&self) -> String {
-        let owner = if self.host {
-            "Foreground host"
-        } else if self.reader != 0 || self.share != 0 {
-            "Standalone"
-        } else {
-            return STOPPED.into();
-        };
-        let reader = match self.reader {
-            1 => "joined",
-            2 => "joining",
-            _ => "none",
-        };
-        let share = sharing(self.share);
-        let mut status = format!(
-            "DRAFT PUBLIC | {owner} | Reader: {reader} | {share}\n\
-             Control: this account only | Donated: 0 B | Announcing: no\n"
-        );
-        if let Some(link) = &self.link {
-            status.push_str(&format!(
-                "{} at {} | Peer listener: {} (direct loopback only; not anonymous)\n\
-                 Until 'collective unserve' or the owning terminal exits.\n",
-                link.available_alias(&[]),
-                link.root(),
-                link.peer()
-            ));
-        }
-        status
-    }
-}
-
-pub(super) fn sharing(state: u8) -> &'static str {
-    match state {
-        1 => "Serving: 1 snapshot",
-        2 => "Peer listener: none | Serving: pending",
-        _ => "Peer listener: none | Serving: nothing",
     }
 }

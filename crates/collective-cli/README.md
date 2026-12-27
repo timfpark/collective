@@ -17,7 +17,9 @@ macOS it verifies files over loopback HTTP — once from a link or using a
 joined reader at a prompt or in an explicit foreground host — and can
 serve one confirmed directory snapshot. The outbound-only reader and the
 share have separate in-memory stores, whether standalone or owned by an
-explicit foreground host. Private local control coordinates sessions per
+explicit foreground host. `status` reports both roles. `leave` closes
+only the reader and `unserve` withdraws only the share.
+Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
 Directory listings are not available yet.
 
