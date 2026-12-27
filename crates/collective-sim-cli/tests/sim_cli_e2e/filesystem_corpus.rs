@@ -215,6 +215,100 @@ fn history_gate_distinguishes_valid_reads_from_identical_editions() {
 }
 
 #[test]
+#[ignore = "opt-in FSX-04 full edit sequence at four initial fills"]
+fn fill_pairs_measure_real_edits_and_charge_publication_separately() {
+    let report = pinned(
+        &run(&["--case=fill"]),
+        "ffe7f0156ce09f74c21d42f35691780eeac0b9d60d3390f2436b536203c3ec90",
+    );
+    let experiment = report.obj()["fill_factors"].obj();
+    assert!(experiment["expectations_met"].as_bool());
+    let profiles = experiment["profiles"].arr();
+    assert_eq!(profiles.len(), 8);
+    let mib = 1_u64 << 20;
+    for (fill, stride) in [(50, 524_288), (75, 786_432), (90, 943_718), (100, mib)] {
+        for local in [false, true] {
+            let profile = profiles
+                .iter()
+                .find(|p| {
+                    p.obj()["initial_fill_percent"].as_u64() == fill
+                        && (p.obj()["part_update"].as_str() == "local") == local
+                })
+                .unwrap();
+            let policy = profile.obj();
+            assert_eq!(policy["control"].as_bool(), !local && fill == 100);
+            assert_eq!(policy["part_target_bytes"].as_u64(), stride);
+            assert!(policy["eligible"].as_bool() && policy["history_independent"].as_bool());
+            for (left, right) in [
+                ("fresh:grown", "published:grown"),
+                ("grown", "published:overwritten"),
+                ("original", "published:undo"),
+                ("insert", "published:delete"),
+                ("overwrite", "published:overwrite-via-insert"),
+            ] {
+                let pair = comparison(policy, left, right);
+                assert_eq!(pair["left_root"], pair["right_root"]);
+                assert!(pair["reachable_bytes_equal"].as_bool());
+            }
+            let limit = checkpoint(profile, "parts-257");
+            assert_eq!(limit["status"].as_str(), "unsupported");
+            assert_eq!(limit["required"].as_u64(), (257 * mib).div_ceil(stride));
+            assert!(!limit.contains_key("published"));
+
+            let row = |id| checkpoint(profile, id);
+            let original = row("original")["published"].obj();
+            let parts = original["parts"].arr();
+            let count = (8 * mib).div_ceil(stride);
+            assert_eq!(parts.len() as u64, count);
+            let overwrite = row("overwrite")["published"].obj()["delta"].obj();
+            assert_eq!(overwrite["retained_cids"].as_u64(), count - 1);
+            assert_eq!(overwrite["retained_bytes"].as_u64(), 8 * mib - stride);
+            assert_eq!(overwrite["new_unique_data_bytes"].as_u64(), stride + 31);
+            for id in ["prepend", "insert"] {
+                let published = row(id)["published"].obj();
+                assert_eq!(published["delta"].obj()["retained_bytes"].as_u64(), 0);
+                assert_eq!(
+                    published["work"].obj()["bytes_scanned"].as_u64(),
+                    8 * mib + 64
+                );
+            }
+            if !local {
+                assert!(row("insert")["draft"].is_null());
+                continue;
+            }
+            let raw = policy["direct_draft_control"].obj();
+            assert!(!raw["eligible"].as_bool() && !raw["history_independent"].as_bool());
+            let prepend = row("prepend")["draft"].obj();
+            assert_eq!(&prepend["parts"].arr()[1..], parts);
+            assert_eq!(prepend["part_bytes"].obj()["min"].as_u64(), 64);
+            assert_eq!(prepend["delta"].obj()["new_unique_data_bytes"].as_u64(), 93);
+            assert_eq!(prepend["work"].obj()["prior_bytes_decoded"].as_u64(), 0);
+            let insert = row("insert")["draft"].obj();
+            let cut = if fill == 100 { 2 } else { 1 };
+            assert_eq!(&insert["parts"].arr()[cut..], &parts[1..]);
+            assert_eq!(insert["work"].obj()["bytes_scanned"].as_u64(), stride + 64);
+            assert_eq!(
+                insert["delta"].obj()["retained_bytes"].as_u64(),
+                8 * mib - stride
+            );
+            let total = row("insert")["total_work"].obj();
+            assert_eq!(total["bytes_scanned"].as_u64(), 8 * mib + stride + 128);
+            assert_eq!(total["ancestors_touched"].as_u64(), 4);
+            assert_eq!(row("undo")["draft"].obj()["parts"], original["parts"]);
+            if fill == 75 {
+                let grown = comparison(raw, "fresh:grown", "draft:grown");
+                assert!(
+                    !grown["root_equal"].as_bool() && !grown["reachable_bytes_equal"].as_bool()
+                );
+                let draft = row("grown")["draft"].obj();
+                assert_eq!(draft["parts"].arr()[0].obj()["length"].as_u64(), 868 * 1024);
+                assert_eq!(draft["delta"].obj()["retained_bytes"].as_u64(), 512 * 1024);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-01 edit, file and catalog scaling inputs"]
 fn larger_cases_keep_original_ranges_and_do_not_shrink_unsupported_inputs() {
     let edits = pinned(

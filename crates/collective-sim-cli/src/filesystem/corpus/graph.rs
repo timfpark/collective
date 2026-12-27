@@ -6,8 +6,8 @@ mod pages;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use collective_fs::draft::directory::{Directory, EntryKind};
-use collective_fs::draft::file::{File, MAX_DATA_BYTES, MAX_INLINE_BYTES};
+use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
+use collective_fs::draft::file::{Data, File, FilePart, MAX_DATA_BYTES, MAX_INLINE_BYTES};
 use collective_fs::draft::reader::{ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, encode_entity};
 use collective_object::{
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use super::{Answer, Edit, Error, Node, Op, flat};
 use crate::filesystem::DRAFT;
 
-type Objects = BTreeMap<Cid, Arc<[u8]>>;
+pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
 type Fetch = Result<Arc<[u8]>, LocalStoreError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,27 +30,35 @@ pub(super) enum Profile {
     Packed,
     GrowPart,
     SplitPage,
+    Fixed(u8),
+    Local(u8),
 }
 
 impl Profile {
-    pub fn id(self) -> &'static str {
+    pub fn id(self) -> String {
         match self {
-            Self::Flat => "public-flat-v0-fixed-1mib-v1",
-            Self::Packed => "public-pages3-fixed-768kib-v1",
-            Self::GrowPart => "public-pages3-grow-part-768kib-v1",
-            Self::SplitPage => "public-pages3-local-split-768kib-v1",
+            Self::Flat => "public-flat-v0-fixed-1mib-v1".into(),
+            Self::Packed => "public-pages3-fixed-768kib-v1".into(),
+            Self::GrowPart => "public-pages3-grow-part-768kib-v1".into(),
+            Self::SplitPage => "public-pages3-local-split-768kib-v1".into(),
+            Self::Fixed(p) => format!("public-flat-v0-fixed-{p}pct-v1"),
+            Self::Local(p) => format!("public-flat-v0-local-{p}pct-recut-v1"),
         }
     }
 
     pub fn target(self) -> usize {
         match self {
             Self::Flat => MAX_DATA_BYTES,
+            Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             _ => pages::TARGET,
         }
     }
 
     pub fn page_capacity(self) -> Option<usize> {
-        (self != Self::Flat).then_some(pages::CAPACITY)
+        match self {
+            Self::Flat | Self::Fixed(_) | Self::Local(_) => None,
+            Self::Packed | Self::GrowPart | Self::SplitPage => Some(pages::CAPACITY),
+        }
     }
 
     pub fn parts(self, length: usize) -> usize {
@@ -67,9 +75,32 @@ impl Profile {
         }
         let mut store = Objects::new();
         let entries = rows
-            .map(|(name, node)| pages::entry(&mut store, name, node))
+            .map(|(name, node)| self.entry(&mut store, name, node))
             .collect::<Result<_, _>>()?;
         self.finish(Directory::new(entries)?, store, None)
+    }
+
+    fn entry(self, store: &mut Objects, name: String, node: Node) -> Result<DirectoryEntry, Error> {
+        let (kind, child) = match node {
+            Node::Directory => (
+                EntryKind::Directory,
+                write(store, &Directory::new(vec![])?)?,
+            ),
+            Node::File(content) => {
+                let bytes = content.range(0..content.len());
+                let file = if bytes.len() <= MAX_INLINE_BYTES {
+                    File::inline(&bytes)?
+                } else {
+                    let parts = bytes
+                        .chunks(self.target())
+                        .map(|b| part(store, b))
+                        .collect::<Result<_, _>>()?;
+                    File::from_parts(parts)?
+                };
+                (EntryKind::File, write(store, &file)?)
+            }
+        };
+        Ok(DirectoryEntry { name, kind, child })
     }
 
     fn finish(
@@ -78,7 +109,7 @@ impl Profile {
         mut store: Objects,
         previous_width: Option<usize>,
     ) -> Result<Graph, Error> {
-        let root = if self == Self::Flat {
+        let root = if self.page_capacity().is_none() {
             directory
         } else {
             pages::index(&mut store, self, directory.entries(), previous_width)?
@@ -88,11 +119,18 @@ impl Profile {
     }
 }
 
-fn write(store: &mut Objects, value: &impl EncodeEntity) -> Result<ObjectRef, Error> {
+pub(super) fn part(store: &mut Objects, bytes: &[u8]) -> Result<FilePart, Error> {
+    Ok(FilePart {
+        length: bytes.len() as u64,
+        child: write(store, &Data::new(bytes)?)?,
+    })
+}
+
+pub(super) fn write(store: &mut Objects, value: &impl EncodeEntity) -> Result<ObjectRef, Error> {
     let object = encode_entity(value, CompressionCodec::NONE, WriteEncryption::None, DRAFT)?;
     let reference = object.public_ref();
     let (cid, bytes) = object.into_parts();
-    store.insert(cid, bytes.into());
+    store.entry(cid).or_insert_with(|| bytes.into());
     Ok(reference)
 }
 
@@ -145,7 +183,7 @@ impl Graph {
         })
     }
 
-    fn raw(&self, reference: &ObjectRef) -> Result<&[u8], Error> {
+    pub fn raw(&self, reference: &ObjectRef) -> Result<&[u8], Error> {
         let cid = reference.cid();
         self.objects
             .get(cid)
@@ -163,7 +201,7 @@ impl Graph {
 
     pub fn listing(&self) -> Result<Directory, Error> {
         let root = self.directory(&self.root)?;
-        if self.profile == Profile::Flat {
+        if self.profile.page_capacity().is_none() {
             Ok(root)
         } else {
             pages::listing(self, &root)
@@ -172,7 +210,7 @@ impl Graph {
 
     fn reader(&self, path: &str) -> Result<Reader<impl AsyncFnMut(&Cid) -> Fetch>, Error> {
         let mut start = self.root.clone();
-        if self.profile != Profile::Flat && !path.is_empty() {
+        if self.profile.page_capacity().is_some() && !path.is_empty() {
             let index = self.directory(&self.root)?;
             let name = path.split_once('/').map_or(path, |(first, _)| first);
             let pos = index.entries().partition_point(|e| e.name.as_str() <= name);
@@ -273,7 +311,7 @@ impl Graph {
         Ok(match op {
             Op::Lookup => match reader.resolve(path).await {
                 Ok(Resolved::File(file)) => {
-                    if self.profile != Profile::GrowPart
+                    if !matches!(self.profile, Profile::GrowPart | Profile::Local(_))
                         && file.parts().len()
                             != self.profile.parts(usize::try_from(file.byte_len())?)
                     {
@@ -286,7 +324,7 @@ impl Graph {
                 Err(error) => return Err(error.into()),
             },
             Op::List(limit) => {
-                let listing = if path.is_empty() && self.profile != Profile::Flat {
+                let listing = if path.is_empty() && self.profile.page_capacity().is_some() {
                     self.listing()?
                 } else {
                     reader.list(path).await?

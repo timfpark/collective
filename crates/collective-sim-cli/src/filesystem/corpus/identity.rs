@@ -8,7 +8,7 @@ use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::file::FilePart;
 use collective_object::Cid;
 
-use super::graph::{Graph, Profile};
+use super::graph::Graph;
 use super::{Case, DATA_SEED, Error, Json, object};
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ struct Nodes {
 impl Nodes {
     fn read(graph: &Graph) -> Result<Self, Error> {
         let mut nodes = Self::default();
-        if graph.profile != Profile::Flat {
+        if graph.profile.page_capacity().is_some() {
             let index = graph.directory(&graph.root)?;
             nodes.pages = index
                 .entries()
@@ -74,7 +74,7 @@ fn cid_json(cid: Option<&Cid>) -> Json {
     cid.map_or(Json::Null, |v| Json::string(v.to_text()))
 }
 
-fn parts_json(parts: &[FilePart]) -> Json {
+pub(super) fn parts_json(parts: &[FilePart]) -> Json {
     Json::Array(
         parts
             .iter()
