@@ -24,7 +24,8 @@ On Linux and macOS the [importer](../../src/import.rs) passes relative
 names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft/snapshot.rs).
 Include hidden entries and empty directories. Leave out the source
 directory's own name, timestamps, permissions and other OS metadata.
-The importer is not a command or permission to serve.
+The caller uses the verified input names and lengths for the consent
+prompt, never a separate listing of the live tree.
 
 - Open the caller's directory without following links. Open children
   by one checked name relative to the parent handle, never by rebuilding
@@ -74,6 +75,22 @@ counts in the host terminal. On stop, cancel work and close the control
 socket **before** replying. The client requires both acknowledgement
 and endpoint release.
 
+## Sharing and withdrawal
+
+- [Sharing](../../src/session/share.rs) reserves one role before review.
+  Only the caller reads the filesystem or asks for consent. The
+  [interactive offer](../../src/control/offer.rs) keeps the selected
+  private stream while the user reviews (five minutes), then transfers
+  bounded relative names and bytes (30 seconds). Rebuild the public
+  snapshot and match its root before accepting the final commit.
+- The [peer listener](../../src/session/share/peer.rs) starts only after
+  confirmation. Allow `GetObject` only against the isolated snapshot
+  store. One task owns the listener and all in-flight HTTP connections.
+  `unserve` drains that role before replying; only standalone `serve`
+  also releases its control endpoint.
+- [Process tests](../../src/session/tests/serve.rs) fetch objects with an
+  independent protocol client and check consent, cache isolation and teardown.
+
 ## Joining and dispatch
 
 - The [reader](../../src/session/reader.rs) checks the link again in the
@@ -101,4 +118,4 @@ and endpoint release.
   directories and test handlers for pending commands. The
   [join and listing](../../src/session/tests/join.rs) and
   [open](../../src/session/tests/open.rs) tests record real HTTP requests
-  at an independent loopback publisher. The installed command cannot serve.
+  at an independent loopback publisher.

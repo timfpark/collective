@@ -13,7 +13,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use collective_transport::TransportError;
 use tokio::time::timeout;
 
-use super::{Error, Rejection, Session, engine, registry};
+use super::{Binding, Error, Rejection, Session, engine, registry};
 use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
@@ -82,7 +82,7 @@ pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session
     Ok((
         Session {
             host,
-            reader: Some(reader),
+            binding: Binding::Reader(reader),
         },
         transferred,
     ))

@@ -1,10 +1,10 @@
 //! Read-only, local input for the public draft preview (ADRs 0018 and 0019).
-//! Only the completed snapshot leaves this module, never a live filesystem handle.
+//! Only a completed capture leaves this module, never a live filesystem handle.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use collective_fs::draft::directory::{MAX_ENTRIES, validate_name};
 use collective_fs::draft::file::MAX_FILE_BYTES;
@@ -15,10 +15,20 @@ use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, statat
 
 use crate::session::STORE_BYTES;
 
-const LIMITS: SnapshotLimits = SnapshotLimits {
+pub(crate) const LIMITS: SnapshotLimits = SnapshotLimits {
     max_entries: 4_096,
     max_content_bytes: STORE_BYTES,
 };
+
+/// Verified relative names in display order. `None` denotes a directory,
+/// distinct from a file whose contents are empty.
+pub(crate) type Entries = BTreeMap<String, Option<Vec<u8>>>;
+
+pub(crate) struct Capture {
+    pub path: PathBuf,
+    pub entries: Entries,
+    pub snapshot: Snapshot,
+}
 
 /// Capture all names (including dotfiles), kinds and file bytes beneath `path`.
 /// The selected directory's own name and OS metadata are not part of the edition.
@@ -28,12 +38,33 @@ const LIMITS: SnapshotLimits = SnapshotLimits {
 /// Use a quiescent directory. A second bounded pass checks the inventory and
 /// bytes, but cannot provide an atomic filesystem snapshot against writers.
 pub fn import_directory(path: &Path) -> io::Result<Snapshot> {
+    Ok(capture(path)?.snapshot)
+}
+
+pub(crate) fn capture(path: &Path) -> io::Result<Capture> {
     let root = open_root(path)?;
     let original = fstat(&root)?;
+    // Resolve the display name only after checking the caller's original
+    // path without following links. Never import through a resolved alias.
+    let resolved = path.canonicalize()?;
+    unchanged(&original, &fstat(open_root(&resolved)?)?)?;
     let inputs = collect(&root, LIMITS)?;
+    let entries = verify(&root, inputs)?;
+    unchanged(&original, &fstat(open_root(path)?)?)?;
+    let snapshot = build(&entries)?;
+    Ok(Capture {
+        path: resolved,
+        entries,
+        snapshot,
+    })
+}
+
+/// The owner applies the same public format and budgets to an attached
+/// capture as the caller did before showing it for confirmation.
+pub(crate) fn build(inputs: &Entries) -> io::Result<Snapshot> {
     let entries: Vec<_> = inputs
         .iter()
-        .map(|(path, input)| match &input.bytes {
+        .map(|(path, input)| match input {
             Some(bytes) => SnapshotEntry::File { path, bytes },
             None => SnapshotEntry::Directory { path },
         })
@@ -50,8 +81,6 @@ pub fn import_directory(path: &Path) -> io::Result<Snapshot> {
             "encoded snapshot exceeds the preview store",
         ));
     }
-    verify(&root, inputs)?;
-    unchanged(&original, &fstat(open_root(path)?)?)?;
     Ok(snapshot)
 }
 
@@ -145,20 +174,22 @@ fn collect(root: &File, mut limits: SnapshotLimits) -> io::Result<BTreeMap<Strin
     Ok(inputs)
 }
 
-fn verify(root: &File, mut inputs: BTreeMap<String, Input>) -> io::Result<()> {
+fn verify(root: &File, mut inputs: BTreeMap<String, Input>) -> io::Result<Entries> {
     let mut remaining = LIMITS;
+    let mut verified = Entries::new();
     walk(root, &mut remaining, &mut |path, input| {
         let previous = inputs.remove(&path).ok_or_else(changed)?;
         unchanged(&previous.stat, &input.stat)?;
         if previous.bytes != input.bytes {
             return Err(changed());
         }
+        verified.insert(path, previous.bytes);
         Ok(())
     })?;
     if !inputs.is_empty() {
         return Err(changed());
     }
-    Ok(())
+    Ok(verified)
 }
 
 fn walk(

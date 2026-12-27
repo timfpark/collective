@@ -170,26 +170,7 @@ pub(super) fn join(root: &Cid, name: &str, peer: SocketAddr) -> String {
 
 impl Running {
     pub(super) fn prompt(&mut self) -> String {
-        let child = self.0.as_mut().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut notice = Vec::new();
-            while !notice.ends_with(b"reader> ") && notice.len() < 4096 {
-                let mut buf = [0; 256];
-                let n = stderr.read(&mut buf).unwrap();
-                if n == 0 {
-                    break;
-                }
-                notice.extend_from_slice(&buf[..n]);
-            }
-            send.send((stderr, String::from_utf8(notice).unwrap()))
-                .unwrap();
-        });
-        let (stderr, notice) = receive.recv_timeout(WAIT).unwrap();
-        child.stderr = Some(stderr);
-        assert!(notice.ends_with("reader> "), "{notice}");
-        notice
+        self.notice(b"reader> ")
     }
 }
 

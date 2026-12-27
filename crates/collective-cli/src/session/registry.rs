@@ -9,10 +9,12 @@ use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
 
-use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP};
+use super::{Action, Error, Operation, Owner, READER_ACTION, Role, STATUS, STOP, UNSERVE, share};
 use crate::control::{self, Attachment, Rejection, Server};
+use crate::link::PublicLink;
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
+const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
 
 impl Owner {
     const ALL: [Self; 3] = [
@@ -34,6 +36,7 @@ pub(super) enum Selection {
     Output(Vec<u8>),
     Open(Option<(Attachment, Owner)>),
     Prepared(control::Prepared),
+    Share(share::Pending),
     Own(Server, Owner, Vec<u8>),
 }
 
@@ -58,23 +61,28 @@ async fn account_lock(root: &Path, create: bool) -> Result<Option<File>, Error> 
 }
 
 pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Selection, Error> {
-    let starting = matches!(operation, Operation::Start(..) | Operation::Join(_));
+    let starting = matches!(
+        operation,
+        Operation::Start(..) | Operation::Join(_) | Operation::Serve(_)
+    );
     let Some(gate) = account_lock(root, starting).await? else {
-        if matches!(operation, Operation::OneShot(..)) {
-            return Ok(Selection::Open(None));
-        }
-        if matches!(operation, Operation::Reader(_)) {
-            return Err(Rejection::NotJoined.into());
-        }
-        return Ok(Selection::Output(STOPPED.into()));
+        return match operation {
+            Operation::OneShot(..) => Ok(Selection::Open(None)),
+            Operation::Reader(_) => Err(Rejection::NotJoined.into()),
+            Operation::Unserve => Ok(Selection::Output(NOT_SERVING.into())),
+            _ => Ok(Selection::Output(STOPPED.into())),
+        };
     };
 
+    if matches!(operation, Operation::Unserve) {
+        return unserve(root).await;
+    }
     if matches!(operation, Operation::Stop) {
         // A stale reader must not prevent withdrawal of a reachable share.
         // Keep the gate until all releases; never report partial success.
         let mut result = Ok(());
         for owner in Owner::ALL {
-            result = result.and(stop(&root.join(owner.directory()), owner).await);
+            result = result.and(stop(&root.join(owner.directory()), owner).await.map(|_| ()));
         }
         result?;
         return Ok(Selection::Output(STOPPED.into()));
@@ -91,6 +99,17 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             Owner::Standalone(Role::Reader),
             link.to_string().into_bytes(),
         ),
+        Operation::Serve(path) => {
+            if status.share != 0 {
+                return Err(Rejection::Conflict.into());
+            }
+            if status.host {
+                let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
+                drop(gate);
+                return Ok(Selection::Share(share::attach(client, path).await?));
+            }
+            (Owner::Standalone(Role::Share), Vec::new())
+        }
         Operation::OneShot(..) => {
             if !status.host {
                 return Ok(Selection::Open(None));
@@ -123,7 +142,7 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             return Ok(Selection::Output(reply));
         }
         Operation::Status => return Ok(Selection::Output(status.display().into_bytes())),
-        Operation::Stop => unreachable!(),
+        Operation::Stop | Operation::Unserve => unreachable!(),
     };
     if let Owner::Standalone(role) = owner
         && status.host
@@ -146,14 +165,41 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
     Ok(Selection::Own(server, owner, input))
 }
 
-async fn stop(dir: &Path, owner: Owner) -> Result<(), Error> {
-    if control::occupied(dir)? {
-        let ack = control::request(dir, STOP, &[owner.tag()]).await?;
-        if !matches!(ack, Ok(bytes) if bytes.is_empty()) || control::occupied(dir)? {
-            return Err(Error::Unknown);
-        }
+async fn stop(dir: &Path, owner: Owner) -> Result<bool, Error> {
+    if !control::occupied(dir)? {
+        return Ok(false);
     }
-    Ok(())
+    let ack = control::request(dir, STOP, &[owner.tag()]).await?;
+    if !matches!(ack, Ok(bytes) if bytes.is_empty()) || control::occupied(dir)? {
+        return Err(Error::Unknown);
+    }
+    Ok(true)
+}
+
+async fn unserve(root: &Path) -> Result<Selection, Error> {
+    let host = root.join(Owner::Host.directory());
+    let message = if control::occupied(&host)? {
+        match control::request(&host, UNSERVE, &[]).await??.as_slice() {
+            [1] => "Foreground host still running.",
+            [0] => return Ok(Selection::Output(NOT_SERVING.into())),
+            _ => return Err(Error::Unknown),
+        }
+    } else {
+        // A standalone share is the entire owner. Require its normal shutdown
+        // acknowledgement and endpoint release, without probing the reader.
+        let owner = Owner::Standalone(Role::Share);
+        if !stop(&root.join(owner.directory()), owner).await? {
+            return Ok(Selection::Output(NOT_SERVING.into()));
+        }
+        "Standalone serve ended."
+    };
+    Ok(Selection::Output(
+        format!(
+            "Sharing withdrawn. Peer listener and connections closed; snapshot discarded. \
+         {message} Others may still have copies.\n"
+        )
+        .into_bytes(),
+    ))
 }
 
 #[derive(Default)]
@@ -161,6 +207,7 @@ pub(super) struct Status {
     host: bool,
     reader: u8,
     pub(super) share: u8,
+    link: Option<PublicLink>,
 }
 
 impl Status {
@@ -186,7 +233,7 @@ impl Status {
     }
 
     fn include(&mut self, owner: Owner, reply: &[u8]) -> Result<(), Error> {
-        let &[tag, reader @ 0..=2, share @ 0..=2] = reply else {
+        let &[tag, reader @ 0..=2, share @ 0..=2, ref details @ ..] = reply else {
             return Err(Error::Unknown);
         };
         if tag != owner.tag() || self.host {
@@ -201,6 +248,13 @@ impl Status {
             Owner::Standalone(Role::Reader) if reader != 0 && share == 0 => self.reader = reader,
             Owner::Standalone(Role::Share) if share != 0 && reader == 0 => self.share = share,
             _ => return Err(Error::Unknown),
+        }
+        if !details.is_empty() {
+            if share != 1 {
+                return Err(Error::Unknown);
+            }
+            let text = str::from_utf8(details).map_err(|_| Error::Unknown)?;
+            self.link = Some(text.parse().map_err(|_| Error::Unknown)?);
         }
         Ok(())
     }
@@ -219,17 +273,27 @@ impl Status {
             _ => "none",
         };
         let share = sharing(self.share);
-        format!(
+        let mut status = format!(
             "DRAFT PUBLIC | {owner} | Reader: {reader} | {share}\n\
              Control: this account only | Donated: 0 B | Announcing: no\n"
-        )
+        );
+        if let Some(link) = &self.link {
+            status.push_str(&format!(
+                "{} at {} | Peer listener: {} (direct loopback only; not anonymous)\n\
+                 Until 'collective unserve' or the owning terminal exits.\n",
+                link.available_alias(&[]),
+                link.root(),
+                link.peer()
+            ));
+        }
+        status
     }
 }
 
 pub(super) fn sharing(state: u8) -> &'static str {
     match state {
         1 => "Serving: 1 snapshot",
-        2 => "Serving: pending",
+        2 => "Peer listener: none | Serving: pending",
         _ => "Peer listener: none | Serving: nothing",
     }
 }

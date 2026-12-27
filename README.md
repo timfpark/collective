@@ -73,17 +73,19 @@ yet built. The
 make, the alternatives we consider, and the trade-offs we accept along the way.
 
 You can [install and remove the experimental `collective` command](./crates/collective-cli/docs/external/README.md)
-without administrator access. On Linux and macOS, `collective open <link>
-<path>` reads one verified file from a public snapshot on this machine.
-For repeated browsing and reads, `collective join <link>` verifies the
-snapshot's root directory over loopback and keeps a reader in memory at
-a prompt or in an explicitly started foreground `collective host`. Use
-`ls <alias>` or `open <alias>/<path>` at the prompt, or `collective ls
-<alias>` and `collective open <alias>/<path>` in the shell, to list
-directories without fetching their files and open verified files. Check
-the session with `collective status` and end it with `collective stop` or
-Ctrl-C in the owning terminal. Reading donates no space and serves
-nothing. Sharing snapshots is not available yet.
+without administrator access. On Linux and macOS,
+`collective serve <directory>` asks before sharing one frozen public snapshot
+with anyone on this machine, and `collective unserve` withdraws it.
+`collective open <link> <path>` reads one verified file from a public snapshot
+on this machine. For repeated browsing and reads, `collective join <link>`
+verifies the snapshot's root directory over loopback and keeps a reader in
+memory at a prompt (`ls <alias>`, `open <alias>/<path>`) or in an explicitly
+started foreground `collective host` (`collective ls <alias>`,
+`collective open <alias>/<path>`), listing directories without fetching their
+files. `join` and `serve` stay in the foreground unless you already started
+`collective host`. Check sessions with `collective status` and end them with
+`collective stop` or Ctrl-C in the owning terminal. Reading donates no space
+and serves nothing.
 
 ## Repository layout
 

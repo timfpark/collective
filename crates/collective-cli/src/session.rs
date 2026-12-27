@@ -5,11 +5,12 @@ mod open;
 mod prompt;
 mod reader;
 mod registry;
+mod share;
 #[cfg(test)]
 mod tests;
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collective_host::{Host, HostCapabilities, HostConfig};
@@ -22,7 +23,7 @@ use collective_transport::{
 };
 use tokio::runtime::{Builder, Handle};
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock, RwLockWriteGuard};
 
 use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
@@ -33,6 +34,7 @@ pub(super) const STORE_BYTES: u64 = 16 * 1024 * 1024;
 const STATUS: u8 = 1;
 const STOP: u8 = 2;
 const READER_ACTION: u8 = 3;
+const UNSERVE: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -60,6 +62,8 @@ pub(super) enum Operation<'a> {
     Join(PublicLink),
     OneShot(PublicLink, String),
     Reader(Action),
+    Serve(PathBuf),
+    Unserve,
     Status,
     Stop,
 }
@@ -69,6 +73,8 @@ pub(super) enum Error {
     Unknown,
     Interrupted,
     Input,
+    Import,
+    Declined,
     Output,
     Rejected(Rejection),
 }
@@ -90,7 +96,12 @@ impl Error {
         match self {
             Self::Unknown => (1, "UNKNOWN: check the owning terminal"),
             Self::Interrupted => (130, "Interrupted."),
-            Self::Input => (1, "Cannot read reader commands."),
+            Self::Input => (1, "Cannot read terminal input."),
+            Self::Import => (
+                1,
+                "Cannot serve this directory; nothing shared. Check entries, permissions and size.",
+            ),
+            Self::Declined => (1, "Sharing declined. Nothing shared."),
             Self::Output => (1, "Cannot write output. Check the destination."),
             Self::Rejected(reason) => reader::diagnostic(*reason),
         }
@@ -153,11 +164,14 @@ fn run_in(
         };
         let (server, owner, input) = match selection {
             Selection::Output(output) => return Ok(Some(output)),
-            Selection::Open(client) => return tokio::select! {
-                biased;
-                () = interrupt.received() => Err(Error::Interrupted),
-                result = open::run(&operation, client) => result.map(|()| None),
-            },
+            Selection::Share(pending) => return pending.commit().await.map(Some),
+            Selection::Open(client) => {
+                return tokio::select! {
+                    biased;
+                    () = interrupt.received() => Err(Error::Interrupted),
+                    result = open::run(&operation, client) => result.map(|()| None),
+                };
+            }
             Selection::Prepared(client) => {
                 // Past this point we must await the outcome or report
                 // uncertainty, not mistake a late interrupt for cancellation.
@@ -241,7 +255,14 @@ fn engine(parent: Option<&Host>, link: Option<&PublicLink>) -> Result<Host, Reje
 
 struct Session {
     host: Host,
-    reader: Option<reader::Joined>,
+    binding: Binding,
+}
+
+enum Binding {
+    Reader(reader::Joined),
+    Share(PublicLink),
+    #[cfg(test)]
+    Fixture,
 }
 
 trait Handlers {
@@ -267,6 +288,7 @@ impl Handlers for Preview {
     ) -> Result<(Session, u64), Rejection> {
         match role {
             Role::Reader => reader::join(input, parent).await,
+            // Only the interactive offer can authorize a share.
             Role::Share => Err(Rejection::Unsupported),
         }
     }
@@ -295,6 +317,7 @@ struct Sessions<F> {
     foreground: Option<Host>,
     reader: Slot,
     share: Slot,
+    withdraw: Notify,
     handlers: F,
 }
 
@@ -318,6 +341,7 @@ impl<F: Handlers> Sessions<F> {
             foreground,
             reader: Slot::default(),
             share: Slot::default(),
+            withdraw: Notify::new(),
             handlers,
         })
     }
@@ -328,7 +352,9 @@ impl<F: Handlers> Sessions<F> {
         operation: &Operation<'_>,
         input: &[u8],
     ) -> Result<(), Error> {
-        if let Owner::Standalone(role) = self.owner {
+        if let Operation::Serve(path) = operation {
+            self.serve(path).await?;
+        } else if let Owner::Standalone(role) = self.owner {
             let receipt = self.activate(role, input, None).await??;
             if let Operation::Join(link) = operation {
                 let status = registry::Status::for_reader(root).await?;
@@ -341,15 +367,27 @@ impl<F: Handlers> Sessions<F> {
 
     async fn handle(&self, request: Request<'_>) -> io::Result<Response> {
         let reply = match request {
-            Request::Command(STATUS, []) => Ok(vec![
-                self.owner.tag(),
-                slot_status(&self.reader),
-                slot_status(&self.share),
-            ]),
+            Request::Command(STATUS, []) => {
+                let mut status = vec![
+                    self.owner.tag(),
+                    slot_status(&self.reader),
+                    slot_status(&self.share),
+                ];
+                if let Ok(slot) = self.share.try_read()
+                    && let Some(Session {
+                        binding: Binding::Share(link),
+                        ..
+                    }) = &*slot
+                {
+                    status.extend_from_slice(link.to_string().as_bytes());
+                }
+                Ok(status)
+            }
             Request::Command(STOP, [owner]) if *owner == self.owner.tag() => {
                 return Ok(Response::Stop);
             }
-            Request::Command(STATUS | STOP, _) => Err(Rejection::Malformed),
+            Request::Command(UNSERVE, []) if self.owner == Owner::Host => self.unserve().await?,
+            Request::Command(STATUS | STOP | UNSERVE, _) => Err(Rejection::Malformed),
             Request::Command(READER_ACTION, input) => match Action::decode(input) {
                 Some(Action::Open(_)) | None => Err(Rejection::Malformed),
                 Some(action) => return Ok(self.dispatch(&action).await),
@@ -363,6 +401,11 @@ impl<F: Handlers> Sessions<F> {
                 };
                 self.activate(role, input, Some(confirm)).await?
             }
+            Request::Offer(confirm) if self.owner == Owner::Host => tokio::select! {
+                biased;
+                () = self.withdraw.notified() => Err(Rejection::Conflict),
+                reply = self.accept_share(confirm) => reply?,
+            },
             _ => Err(Rejection::Unsupported),
         };
         Ok(Response::Reply(reply))
@@ -377,7 +420,7 @@ impl<F: Handlers> Sessions<F> {
         };
         let Some(Session {
             host,
-            reader: Some(reader),
+            binding: Binding::Reader(reader),
         }) = &*slot
         else {
             return Response::Reply(Err(Rejection::NotJoined));
@@ -402,12 +445,7 @@ impl<F: Handlers> Sessions<F> {
                 Role::Reader => &self.reader,
                 Role::Share => &self.share,
             };
-            // Reserve before doing any work. Cancellation releases the
-            // reservation and drops just this operation's task group.
-            let guard = slot.try_write().map_err(|_| Rejection::Conflict)?;
-            if guard.is_some() {
-                return Err(Rejection::Conflict);
-            }
+            let guard = Self::reserve(slot)?;
             let (session, bytes) = self
                 .handlers
                 .prepare(role, input, self.foreground.as_ref())
@@ -422,10 +460,10 @@ impl<F: Handlers> Sessions<F> {
             Ok(session) => session,
             Err(error) => return Ok(Err(error)),
         };
-        let receipt = session
-            .reader
-            .as_ref()
-            .map_or_else(Vec::new, |reader| reader.receipt(slot_status(&self.share)));
+        let receipt = match &session.binding {
+            Binding::Reader(reader) => reader.receipt(slot_status(&self.share)),
+            _ => Vec::new(),
+        };
         if self.owner == Owner::Host {
             let notice = match role {
                 Role::Reader => "Reader joined: root verified",
@@ -435,6 +473,15 @@ impl<F: Handlers> Sessions<F> {
         }
         *guard = Some(session);
         Ok(Ok(receipt))
+    }
+
+    // Cancellation releases just this role's reservation and provisional work.
+    fn reserve(slot: &Slot) -> Result<RwLockWriteGuard<'_, Option<Session>>, Rejection> {
+        let guard = slot.try_write().map_err(|_| Rejection::Conflict)?;
+        if guard.is_some() {
+            return Err(Rejection::Conflict);
+        }
+        Ok(guard)
     }
 
     async fn shutdown(self) -> usize {
