@@ -23,7 +23,7 @@ const FILE: u8 = 0x00;
 const DIRECTORY: u8 = 0x01;
 // Length, one name byte, kind, reference tag and the shortest framed CID.
 const MIN_ENTRY_BYTES: usize = 4 + MIN_CID_WIRE_LEN;
-const TOO_MANY_ENTRIES: ObjectError = ObjectError::MalformedEncoding {
+pub(super) const TOO_MANY_ENTRIES: ObjectError = ObjectError::MalformedEncoding {
     detail: "directory exceeds 256 entries",
 };
 const INVALID_NAME_LENGTH: ObjectError = ObjectError::MalformedEncoding {

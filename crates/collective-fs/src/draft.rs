@@ -1,6 +1,6 @@
 //! Non-durable `draft-entity-v0` framing and application field codecs.
-//! See [`directory`] for bounded directories and [`mod@file`] for bounded
-//! file and data schemas.
+//! See [`directory`] and [`mod@file`] for individual objects and [`snapshot`]
+//! for building a public filesystem from in-memory entries.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,7 @@ use crate::{EntityError, RequiredRefs, Schema};
 
 pub mod directory;
 pub mod file;
+pub mod snapshot;
 
 /// Shared by the draft filesystem schemas, not other applications.
 pub const FS_NAMESPACE_UUID: [u8; 16] = 0xe37cce6b_9a64_4e45_b790_f50720473168_u128.to_be_bytes();
@@ -42,6 +43,15 @@ pub struct Decoder<T> {
     pub decode_fields: FieldDecoder<T>,
 }
 
+fn require_draft(policy: FormatPolicy) -> Result<(), ObjectError> {
+    if !policy.allows_draft() {
+        return Err(ObjectError::UnsupportedCidVersion {
+            version: CidVersion::DRAFT_V1,
+        });
+    }
+    Ok(())
+}
+
 /// Encode one entity, preserving field order and multiplicity in the payload
 /// but exposing only sorted, distinct bare CIDs in the envelope.
 pub fn encode_entity(
@@ -50,11 +60,7 @@ pub fn encode_entity(
     encryption: WriteEncryption<'_>,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    if !policy.allows_draft() {
-        return Err(ObjectError::UnsupportedCidVersion {
-            version: CidVersion::DRAFT_V1,
-        });
-    }
+    require_draft(policy)?;
     let schema = entity.schema();
     schema.validate()?;
     check_refs(entity, !matches!(encryption, WriteEncryption::None))?;

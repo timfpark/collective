@@ -14,7 +14,7 @@ namespace UUID, local type name and version. A child has its own schema.
 - For [files and data](../../src/draft/file.rs), use `File::inline` through
   4,096 bytes. For larger files, encode each `Data` leaf and pass its
   decoded length and reference to `File::from_parts` in file order.
-  The writer does not choose where to split a file.
+  This single-object writer leaves part boundaries to the caller.
 - Read the file with `decode_entity` and `&[FILE_V1]`. Use `inline_bytes`
   if present, including for an empty file. Otherwise walk `parts()` in
   order, **not** the visible links. Supply the raw bytes for each needed
@@ -33,6 +33,20 @@ Use `validate_name` for a single component, not a path. `lookup` matches
 case exactly. Only `Ok(None)` means the name is absent. A hit gives the
 declared kind and child reference, not a guarantee that the child is
 available or has that kind.
+
+## A public snapshot
+
+Pass relative paths and file bytes to [`build_snapshot`](../../src/draft/snapshot.rs)
+with explicit entry and content byte budgets. Parents are inferred. To
+include an empty directory, name it explicitly. Empty input builds an
+empty root. Budgets count implicit parents and repeated files before
+deduplication.
+
+The builder uses plaintext, no compression and fixed 1 MiB parts for
+non-inline files (the last part may be shorter). Reordering the inputs
+does not change the root or stored bytes. `Snapshot::into_parts` returns
+the public root reference and one encoded object per distinct CID, children
+first. Publication is up to the caller. An error returns neither part.
 
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.

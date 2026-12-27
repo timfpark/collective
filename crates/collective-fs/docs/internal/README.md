@@ -15,6 +15,11 @@
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad
   entry later in the list.
+- The [snapshot builder](../../src/draft/snapshot.rs) indexes borrowed
+  paths in a bounded tree before encoding children in name order. Deduplicate
+  the output by CID, never the directory entries or ordered file parts.
+  The [snapshot tests](../../tests/draft_snapshot.rs) check the complete
+  batch, replay, edits and rejected inputs without a host or disk.
 - Keep [entity tests](../../tests/draft_entity_v0_vectors.rs),
   [file tests](../../tests/draft_file_v0_vectors.rs) and
   [directory tests](../../tests/draft_directory_v0_vectors.rs) in sync with
