@@ -31,6 +31,33 @@ impl Drop for PrivateDir {
     }
 }
 
+// Model the descriptor a child inherits between fork and exec, without
+// depending on a second process winning a race with the lock holder.
+tokio::task_local! {
+    static INHERITED: Cell<Option<fs::File>>;
+}
+
+pub(super) fn duplicate_lease(file: &fs::File) {
+    let _ = INHERITED.try_with(|slot| {
+        assert!(slot.replace(Some(file.try_clone().unwrap())).is_none());
+    });
+}
+
+async fn assert_unlocked_after(dir: &Path, action: impl Future<Output = ()>) {
+    let inherited = INHERITED
+        .scope(Cell::new(None), async {
+            action.await;
+            INHERITED.with(Cell::take).expect("no directory lease")
+        })
+        .await;
+    let mut probe = directory(dir, false).unwrap().unwrap();
+    assert!(
+        probe.try_lock().unwrap(),
+        "inherited descriptor kept the lock"
+    );
+    drop(inherited);
+}
+
 const PROBE: u8 = 7;
 
 async fn with_server(clients: impl AsyncFnOnce(&Path)) {
@@ -244,19 +271,53 @@ async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
 }
 
 #[tokio::test]
+async fn occupied_releases_its_probe_on_absence_and_invalid_state() {
+    let dir = PrivateDir::new();
+    assert_unlocked_after(&dir.0, async {
+        assert!(!occupied(&dir.0).unwrap());
+    })
+    .await;
+    fs::write(dir.0.join(NAME), b"keep").unwrap();
+    assert_unlocked_after(&dir.0, async {
+        assert_eq!(occupied(&dir.0).unwrap_err().kind(), ErrorKind::InvalidData);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dropping_the_account_gate_releases_its_lock() {
+    let dir = PrivateDir::new();
+    let mut contender = directory(&dir.0, false).unwrap().unwrap();
+    assert_unlocked_after(&dir.0, async {
+        let gate = crate::session::account_lock(&dir.0, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!contender.try_lock().unwrap());
+        drop(gate);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn only_an_exclusive_binder_can_recover_a_refused_private_socket() {
     let dir = PrivateDir::new();
     let path = dir.0.join(NAME);
     let other = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+    assert_unlocked_after(&dir.0, async {
+        assert!(
+            matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse)
+        );
+    })
+    .await;
     drop(other);
     assert!(request(&dir.0, PROBE, &[]).await.is_err());
-    let lease = fs::File::open(&dir.0).unwrap();
-    lease.try_lock().unwrap();
+    let mut lease = directory(&dir.0, false).unwrap().unwrap();
+    assert!(lease.try_lock().unwrap());
     assert!(matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
     assert!(path.exists());
-    lease.unlock().unwrap();
+    drop(lease);
     assert!(Server::bind(&dir.0, false).await.is_err());
     assert!(path.exists());
     drop(Server::bind(&dir.0, true).await.unwrap());
@@ -302,11 +363,14 @@ async fn both_sides_refuse_unsafe_locations_without_repairing_or_removing_them()
 async fn shutdown_never_unlinks_a_replacement_socket() {
     let dir = PrivateDir::new();
     let path = dir.0.join(NAME);
-    let server = Server::bind(&dir.0, false).await.unwrap();
-    fs::rename(&path, dir.0.join("original")).unwrap();
-    let _other = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    let stopped = server.close();
-    assert!(stopped.is_err());
-    assert!(path.exists());
+    assert_unlocked_after(&dir.0, async {
+        let server = Server::bind(&dir.0, false).await.unwrap();
+        fs::rename(&path, dir.0.join("original")).unwrap();
+        let _other = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let stopped = server.close();
+        assert!(stopped.is_err());
+        assert!(path.exists());
+    })
+    .await;
 }

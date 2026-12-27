@@ -2,6 +2,8 @@
 //! Match the binary's override guard: never exercise the real account registry.
 #![cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
 
+#[path = "../src/control/endpoint/lease.rs"]
+mod lease;
 #[path = "walkthrough/peer.rs"]
 mod peer;
 
@@ -402,10 +404,9 @@ impl Account {
         assert_entries(&dir, &[role]);
         assert_entries(&dir.join(role), &[]);
         for path in [dir.join(role), dir] {
-            fs::File::open(path)
-                .unwrap()
-                .try_lock()
-                .expect("IPC lease still held");
+            let mut probe = lease::Lease::new(fs::File::open(path).unwrap());
+            assert!(probe.try_lock().unwrap(), "IPC lease still held");
+            probe.release().unwrap();
         }
     }
 
