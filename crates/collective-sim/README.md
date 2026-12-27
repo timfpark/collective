@@ -10,10 +10,12 @@
 `collective-sim` runs single-threaded discrete-event simulations with virtual
 time, seeded per-host randomness, task groups, crash-consistent storage, and
 simulated peer transport. It records trace fingerprints and wire traffic for
-repeatable comparisons
+repeatable comparisons. An opt-in experiment runs several scoped services,
+readers, and publishers on one simulated machine
 ([ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md),
 [ADR 0006](../../docs/adrs/0006-transport-independent-service-interfaces.md),
-and [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)).
+[ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md),
+and [ADR 0021](../../docs/adrs/0021-scoped-peer-identities.md)).
 
 Under [ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md),
 the simulator depends only on `contract` and `kit` workspace crates, never on

@@ -39,8 +39,13 @@ and pins together from `durable`.
   lifecycle transitions, partitions, fault rules, and telemetry queries.
 - [`transport`](../../src/network/transport.rs): `SimPeerTransport` binds
   requests and stream opens to one host boot. It races each call against
-  cancellation and its deadline. Supply the sending slot as a source
-  label, never as proof for `PeerContext::peer_id`.
+  cancellation and its deadline. `send_call` checks both kinds at the same
+  receiving edge. Only unscoped calls carry a source slot.
+- [`scoped`](../../src/network/scoped/mod.rs): Resolve a signed descriptor
+  to a boot's listener, never through `peer_to_host`. Draw fresh bindings
+  from the network's isolated session RNG. Use the acceptor's child context
+  for dispatch and watch both ends' validity even between stream polls.
+  Session teardown releases only its transfers outside the network lock.
 - [`delivery`](../../src/network/delivery.rs): `prepare_call` checks the
   endpoints and registers the transfer. Each wire leg samples delay and
   loss and tracks received bytes as they arrive.
@@ -54,9 +59,9 @@ and pins together from `durable`.
   outside the network lock. If none injects a fault, the first matching
   queued rule takes precedence over the most specific persistent rule.
 - [`tor`](../../src/network/tor.rs): `SimNetwork::acquire_tor_circuit`
-  shares 6-hop setup and reuses circuits per ordered host pair. Idle expiry
-  or lifetime rotation forces a fresh setup on the next call. Rotation lets
-  active streams finish; collapse disconnects all users of that circuit.
+  shares setup by ordered host pair for ordinary calls. Scoped setup and
+  reuse also require the exact channel generation. Never rebuild an
+  expired circuit underneath a verified session.
 - [`queue`](../../src/network/queue.rs): `deliver_wire_frame` pipelines the
   sender's uplink and receiver's downlink through separate FIFO queues.
   Tor adds a queue per circuit direction. Cancellation frees slots immediately.
@@ -64,8 +69,12 @@ and pins together from `durable`.
   at a time. On early drop, cancel the handler before dropping its stream;
   on clean EOF, disarm the cancellation guard.
 - [`telemetry`](../../src/network/telemetry.rs): Per-operation `tx_bytes`
-  and `rx_bytes` must sum to host totals, including partial transfers.
+  and `rx_bytes` must sum to host totals, including partial transfers. Feed
+  [scenario observations](../../src/network/scoped/observation.rs) from
+  those same commit points, never from intended payload lengths. Keep
+  physical topology and observer labels out of handlers and proof checks.
 
 See the [determinism and lifecycle tests](../../tests/deterministic_sim.rs),
-[network transport tests](../../tests/network_transport.rs), and
+[network transport tests](../../tests/network_transport.rs),
+[scoped session tests](../../tests/scoped_transport.rs), and
 [stream teardown test](../../tests/stream_lifecycle.rs).

@@ -64,15 +64,17 @@ introductions and private admission. Neither role needs a content key.
    configured alternatives. Only the resulting `RoutedSession` can send
    requests on that connection. Use `PeerTransport::scoped_session` for
    local selection among established channels.
-3. On receipt use `SessionAcceptor` with the local contact and independent
-   channel binding. [`AcceptedStream::authenticate`](../../src/dialer.rs)
+3. On receipt use `SessionAcceptor::target` for the listener's own contact.
+   Watch `validity()` during setup and supply an independent channel
+   binding. [`AcceptedStream::authenticate`](../../src/dialer.rs)
    consumes a failed stream. Only a proved caller gets `PeerContext::peer_id`.
    A simulator source label confers no authority.
 
 Check `VerifiedSession::for_call` before dispatch. Retain its
 [`SessionValidity`](../../src/session/validity.rs) through the response
-and stream. Watch `invalidated()` while blocked or idle. Never transfer
-reuse or resumption rights to a new contact or credential.
+and stream. Adapters can watch the outbound lease supplied to
+`SessionChannel::established` to release idle resources on invalidation.
+Never transfer reuse or resumption rights to a new contact or credential.
 
 ## Connect backends or test in memory
 

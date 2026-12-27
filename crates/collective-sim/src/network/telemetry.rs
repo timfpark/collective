@@ -3,12 +3,14 @@
 //! uplink utilization, Attack survival error counts, and Tor circuit reuse).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use collective_transport::{OperationId, TransportError};
 
 use crate::host::HostId;
+
+use super::{ScopedEventKind, SimNetwork};
 
 /// Exact integer wire bytes transmitted and received for one [`OperationId`]
 /// across both caller and responder roles on a simulated host (ADR 0008).
@@ -82,9 +84,53 @@ pub struct OutboundWireCounter {
 struct OutboundWireCounterInner {
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
+    observation: Option<WireObservation>,
+}
+
+#[derive(Debug)]
+struct WireObservation {
+    network: Weak<SimNetwork>,
+    session: u64,
+    call: u64,
+    host: HostId,
+}
+
+impl WireObservation {
+    fn record(&self, tx_bytes: u64, rx_bytes: u64) {
+        if let Some(network) = self.network.upgrade() {
+            network.observe(
+                self.session,
+                ScopedEventKind::Wire {
+                    call: self.call,
+                    host: self.host,
+                    tx_bytes,
+                    rx_bytes,
+                },
+            );
+        }
+    }
 }
 
 impl OutboundWireCounter {
+    pub(super) fn observed(
+        network: &Arc<SimNetwork>,
+        session: u64,
+        call: u64,
+        host: HostId,
+    ) -> Self {
+        Self {
+            inner: Arc::new(OutboundWireCounterInner {
+                observation: Some(WireObservation {
+                    network: Arc::downgrade(network),
+                    session,
+                    call,
+                    host,
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
     /// Construct a zeroed [`OutboundWireCounter`].
     #[must_use]
     pub fn new() -> Self {
@@ -115,12 +161,18 @@ impl OutboundWireCounter {
     pub(crate) fn add_tx(&self, bytes: u64) {
         if bytes > 0 {
             self.inner.tx_bytes.fetch_add(bytes, Ordering::Relaxed);
+            if let Some(observation) = &self.inner.observation {
+                observation.record(bytes, 0);
+            }
         }
     }
 
     pub(crate) fn add_rx(&self, bytes: u64) {
         if bytes > 0 {
             self.inner.rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+            if let Some(observation) = &self.inner.observation {
+                observation.record(0, bytes);
+            }
         }
     }
 }

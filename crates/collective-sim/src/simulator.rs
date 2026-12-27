@@ -20,7 +20,7 @@ use crate::executor::{
 use crate::host::{DEFAULT_SCENARIO_EPOCH, HostConfig, HostContext, HostId, HostState};
 use crate::network::{
     HostNetworkTelemetry, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
-    RegisterHostNet, SimFaultAction, SimNetwork, SimPeerTransport,
+    RegisterHostNet, ScopedEvent, SimFaultAction, SimNetwork, SimPeerTransport,
 };
 use crate::store::SimLocalStore;
 use crate::trace::{TraceEvent, TraceEventKind, TraceFingerprint, TraceMode};
@@ -206,7 +206,7 @@ impl Simulator {
             config.max_steps,
         );
         let scheduler = SimScheduler::new(Arc::clone(&core));
-        let network = SimNetwork::new(config.seed, Arc::clone(&core), scheduler);
+        let network = SimNetwork::new(config.seed, Arc::clone(&core), scheduler, config.trace_mode);
         let root_rng = ChaCha20RngSource::new(config.seed);
         let scenario_rng = Arc::new(root_rng.derive_scope("scenario"));
         let scenario_spawner: Arc<dyn TaskSpawner> =
@@ -606,6 +606,13 @@ impl Simulator {
     #[must_use]
     pub fn network_telemetry(&self) -> NetworkTelemetrySnapshot {
         self.network.telemetry_snapshot()
+    }
+
+    /// Ordered observations of scoped traffic for the scenario driver only.
+    /// Like [`Self::trace_events`], empty in [`TraceMode::FingerprintOnly`].
+    #[must_use]
+    pub fn scoped_events(&self) -> Vec<ScopedEvent> {
+        self.network.scoped_events()
     }
 
     /// Return available outbound concurrency permits for `host_id` (`None` if
@@ -1386,6 +1393,7 @@ impl Simulator {
 impl Drop for Simulator {
     fn drop(&mut self) {
         self.actions.clear();
+        self.network.shutdown_scoped();
         for host in self.hosts.values_mut() {
             if let Some(group) = host.task_group.take() {
                 group.shutdown();

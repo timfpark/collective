@@ -172,7 +172,7 @@ pub struct FaultCallContext {
     pub from_host: HostId,
     /// Target host identifier.
     pub to_host: HostId,
-    /// Initiating logical peer identifier.
+    /// Initiating slot or proposed temporary client name, never proof.
     pub from_peer: PeerId,
     /// Target logical peer identifier.
     pub to_peer: PeerId,
@@ -180,8 +180,8 @@ pub struct FaultCallContext {
     pub op: OperationId,
     /// Whether this is a bounded `Request` or `OpenStream` call.
     pub kind: CallKind,
-    /// Selected transport path (`TransportKind::Sim` for direct or
-    /// `TransportKind::Tor` for Tor).
+    /// Selected transport path. Direct calls use `Sim` for address-only
+    /// routing and `DirectTcp` for a signed direct endpoint. Both are simulated.
     pub transport: TransportKind,
     /// Outbound wire request payload bytes.
     pub payload: Bytes,

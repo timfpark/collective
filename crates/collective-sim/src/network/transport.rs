@@ -9,8 +9,8 @@ use collective_runtime::{
     BoxFuture, CancellationToken, Either, Either3, select_biased, select_biased_3, timeout,
 };
 use collective_transport::{
-    BoxChunkStream, Bytes, CallKind, CallOptions, OperationId, PeerContext, PeerHandler, PeerId,
-    PeerTransport, StreamOptions, TransportError,
+    BoxChunkStream, Bytes, CallKind, CallOptions, OperationId, PeerHandler, PeerId, PeerTransport,
+    SessionValidity, StreamOptions, TransportError,
 };
 
 use crate::executor::SimClock;
@@ -19,6 +19,7 @@ use crate::trace::TraceEventKind;
 
 use super::fault::{SimFaultAction, apply_bit_flip};
 use super::queue::NetworkDelay;
+use super::scoped::Destination;
 use super::stream::{StreamFault, StreamResources, tarpit_stream};
 use super::tor::TorCircuit;
 use super::transfer::{
@@ -44,8 +45,8 @@ pub struct SimPeerTransport {
     host_id: HostId,
     boot_generation: u64,
     clock: SimClock,
-    host_cancel: CancellationToken,
-    network: Arc<SimNetwork>,
+    pub(super) host_cancel: CancellationToken,
+    pub(super) network: Arc<SimNetwork>,
 }
 
 impl fmt::Debug for SimPeerTransport {
@@ -142,7 +143,13 @@ impl SimPeerTransport {
         opts: CallOptions,
         wire_counter: OutboundWireCounter,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        self.request_inner(peer, op, payload, opts, Some(wire_counter))
+        self.request_inner(
+            Destination::Peer(peer),
+            op,
+            payload,
+            opts,
+            Some(wire_counter),
+        )
     }
 
     /// Open a chunked stream identical to [`PeerTransport::open_stream`],
@@ -156,12 +163,18 @@ impl SimPeerTransport {
         opts: StreamOptions,
         wire_counter: OutboundWireCounter,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        self.open_stream_inner(peer, op, payload, opts, Some(wire_counter))
+        self.open_stream_inner(
+            Destination::Peer(peer),
+            op,
+            payload,
+            opts,
+            Some(wire_counter),
+        )
     }
 
-    fn request_inner<'a>(
+    pub(super) fn request_inner<'a>(
         &'a self,
-        peer: &'a PeerId,
+        destination: Destination<'a>,
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
@@ -186,9 +199,9 @@ impl SimPeerTransport {
             let prepared = match self.network.prepare_call(
                 self.host_id,
                 self.boot_generation,
-                peer,
+                destination,
                 op.clone(),
-                CallKind::Request,
+                Some(CallKind::Request),
                 wire_counter,
             ) {
                 Ok(p) => p,
@@ -217,14 +230,23 @@ impl SimPeerTransport {
                 .network
                 .evaluate_fault(&prepared, &op, CallKind::Request, &payload);
 
-            let call_inner = execute_request(
-                Arc::clone(&self.network),
-                prepared,
-                op,
-                payload,
-                opts.max_response_bytes,
-                fault,
-            );
+            let call_inner = async {
+                let (circuit, validity) =
+                    send_call(&self.network, &prepared, payload.len(), fault.as_ref()).await?;
+                let response = receive_request(
+                    self.network.clone(),
+                    prepared,
+                    circuit,
+                    op,
+                    payload,
+                    opts.max_response_bytes,
+                    fault,
+                );
+                match validity {
+                    Some(lease) => lease.guard(response).await,
+                    None => response.await,
+                }
+            };
 
             let timed = pin!(timeout(&self.clock, opts.timeout, call_inner));
             let result =
@@ -244,9 +266,9 @@ impl SimPeerTransport {
         })
     }
 
-    fn open_stream_inner<'a>(
+    pub(super) fn open_stream_inner<'a>(
         &'a self,
-        peer: &'a PeerId,
+        destination: Destination<'a>,
         op: OperationId,
         payload: Bytes,
         opts: StreamOptions,
@@ -266,9 +288,9 @@ impl SimPeerTransport {
             let prepared = match self.network.prepare_call(
                 self.host_id,
                 self.boot_generation,
-                peer,
+                destination,
                 op.clone(),
-                CallKind::OpenStream,
+                Some(CallKind::OpenStream),
                 wire_counter,
             ) {
                 Ok(p) => p,
@@ -297,16 +319,18 @@ impl SimPeerTransport {
                 .network
                 .evaluate_fault(&prepared, &op, CallKind::OpenStream, &payload);
 
-            let open_inner = execute_open_stream(
-                Arc::clone(&self.network),
-                prepared,
-                op,
-                payload,
-                opts.clone(),
-                self.host_cancel.clone(),
-                self.clock.clone(),
-                fault,
-            );
+            let open_inner = async {
+                let (circuit, validity) =
+                    send_call(&self.network, &prepared, payload.len(), fault.as_ref()).await?;
+                let open =
+                    receive_stream(self, prepared, circuit, op, payload, opts.clone(), fault);
+                if let Some(lease) = validity {
+                    let stream = lease.guard(open).await?;
+                    Ok(lease.guard_stream(stream))
+                } else {
+                    open.await
+                }
+            };
 
             let timed = pin!(timeout(&self.clock, opts.open_timeout, open_inner));
             let result =
@@ -340,7 +364,7 @@ impl PeerTransport for SimPeerTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        self.request_inner(peer, op, payload, opts, None)
+        self.request_inner(Destination::Peer(peer), op, payload, opts, None)
     }
 
     fn open_stream<'a>(
@@ -350,7 +374,7 @@ impl PeerTransport for SimPeerTransport {
         payload: Bytes,
         opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        self.open_stream_inner(peer, op, payload, opts, None)
+        self.open_stream_inner(Destination::Peer(peer), op, payload, opts, None)
     }
 }
 
@@ -391,22 +415,22 @@ async fn execute_silent_drop(
     Err(TransportError::Unreachable)
 }
 
-async fn execute_request(
-    network: Arc<SimNetwork>,
-    prepared: PreparedCall,
-    op: OperationId,
-    payload: Bytes,
-    max_response_bytes: usize,
-    fault: Option<SimFaultAction>,
-) -> Result<Bytes, TransportError> {
+// Both request forms reach the same receiving edge. Refresh admission there,
+// after queueing and propagation, not at the caller before transmission.
+async fn send_call(
+    network: &Arc<SimNetwork>,
+    prepared: &PreparedCall,
+    payload_len: usize,
+    fault: Option<&SimFaultAction>,
+) -> Result<(Option<Arc<TorCircuit>>, Option<SessionValidity>), TransportError> {
     if let Some(SimFaultAction::Fail(err)) = fault {
-        return Err(err);
+        return Err(*err);
     }
 
-    let circuit = network.ensure_tor_circuit(&prepared).await?;
+    let circuit = network.ensure_tor_circuit(prepared).await?;
 
     if matches!(fault, Some(SimFaultAction::SilentDrop)) {
-        execute_silent_drop(&network, &prepared, circuit.as_ref(), payload.len() as u64).await?;
+        execute_silent_drop(network, prepared, circuit.as_ref(), payload_len as u64).await?;
         return Err(TransportError::Unreachable);
     }
 
@@ -414,12 +438,12 @@ async fn execute_request(
     // pace up to `max_request_bytes + 1` bytes on the wire before rejecting with
     // `Rejected` without invoking `PeerHandler`, matching incremental
     // response-cap accounting for hostile oversized traffic.
-    if payload.len() > prepared.target_max_request_bytes {
+    if payload_len > prepared.target_max_request_bytes {
         let reject_wire_bytes = (prepared.target_max_request_bytes as u64)
             .saturating_add(1)
-            .min(payload.len() as u64);
+            .min(payload_len as u64);
         network
-            .deliver_forward_leg(&prepared, circuit.as_ref(), reject_wire_bytes, true)
+            .deliver_forward_leg(prepared, circuit.as_ref(), reject_wire_bytes, true)
             .await?;
         network
             .deliver_return_leg(
@@ -443,7 +467,7 @@ async fn execute_request(
     }
 
     network
-        .deliver_forward_leg(&prepared, circuit.as_ref(), payload.len() as u64, true)
+        .deliver_forward_leg(prepared, circuit.as_ref(), payload_len as u64, true)
         .await?;
 
     // Acquire target inbound concurrency permit if configured and attach it to
@@ -476,6 +500,23 @@ async fn execute_request(
         }
     }
 
+    let validity = prepared
+        .connection
+        .as_ref()
+        .map(|link| link.for_call())
+        .transpose()?;
+    Ok((circuit, validity))
+}
+
+async fn receive_request(
+    network: Arc<SimNetwork>,
+    prepared: PreparedCall,
+    circuit: Option<Arc<TorCircuit>>,
+    op: OperationId,
+    payload: Bytes,
+    max_response_bytes: usize,
+    fault: Option<SimFaultAction>,
+) -> Result<Bytes, TransportError> {
     // Handle faults that synthesize or short-circuit the response directly.
     match &fault {
         Some(SimFaultAction::MalformedResponse) => {
@@ -526,10 +567,11 @@ async fn execute_request(
             return Err(TransportError::MalformedResponse);
         }
         Some(SimFaultAction::MidStreamDrop { .. }) => {
-            network.record_network_drop(prepared.from_host);
-            if let Some(c) = circuit.as_ref() {
-                network.collapse_tor_circuit(c, "fault_mid_stream_drop");
-            }
+            network.drop_connection(
+                prepared.transfer_id,
+                circuit.as_ref(),
+                "fault_mid_stream_drop",
+            );
             return Err(TransportError::Unreachable);
         }
         Some(SimFaultAction::ReturnBytes(bytes)) => {
@@ -573,7 +615,7 @@ async fn execute_request(
         Some(SimFaultAction::Fail(_) | SimFaultAction::SilentDrop) => unreachable!(),
     }
 
-    let handler = network.lookup_target_handler(prepared.to_host)?;
+    let handler = network.lookup_target_handler(&prepared)?;
     network.record_request_received(prepared.to_host);
 
     // Link inbound handler cancellation to BOTH target host lifecycle and
@@ -581,10 +623,9 @@ async fn execute_request(
     // `ctx.cancel()` always fires synchronously BEFORE `handler_fut` drops,
     // and register it on `prepared.lease` so eager lifecycle disconnect cancels
     // it immediately even if the caller's task is frozen in sleep.
-    let handler_cancel = prepared.target_host_cancel.child_token();
+    let ctx = prepared.context();
+    let handler_cancel = ctx.cancel().clone();
     prepared.lease.set_handler_cancel(handler_cancel.clone())?;
-    let ctx = PeerContext::new(prepared.transport_kind, handler_cancel.clone())
-        .with_source(Some(prepared.from_peer.clone()));
 
     let mut guarded_handler = CancelFirstFuture::new(
         handler_cancel.drop_guard(),
@@ -687,89 +728,18 @@ async fn send_request_response(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_open_stream(
-    network: Arc<SimNetwork>,
+async fn receive_stream(
+    caller: &SimPeerTransport,
     prepared: PreparedCall,
+    circuit: Option<Arc<TorCircuit>>,
     op: OperationId,
     payload: Bytes,
     opts: StreamOptions,
-    caller_host_cancel: CancellationToken,
-    caller_clock: SimClock,
     fault: Option<SimFaultAction>,
 ) -> Result<BoxChunkStream, TransportError> {
-    if let Some(SimFaultAction::Fail(err)) = fault {
-        return Err(err);
-    }
-
-    let circuit = network.ensure_tor_circuit(&prepared).await?;
-
-    if matches!(fault, Some(SimFaultAction::SilentDrop)) {
-        execute_silent_drop(&network, &prepared, circuit.as_ref(), payload.len() as u64).await?;
-        return Err(TransportError::Unreachable);
-    }
-
-    // Receiver-side transport-edge request cap enforcement (ADR 0006, ADR 0008).
-    if payload.len() > prepared.target_max_request_bytes {
-        let reject_wire_bytes = (prepared.target_max_request_bytes as u64)
-            .saturating_add(1)
-            .min(payload.len() as u64);
-        network
-            .deliver_forward_leg(&prepared, circuit.as_ref(), reject_wire_bytes, true)
-            .await?;
-        network
-            .deliver_return_leg(
-                prepared.transfer_id,
-                prepared.from_host,
-                prepared.to_host,
-                prepared.path,
-                &prepared.caller_profile,
-                &prepared.target_profile,
-                &prepared.caller_queues,
-                &prepared.target_queues,
-                circuit.as_ref(),
-                &prepared.disconnect,
-                &prepared.lease,
-                0,
-                false,
-                true,
-            )
-            .await?;
-        return Err(TransportError::Rejected);
-    }
-
-    network
-        .deliver_forward_leg(&prepared, circuit.as_ref(), payload.len() as u64, true)
-        .await?;
-
-    if let Some(sem) = &prepared.target_inbound_sem {
-        match Arc::clone(sem).try_acquire_owned() {
-            Ok(permit) => prepared.lease.set_inbound_permit(permit)?,
-            Err(_) => {
-                network
-                    .deliver_return_leg(
-                        prepared.transfer_id,
-                        prepared.from_host,
-                        prepared.to_host,
-                        prepared.path,
-                        &prepared.caller_profile,
-                        &prepared.target_profile,
-                        &prepared.caller_queues,
-                        &prepared.target_queues,
-                        circuit.as_ref(),
-                        &prepared.disconnect,
-                        &prepared.lease,
-                        0,
-                        false,
-                        false,
-                    )
-                    .await?;
-                return Err(TransportError::Overloaded);
-            }
-        }
-    }
-
-    let handler_cancel = prepared.target_host_cancel.child_token();
+    let network = caller.network.clone();
+    let ctx = prepared.context();
+    let handler_cancel = ctx.cancel().clone();
 
     let (inner_stream, stream_fault, handler_cancel_guard) = match fault {
         Some(SimFaultAction::MalformedResponse) => {
@@ -835,11 +805,9 @@ async fn execute_open_stream(
             (tarpit, StreamFault::None, handler_cancel.drop_guard())
         }
         other => {
-            let handler = network.lookup_target_handler(prepared.to_host)?;
+            let handler = network.lookup_target_handler(&prepared)?;
             network.record_stream_received(prepared.to_host);
             prepared.lease.set_handler_cancel(handler_cancel.clone())?;
-            let ctx = PeerContext::new(prepared.transport_kind, handler_cancel.clone())
-                .with_source(Some(prepared.from_peer.clone()));
             let mut guarded_open = CancelFirstFuture::new(
                 handler_cancel.drop_guard(),
                 handler.handle_stream(&ctx, op, payload),
@@ -924,8 +892,8 @@ async fn execute_open_stream(
         inner_stream,
         stream_fault,
         handler_cancel_guard,
-        caller_host_cancel,
-        caller_clock,
+        caller.host_cancel.clone(),
+        caller.clock.clone(),
         &opts,
     ))
 }

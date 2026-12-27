@@ -19,7 +19,12 @@ use super::profile::{
 };
 use super::queue::LinkQueue;
 use super::transfer::{PreparedCall, TransferPhase, TransferPhaseGuard};
-use super::{SimNetwork, SimNetworkState};
+use super::{CircuitAction, ScopedEventKind, SimNetwork, SimNetworkState};
+
+/// Only address-only traffic shares a slot by host pair. A scoped circuit
+/// belongs to one channel from the instant setup starts, before either
+/// endpoint has proved an identity.
+pub(super) type CircuitKey = (HostId, HostId, Option<u64>);
 
 enum TorCircuitStatus {
     Building {
@@ -46,6 +51,7 @@ pub(super) struct TorCircuit {
     id: u64,
     from: HostId,
     to: HostId,
+    session: Option<u64>,
     circuit_bps: u64,
     idle_expiry: DurationNs,
     max_lifetime: Option<DurationNs>,
@@ -56,6 +62,38 @@ pub(super) struct TorCircuit {
 }
 
 impl TorCircuit {
+    fn key(&self) -> CircuitKey {
+        (self.from, self.to, self.session)
+    }
+
+    fn observe(&self, network: &SimNetwork, action: CircuitAction) {
+        if let Some(session) = self.session {
+            network.observe(
+                session,
+                ScopedEventKind::Circuit {
+                    circuit: self.id,
+                    action,
+                },
+            );
+        }
+    }
+
+    fn expired(&self, inner: &TorCircuitInner, now: InstantNs) -> Option<&'static str> {
+        if inner.active_users == 0
+            && now.saturating_duration_since(inner.last_activity_at) >= self.idle_expiry
+        {
+            Some("idle_expired")
+        } else if self.max_lifetime.is_some_and(|limit| {
+            inner
+                .established_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= limit)
+        }) {
+            Some("rotated")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.inner
             .lock()
@@ -193,25 +231,18 @@ impl SimNetwork {
 
     pub(crate) fn has_active_tor_circuit(&self, from: HostId, to: HostId) -> bool {
         let state = self.state.lock().expect("sim network lock poisoned");
-        let Some(circuit) = state.tor_circuits.get(&(from, to)) else {
-            return false;
-        };
         let now = self.scheduler.now();
-        let inner = circuit.inner.lock().expect("tor circuit lock poisoned");
-        match inner.status {
-            TorCircuitStatus::Closed | TorCircuitStatus::Retired => false,
-            TorCircuitStatus::Building { .. } => true,
-            TorCircuitStatus::Ready => {
-                let idle_expired = inner.active_users == 0
-                    && now.saturating_duration_since(inner.last_activity_at) >= circuit.idle_expiry;
-                let age_expired = circuit.max_lifetime.is_some_and(|max_life| {
-                    inner
-                        .established_at
-                        .is_some_and(|est| now.saturating_duration_since(est) >= max_life)
-                });
-                !idle_expired && !age_expired
-            }
-        }
+        state
+            .tor_circuits
+            .range((from, to, None)..=(from, to, Some(u64::MAX)))
+            .any(|(_, circuit)| {
+                let inner = circuit.inner.lock().expect("tor circuit lock poisoned");
+                match inner.status {
+                    TorCircuitStatus::Closed | TorCircuitStatus::Retired => false,
+                    TorCircuitStatus::Building { .. } => true,
+                    TorCircuitStatus::Ready => circuit.expired(&inner, now).is_none(),
+                }
+            })
     }
 
     pub(super) fn close_circuit_locked(
@@ -244,6 +275,7 @@ impl SimNetwork {
             record
         };
 
+        circuit.observe(self, CircuitAction::Closed);
         if should_record_close {
             if let Some(host) = state.hosts.get_mut(&circuit.from) {
                 host.telemetry.tor_circuits_closed =
@@ -299,10 +331,10 @@ impl SimNetwork {
             let mut wake_waiters = Vec::new();
             if state
                 .tor_circuits
-                .get(&(circuit.from, circuit.to))
+                .get(&circuit.key())
                 .is_some_and(|c| c.id == circuit.id)
             {
-                state.tor_circuits.remove(&(circuit.from, circuit.to));
+                state.tor_circuits.remove(&circuit.key());
             }
             self.close_circuit_locked(
                 &mut state,
@@ -353,10 +385,11 @@ impl SimNetwork {
                 }
                 if state
                     .tor_circuits
-                    .get(&(circuit.from, circuit.to))
+                    .get(&circuit.key())
                     .is_some_and(|c| c.id == circuit.id)
                 {
-                    state.tor_circuits.remove(&(circuit.from, circuit.to));
+                    state.tor_circuits.remove(&circuit.key());
+                    circuit.observe(self, CircuitAction::Closed);
                 }
                 (cancelled_event, wake_waiters)
             } else {
@@ -374,18 +407,19 @@ impl SimNetwork {
 
     fn acquire_tor_circuit(
         self: &Arc<Self>,
-        from: HostId,
-        to: HostId,
+        key: CircuitKey,
+        allow_build: bool,
         caller_tor: TorCircuitProfile,
         target_tor: TorCircuitProfile,
     ) -> Result<TorCircuitAcquire, TransportError> {
+        let (from, to, session) = key;
         let now = self.scheduler.now();
         let (outcome, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
 
-            if let Some(existing) = state.tor_circuits.get(&(from, to)).cloned() {
+            if let Some(existing) = state.tor_circuits.get(&key).cloned() {
                 enum Check {
                     ReuseReady,
                     JoinBuilding,
@@ -402,18 +436,8 @@ impl SimNetwork {
                             Check::JoinBuilding
                         }
                         TorCircuitStatus::Ready => {
-                            let idle_expired = inner.active_users == 0
-                                && now.saturating_duration_since(inner.last_activity_at)
-                                    >= existing.idle_expiry;
-                            let age_expired = existing.max_lifetime.is_some_and(|max_life| {
-                                inner.established_at.is_some_and(|est| {
-                                    now.saturating_duration_since(est) >= max_life
-                                })
-                            });
-                            if idle_expired {
-                                Check::Remove("idle_expired")
-                            } else if age_expired {
-                                Check::Remove("rotated")
+                            if let Some(reason) = existing.expired(&inner, now) {
+                                Check::Remove(reason)
                             } else {
                                 inner.active_users = inner.active_users.saturating_add(1);
                                 inner.last_activity_at = now;
@@ -425,6 +449,7 @@ impl SimNetwork {
 
                 match check {
                     Check::ReuseReady => {
+                        existing.observe(self, CircuitAction::Reused);
                         if let Some(h) = state.hosts.get_mut(&from) {
                             h.telemetry.tor_circuits_reused =
                                 h.telemetry.tor_circuits_reused.saturating_add(1);
@@ -451,7 +476,10 @@ impl SimNetwork {
                         return Ok(TorCircuitAcquire::Building(existing, guard));
                     }
                     Check::Remove(reason) => {
-                        state.tor_circuits.remove(&(from, to));
+                        if !allow_build {
+                            return Err(TransportError::Unreachable);
+                        }
+                        state.tor_circuits.remove(&key);
                         // If no active users remain, close the circuit fully.
                         // If active users remain on a rotating circuit, retire
                         // it gracefully so draining streams continue cleanly
@@ -474,14 +502,17 @@ impl SimNetwork {
                         }
                     }
                     Check::DropClosed => {
-                        state.tor_circuits.remove(&(from, to));
+                        state.tor_circuits.remove(&key);
                     }
                 }
             }
 
             // Building a new 6-hop Tor rendezvous circuit requires bidirectional
             // connectivity between `from` and `to`.
-            if state.partitions.contains(&(from, to)) || state.partitions.contains(&(to, from)) {
+            if !allow_build
+                || state.partitions.contains(&(from, to))
+                || state.partitions.contains(&(to, from))
+            {
                 (
                     Err(TransportError::Unreachable),
                     cancelled_events,
@@ -508,6 +539,7 @@ impl SimNetwork {
                         id,
                         from,
                         to,
+                        session,
                         circuit_bps,
                         idle_expiry: caller_tor.idle_expiry,
                         max_lifetime: caller_tor.max_lifetime,
@@ -522,7 +554,8 @@ impl SimNetwork {
                             close_recorded: false,
                         }),
                     });
-                    state.tor_circuits.insert((from, to), Arc::clone(&circuit));
+                    state.tor_circuits.insert(key, Arc::clone(&circuit));
+                    circuit.observe(self, CircuitAction::Opened);
                     if let Some(h) = state.hosts.get_mut(&from) {
                         h.telemetry.tor_circuits_opened =
                             h.telemetry.tor_circuits_opened.saturating_add(1);
@@ -541,12 +574,13 @@ impl SimNetwork {
                 } else {
                     let net_clone = Arc::clone(self);
                     let event_id = self.scheduler.schedule_after(setup_delay, move || {
-                        net_clone.complete_tor_circuit_build(id, from, to);
+                        net_clone.complete_tor_circuit_build(id, key);
                     });
                     let circuit = Arc::new(TorCircuit {
                         id,
                         from,
                         to,
+                        session,
                         circuit_bps,
                         idle_expiry: caller_tor.idle_expiry,
                         max_lifetime: caller_tor.max_lifetime,
@@ -565,7 +599,8 @@ impl SimNetwork {
                             close_recorded: false,
                         }),
                     });
-                    state.tor_circuits.insert((from, to), Arc::clone(&circuit));
+                    state.tor_circuits.insert(key, Arc::clone(&circuit));
+                    circuit.observe(self, CircuitAction::Building);
                     let guard = CircuitUseGuard::new(Arc::clone(self), Arc::clone(&circuit));
                     (
                         Ok(TorCircuitAcquire::Building(circuit, guard)),
@@ -585,11 +620,12 @@ impl SimNetwork {
         outcome
     }
 
-    fn complete_tor_circuit_build(&self, circuit_id: u64, from: HostId, to: HostId) {
+    fn complete_tor_circuit_build(&self, circuit_id: u64, key: CircuitKey) {
+        let (from, to, _) = key;
         let now = self.scheduler.now();
         let waiters = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
-            let Some(circuit) = state.tor_circuits.get(&(from, to)).cloned() else {
+            let Some(circuit) = state.tor_circuits.get(&key).cloned() else {
                 return;
             };
             if circuit.id != circuit_id {
@@ -608,7 +644,8 @@ impl SimNetwork {
                 state.partitions.contains(&(from, to)) || state.partitions.contains(&(to, from));
 
             if !both_running || partitioned {
-                state.tor_circuits.remove(&(from, to));
+                state.tor_circuits.remove(&key);
+                circuit.observe(self, CircuitAction::Closed);
                 let mut inner = circuit.inner.lock().expect("tor circuit lock poisoned");
                 match core::mem::replace(&mut inner.status, TorCircuitStatus::Closed) {
                     TorCircuitStatus::Building { waiters, .. } => {
@@ -632,6 +669,7 @@ impl SimNetwork {
                 inner.last_activity_at = now;
                 drop(inner);
 
+                circuit.observe(self, CircuitAction::Opened);
                 if let Some(h) = state.hosts.get_mut(&from) {
                     h.telemetry.tor_circuits_opened =
                         h.telemetry.tor_circuits_opened.saturating_add(1);
@@ -682,8 +720,20 @@ impl SimNetwork {
             .tor_circuit()
             .ok_or(TransportError::Unreachable)?;
 
-        let acquired =
-            self.acquire_tor_circuit(prepared.from_host, prepared.to_host, caller_tor, target_tor)?;
+        let session = prepared.connection.as_ref().map(|link| link.id);
+        let key = (prepared.from_host, prepared.to_host, session);
+        // A verified channel can never silently reconnect on another circuit.
+        let allow_build = prepared
+            .connection
+            .as_ref()
+            .is_none_or(|link| !link.established());
+        let acquired = self
+            .acquire_tor_circuit(key, allow_build, caller_tor, target_tor)
+            .inspect_err(|_| {
+                if let Some(id) = session {
+                    self.end_session(id);
+                }
+            })?;
         match acquired {
             TorCircuitAcquire::Ready(circuit, guard) => {
                 prepared.lease.set_circuit_guard(guard)?;

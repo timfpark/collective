@@ -730,11 +730,21 @@ pub(crate) const fn resolve_path(
     caller_profile: &NetworkProfile,
     target_profile: &NetworkProfile,
     target_reachability: ReachabilityMode,
+    required: Option<TransportKind>,
 ) -> Option<ResolvedPath> {
     let can_direct = caller_profile.can_dial_direct()
         && target_profile.accepts_direct_inbound(target_reachability);
     let can_tor =
         caller_profile.can_dial_tor() && target_profile.accepts_tor_inbound(target_reachability);
+
+    // A signed endpoint fixes the path even between two dual hosts.
+    if let Some(kind) = required {
+        return match kind {
+            TransportKind::DirectTcp if can_direct => Some(ResolvedPath::Direct),
+            TransportKind::Tor if can_tor => Some(ResolvedPath::Tor),
+            _ => None,
+        };
+    }
 
     match (can_direct, can_tor) {
         (true, true) => {
