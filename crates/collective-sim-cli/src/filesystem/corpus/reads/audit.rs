@@ -5,16 +5,16 @@
 use std::collections::BTreeSet;
 
 use collective_fs::draft::directory::{Directory, EntryKind};
-use collective_fs::draft::file::{File, MAX_DATA_BYTES};
 use collective_fs::draft::reader::{ReadError as FsError, Reader};
 use collective_host::ReadError;
 use collective_object::{Cid, ObjectRef};
 
 use super::{Answer, Error, Graph, Objects, Op, RETRIES, Request, Sample, Session, Target};
-use crate::filesystem::corpus::flat;
+use crate::filesystem::corpus::graph::{Profile, reader_answer};
 use crate::filesystem::{DRAFT, Lookup};
 
 pub(super) struct Access {
+    profile: Profile,
     cids: Vec<Cid>,
     metadata_count: usize,
     inline_bytes: usize,
@@ -37,26 +37,42 @@ impl Access {
             child = entry.child.clone();
             cids.push(child.cid().clone());
             if entry.kind == EntryKind::File {
-                file = Some(File::decode(&child, &graph.objects[child.cid()], DRAFT)?);
+                file = Some(graph.file_layout(&child)?);
             }
         }
-        let metadata_count = cids.len();
+        let mut metadata_count = cids.len();
         let mut inline_bytes = 0;
         if let Some(file) = file {
-            if let Some(bytes) = file.inline_bytes() {
-                inline_bytes = bytes.len();
-            } else {
+            inline_bytes = file.inline_bytes;
+            if !file.parts.is_empty() {
                 let range = match &request.op {
                     Op::Range(r, _) => r.clone(),
-                    Op::Read => 0..usize::try_from(file.byte_len())?,
+                    Op::Read => 0..usize::try_from(file.length)?,
                     _ => 0..0,
                 };
                 if !range.is_empty() {
-                    let first = range.start / MAX_DATA_BYTES;
-                    let end = range.end.div_ceil(MAX_DATA_BYTES);
-                    let parts = file.parts().get(first..end).ok_or("wrong flat part span")?;
+                    // Independently intersect the complete ordered inventories,
+                    // not the reader's traversal of selected nodes.
+                    let mut seen: BTreeSet<_> = cids.iter().cloned().collect();
+                    for level in file.levels.iter().rev() {
+                        let mut offset = 0;
+                        for node in level {
+                            let end = offset + usize::try_from(node.length)?;
+                            if offset < range.end
+                                && end > range.start
+                                && seen.insert(node.child.cid().clone())
+                            {
+                                cids.push(node.child.cid().clone());
+                            }
+                            offset = end;
+                        }
+                    }
+                    metadata_count = cids.len();
+                    let first = range.start / graph.profile.target();
+                    let end = range.end.div_ceil(graph.profile.target());
+                    let parts = file.parts.get(first..end).ok_or("wrong data part span")?;
                     for part in parts {
-                        if !cids.contains(part.child.cid()) {
+                        if seen.insert(part.child.cid().clone()) {
                             cids.push(part.child.cid().clone());
                         }
                     }
@@ -64,6 +80,7 @@ impl Access {
             }
         }
         Ok(Self {
+            profile: graph.profile,
             cids,
             metadata_count,
             inline_bytes,
@@ -92,7 +109,7 @@ impl Session {
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
-        let result = flat::answer(&mut reader, &request.path, &request.op).await;
+        let result = reader_answer(&mut reader, access.profile, &request.path, &request.op).await;
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
         let lookups = self.log.take_lookups();

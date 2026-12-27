@@ -68,3 +68,13 @@ first. Publication is up to the caller. An error returns neither part.
 
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
+
+## Experimental file indexes
+
+For simulation only, pass ordered public data references and lengths to
+[`FileIndex::build`](../../src/draft/file_index/build.rs). `splice` replaces
+whole leaf occurrences without altering the old index. Retain the data
+objects as well as `nodes()`. Use `Reader::read_indexed` with the same
+[grouping policy](../../../../spec/formats/draft-file-index-v0.md) and a
+range or `None` for the whole file. Ordinary reads, snapshots and the
+preview still use `file` v1 with its 256-part limit.

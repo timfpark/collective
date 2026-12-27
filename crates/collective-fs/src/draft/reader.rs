@@ -1,6 +1,8 @@
 //! Read one immutable draft filesystem by relative path (ADR 0018).
 //! The application keeps the capabilities. The source sees only bare CIDs.
 
+mod indexed;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -9,7 +11,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use zeroize::Zeroizing;
 
 use super::directory::{Directory, EntryKind};
-use super::file::File;
+use super::file::{File, FilePart};
 use super::{path_components, require_draft};
 use crate::EntityError;
 
@@ -201,12 +203,15 @@ where
         reference: &ObjectRef,
         decode: impl FnOnce(&ObjectRef, &[u8], FormatPolicy) -> Result<T, EntityError>,
     ) -> Result<T, ReadError<E>> {
-        let cid = reference.cid();
-        let raw = (self.fetch)(cid).await.map_err(|source| ReadError::Fetch {
-            cid: cid.clone(),
-            source,
-        })?;
+        let raw = self.fetch_bytes(reference.cid()).await?;
         decode(reference, raw.as_ref(), self.policy).map_err(|source| ReadError::Entity {
+            cid: reference.cid().clone(),
+            source,
+        })
+    }
+
+    async fn fetch_bytes(&mut self, cid: &Cid) -> Result<B, ReadError<E>> {
+        (self.fetch)(cid).await.map_err(|source| ReadError::Fetch {
             cid: cid.clone(),
             source,
         })
@@ -227,13 +232,20 @@ where
         if let Some(bytes) = file.inline_bytes() {
             return Ok(bytes[range.start as usize..range.end as usize].to_vec());
         }
+        self.read_parts(file.parts(), range).await
+    }
 
+    async fn read_parts(
+        &mut self,
+        parts: &[FilePart],
+        range: Range<u64>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
         // Plan slices from the checked lengths, never allocate the declared
         // file size. Only repetitions inside this range need a cached copy.
         let mut slices = Vec::new();
         let mut last_use = BTreeMap::new();
         let mut offset = 0;
-        for part in file.parts() {
+        for part in parts {
             if offset >= range.end {
                 break;
             }

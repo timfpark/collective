@@ -132,6 +132,14 @@ separate the difference between reachable maps from all encoder work.
 The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs) pin the
 inputs.
 
+The [tree trial](../../src/filesystem/corpus/trees.rs) shares one ordered
+leaf sequence across policies and keeps each prior index for splices.
+[Measure](../../src/filesystem/corpus/trees/measure.rs) actual encodes
+separately from changes to reachable bytes. Reconstruct all levels from
+stored objects for identity and request audits, not from the editor's
+state. Only the opt-in reader sees the new schema. See the
+[paired results](../external/filesystem-trees.md).
+
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
 out of `Session::fetch`: derive them from directory entries and fixed
