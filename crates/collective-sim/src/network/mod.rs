@@ -8,6 +8,7 @@ mod delivery;
 pub mod fault;
 pub mod profile;
 pub mod queue;
+mod scoped;
 mod stream;
 pub mod telemetry;
 mod tor;
@@ -22,11 +23,12 @@ use collective_transport::{OperationId, PeerHandler, PeerId, ReachabilityMode};
 
 use crate::executor::{SimCore, SimScheduler};
 use crate::host::{HostId, HostState};
-use crate::trace::TraceEventKind;
+use crate::trace::{TraceEventKind, TraceMode};
 
 use self::fault::FaultRegistry;
 use self::queue::HostLinkQueues;
-use self::tor::TorCircuit;
+use self::scoped::ScopedNetwork;
+use self::tor::{CircuitKey, TorCircuit};
 use self::transfer::{ActiveTransfer, DisconnectedTransfer, HostNetEntry};
 
 pub use fault::{FaultCallContext, FaultDecision, NetworkFaultHook, SimFaultAction};
@@ -34,6 +36,7 @@ pub use profile::{
     DEFAULT_JITTER_QUANTUM, DropRate, LinkProfile, NetworkProfile, TorCircuitProfile,
     bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
 };
+pub use scoped::{CircuitAction, ScopedEvent, ScopedEventKind};
 pub use telemetry::{
     HostNetworkTelemetry, NetworkTelemetrySnapshot, OperationWireTelemetry, OutboundWireCounter,
 };
@@ -51,7 +54,8 @@ struct SimNetworkState {
     peer_to_host: BTreeMap<PeerId, HostId>,
     partitions: BTreeSet<(HostId, HostId)>,
     active_transfers: BTreeMap<u64, ActiveTransfer>,
-    tor_circuits: BTreeMap<(HostId, HostId), Arc<TorCircuit>>,
+    tor_circuits: BTreeMap<CircuitKey, Arc<TorCircuit>>,
+    scoped: ScopedNetwork,
     faults: FaultRegistry,
 }
 
@@ -60,6 +64,7 @@ pub(crate) struct SimNetwork {
     core: Arc<SimCore>,
     scheduler: SimScheduler,
     state: Mutex<SimNetworkState>,
+    scoped_events: Option<Mutex<Vec<ScopedEvent>>>,
 }
 
 /// Host registration parameters passed from [`crate::Simulator`] to
@@ -77,7 +82,12 @@ pub(crate) struct RegisterHostNet {
 }
 
 impl SimNetwork {
-    pub(crate) fn new(seed: u64, core: Arc<SimCore>, scheduler: SimScheduler) -> Arc<Self> {
+    pub(crate) fn new(
+        seed: u64,
+        core: Arc<SimCore>,
+        scheduler: SimScheduler,
+        trace_mode: TraceMode,
+    ) -> Arc<Self> {
         let root_rng = ChaCha20RngSource::new(seed);
         let net_scope = root_rng.derive_scope("sim-network");
         let jitter_rng = net_scope.derive_chacha("jitter");
@@ -87,6 +97,7 @@ impl SimNetwork {
         Arc::new(Self {
             core,
             scheduler,
+            scoped_events: (trace_mode == TraceMode::Full).then(Mutex::default),
             state: Mutex::new(SimNetworkState {
                 next_call_id: 0,
                 next_transfer_id: 0,
@@ -100,6 +111,7 @@ impl SimNetwork {
                 partitions: BTreeSet::new(),
                 active_transfers: BTreeMap::new(),
                 tor_circuits: BTreeMap::new(),
+                scoped: ScopedNetwork::new(net_scope.derive_chacha("session-bindings")),
                 faults: FaultRegistry::default(),
             }),
         })
@@ -281,6 +293,10 @@ impl SimNetwork {
         clear_handler: bool,
         reason: &'static str,
     ) {
+        self.disconnect_sessions(|a, b| a == host_id || b == host_id);
+        if clear_handler {
+            self.remove_services(host_id);
+        }
         let (dropped_handler, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let dropped_handler = if let Some(entry) = state.hosts.get_mut(&host_id) {
@@ -298,11 +314,11 @@ impl SimNetwork {
                 t.from == host_id || t.to == host_id
             });
 
-            let circuit_keys: Vec<(HostId, HostId)> = state
+            let circuit_keys: Vec<_> = state
                 .tor_circuits
                 .keys()
                 .copied()
-                .filter(|&(a, b)| a == host_id || b == host_id)
+                .filter(|&(a, b, _)| a == host_id || b == host_id)
                 .collect();
 
             let mut cancelled_events = Vec::new();
@@ -342,6 +358,7 @@ impl SimNetwork {
     // -----------------------------------------------------------------------
 
     pub(crate) fn install_one_way_partition(&self, from: HostId, to: HostId) {
+        self.disconnect_sessions(|a, b| (a == from && b == to) || (a == to && b == from));
         let (inserted, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let inserted = state.partitions.insert((from, to));
@@ -357,7 +374,7 @@ impl SimNetwork {
 
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
-            for pair in [(from, to), (to, from)] {
+            for pair in [(from, to, None), (to, from, None)] {
                 if let Some(circuit) = state.tor_circuits.remove(&pair) {
                     if circuit.should_close_on_one_way_partition() {
                         self.close_circuit_locked(
@@ -393,6 +410,7 @@ impl SimNetwork {
     }
 
     pub(crate) fn install_symmetric_partition(&self, a: HostId, b: HostId) {
+        self.disconnect_sessions(|x, y| (x == a && y == b) || (x == b && y == a));
         let (inserted_any, disconnected, cancelled_events, wake_waiters) = {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let i1 = state.partitions.insert((a, b));
@@ -404,7 +422,7 @@ impl SimNetwork {
 
             let mut cancelled_events = Vec::new();
             let mut wake_waiters = Vec::new();
-            for pair in [(a, b), (b, a)] {
+            for pair in [(a, b, None), (b, a, None)] {
                 if let Some(circuit) = state.tor_circuits.remove(&pair) {
                     self.close_circuit_locked(
                         &mut state,

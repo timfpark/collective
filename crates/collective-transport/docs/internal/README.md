@@ -63,6 +63,9 @@ for restoration without addresses. No statement authenticates a session.
   to the dialer. Check private introduction before and after dialing.
   Verify both directions against the selected endpoint, adapter, revision,
   roles, peer and local channel binding. Never retry failed proof anonymously.
+  Notify the channel of the verified lease before first use. Keep the channel
+  alive through a stream's final validity check, even if the caller drops
+  its `RoutedSession` earlier.
 - [`session`](../../src/session/mod.rs) keeps original revocations even
   when checking private admission again. The listener must match by
   instance, not by name. Keep all verifier doubles in tests.

@@ -1,16 +1,18 @@
 //! Split the dial from dispatch. No operation or payload is available to a
 //! dialer, and the resulting channel cannot select another peer or endpoint.
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use collective_runtime::{BoxFuture, CancellationToken, InstantNs, select_biased};
 
 use super::{RouterConfigError, TransportRouter};
 use crate::{
-    BoxChunkStream, Bytes, CallOptions, ChannelBinding, ClientIdentity, ClientRole, ClientWindow,
-    ContactScope, DEFAULT_MAX_REQUEST_BYTES, OperationId, PeerId, PeerTransport, SessionPolicy,
-    SessionProofs, SessionRoute, SessionTarget, StreamOptions, TransportError, TransportKind,
-    VerifiedSession,
+    BoxChunkStream, Bytes, CallOptions, ChannelBinding, ChunkStream, ClientIdentity, ClientRole,
+    ClientWindow, ContactScope, DEFAULT_MAX_REQUEST_BYTES, OperationId, PeerId, PeerTransport,
+    SessionPolicy, SessionProofs, SessionRoute, SessionTarget, SessionValidity, StreamOptions,
+    TransportError, TransportKind, VerifiedSession,
 };
 
 /// A scoped adapter has no implicit lookup or fallback. Associate credentials
@@ -32,6 +34,13 @@ pub trait SessionChannel: Send + Sync {
     fn binding(&self) -> &ChannelBinding;
 
     fn proofs(&self) -> &SessionProofs;
+
+    /// Called once after verification, before dispatch. Adapters retaining
+    /// resources between calls can watch the full outbound lease to release
+    /// them even when the connection is idle. This grants no right to redial.
+    fn established(&self, _validity: &SessionValidity) -> Result<(), TransportError> {
+        Ok(())
+    }
 
     fn request(
         &self,
@@ -124,12 +133,19 @@ impl TransportRouter {
             channel.proofs(),
             validity,
         )?;
-        if attempt.is_cancelled() {
-            return Err(TransportError::Cancelled);
-        }
-        if self.clock.now() >= deadline {
-            return Err(TransportError::TimedOut);
-        }
+        let check_attempt = || {
+            if attempt.is_cancelled() {
+                return Err(TransportError::Cancelled);
+            }
+            if self.clock.now() >= deadline {
+                return Err(TransportError::TimedOut);
+            }
+            Ok(())
+        };
+        check_attempt()?;
+        channel.established(verified.validity())?;
+        verified.check()?;
+        check_attempt()?;
         let _ = guard.disarm();
         Ok(RoutedSession {
             channel: Arc::from(channel),
@@ -251,9 +267,28 @@ impl PeerTransport for RoutedSession {
                 .enforce_options(&opts)
                 .with_idle_timeout(validity.clock.clone(), opts.idle_chunk_timeout);
             Ok(BoxChunkStream::with_cancel_token(
-                validity.guard_stream(stream),
+                ChannelStream {
+                    stream: validity.guard_stream(stream),
+                    _channel: self.channel.clone(),
+                },
                 guard.disarm(),
             ))
         })
+    }
+}
+
+// Hold the connection through the final validity check. Closing it inside
+// the last poll would turn a clean EOF into a spurious cancellation.
+struct ChannelStream {
+    stream: BoxChunkStream,
+    _channel: Arc<dyn SessionChannel>,
+}
+
+impl ChunkStream for ChannelStream {
+    fn poll_next_chunk(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, TransportError>>> {
+        self.stream.poll_next(cx)
     }
 }

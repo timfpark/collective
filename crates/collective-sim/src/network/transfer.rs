@@ -18,6 +18,7 @@ use crate::trace::TraceEventKind;
 
 use super::profile::ResolvedPath;
 use super::queue::{CancelTracker, HostLinkQueues, RxProgress};
+use super::scoped::Connection;
 use super::tor::{CircuitUseGuard, TorCircuit};
 use super::{
     HostNetworkTelemetry, NetworkProfile, OperationWireTelemetry, OutboundWireCounter, SimNetwork,
@@ -171,6 +172,7 @@ struct TransferLeaseInner {
 pub(super) struct TransferLease {
     op: OperationId,
     wire_counter: Option<OutboundWireCounter>,
+    responder_counter: Option<OutboundWireCounter>,
     inner: Arc<Mutex<TransferLeaseInner>>,
 }
 
@@ -179,10 +181,12 @@ impl TransferLease {
         op: OperationId,
         outbound_permit: Option<OwnedSemaphorePermit>,
         wire_counter: Option<OutboundWireCounter>,
+        responder_counter: Option<OutboundWireCounter>,
     ) -> Self {
         Self {
             op,
             wire_counter,
+            responder_counter,
             inner: Arc::new(Mutex::new(TransferLeaseInner {
                 disconnected: false,
                 outbound_permit,
@@ -204,8 +208,13 @@ impl TransferLease {
         self.wire_counter.clone()
     }
 
+    pub(super) fn responder_wire_counter(&self) -> Option<OutboundWireCounter> {
+        self.responder_counter.clone()
+    }
+
     pub(super) fn has_wire_counter(&self) -> bool {
-        self.wire_counter.is_some()
+        // Internal observations must not change the caller's accounting split.
+        self.wire_counter.is_some() && self.responder_counter.is_none()
     }
 
     pub(super) fn cancel_tracker(&self) -> CancelTracker {
@@ -388,6 +397,7 @@ impl Drop for RxSlotGuard {
 pub(super) struct ActiveTransfer {
     pub(super) from: HostId,
     pub(super) to: HostId,
+    pub(super) session: Option<u64>,
     pub(super) phase: TransferPhase,
     pub(super) tor_circuit_id: Option<u64>,
     pub(super) disconnect: CancellationToken,
@@ -420,6 +430,7 @@ pub(super) struct PreparedCall {
     pub(super) to_host: HostId,
     pub(super) from_peer: PeerId,
     pub(super) to_peer: PeerId,
+    pub(super) connection: Option<Arc<Connection>>,
     pub(super) path: ResolvedPath,
     pub(super) transport_kind: TransportKind,
     pub(super) caller_profile: NetworkProfile,

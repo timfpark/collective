@@ -12,12 +12,12 @@ use crate::executor::{SimClock, SimScheduler};
 use crate::host::HostId;
 use crate::trace::TraceEventKind;
 
-use super::SimNetwork;
 use super::fault::apply_bit_flip;
 use super::profile::{NetworkProfile, ResolvedPath};
 use super::queue::{CancelTracker, HostLinkQueues, NetworkDelay};
 use super::tor::TorCircuit;
 use super::transfer::{PreparedCall, TransferLease, TransferRegistrationGuard};
+use super::{ScopedEventKind, SimNetwork};
 
 pub(super) enum StreamFault {
     None,
@@ -50,6 +50,7 @@ pub(super) struct StreamResources {
     lease: TransferLease,
     _transfer_guard: TransferRegistrationGuard,
     circuit: Option<Arc<TorCircuit>>,
+    session: Option<u64>,
 }
 
 impl StreamResources {
@@ -73,6 +74,7 @@ impl StreamResources {
             lease: prepared.lease,
             _transfer_guard: prepared.transfer_guard,
             circuit,
+            session: prepared.connection.map(|link| link.id),
         }
     }
 
@@ -232,6 +234,15 @@ impl ChunkStream for SimChunkStream {
                         if let Some(res) = &this.resources {
                             res.network
                                 .record_stream_chunk_stats(res.from_host, res.to_host);
+                            if let Some(session) = res.session {
+                                res.network.observe(
+                                    session,
+                                    ScopedEventKind::Chunk {
+                                        call: res.call_id,
+                                        bytes: chunk.len() as u64,
+                                    },
+                                );
+                            }
                             res.network.core.record_trace(
                                 Some(res.from_host),
                                 TraceEventKind::NetStreamChunkDelivered,
@@ -295,10 +306,11 @@ impl ChunkStream for SimChunkStream {
                 && this.chunks_delivered >= after_chunks
             {
                 if let Some(res) = &this.resources {
-                    res.network.record_network_drop(res.from_host);
-                    if let Some(c) = res.circuit.as_ref() {
-                        res.network.collapse_tor_circuit(c, "fault_mid_stream_drop");
-                    }
+                    res.network.drop_connection(
+                        res.transfer_id,
+                        res.circuit.as_ref(),
+                        "fault_mid_stream_drop",
+                    );
                 }
                 this.abort_cleanup();
                 return Poll::Ready(Some(Err(TransportError::Unreachable)));

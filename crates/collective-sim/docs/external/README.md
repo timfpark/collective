@@ -54,3 +54,29 @@ defaults.
 - [Telemetry](../../src/network/telemetry.rs): `SimPeerTransport::telemetry`
   reports sent and received bytes by `OperationId` for one host.
   `Simulator::network_telemetry` snapshots all hosts.
+
+## Run several roles on one host
+
+For [ADR 0021](../../../../docs/adrs/0021-scoped-peer-identities.md)
+experiments, use one `HostContext` and a dual profile for a machine that
+serves both networks. Its ordinary peer ID is a routing slot, not a proof.
+
+1. Call [`SimPeerTransport::register_service`](../../src/network/scoped/mod.rs)
+   for each signed endpoint with its own `SessionAcceptor`, handler and
+   simulated proof provider. Share the host's store and budget. Only the
+   matching listener can dispatch to that handler.
+2. Use `register_session_dialer` for each permitted transport on a
+   [scoped router](../../../collective-transport/docs/external/README.md#use-a-scoped-connection).
+   Supply independent evidence and admission checks. Keep one clock instance
+   for routes, router and `ClientWindows`. Keep the window owner alive.
+3. Reuse the returned `RoutedSession` for requests and streams. A new dial
+   needs fresh proof and, on Tor, its own circuit. Switching readers or
+   resetting a window ends its work. `SessionAcceptor::withdraw` stops one
+   service. Sleep disconnects every role; restart also removes listeners.
+
+Use `run_until_stalled` to process cancellations without jumping to future
+expiries. In `Full` mode, [`Simulator::scoped_events`](../../src/network/scoped/observation.rs)
+lets the scenario correlate dial attempts, verified callers, paths, circuit
+reuse and committed bytes by session and call. Proof lengths count under
+`sim.session`; they model the supplied evidence, not a production handshake.
+See the [contract-double examples](../../tests/scoped_transport.rs).

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use collective_runtime::{CancellationToken, DurationNs};
 use collective_transport::{
-    Bytes, CallKind, OperationId, PeerHandler, PeerId, TransportError, TransportKind,
+    Bytes, CallKind, OperationId, PeerContext, PeerHandler, TransportError, TransportKind,
 };
 
 use crate::host::{HostId, HostState};
@@ -17,21 +17,32 @@ use super::profile::{
     tor_one_way_base_delays,
 };
 use super::queue::{HostLinkQueues, RxProgress, WireDelivery, deliver_wire_frame};
+use super::scoped::Destination;
 use super::tor::TorCircuit;
 use super::transfer::{
     ActiveRx, ActiveTransfer, PreparedCall, RxByteGuard, RxSlotGuard, TransferLease, TransferPhase,
     TransferPhaseGuard, TransferRegistrationGuard,
 };
-use super::{OutboundWireCounter, SimNetwork};
+use super::{OutboundWireCounter, ScopedEventKind, SimNetwork};
+
+impl PreparedCall {
+    pub(super) fn context(&self) -> PeerContext {
+        if let Some(link) = &self.connection {
+            return link.context().child();
+        }
+        PeerContext::new(self.transport_kind, self.target_host_cancel.child_token())
+            .with_source(Some(self.from_peer.clone()))
+    }
+}
 
 impl SimNetwork {
     pub(super) fn prepare_call(
         self: &Arc<Self>,
         from_host: HostId,
         expected_boot_generation: u64,
-        target_peer: &PeerId,
+        destination: Destination<'_>,
         op: OperationId,
-        kind: CallKind,
+        kind: Option<CallKind>,
         wire_counter: Option<OutboundWireCounter>,
     ) -> Result<PreparedCall, TransportError> {
         let mut state = self.state.lock().expect("sim network lock poisoned");
@@ -67,8 +78,15 @@ impl SimNetwork {
             }
         };
 
-        let Some(&to_host) = state.peer_to_host.get(target_peer) else {
-            return Err(TransportError::Unreachable);
+        let (to_host, connection) = match destination {
+            Destination::Peer(peer) => (
+                *state
+                    .peer_to_host
+                    .get(peer)
+                    .ok_or(TransportError::Unreachable)?,
+                None,
+            ),
+            Destination::Channel(link) => (link.host(), Some(link)),
         };
 
         let (
@@ -112,7 +130,13 @@ impl SimNetwork {
             return Err(TransportError::Unreachable);
         }
 
-        let Some(path) = resolve_path(&caller_profile, &target_profile, target_reachability) else {
+        let required = connection.map(|link| link.kind());
+        let Some(path) = resolve_path(
+            &caller_profile,
+            &target_profile,
+            target_reachability,
+            required,
+        ) else {
             return Err(TransportError::Unreachable);
         };
 
@@ -133,13 +157,43 @@ impl SimNetwork {
             .checked_add(1)
             .expect("sim network transfer id counter exhausted");
 
+        let transport_kind = match path {
+            ResolvedPath::Direct if connection.is_some() => TransportKind::DirectTcp,
+            ResolvedPath::Direct => TransportKind::Sim,
+            ResolvedPath::Tor => TransportKind::Tor,
+        };
+        let (from_peer, to_peer, wire_counter, responder_counter) = if let Some(link) = connection {
+            let (client, server) = link.peers();
+            self.observe(
+                link.id,
+                ScopedEventKind::Transfer {
+                    call: call_id,
+                    transport: transport_kind,
+                    op: op.clone(),
+                    kind,
+                },
+            );
+            (
+                client.clone(),
+                server.clone(),
+                Some(OutboundWireCounter::observed(
+                    self, link.id, call_id, from_host,
+                )),
+                Some(OutboundWireCounter::observed(
+                    self, link.id, call_id, to_host,
+                )),
+            )
+        } else {
+            (from_peer, to_peer, wire_counter, None)
+        };
         let disconnect = CancellationToken::new();
-        let lease = TransferLease::new(op, outbound_permit, wire_counter);
+        let lease = TransferLease::new(op, outbound_permit, wire_counter, responder_counter);
         state.active_transfers.insert(
             transfer_id,
             ActiveTransfer {
                 from: from_host,
                 to: to_host,
+                session: connection.map(|link| link.id),
                 phase: TransferPhase::Idle,
                 tor_circuit_id: None,
                 disconnect: disconnect.clone(),
@@ -147,12 +201,6 @@ impl SimNetwork {
             },
         );
 
-        let transport_kind = match path {
-            ResolvedPath::Direct => TransportKind::Sim,
-            ResolvedPath::Tor => TransportKind::Tor,
-        };
-
-        let _ = kind;
         Ok(PreparedCall {
             call_id,
             transfer_id,
@@ -160,6 +208,7 @@ impl SimNetwork {
             to_host,
             from_peer,
             to_peer,
+            connection: connection.cloned(),
             path,
             transport_kind,
             caller_profile,
@@ -336,10 +385,13 @@ impl SimNetwork {
 
     pub(super) fn lookup_target_handler(
         &self,
-        target_host: HostId,
+        call: &PreparedCall,
     ) -> Result<Arc<dyn PeerHandler>, TransportError> {
+        if let Some(connection) = &call.connection {
+            return Ok(connection.handler(call.call_id));
+        }
         let state = self.state.lock().expect("sim network lock poisoned");
-        let Some(target) = state.hosts.get(&target_host) else {
+        let Some(target) = state.hosts.get(&call.to_host) else {
             return Err(TransportError::Unreachable);
         };
         if target.state != HostState::Running {
@@ -429,10 +481,28 @@ impl SimNetwork {
         }
     }
 
-    pub(super) fn record_network_drop(&self, caller_host: HostId) {
-        let mut state = self.state.lock().expect("sim network lock poisoned");
-        if let Some(host) = state.hosts.get_mut(&caller_host) {
-            host.telemetry.network_drops = host.telemetry.network_drops.saturating_add(1);
+    pub(super) fn drop_connection(
+        &self,
+        transfer_id: u64,
+        circuit: Option<&Arc<TorCircuit>>,
+        reason: &'static str,
+    ) {
+        let session = {
+            let mut state = self.state.lock().expect("sim network lock poisoned");
+            let Some(transfer) = state.active_transfers.get(&transfer_id) else {
+                return;
+            };
+            let (from, session) = (transfer.from, transfer.session);
+            if let Some(host) = state.hosts.get_mut(&from) {
+                host.telemetry.network_drops = host.telemetry.network_drops.saturating_add(1);
+            }
+            session
+        };
+        if let Some(circuit) = circuit {
+            self.collapse_tor_circuit(circuit, reason);
+        }
+        if let Some(id) = session {
+            self.end_session(id);
         }
     }
 
@@ -573,8 +643,13 @@ impl SimNetwork {
                 if lease.is_disconnected() {
                     return;
                 }
-                let guard =
-                    net.begin_rx_bytes(to_host, op, progress, None, lease.has_wire_counter());
+                let guard = net.begin_rx_bytes(
+                    to_host,
+                    op,
+                    progress,
+                    lease.responder_wire_counter(),
+                    lease.has_wire_counter(),
+                );
                 lease.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
         });
@@ -602,10 +677,7 @@ impl SimNetwork {
         }
 
         if dropped {
-            self.record_network_drop(prepared.from_host);
-            if let Some(c) = circuit {
-                self.collapse_tor_circuit(c, "dropped");
-            }
+            self.drop_connection(prepared.transfer_id, circuit, "dropped");
             return Err(TransportError::Unreachable);
         }
 
@@ -673,7 +745,7 @@ impl SimNetwork {
             bytes,
             sender_uplink: Arc::clone(&target_queues.uplink),
             sender_uplink_bps: target_profile.access_link().uplink_bps,
-            sender_tx_counter: None,
+            sender_tx_counter: lease.responder_wire_counter(),
             sender_op: Some(lease.op().clone()),
             sender_counter_scoped: lease.has_wire_counter(),
             receiver_downlink: Arc::clone(&caller_queues.downlink),
@@ -692,10 +764,7 @@ impl SimNetwork {
         }
 
         if dropped {
-            self.record_network_drop(from_host);
-            if let Some(c) = circuit {
-                self.collapse_tor_circuit(c, "collapsed");
-            }
+            self.drop_connection(transfer_id, circuit, "collapsed");
             return Err(TransportError::Unreachable);
         }
 

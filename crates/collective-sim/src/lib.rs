@@ -29,6 +29,9 @@
 //!   over directional uplink/downlink queues, NAT reachability modes, 6-hop
 //!   Tor circuits with reuse/expiry/rotation, partitions, fault hooks, and
 //!   exact integer `tx_bytes`/`rx_bytes` telemetry.
+//! - Opt-in [scoped listeners](SimPeerTransport::register_service) and
+//!   [session dialers](SimPeerTransport::register_session_dialer) on the
+//!   same physical links, with scenario-only [`ScopedEvent`] observations.
 //! - [`TraceLog`], [`TraceEvent`], [`TraceEventKind`], [`TraceMode`], and
 //!   [`TraceFingerprint`]: ordered structured trace log and canonical SHA-256
 //!   fingerprinting.
@@ -48,10 +51,11 @@ pub use host::{
     HostState,
 };
 pub use network::{
-    DEFAULT_JITTER_QUANTUM, DropRate, FaultCallContext, FaultDecision, HostNetworkTelemetry,
-    LinkProfile, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
-    OperationWireTelemetry, OutboundWireCounter, SimFaultAction, SimPeerTransport,
-    TorCircuitProfile, bytes_per_sec, gbps, mbps, serialization_delay_ns, serialized_bytes_in,
+    CircuitAction, DEFAULT_JITTER_QUANTUM, DropRate, FaultCallContext, FaultDecision,
+    HostNetworkTelemetry, LinkProfile, NetworkFaultHook, NetworkProfile, NetworkTelemetrySnapshot,
+    OperationWireTelemetry, OutboundWireCounter, ScopedEvent, ScopedEventKind, SimFaultAction,
+    SimPeerTransport, TorCircuitProfile, bytes_per_sec, gbps, mbps, serialization_delay_ns,
+    serialized_bytes_in,
 };
 pub use simulator::{SimConfig, Simulator};
 pub use store::SimLocalStore;

@@ -322,6 +322,19 @@ impl SessionAcceptor {
         &self.0.target.server
     }
 
+    /// The listener's own selection, independent of the dialer's expectation.
+    #[must_use]
+    pub fn target(&self) -> &SessionTarget {
+        &self.0.target
+    }
+
+    /// Watch for withdrawal or contact expiry while accepting a connection.
+    /// After acceptance watch the narrower verified session instead.
+    #[must_use]
+    pub fn validity(&self) -> &SessionValidity {
+        self.0.route.validity()
+    }
+
     /// Stop accepting and invalidate existing connections synchronously.
     pub fn withdraw(&self) {
         self.0.withdrawn.cancel();
