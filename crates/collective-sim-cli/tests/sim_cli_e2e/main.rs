@@ -14,6 +14,7 @@
 //!   determinism/validation tests.
 //! - `committed_scenarios`: committed Full ADR, Stage 2 smoke, and Holdout
 //!   manifest validation, isolation, and determinism tests.
+//! - `filesystem_read`: independent snapshot reconstruction and paired replay.
 
 #[allow(dead_code)]
 #[path = "../../src/config/mod.rs"]
@@ -29,6 +30,7 @@ mod fixture;
 mod json;
 
 mod committed_scenarios;
+mod filesystem_read;
 mod harness;
 mod recovery;
 mod shard_experiment;

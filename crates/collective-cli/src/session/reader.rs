@@ -1,0 +1,240 @@
+//! The public preview binds exactly one name, after checking just the root.
+//! The reader's host retains the verified raw bytes and its sole peer route.
+
+use std::io::{self, Write};
+
+use collective_fs::EntityError;
+use collective_fs::draft::directory::{Directory, EntryKind, validate_name};
+use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
+use collective_host::{Host, PeerClientError, ReadError};
+use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
+use collective_transport::TransportError;
+
+use super::{Error, Rejection, Session, engine, registry};
+use crate::link::{LinkError, PublicLink, safe_alias};
+
+pub(super) struct Joined {
+    pub(super) alias: String,
+    pub(super) root: Cid,
+    first_file: Option<String>,
+}
+
+pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session, u64), Rejection> {
+    // The owner cannot rely on validation in a different process.
+    let link = str::from_utf8(input)
+        .map_err(|_| Rejection::InvalidLink)?
+        .parse::<PublicLink>()
+        .map_err(|error| match error {
+            LinkError::Invalid => Rejection::InvalidLink,
+            LinkError::UnsupportedCid => Rejection::UnsupportedCid,
+        })?;
+    let host = engine(parent, Some(&link))?;
+    let fetched = host
+        .fetch_object_bytes(link.root())
+        .await
+        .map_err(fetch_error)?;
+    let directory = Directory::decode(
+        &ObjectRef::public(link.root().clone()),
+        fetched.raw_bytes(),
+        FormatPolicy::AllowDraft,
+    )
+    .map_err(|error| match error {
+        EntityError::UnsupportedSchema { .. } => Rejection::UnsupportedFormat,
+        EntityError::Object(source) => object_error(source),
+        EntityError::ConflictingDecoders { .. } => Rejection::Failed,
+    })?;
+    let reader = Joined {
+        // The exclusive reader reservation rules out every occupied alias.
+        alias: link.available_alias(&[]),
+        root: fetched.cid,
+        first_file: directory
+            .entries()
+            .iter()
+            .find(|entry| entry.kind == EntryKind::File)
+            .map(|entry| entry.name.clone()),
+    };
+    Ok((
+        Session {
+            host,
+            reader: Some(reader),
+        },
+        fetched.telemetry.bytes_fetched,
+    ))
+}
+
+impl Joined {
+    /// A private control reply, not a log message or a public link. Send no
+    /// endpoint, file contents, other names or arbitrary terminal text.
+    pub(super) fn receipt(&self, share: u8) -> Vec<u8> {
+        let mut reply = vec![share];
+        reply.extend_from_slice(self.root.as_canonical_bytes());
+        reply.extend_from_slice(self.alias.as_bytes());
+        reply.push(b'/');
+        if let Some(name) = &self.first_file {
+            reply.extend_from_slice(name.as_bytes());
+        }
+        reply
+    }
+}
+
+pub(super) fn report(
+    link: &PublicLink,
+    receipt: &[u8],
+    standalone_share: Option<u8>,
+) -> Result<(), Error> {
+    let [share @ 0..=2, body @ ..] = receipt else {
+        return Err(Error::Unknown);
+    };
+    let (alias, name) = body
+        .strip_prefix(link.root().as_canonical_bytes())
+        .and_then(|bytes| str::from_utf8(bytes).ok())
+        .and_then(|path| path.split_once('/'))
+        .ok_or(Error::Unknown)?;
+    if alias != link.available_alias(&[]) || (!name.is_empty() && validate_name(name).is_err()) {
+        return Err(Error::Unknown);
+    }
+    let (mode, prefix, sharing) = match standalone_share {
+        Some(state) => ("Standalone reader", "", state),
+        None => ("Attached to host", "collective ", *share),
+    };
+    let mut err = io::stderr().lock();
+    writeln!(
+        err,
+        "DRAFT PUBLIC | {mode} | Network: Direct (loopback only; not anonymous)\n\
+        Joined {alias} at {} (root verified).\n\
+        Cache: temporary RAM only, never served | Donated: 0 B | Announcing: no\n{}",
+        link.root(),
+        registry::sharing(sharing)
+    )?;
+    if !name.is_empty() {
+        writeln!(err, "Try: {prefix}open {alias}/{name}")?;
+    }
+    Ok(())
+}
+
+/// Alias operations use one grammar in the shell, prompt and private IPC.
+/// A link is never a valid alias or a way to change the reader's source.
+pub(crate) enum Action {
+    Open(String),
+    List(String),
+    Leave(String),
+}
+
+impl Action {
+    pub(crate) fn parse(verb: &str, target: &str) -> Option<Self> {
+        let mut components = target.splitn(2, '/');
+        let alias = components.next()?;
+        let path = components.next();
+        if !safe_alias(alias) {
+            return None;
+        }
+        if let Some(path) = path
+            && (path.len() > MAX_PATH_BYTES
+                || path.split('/').enumerate().any(|(depth, name)| {
+                    depth >= MAX_PATH_COMPONENTS || validate_name(name).is_err()
+                }))
+        {
+            return None;
+        }
+        match verb {
+            "open" if path.is_some() => Some(Self::Open(target.into())),
+            "ls" => Some(Self::List(target.into())),
+            "leave" if path.is_none() => Some(Self::Leave(target.into())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn needs_network(&self) -> bool {
+        !matches!(self, Self::Leave(_))
+    }
+
+    pub(super) fn alias(&self) -> &str {
+        let target = match self {
+            Self::Open(target) | Self::List(target) | Self::Leave(target) => target,
+        };
+        target.split_once('/').map_or(target, |(alias, _)| alias)
+    }
+
+    pub(super) fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Open(target) => format!("open {target}"),
+            Self::List(target) => format!("ls {target}"),
+            Self::Leave(target) => format!("leave {target}"),
+        }
+        .into_bytes()
+    }
+
+    pub(super) fn decode(input: &[u8]) -> Option<Self> {
+        let (verb, target) = str::from_utf8(input).ok()?.split_once(' ')?;
+        Self::parse(verb, target)
+    }
+}
+
+fn object_error(error: ObjectError) -> Rejection {
+    match error {
+        ObjectError::UnsupportedCidVersion { .. }
+        | ObjectError::UnsupportedHashAlgorithm { .. } => Rejection::UnsupportedCid,
+        ObjectError::UnknownEnvelopeVersion { .. } | ObjectError::UnsupportedCodec { .. } => {
+            Rejection::UnsupportedFormat
+        }
+        ObjectError::CidMismatch { .. } => Rejection::Integrity,
+        ObjectError::LinkMismatch { .. } => Rejection::LinkMismatch,
+        _ => Rejection::InvalidDirectory,
+    }
+}
+
+fn fetch_error(error: ReadError) -> Rejection {
+    match error {
+        ReadError::UnavailableLocally { .. } => Rejection::Unreachable,
+        ReadError::Object { source, .. } => object_error(source),
+        ReadError::FetchFailed { last_error, .. } => match last_error {
+            PeerClientError::IntegrityMismatch { .. } => Rejection::Integrity,
+            PeerClientError::Transport(TransportError::NotFound) => Rejection::NotHeld,
+            PeerClientError::Transport(TransportError::Unreachable) => Rejection::Unreachable,
+            PeerClientError::Transport(TransportError::TimedOut) => Rejection::TimedOut,
+            PeerClientError::Transport(_) => Rejection::PeerFailure,
+            PeerClientError::UnknownEnvelopeVersion { .. } => Rejection::UnsupportedFormat,
+            PeerClientError::InvalidEnvelope(error) | PeerClientError::UnverifiableCid(error) => {
+                object_error(error)
+            }
+            PeerClientError::IncompatibleResponseCap { .. } => Rejection::Failed,
+        },
+        ReadError::Cancelled { .. } | ReadError::Recovery { .. } | ReadError::LocalStore { .. } => {
+            Rejection::Failed
+        }
+    }
+}
+
+pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
+    match reason {
+        Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
+        Rejection::Failed => (1, "Cannot start this session."),
+        Rejection::NotJoined => (1, "Not joined. Check 'collective status'."),
+        Rejection::InvalidLink => (2, "Invalid link. No connection attempted."),
+        Rejection::TorOnly => (2, "Tor-only policy unsupported. No connection attempted."),
+        Rejection::Unavailable => (
+            2,
+            "Not available in draft preview. No connection attempted.",
+        ),
+        Rejection::Unreachable => (4, "Unavailable from peers: unreachable."),
+        Rejection::NotHeld => (4, "Unavailable from peers: not held."),
+        Rejection::TimedOut => (4, "Unavailable from peers: timed out."),
+        Rejection::PeerFailure => (4, "Unavailable from peers: request failed."),
+        Rejection::UnsupportedCid => (
+            5,
+            "Unsupported CID format; update required. No connection attempted.",
+        ),
+        Rejection::UnsupportedFormat => {
+            (5, "Bytes intact; cannot read this format. Update required.")
+        }
+        Rejection::Integrity => (
+            6,
+            "Integrity failure: peer bytes did not match the CID; discarded.",
+        ),
+        Rejection::InvalidDirectory => (7, "Bytes intact; expected a valid public directory."),
+        Rejection::LinkMismatch => (7, "Bytes intact; directory references disagree with links."),
+        Rejection::Malformed | Rejection::Unsupported | Rejection::TooLarge => {
+            Error::Unknown.diagnostic()
+        }
+    }
+}

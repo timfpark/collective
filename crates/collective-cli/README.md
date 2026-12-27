@@ -5,6 +5,7 @@
 - **Workspace dependencies:** [`collective-object`](../collective-object/README.md);
   on Linux and macOS, [`collective-fs`](../collective-fs/README.md),
   [`collective-host`](../collective-host/README.md),
+  [`collective-http`](../collective-http/README.md),
   [`collective-runtime`](../collective-runtime/README.md),
   [`collective-storage`](../collective-storage/README.md),
   [`collective-tokio`](../collective-tokio/README.md) and
@@ -12,12 +13,13 @@
 
 `collective-cli` builds the single user-facing `collective` executable.
 It handles help, version and draft public snapshot links. On Linux and
-macOS it runs an optional foreground host and coordinates standalone
-or attached sessions over private local control per
+macOS it verifies a public root directory over loopback HTTP and keeps
+one outbound-only reader at a prompt or in an explicit foreground host.
+Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
 Its internal importer builds a bounded public snapshot of a directory
-in memory on those platforms. No command imports files or contacts
-peers yet. Only tests supply reader and share operations.
+in memory on those platforms. No command imports files yet; file access
+and snapshot serving are not available yet.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

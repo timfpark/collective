@@ -1,4 +1,4 @@
-//! Local-only entrypoint for the experimental `collective` executable.
+//! Entrypoint for the same-machine `collective` preview.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod control;
@@ -15,24 +15,26 @@ use std::process::ExitCode;
 
 use link::{LinkError, PublicLink};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use session::{Operation, Owner};
+use session::{Action, Operation, Owner};
 
 const HELP: &str = "\
 collective - experimental preview (DRAFT PUBLIC)
 
-Usage: collective <command>
+Usage: collective <command> [arguments]
 
   help, -h, --help          Show this help
   version, -V, --version    Print the version
 
-Local control on Linux and macOS:
+Sessions on Linux and macOS:
   host                      Run a foreground host until Ctrl-C or stop
+  join <public-link>        Verify a snapshot; attach to host or stay at reader>
   status                    Check this account's sessions
   stop                      End this account's host or standalone sessions
 
-No automatic start. The host donates 0 B, serves nothing and contacts no peers.
-Reading and sharing are not available yet. Planned preview: disposable public
-data in memory, loopback only (this machine). No private or Tor-only access.
+No automatic start. Joining donates 0 B and never serves the reader cache.
+Disposable public data in memory, direct loopback only (this machine).
+No private or Tor-only access. File reads, listings and sharing are not yet
+available. Leave the prompt with 'leave <alias>' or end of input.
 ";
 
 enum Command {
@@ -53,6 +55,8 @@ const TOR_ONLY: CommandError =
 const INVALID_LINK: CommandError = CommandError::Usage(
     "Invalid link. Private or Tor-only input unsupported. No connection attempted.",
 );
+const JOIN_USAGE: CommandError =
+    CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
 
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
@@ -74,22 +78,10 @@ fn parse_command(
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Some("host" | "status" | "stop") => return Err(UNAVAILABLE),
         Some("--tor-only") => return Err(TOR_ONLY),
-        Some(action @ ("join" | "open")) => {
-            let target = args.next().ok_or(UNAVAILABLE)?;
-            let link_form = matches!((action, args.len()), ("join", 0) | ("open", 1));
-            if target == "--tor-only" || args.any(|arg| arg == "--tor-only") {
-                return Err(TOR_ONLY);
-            }
-            if link_form {
-                let input = target.to_str().ok_or(INVALID_LINK)?;
-                input.parse::<PublicLink>().map_err(|error| match error {
-                    LinkError::Invalid => INVALID_LINK,
-                    LinkError::UnsupportedCid => CommandError::UnsupportedCid,
-                })?;
-            }
-            return Err(UNAVAILABLE);
+        Some(action @ ("join" | "open" | "ls" | "leave")) => {
+            return parse_reader(action, args);
         }
-        Some("serve" | "unserve" | "ls" | "leave" | "storage" | "pin" | "donation") => {
+        Some("serve" | "unserve" | "storage" | "pin" | "donation") => {
             return Err(UNAVAILABLE);
         }
         _ => return Err(CommandError::Usage("Unknown command or option.")),
@@ -102,19 +94,66 @@ fn parse_command(
     Ok(action)
 }
 
+fn parse_reader(
+    action: &str,
+    mut args: impl ExactSizeIterator<Item = OsString>,
+) -> Result<Command, CommandError> {
+    let target = args.next().ok_or(if action == "join" {
+        JOIN_USAGE
+    } else {
+        UNAVAILABLE
+    })?;
+    let remaining = args.len();
+    if target == "--tor-only" || args.any(|arg| arg == "--tor-only") {
+        return Err(TOR_ONLY);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if action != "leave" && session::tor_only() {
+        return Err(TOR_ONLY);
+    }
+    match (action, remaining) {
+        ("join", 0) | ("open", 1) => {
+            let input = target.to_str().ok_or(INVALID_LINK)?;
+            match input.parse::<PublicLink>() {
+                Err(LinkError::Invalid) => Err(INVALID_LINK),
+                Err(LinkError::UnsupportedCid) => Err(CommandError::UnsupportedCid),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Ok(link) if action == "join" => Ok(Command::Local(Operation::Join(link))),
+                Ok(_) => Err(UNAVAILABLE),
+            }
+        }
+        ("join", _) => Err(JOIN_USAGE),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        (_, 0) => {
+            let action = target
+                .to_str()
+                .and_then(|target| Action::parse(action, target))
+                .ok_or(CommandError::Usage("Invalid reader command."))?;
+            Ok(Command::Local(Operation::Reader(action)))
+        }
+        _ => Err(UNAVAILABLE),
+    }
+}
+
 fn main() -> io::Result<ExitCode> {
     match parse_command(env::args_os().skip(1)) {
-        Ok(Command::Print(text)) => write_output(text),
+        Ok(Command::Print(text)) => write_output(text.as_bytes()),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Ok(Command::Local(command)) => finish_session(session::run(command)),
-        Err(CommandError::Usage(reason)) => {
+        Err(error) => command_error(error),
+    }
+}
+
+fn command_error(error: CommandError) -> io::Result<ExitCode> {
+    match error {
+        CommandError::Usage(reason) => {
             writeln!(
                 io::stderr(),
                 "error: {reason}\nRun 'collective --help' for available commands."
             )?;
             Ok(ExitCode::from(2))
         }
-        Err(CommandError::UnsupportedCid) => {
+        CommandError::UnsupportedCid => {
             writeln!(
                 io::stderr(),
                 "error: Unsupported CID format; update required. No connection attempted."
@@ -125,22 +164,19 @@ fn main() -> io::Result<ExitCode> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn finish_session(result: Result<Option<String>, session::Error>) -> io::Result<ExitCode> {
+fn finish_session(result: Result<Option<Vec<u8>>, session::Error>) -> io::Result<ExitCode> {
     let (code, message) = match result {
         Ok(None) => return Ok(ExitCode::SUCCESS),
-        Ok(Some(text)) => return write_output(&text),
-        Err(session::Error::Unknown) => (1, "UNKNOWN: check the owning terminal"),
-        Err(session::Error::Conflict) => (1, "Ownership conflict. Check 'collective status'."),
-        Err(session::Error::Interrupted) => (130, "Interrupted."),
-        Err(session::Error::Failed) => (1, "Cannot start this session."),
+        Ok(Some(bytes)) => return write_output(&bytes),
+        Err(error) => error.diagnostic(),
     };
     writeln!(io::stderr(), "{message}")?;
     Ok(ExitCode::from(code))
 }
 
-fn write_output(text: &str) -> io::Result<ExitCode> {
+fn write_output(bytes: &[u8]) -> io::Result<ExitCode> {
     let mut out = io::stdout().lock();
-    if let Err(error) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+    if let Err(error) = out.write_all(bytes).and_then(|()| out.flush()) {
         writeln!(
             io::stderr(),
             "error: Cannot write output ({error}). Check the destination."

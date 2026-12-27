@@ -16,6 +16,7 @@ name = "collective-sim-cli"
 path = "src/main.rs"
 
 [dependencies]
+collective-fs = { path = "../collective-fs" }
 collective-host = { path = "../collective-host" }
 collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }

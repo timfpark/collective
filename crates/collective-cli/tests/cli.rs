@@ -125,10 +125,16 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
 }
 
 #[test]
-fn reader_commands_check_links_but_never_join_or_echo_input() {
+fn reader_commands_reject_unsafe_links_without_echoing_input() {
     let root = collective_object::Cid::from_draft_sha256(b"town");
     let public = format!("collective://public/{root}?draft=1&name=town&peer=127.0.0.1:49152");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_rejected(&["join", &public], "Not available in draft preview");
+    assert_rejected(&["join"], "No connection attempted");
+    assert_rejected(
+        &["join", &public, "not-for-display"],
+        "No connection attempted",
+    );
     assert_rejected(&["open", &public, "page"], "Not available in draft preview");
     for invalid in [
         format!("{public}&key=not-for-display"),

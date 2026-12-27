@@ -35,6 +35,19 @@ pub(super) enum Rejection {
     TooLarge = 3,
     Conflict = 4,
     Failed = 5,
+    InvalidLink = 6,
+    TorOnly = 7,
+    UnsupportedCid = 8,
+    Unreachable = 9,
+    NotHeld = 10,
+    TimedOut = 11,
+    PeerFailure = 12,
+    UnsupportedFormat = 13,
+    Integrity = 14,
+    InvalidDirectory = 15,
+    LinkMismatch = 16,
+    NotJoined = 17,
+    Unavailable = 18,
 }
 
 pub(super) type Reply = Result<Vec<u8>, Rejection>;
@@ -97,12 +110,10 @@ pub(super) async fn request(dir: &Path, operation: u8, body: &[u8]) -> io::Resul
     if body.len() > MAX_BODY {
         return Err(ErrorKind::InvalidInput.into());
     }
-    timeout(DEADLINE, async {
-        let mut stream = endpoint::connect(dir).await?;
-        write_frame(&mut stream, operation, body).await?;
-        read_reply(&mut stream).await
-    })
-    .await?
+    Attachment::connect(dir)
+        .await?
+        .command(operation, body)
+        .await
 }
 
 async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
@@ -114,27 +125,51 @@ async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
         Ok((3, [])) => Ok(Err(Rejection::TooLarge)),
         Ok((4, [])) => Ok(Err(Rejection::Conflict)),
         Ok((5, [])) => Ok(Err(Rejection::Failed)),
+        Ok((6, [])) => Ok(Err(Rejection::InvalidLink)),
+        Ok((7, [])) => Ok(Err(Rejection::TorOnly)),
+        Ok((8, [])) => Ok(Err(Rejection::UnsupportedCid)),
+        Ok((9, [])) => Ok(Err(Rejection::Unreachable)),
+        Ok((10, [])) => Ok(Err(Rejection::NotHeld)),
+        Ok((11, [])) => Ok(Err(Rejection::TimedOut)),
+        Ok((12, [])) => Ok(Err(Rejection::PeerFailure)),
+        Ok((13, [])) => Ok(Err(Rejection::UnsupportedFormat)),
+        Ok((14, [])) => Ok(Err(Rejection::Integrity)),
+        Ok((15, [])) => Ok(Err(Rejection::InvalidDirectory)),
+        Ok((16, [])) => Ok(Err(Rejection::LinkMismatch)),
+        Ok((17, [])) => Ok(Err(Rejection::NotJoined)),
+        Ok((18, [])) => Ok(Err(Rejection::Unavailable)),
         _ => Err(ErrorKind::InvalidData.into()),
     }
 }
 
 /// Connect under the account lock. Never resolve the name again after the
 /// user has selected an owner, even if another host starts at the same path.
-pub(super) struct Attachment(UnixStream);
+pub(super) struct Attachment(UnixStream, Instant);
 
 impl Attachment {
     pub(super) async fn connect(dir: &Path) -> io::Result<Self> {
-        timeout(DEADLINE, endpoint::connect(dir)).await?.map(Self)
+        let deadline = Instant::now() + DEADLINE;
+        Ok(Self(
+            timeout_at(deadline, endpoint::connect(dir)).await??,
+            deadline,
+        ))
+    }
+
+    pub(super) async fn command(mut self, op: u8, body: &[u8]) -> io::Result<Reply> {
+        timeout_at(self.1, async {
+            write_frame(&mut self.0, op, body).await?;
+            read_reply(&mut self.0).await
+        })
+        .await?
     }
 
     pub(super) async fn prepare(mut self, op: u8, body: &[u8]) -> io::Result<Prepared> {
-        let deadline = Instant::now() + DEADLINE;
-        timeout_at(deadline, async {
+        timeout_at(self.1, async {
             write_body(&mut self.0, STAGED, op, body).await?;
             if self.0.read_u8().await? != READY {
                 return Err(ErrorKind::InvalidData.into());
             }
-            Ok(Prepared(self.0, deadline))
+            Ok(Prepared(self.0, self.1))
         })
         .await?
     }

@@ -35,6 +35,7 @@ version = "0.1.0-preview.1"
 dependencies = [
  "collective-fs",
  "collective-host",
+ "collective-http",
  "collective-object",
  "collective-runtime",
  "collective-storage",
@@ -123,6 +124,7 @@ dependencies = [
 name = "collective-sim-cli"
 version = "0.1.0"
 dependencies = [
+ "collective-fs",
  "collective-host",
  "collective-object",
  "collective-runtime",

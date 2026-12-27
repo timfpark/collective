@@ -10,8 +10,8 @@ between publishers and readers. Use `PublicLink` for both; never let a
 URL library normalize the input or resolve a hostname. The parser checks
 the draft CID format, not the object's contents. Verify the root bytes
 before binding a local alias. The [codec tests](../../src/link/tests.rs)
-cover aliases and input boundaries. Link validation in `join` and
-one-shot `open` is diagnostic only.
+cover aliases and input boundaries. One-shot `open` still checks syntax
+only. Reject Tor-only policy in either process before direct access.
 
 The [process tests](../../tests/cli.rs) exercise the executable and check
 exit codes and the two output streams separately. Follow
@@ -60,15 +60,29 @@ Other platforms have no control channel or network fallback.
 
 ## Session lifetime
 
-The [session runner](../../src/session.rs) starts a `Host` only for
-`host`, with no transport backends or replication. Each reader and share
-gets its own task group and 16 MiB in-memory store. Reserve the role
-before preparation; a disconnect drops just the provisional work. Log
-only activity and counts to stderr, never inputs or object identifiers.
-On stop, cancel work and close the control socket **before** replying.
-The client requires both acknowledgement and endpoint release.
+The [session runner](../../src/session.rs) starts the foreground host
+without transport backends or replication. Each role gets its own task
+group and 16 MiB in-memory store. Reserve the role before preparation;
+a disconnect drops just the provisional work. Log only activity and
+counts in the host terminal. On stop, cancel work and close the control
+socket **before** replying. The client requires both acknowledgement
+and endpoint release.
 
-The [process fixtures](../../src/session/tests.rs) inject isolated control
-directories and test operations, including a live loopback transfer.
-The installed command rejects role setup until verified reader and
-confirmed snapshot workflows exist.
+## Joining and dispatch
+
+- The [reader](../../src/session/reader.rs) checks the link again in the
+  owner. Only this role gets a direct, outbound-only loopback HTTP client,
+  with one peer, no retries and a deadline shorter than the control exchange.
+  Fetch by bare CID, then check the public directory schema and links with
+  `collective-fs`. Suggest the first declared file without following a child.
+- Commit the binding only after verification and, when attached, client
+  confirmation. Check the receipt against the requested root and alias
+  before printing it in the calling terminal. A standalone reader checks
+  the independent share when reporting participation.
+- The [prompt](../../src/session/prompt.rs) and shell use the same alias
+  checks and owner dispatch. A bounded input channel keeps blocking stdin
+  off the runtime so `stop` and signals work at an idle prompt.
+- [Process fixtures](../../src/session/tests.rs) inject private control
+  directories and test handlers for pending commands. The
+  [join tests](../../src/session/tests/join.rs) record real HTTP requests
+  at an independent loopback publisher. The installed command cannot serve.

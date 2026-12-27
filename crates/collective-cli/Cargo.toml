@@ -22,6 +22,7 @@ collective-object = { path = "../collective-object" }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 collective-fs = { path = "../collective-fs" }
 collective-host = { path = "../collective-host" }
+collective-http = { path = "../collective-http" }
 collective-runtime = { path = "../collective-runtime" }
 collective-storage = { path = "../collective-storage" }
 collective-tokio = { path = "../collective-tokio" }

@@ -45,10 +45,16 @@ Stdout is a human summary; use `--output <path>` for a
 [JSON scorecard](./reports.md). For permanent snapshots and the Markdown
 ledger, see [`record` and `history`](./milestones.md).
 
-Use [`shard-experiment`](./shard-experiments.md) for paired partition,
-index and routing trials. Use [`recovery-experiment`](./recovery-experiments.md)
-for full-copy versus hybrid storage on fixed cuts. Neither report is a
-`compare` input.
+## Supplemental runs
+
+These commands produce separate reports, never inputs to `compare`:
+
+- [`filesystem-read`](./filesystem-read.md) measures listing a directory,
+  opening a file and reading it again from cache.
+- [`shard-experiment`](./shard-experiments.md) pairs partition, index and
+  routing trials.
+- [`recovery-experiment`](./recovery-experiments.md) compares full-copy
+  and hybrid storage on fixed cuts.
 
 ## Exit codes
 
