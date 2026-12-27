@@ -177,7 +177,7 @@ impl History<'_> {
             ("root_cid", Json::string(next.root.cid().to_text())),
             ("fresh_root_cid", Json::string(fresh.root.cid().to_text())),
             ("reachable_bytes_equal", Json::Bool(true)),
-            ("work", work_json(reader.work())),
+            ("work", work_json(prior.profile, reader.work())),
             ("directory_encodes", Json::uint(encodes as u64)),
             ("directory_encoded_bytes", Json::uint(encoded_bytes)),
             ("new_directory_pages", Json::uint(rewritten - file_objects)),
@@ -307,6 +307,7 @@ pub(super) async fn check(
     let policy = match layout {
         Layout::Flat => Profile::Flat.id(),
         Layout::Ordered => "public-ordered-v0-32x8-fixed-1mib-v1".into(),
+        Layout::Prefix => "public-prefix-v0-sha256-5x3-32-256-fixed-1mib-v1".into(),
     };
     let evidence = object([
         ("policy", Json::string(policy)),
@@ -343,17 +344,19 @@ mod tests {
     #[test]
     fn matching_root_cannot_hide_one_different_page_ancestor_or_file() {
         let image = skewed().unwrap();
-        let fresh = build(Layout::Ordered, image.entries(), false).unwrap();
-        let mut other = build(Layout::Ordered, image.entries(), true).unwrap();
-        require_match(&fresh, &other).unwrap();
-        for cid in fresh.objects.keys().filter(|cid| *cid != fresh.root.cid()) {
-            let saved = other.objects.insert(cid.clone(), Arc::from([0])).unwrap();
-            assert!(require_match(&fresh, &other).is_err(), "{cid}");
-            other.objects.insert(cid.clone(), saved);
+        for layout in [Layout::Ordered, Layout::Prefix] {
+            let fresh = build(layout, image.entries(), false).unwrap();
+            let mut other = build(layout, image.entries(), true).unwrap();
+            require_match(&fresh, &other).unwrap();
+            for cid in fresh.objects.keys().filter(|cid| *cid != fresh.root.cid()) {
+                let saved = other.objects.insert(cid.clone(), Arc::from([0])).unwrap();
+                assert!(require_match(&fresh, &other).is_err(), "{cid}");
+                other.objects.insert(cid.clone(), saved);
+            }
+            let pages = ready(metadata(&image, &fresh)).unwrap();
+            assert!(pages.len() > 1 && pages.len() < fresh.objects.len());
+            other.profile = Layout::Flat;
+            assert!(require_match(&fresh, &other).is_err());
         }
-        let pages = ready(metadata(&image, &fresh)).unwrap();
-        assert!(pages.len() > 1 && pages.len() < fresh.objects.len());
-        other.profile = Layout::Flat;
-        assert!(require_match(&fresh, &other).is_err());
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use collective_fs::draft::catalog::Reader;
+use collective_fs::draft::catalog::{Layout, Reader};
 use collective_fs::draft::directory::EntryKind;
 use collective_host::{CachePolicy, GetObjectRequest};
 use collective_sim::{HostConfig, SimConfig, Simulator, TraceFingerprint, TraceMode};
@@ -35,7 +35,7 @@ struct Sample {
 }
 
 impl Sample {
-    fn json(&self, probe: &Probe, phase: &str) -> Json {
+    fn json(&self, layout: Layout, probe: &Probe, phase: &str) -> Json {
         let (edit, objects, bytes) = probe.rewrites();
         object([
             ("operation", Json::string(probe.operation())),
@@ -52,7 +52,7 @@ impl Sample {
             ("local_hits", Json::uint(self.local_hits)),
             ("cache_bytes", Json::uint(self.cache_bytes)),
             ("lookup_cids_sha256", Json::string(&self.path_hash)),
-            ("work", work_json(self.work)),
+            ("work", work_json(layout, self.work)),
         ])
     }
 }
@@ -249,8 +249,8 @@ pub(super) fn measure(
             }
             let mut operations = Vec::new();
             for (probe, [cold, warm]) in data.probes.iter().zip(&first.operations) {
-                operations.push(cold.json(probe, "cold"));
-                operations.push(warm.json(probe, "warm"));
+                operations.push(cold.json(data.layout, probe, "cold"));
+                operations.push(warm.json(data.layout, probe, "warm"));
             }
             observations.push(object([
                 ("seed", Json::uint(seed)),

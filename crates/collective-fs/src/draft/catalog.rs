@@ -1,9 +1,10 @@
 //! Opt-in public directory comparison, not a decoder used by the preview.
-//! Both layouts operate on the same entries and never open a named file.
-//! A point proof checks just the selected ranges; only traversal to the end
-//! verifies all ranges and rules out collisions across the entire directory.
+//! All layouts operate on the same entries and never open a named file.
+//! A point proof checks only the selected ranges or hash route. Checking
+//! aliases across a whole directory requires visiting every leaf.
 
 mod page;
+mod prefix;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +17,7 @@ use super::reader::ReadError;
 use super::{encode_entity, path_components, require_draft};
 use page::{Page, Span};
 
-/// Logical listing window for both layouts, also the ordered leaf capacity.
+/// Logical listing window, also the ordered leaf capacity and prefix split point.
 pub const PAGE_SIZE: usize = 32;
 pub const FANOUT: usize = 8;
 pub const MAX_HEIGHT: usize = 5;
@@ -26,6 +27,7 @@ pub const MAX_NAMES: usize = PAGE_SIZE * FANOUT.pow(MAX_HEIGHT as u32);
 pub enum Layout {
     Flat,
     Ordered,
+    Prefix,
 }
 
 impl Layout {
@@ -48,6 +50,7 @@ impl Layout {
                 detail: "ordered directory exceeds maximum height",
             }),
             Self::Ordered => page::pack(entries, policy),
+            Self::Prefix => prefix::pack(entries, policy),
         }
     }
 }
@@ -59,12 +62,26 @@ impl Layout {
 pub struct Work {
     pub pages_read: usize,
     pub metadata_bytes: usize,
+    pub entries_checked: usize,
+    /// Restoring byte order after a hash traversal, not writer-side packing.
+    pub sort_entries: usize,
+    pub sort_comparisons: u64,
+    pub peak_sort_entries: usize,
     pub peak_page_bytes: usize,
     pub peak_leaf_entries: usize,
     pub peak_pending_pages: usize,
     pub peak_collision_names: usize,
     pub peak_child_cids: usize,
     pub peak_edit_entries: usize,
+}
+
+impl Work {
+    fn page(&mut self, bytes: usize, pending: usize) {
+        self.pages_read += 1;
+        self.metadata_bytes += bytes;
+        self.peak_page_bytes = self.peak_page_bytes.max(bytes);
+        self.peak_pending_pages = self.peak_pending_pages.max(pending);
+    }
 }
 
 pub struct Reader<F> {
@@ -163,12 +180,9 @@ where
         &mut self,
         directory: &ObjectRef,
     ) -> Result<Vec<DirectoryEntry>, ReadError<E>> {
-        let mut entries = Vec::new();
         let mut cursor = Cursor::new(self, directory.clone());
-        while let Some(window) = cursor.next().await? {
-            entries.extend_from_slice(window);
-        }
-        Ok(entries)
+        cursor.read_all().await?;
+        Ok(cursor.current)
     }
 
     /// Read the previous edition, repack the changed directory and replace
@@ -271,12 +285,18 @@ fn subdirectory<E>(
     Ok(entry.child.clone())
 }
 
-/// A cursor is bound to its reader and edition. It retains a frontier of
-/// authenticated child ranges, one decoded leaf and cross-leaf checks.
+enum Proof {
+    Range(Option<Span>),
+    Prefix(Option<prefix::Bucket>),
+}
+
+/// A cursor is bound to its reader and edition. Ordered ranges stream one
+/// leaf at a time. A prefix listing must check and sort the whole directory
+/// before it can return even the first window.
 pub struct Cursor<'a, F> {
     reader: &'a mut Reader<F>,
-    pending: Vec<(ObjectRef, Option<Span>)>,
-    current: Option<Directory>,
+    pending: Vec<(ObjectRef, Proof)>,
+    current: Vec<DirectoryEntry>,
     offset: usize,
     names: BTreeSet<String>,
     kinds: BTreeMap<Cid, EntryKind>,
@@ -288,10 +308,14 @@ where
     B: AsRef<[u8]>,
 {
     fn new(reader: &'a mut Reader<F>, root: ObjectRef) -> Self {
+        let proof = match reader.layout {
+            Layout::Flat | Layout::Ordered => Proof::Range(None),
+            Layout::Prefix => Proof::Prefix(None),
+        };
         Self {
             reader,
-            pending: vec![(root, None)],
-            current: None,
+            pending: vec![(root, proof)],
+            current: Vec::new(),
             offset: 0,
             names: BTreeSet::new(),
             kinds: BTreeMap::new(),
@@ -301,21 +325,36 @@ where
     /// Return at most `PAGE_SIZE` entries. An error invalidates the listing;
     /// earlier windows alone never certify a complete result.
     pub async fn next(&mut self) -> Result<Option<&[DirectoryEntry]>, ReadError<E>> {
-        if self
-            .current
-            .as_ref()
-            .is_none_or(|dir| self.offset == dir.entries().len())
-        {
-            self.current = None;
-            self.current = self.leaf(None).await?;
+        if self.reader.layout == Layout::Prefix {
+            if !self.pending.is_empty() {
+                self.read_all().await?;
+            }
+        } else if self.offset == self.current.len() {
+            self.current = Vec::new();
             self.offset = 0;
+            if let Some(dir) = self.leaf(None).await? {
+                self.current = dir.into_entries();
+            }
         }
-        let Some(dir) = &self.current else {
-            return Ok(None);
-        };
         let start = self.offset;
-        self.offset = (start + PAGE_SIZE).min(dir.entries().len());
-        Ok((start != self.offset).then(|| &dir.entries()[start..self.offset]))
+        self.offset = (start + PAGE_SIZE).min(self.current.len());
+        Ok((start != self.offset).then(|| &self.current[start..self.offset]))
+    }
+
+    async fn read_all(&mut self) -> Result<(), ReadError<E>> {
+        while let Some(dir) = self.leaf(None).await? {
+            self.current.extend(dir.into_entries());
+        }
+        if self.reader.layout == Layout::Prefix && self.current.len() > PAGE_SIZE {
+            let work = &mut self.reader.work;
+            work.sort_entries += self.current.len();
+            work.peak_sort_entries = work.peak_sort_entries.max(self.current.len());
+            self.current.sort_unstable_by(|a, b| {
+                work.sort_comparisons += 1;
+                a.name.cmp(&b.name)
+            });
+        }
+        Ok(())
     }
 
     async fn leaf(&mut self, key: Option<&str>) -> Result<Option<Directory>, ReadError<E>> {
@@ -331,58 +370,77 @@ where
                 cid: cid.clone(),
                 source,
             };
-            let page = Page::decode(
-                self.reader.layout,
-                reference,
-                raw.as_ref(),
-                expected.as_ref(),
-                self.reader.policy,
-            )
-            .map_err(invalid)?;
+            let bytes = raw.as_ref();
+            let policy = self.reader.policy;
             let work = &mut self.reader.work;
-            work.pages_read += 1;
-            work.metadata_bytes += raw.as_ref().len();
-            work.peak_page_bytes = work.peak_page_bytes.max(raw.as_ref().len());
-            work.peak_pending_pages = work.peak_pending_pages.max(self.pending.len());
-            match page {
-                Page::Index { children, .. } => {
-                    let children = match key {
-                        Some(name) => page::select(children, name),
-                        None => children,
-                    };
-                    self.pending.pop();
-                    self.pending.extend(
-                        children
-                            .into_iter()
-                            .rev()
-                            .map(|c| (c.reference, Some(c.span))),
-                    );
-                }
-                Page::Leaf(dir) => {
-                    work.peak_leaf_entries = work.peak_leaf_entries.max(dir.entries().len());
-                    if expected.is_some() {
-                        for entry in dir.entries() {
-                            check_collision(&mut self.names, &entry.name)
-                                .map_err(|e| invalid(e.into()))?;
-                            if let Some(kind) =
-                                self.kinds.insert(entry.child.cid().clone(), entry.kind)
-                                && kind != entry.kind
-                            {
-                                return Err(invalid(
-                                    ObjectError::MalformedEncoding {
-                                        detail: "conflicting kinds across directory pages",
-                                    }
-                                    .into(),
-                                ));
-                            }
+            let (dir, child) = match expected {
+                Proof::Range(span) => {
+                    let page =
+                        Page::decode(self.reader.layout, reference, bytes, span.as_ref(), policy)
+                            .map_err(invalid)?;
+                    work.page(bytes.len(), self.pending.len());
+                    match page {
+                        Page::Leaf(dir) => (dir, span.is_some()),
+                        Page::Index { children, .. } => {
+                            let children = match key {
+                                Some(name) => page::select(children, name),
+                                None => children,
+                            };
+                            self.pending.pop();
+                            self.pending.extend(
+                                children
+                                    .into_iter()
+                                    .rev()
+                                    .map(|c| (c.reference, Proof::Range(Some(c.span)))),
+                            );
+                            continue;
                         }
-                        work.peak_collision_names = work.peak_collision_names.max(self.names.len());
-                        work.peak_child_cids = work.peak_child_cids.max(self.kinds.len());
                     }
-                    self.pending.pop();
-                    return Ok(Some(dir));
                 }
+                Proof::Prefix(bucket) => {
+                    let page = prefix::Page::decode(reference, bytes, bucket.as_ref(), policy)
+                        .map_err(invalid)?;
+                    work.page(bytes.len(), self.pending.len());
+                    match page {
+                        prefix::Page::Leaf(dir) => (dir, bucket.is_some()),
+                        prefix::Page::Index { children, .. } => {
+                            let children = match key {
+                                Some(name) => prefix::select(children, name),
+                                None => children,
+                            };
+                            self.pending.pop();
+                            self.pending.extend(
+                                children
+                                    .into_iter()
+                                    .rev()
+                                    .map(|c| (c.reference, Proof::Prefix(Some(c.bucket)))),
+                            );
+                            continue;
+                        }
+                    }
+                }
+            };
+            work.entries_checked += dir.entries().len();
+            work.peak_leaf_entries = work.peak_leaf_entries.max(dir.entries().len());
+            if child {
+                for entry in dir.entries() {
+                    check_collision(&mut self.names, &entry.name).map_err(|e| invalid(e.into()))?;
+                    if let Some(kind) = self.kinds.insert(entry.child.cid().clone(), entry.kind)
+                        && kind != entry.kind
+                    {
+                        return Err(invalid(
+                            ObjectError::MalformedEncoding {
+                                detail: "conflicting kinds across directory pages",
+                            }
+                            .into(),
+                        ));
+                    }
+                }
+                work.peak_collision_names = work.peak_collision_names.max(self.names.len());
+                work.peak_child_cids = work.peak_child_cids.max(self.kinds.len());
             }
+            self.pending.pop();
+            return Ok(Some(dir));
         }
         Ok(None)
     }
