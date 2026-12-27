@@ -17,5 +17,5 @@ a crate.
 | [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Serves bounded HTTP/1.1 peer requests over supplied byte streams through a `PeerHandler`. |
 | [`collective-sim`](./collective-sim/README.md) | `implementation` | `deterministic` | Simulates time, task scheduling, storage, and peer traffic for repeatable experiments. |
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
-| [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Builds the experimental `collective` command-line executable with local help, version, and command diagnostics. |
+| [`collective-cli`](./collective-cli/README.md) | `binary` | `io` | Builds the experimental `collective` command with help and version, and provides a private local control channel for future sessions. |
 | [`collective-sim-cli`](./collective-sim-cli/README.md) | `binary` | `io` | Runs host workloads in the simulator and compares results against scorecard baselines. |

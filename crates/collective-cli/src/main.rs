@@ -1,5 +1,12 @@
 //! Local-only entrypoint for the experimental `collective` executable.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Session commands are not wired yet")
+)]
+mod control;
+
 use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
