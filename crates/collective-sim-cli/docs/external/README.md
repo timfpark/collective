@@ -61,8 +61,9 @@ These commands produce separate reports, never inputs to `compare`:
   opening a file and reading it again from cache.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
   edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
-  to check public snapshot identity or [the fill case](./filesystem-corpus.md#measuring-file-edits)
-  to compare local edits with the work needed to publish them.
+  to check public snapshot identity, [fill](./filesystem-corpus.md#measuring-file-edits)
+  to compare editing and publication costs or [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
+  to see when an insertion stops changing downstream file parts.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
   retained.

@@ -13,7 +13,7 @@ use super::super::{Error, Json, SCAN, object};
 use super::Edition;
 use super::layout::{Layout, Work};
 
-pub(super) fn scan(graph: &Graph) -> Result<(Cid, File), Error> {
+pub(in crate::filesystem::corpus) fn scan(graph: &Graph) -> Result<(Cid, File), Error> {
     let directory = graph.listing()?;
     let entry = directory.lookup(SCAN)?.ok_or("missing scan")?;
     Ok((entry.child.cid().clone(), graph.file(&entry.child)?))
@@ -27,7 +27,9 @@ pub(in crate::filesystem::corpus) struct Delta {
     pub retained_parts: u64,
     pub retained_bytes: u64,
     pub new_unique_content_bytes: u64,
+    pub new_unique_data_objects: u64,
     pub new_unique_data_bytes: u64,
+    pub new_unique_metadata_objects: u64,
     pub new_unique_metadata_bytes: u64,
 }
 
@@ -68,15 +70,17 @@ impl Delta {
                 continue;
             }
             if data.contains(cid) {
+                delta.new_unique_data_objects += 1;
                 delta.new_unique_data_bytes += bytes.len() as u64;
             } else {
+                delta.new_unique_metadata_objects += 1;
                 delta.new_unique_metadata_bytes += bytes.len() as u64;
             }
         }
         Ok(delta)
     }
 
-    fn json(&self) -> Json {
+    pub(in crate::filesystem::corpus) fn json(&self) -> Json {
         object([
             ("old_parts", Json::uint(self.old_parts)),
             ("old_bytes", Json::uint(self.old_bytes)),
@@ -115,21 +119,30 @@ impl Work {
     }
 }
 
+pub(in crate::filesystem::corpus) fn part_bytes(mut sizes: Vec<u64>) -> Result<Json, Error> {
+    if sizes.is_empty() {
+        return Err("expected multipart scan".into());
+    }
+    sizes.sort_unstable();
+    let percentile = |p: usize| Json::uint(sizes[(p * sizes.len()).div_ceil(100) - 1]);
+    Ok(object([
+        ("min", Json::uint(sizes[0])),
+        ("median", percentile(50)),
+        ("p95", percentile(95)),
+        ("max", percentile(100)),
+    ]))
+}
+
 impl Layout {
     fn report(&self, prior: Option<&Graph>) -> Result<(Json, Delta), Error> {
         let graph = &self.graph;
         let delta = Delta::between(prior, graph)?;
         let (cid, file) = scan(graph)?;
-        let mut sizes: Vec<_> = file.parts().iter().map(|part| part.length).collect();
-        if sizes.is_empty() {
-            return Err("expected multipart scan".into());
-        }
+        let sizes: Vec<_> = file.parts().iter().map(|part| part.length).collect();
         let bound = MAX_DATA_BYTES as u64;
         let count = sizes.len() as u64;
         let mergeable = sizes.windows(2).filter(|w| w[0] + w[1] <= bound).count();
-        sizes.sort_unstable();
-        let percentile = |p: usize| Json::uint(sizes[(p * sizes.len()).div_ceil(100) - 1]);
-        let fixed = graph.profile.parts(usize::try_from(file.byte_len())?);
+        let fixed = graph.profile.fixed_parts(usize::try_from(file.byte_len())?);
         let json = object([
             ("root_cid", Json::string(graph.root.cid().to_text())),
             ("file_cid", Json::string(cid.to_text())),
@@ -140,15 +153,7 @@ impl Layout {
             ),
             ("parts", parts_json(file.parts())),
             ("part_count", Json::uint(count)),
-            (
-                "part_bytes",
-                object([
-                    ("min", Json::uint(sizes[0])),
-                    ("median", percentile(50)),
-                    ("p95", percentile(95)),
-                    ("max", percentile(100)),
-                ]),
-            ),
+            ("part_bytes", part_bytes(sizes)?),
             (
                 "fragmentation",
                 object([

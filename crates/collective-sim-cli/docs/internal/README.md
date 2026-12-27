@@ -132,6 +132,14 @@ separate the difference between reachable maps from all encoder work.
 The [process tests](../../tests/sim_cli_e2e/filesystem_corpus.rs) pin the
 inputs.
 
+For [content-defined cuts](../external/filesystem-corpus.md#comparing-content-defined-cuts),
+use [`chunks::Policy`](../../src/filesystem/corpus/chunks/cutter.rs) for
+matched bounds and [`chunks::evaluate`](../../src/filesystem/corpus/chunks.rs)
+for replayed, gated graphs. Count actual streamed cuts before encoding,
+not file length divided by the target. The editor receives only the old
+graph and splice. Keep [aligned suffix reuse](../../src/filesystem/corpus/chunks/measure.rs)
+separate from retained CIDs, especially for repeated bytes.
+
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
 out of `Session::fetch`: derive them from directory entries and fixed
