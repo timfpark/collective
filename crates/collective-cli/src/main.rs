@@ -54,8 +54,9 @@ Anyone on this machine could read your share. Only your account controls it.
 Serving stays in the foreground unless an explicit host owns it.
 
 Open writes verified file bytes to stdout and diagnostics to stderr.
-At reader>, 'ls' lists the joined root. Use 'ls <path>' or 'open <path>'
-with or without the alias. In a shell, include the alias for joined reads.
+At reader>, type 'help' for commands or 'ls' to list the joined root.
+Use 'ls <path>' or 'open <path>' with or without the alias at the prompt.
+In a shell, include the alias for joined reads.
 Use 'status' or 'leave <alias>' at reader>. Ctrl-D also leaves.
 Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
 ";

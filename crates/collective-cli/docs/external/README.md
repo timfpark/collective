@@ -136,13 +136,13 @@ mkdir "$HOME/collective-preview" &&
 - `status` (Linux and macOS): see who owns each session and what is shared.
 - `stop` (Linux and macOS): close this account's sessions.
 
-Help, version, listings, status, leave, unserve and stop write shell
+Shell help, version, listings, status, leave, unserve and stop write
 results to standard output. `serve` writes only the public link there,
-and `open` writes only file bytes there. Prompts, join details and
-diagnostics go to standard error. Normal completion exits `0`. Invalid
-input and unavailable commands exit `2`. If writing a result fails
-(exit `1`), check the destination and
-`collective status` before retrying.
+and `open` writes only file bytes there. Prompts, reader help, join details
+and diagnostics go to standard error. Normal completion exits `0`.
+Invalid input and unavailable commands exit `2`. If writing a result
+fails (exit `1`), check the destination and `collective status` before
+retrying.
 
 ## Try the foreground host
 
@@ -242,16 +242,16 @@ that the directory agrees with its list of children. That does not prove
 the publisher's identity or that the files are available. Joining fetches
 only the root. No files, subdirectories or peer addresses are saved to disk.
 
-- **Without a host**, `join` stays at `reader>`. Type `status` to check
-  participation. A failed command shows its exit code and leaves the
-  prompt open. Type `leave town` or end input to close the reader.
+- **Without a host**, `join` stays at `reader>`. Type `help` to see the
+  [reader commands](#reader-commands) or go straight to the suggested file.
 - **With a host**, `join` returns to your shell. The host keeps the
   reader until `collective leave town` or host exit. Closing the calling
   tab does not end it.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.
-No file contents have been read yet. Joining never opens a peer listener,
+If the root lists no files, there is no `Try:` suggestion. No file
+contents have been read yet. Joining never opens a peer listener,
 serves cached bytes, donates space, announces holdings or changes a separate
 share.
 
@@ -273,13 +273,31 @@ bytes are discarded (exit `6`). Intact bytes that do not describe a
 valid public directory, including mismatched child links, exit `7`.
 None of these failures establishes a reader.
 
+## Reader commands
+
+At `reader>`, type one command per line without `collective`. These
+examples use `town` as the snapshot's local name (alias).
+
+| Command | Examples and results |
+| --- | --- |
+| `help` | Show commands and examples for the current reader. |
+| `ls [path]` | `ls` or `ls town` lists the root. `ls archive` or `ls town/archive` lists a directory. |
+| `open <path>` | `open page-07.txt` or `open town/page-07.txt` reads the same file. |
+| `status` | Check cache use and what this account is sharing. |
+| `leave <alias>` | `leave town` or Ctrl-D closes the reader and discards its cache, not a separate share. |
+
+The prompt isn't a shell. For links, output redirection or other commands,
+use `collective` in a shell. Include the alias for joined reads there.
+
+A missing or extra argument shows how to use that command. An unknown
+command points to `help`. Both show exit `2` and leave the prompt open.
+Help and usage errors go to standard error without contacting peers or
+changing the reader, cache or share.
+
 ## List a joined directory
 
-At `reader>`, `ls` and `ls town` list the same root. `ls archive` and
-`ls town/archive` list the same subdirectory. Listing a directory doesn't
-change where the next path starts.
-
-Only at this prompt can you omit the alias for `ls` and `open`. With
+Listing a directory doesn't change where the next path starts.
+Only at `reader>` can you omit the alias for `ls` and `open`. With
 `town` joined, a path starting with `town/` already includes the alias.
 `ls township` looks for a child named `township`. Use `ls town/town`
 for a child named `town`. A failed lookup never tries a different path.

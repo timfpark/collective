@@ -209,6 +209,7 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     let prefix = if attached { "collective " } else { "" };
     assert!(notice.contains(&format!("Try: {prefix}open town/page-07.txt")));
     assert_eq!(notice.contains("reader>"), !attached);
+    assert_eq!(notice.contains("'help'"), !attached);
     if serving {
         check_existing_share(notice, attached);
     } else {
@@ -266,7 +267,7 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
         let (_, failure) = dir.spawn("open town/no.txt").finish(3);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
         input
-            .write_all(b"status\nopen town/no.txt\nleave not-for-display\nleave\n\xff\n")
+            .write_all(b"status\nopen town/no.txt\nleave not-for-display\nleave\nhelp \xffnot-for-display\n")
             .unwrap();
         input.write_all(&[b'x'; 5000]).unwrap();
         input
@@ -281,6 +282,7 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
         );
         assert!(log.contains("Not joined") && log.contains("exit 1"));
         assert_eq!(log.matches("exit 2").count(), 3);
+        assert_eq!(log.matches("Invalid reader input").count(), 2);
         assert!(dir.ok("status").starts_with("Stopped."));
         assert!(
             fs::read_dir(dir.0.join("a/reader"))
@@ -288,6 +290,65 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
                 .next()
                 .is_none()
         );
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
+async fn prompt_help_and_usage_are_local_and_recoverable() {
+    let (root, objects) = snapshot();
+    let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let share = dir.spawn("share");
+        dir.wait_status("Serving: 1 snapshot");
+        let mut reader = dir.spawn(&join(&root, "books", peer));
+        let notice = reader.prompt();
+        assert!(notice.contains("'help'") && notice.contains("Try: open books/page-07.txt"));
+        let before = dir.ok("status");
+        let help = reader.at_prompt("help");
+        for hint in [
+            "ls [path]",
+            "ls books",
+            "open <path>",
+            "open page-07.txt",
+            "open books/page-07.txt",
+            "status",
+            "leave <alias>",
+            "leave books",
+            "Ctrl-D",
+            "help",
+            "shell",
+        ] {
+            assert!(help.contains(hint), "missing {hint:?} in {help}");
+        }
+        assert!(!help.contains("exit 2"));
+        for (command, hint) in [
+            ("open", "Usage: open <path>"),
+            ("not-for-display collective://private", "help"),
+            ("leave", "leave books"),
+            ("ls archive not-for-display", "Usage: ls [path]"),
+            ("open page-07.txt not-for-display", "Usage: open <path>"),
+            ("leave books not-for-display", "Usage: leave <alias>"),
+            ("status not-for-display", "Usage: status"),
+            ("help not-for-display", "Usage: help"),
+            ("open ../not-for-display", "unsafe path"),
+            ("leave ../not-for-display", "Invalid reader alias"),
+            ("help not-for-display extra --tor-only", "Tor-only"),
+        ] {
+            let error = reader.at_prompt(command);
+            assert!(error.contains(hint) && error.contains("exit 2"), "{error}");
+            assert!(!error.contains("not-for-display") && !error.contains("collective://"));
+        }
+        assert_eq!(dir.ok("status"), before);
+        assert!(reader.at_prompt("ls").contains(LOCAL));
+        let receipt = reader.at_prompt("open page-07.txt");
+        assert!(receipt.contains(DIRECT) && receipt.contains("VERIFIED books/page-07.txt"));
+        drop(reader.0.as_mut().unwrap().stdin.take());
+        assert_eq!(reader.finish(0).0, format!("{ROOT_NAMES}1890\n"));
+        dir.ok("stop");
+        share.finish(0);
     })
     .await;
     assert_eq!(recorded, (1, expected));
@@ -405,14 +466,17 @@ async fn an_empty_root_does_not_invent_a_file_suggestion() {
         let mut client = dir.spawn(&join(&root, "empty", peer));
         let notice = client.prompt();
         assert!(notice.contains(&format!("Joined empty at {root} (root verified)")));
-        assert!(!notice.contains("Try:"));
+        assert!(notice.contains("'help'") && !notice.contains("Try:"));
+        let help = client.at_prompt("help");
+        assert!(help.contains("ls empty") && help.contains("leave empty"));
+        assert!(help.contains("open empty/<path>") && !help.contains("Try:"));
         assert!(
             dir.ok("status")
                 .contains(&format!("Joined empty at {root}"))
         );
         dir.listing("ls empty", "", LOCAL);
         drop(client.0.as_mut().unwrap().stdin.take());
-        client.finish(0);
+        assert!(client.finish(0).0.is_empty());
     })
     .await;
     assert_eq!(recorded, (1, vec![expected]));

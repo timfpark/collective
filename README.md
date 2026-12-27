@@ -84,7 +84,7 @@ with anyone on this machine, and `collective unserve` withdraws it.
 `collective open <link> <path>` reads one verified file from a public snapshot
 on this machine. For repeated browsing and reads, `collective join <link>`
 verifies the snapshot's root directory over loopback and keeps a reader in
-memory at a `reader>` prompt (`ls`, `open <path>`) or in an explicitly
+memory at a `reader>` prompt (`help`, `ls`, `open <path>`) or in an explicitly
 started foreground `collective host` (`collective ls <alias>`,
 `collective open <alias>/<path>`), listing directories without fetching their
 files. `join` and `serve` stay in the foreground unless you already started

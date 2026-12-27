@@ -11,6 +11,7 @@ use super::{Action, Error, Handlers, Rejection, Response, Sessions, Status, open
 use crate::control::Listing;
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
+const TOR_ONLY_FLAG: &str = "--tor-only";
 
 fn read_line(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
@@ -56,6 +57,37 @@ pub(super) async fn confirmed() -> Result<bool, Error> {
         }))
 }
 
+fn help(alias: &str, first_file: Option<&str>) -> io::Result<()> {
+    // A file named like the policy flag can only be opened with its alias.
+    let path = first_file
+        .filter(|&name| name != TOR_ONLY_FLAG)
+        .unwrap_or("<path>");
+    writeln!(
+        io::stderr(),
+        "Reader commands (paths start at the snapshot root):
+  ls [path]       List a directory. 'ls' and 'ls {alias}' list the root.
+  open <path>     Read a verified file.
+  status          Show cache use and sharing.
+  leave <alias>   Close this reader with 'leave {alias}' or Ctrl-D.
+  help            Show these commands.
+Use a relative path ('open {path}') or include the alias ('open {alias}/{path}').
+Use a shell for links, redirection and other commands (see 'collective --help')."
+    )
+}
+
+fn usage(alias: &str, words: &[&str]) -> io::Result<()> {
+    let message: &str = match words {
+        ["ls", ..] => "Usage: ls [path]",
+        ["open", ..] => "Usage: open <path>. Use 'ls' to find a file.",
+        ["leave", _] => "Invalid reader alias. Expected 'leave <alias>'.",
+        ["leave", ..] => &format!("Usage: leave <alias>. Type 'leave {alias}' or press Ctrl-D."),
+        ["status", ..] => "Usage: status",
+        ["help", ..] => "Usage: help",
+        _ => "Unknown reader command. Type 'help' for reader commands.",
+    };
+    writeln!(io::stderr(), "{message} (exit 2)")
+}
+
 /// Qualify once, before lookup. A failed explicit path must not be retried
 /// under a child that happens to have the same name as the reader.
 fn parse_action(alias: &str, words: &[&str]) -> Option<Action> {
@@ -78,8 +110,10 @@ pub(super) async fn run(
     root: &Path,
     sessions: &Sessions<impl Handlers>,
     alias: &str,
+    first_file: Option<&str>,
 ) -> Result<(), Error> {
     let mut lines = stdin_lines(false)?;
+    writeln!(io::stderr(), "Type 'help' for reader commands.")?;
     loop {
         write!(io::stderr(), "reader> ")?;
         io::stderr().flush()?;
@@ -91,17 +125,29 @@ pub(super) async fn run(
         if line.is_empty() {
             return Ok(());
         }
-        let words = str::from_utf8(&line)
+        let Some(text) = str::from_utf8(&line)
             .ok()
             .filter(|_| line.len() <= MAX_LINE)
-            .map(|text| text.split_ascii_whitespace().take(3).collect::<Vec<_>>());
-        let result = match words.as_deref() {
-            Some([]) => continue,
-            Some(["status"]) => Status::for_reader(root, sessions)
+        else {
+            writeln!(
+                io::stderr(),
+                "Invalid reader input. Use one short line of UTF-8 text. (exit 2)"
+            )?;
+            continue;
+        };
+        let mut words = text.split_ascii_whitespace();
+        let command: Vec<_> = words.clone().take(3).collect();
+        let result = match command.as_slice() {
+            [] => continue,
+            _ if words.any(|word| word == TOR_ONLY_FLAG) => Err(Rejection::TorOnly.into()),
+            ["help"] => {
+                help(alias, first_file)?;
+                continue;
+            }
+            ["status"] => Status::for_reader(root, sessions)
                 .await
                 .map(|status| status.display().into_bytes()),
-            Some(words) if words.contains(&"--tor-only") => Err(Rejection::TorOnly.into()),
-            Some(words) if let Some(action) = parse_action(alias, words) => {
+            words if let Some(action) = parse_action(alias, words) => {
                 match sessions.dispatch(&action).await? {
                     Response::Stop => return Ok(()),
                     Response::File(read) => {
@@ -116,9 +162,9 @@ pub(super) async fn run(
                     }
                 }
             }
-            Some(["ls", ..]) => Err(Rejection::InvalidPath.into()),
-            _ => {
-                writeln!(io::stderr(), "Invalid reader command (exit 2).")?;
+            ["ls" | "open", _] => Err(Rejection::InvalidPath.into()),
+            words => {
+                usage(alias, words)?;
                 continue;
             }
         };
