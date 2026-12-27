@@ -49,8 +49,10 @@ Tor-only public and private contacts use only Tor, even on a dual router.
 Keep the revision floor after expiry. A same-revision conflict needs
 independent confirmation of a newer body. Cap lifetime from issue. Time
 loss or rollback suspends the table; each peer needs fresh evidence after
-recovery. See the [contact tests](../../tests/contacts.rs) for the injected
-checks. Persistence, rotation and session authentication are separate work.
+recovery. Retain the verification key and authenticated body ID independently
+of the optional cached body. The [host](../../../collective-host/docs/internal/host.md#contact-history)
+owns persistence, retirement and rotation. See the [contact tests](../../tests/contacts.rs)
+for restoration without addresses. No statement authenticates a session.
 
 ## Inject faults deterministically
 

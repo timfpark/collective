@@ -17,7 +17,9 @@ uses injected runtime, storage, and transport capabilities, so the same
 protocol runs in simulation without depending on the simulator
 ([ADR 0007](../../docs/adrs/0007-workspace-layout-and-dependency-rules.md)).
 Experiments can [find a first peer](./docs/external/host.md#find-a-first-peer)
-without changing the host's configured peers or volunteering to serve.
+and [remember a serving key](./docs/external/host.md#remember-a-serving-key)
+across test-store restarts without changing the host's configured peers or
+volunteering to serve.
 
 The host is schema-agnostic. Readers interpret application payloads. When
 serving peers, replicating objects or shards, repairing replicas, or

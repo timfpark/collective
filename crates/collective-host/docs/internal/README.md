@@ -9,6 +9,7 @@ exercise it.
 | --- | --- |
 | [Write transactions and read caching](./host.md) | [Host orchestration](../../tests/host_orchestration/main.rs) |
 | [First-peer search and introduction limits](./host.md#contact-policy) | [Scoped sessions](../../tests/host_orchestration/contacts.rs), [Incoming requests](../../tests/host_orchestration/contacts/incoming.rs) |
+| [Contact history and key changes](./host.md#contact-history) | [Moves, rotations, retirement and crash recovery](../../tests/host_orchestration/contacts/history.rs) |
 | [Path rewrites and reachability](./edit.md) | [DAG edits](../../tests/dag_edits_commits_retire/dag_edits.rs) |
 | [Commit storage, history, and enrollment](./commit.md) | [Commit history](../../tests/commit_history/main.rs), [DAG and commit codecs](../../tests/dag_edits_commits_retire/codecs_and_security.rs) |
 | [Living collection state and publication](./collection.md) | [Collection restarts and transitions](../../tests/collection.rs) |

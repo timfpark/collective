@@ -1,5 +1,6 @@
-//! Opt-in first-peer policy for ADR 0020 experiments. Neither constructing a
-//! policy nor starting a host performs discovery. After a local miss, ask
+//! Opt-in first-peer policy and [serving key history](history) for ADRs
+//! 0020 and 0021. Neither constructing a policy nor starting a host
+//! performs discovery. After a local miss, ask
 //! [`ContactPolicy::search`] for neighbors, **not** providers. The caller
 //! still needs authorization for any subsequent lookup and must verify the
 //! cited root separately. Nothing here changes [`Host::known_peers`].
@@ -7,6 +8,7 @@
 //! The session and admission seams are for doubles. No address resolution,
 //! authentication protocol, listener or wire format is installed here.
 
+pub mod history;
 mod incoming;
 mod search;
 

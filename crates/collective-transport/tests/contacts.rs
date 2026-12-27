@@ -182,6 +182,119 @@ fn a_move_replaces_every_route_and_forwarding_cannot_refresh_it() {
 }
 
 #[test]
+fn restoring_a_floor_requires_the_exact_signed_body_and_never_extends_the_old_cap() {
+    let (proof, mut routes) = fixture();
+    let peer = cedar(ContactScope::PublicDirect);
+    let current = contact(&peer, 7, b"current");
+    proof.install(&mut routes, &current, 11);
+    let floor = routes.record(&peer).unwrap().clone();
+    let mut restored = ContactRoutes::from_history(
+        RoutingPolicy::direct_only(),
+        ContactLimits {
+            max_lifetime: DurationNs(100),
+            ..LIMITS
+        },
+        proof.clone(),
+        routes.clock(),
+        [(peer.clone(), (key(&peer), floor.clone()))].into(),
+    );
+    assert_eq!(
+        restored.resolve(&peer, trusted(12)).err(),
+        Some(ContactError::FreshEvidenceRequired)
+    );
+    let signature = proof.sign(&current);
+    let other = contact(&peer, 7, b"other");
+    assert_eq!(
+        restored.update(&peer, other.clone(), &signature, trusted(13)),
+        Err(ContactError::InvalidSignature)
+    );
+    assert_eq!(
+        restored.update(&peer, current.clone(), &signature, trusted(14)),
+        Ok(ContactUpdate::Unchanged)
+    );
+    assert!(restored.resolve(&peer, trusted(14)).unwrap().endpoints == current.endpoints);
+    restored.evict_addresses(&peer);
+    assert_eq!(
+        restored.update(&peer, current, &signature, trusted(60)),
+        Err(ContactError::Expired)
+    );
+    assert_eq!(restored.record(&peer), Some(&floor));
+    assert_eq!(
+        restored.update(&peer, other.clone(), &proof.sign(&other), trusted(60)),
+        Ok(ContactUpdate::Frozen {
+            invalidated: floor.accepted
+        })
+    );
+}
+
+#[test]
+fn external_conflict_and_retired_key_verification_freeze_without_restoring_routes() {
+    let (proof, mut routes) = fixture();
+    let peer = cedar(ContactScope::PublicTorOnly);
+    let current = contact(&peer, 7, b"cedar");
+    proof.install(&mut routes, &current, 11);
+    let accepted = routes.record(&peer).unwrap().accepted.clone();
+
+    assert_eq!(
+        routes.record_conflict(
+            &peer,
+            ContactRevision {
+                revision: 6,
+                body_id: Bytes::from_static(b"old"),
+            }
+        ),
+        Err(ContactError::OlderRevision)
+    );
+    assert_eq!(
+        routes.record_conflict(
+            &peer,
+            ContactRevision {
+                revision: 8,
+                body_id: Bytes::from_static(b"future"),
+            }
+        ),
+        Err(ContactError::InvalidBounds)
+    );
+    let conflict = ContactRevision {
+        revision: 7,
+        body_id: Bytes::from_static(b"withdrawal-body"),
+    };
+    assert_eq!(
+        routes.record_conflict(&peer, conflict.clone()),
+        Ok(ContactUpdate::Frozen {
+            invalidated: accepted
+        })
+    );
+    assert_eq!(routes.record(&peer).unwrap().conflicting, Some(conflict));
+    assert_eq!(
+        routes.resolve(&peer, trusted(12)).err(),
+        Some(ContactError::Frozen)
+    );
+    assert_eq!(
+        routes.record_conflict(
+            &peer,
+            ContactRevision {
+                revision: 7,
+                body_id: Bytes::from_static(b"another"),
+            }
+        ),
+        Err(ContactError::Frozen)
+    );
+
+    proof.inactive.store(true, Ordering::Relaxed);
+    let retired_contact = contact(&peer, 7, b"retired-rival");
+    let signature = proof.sign(&retired_contact);
+    let verified = routes
+        .verify_for_conflict(&peer, &retired_contact, &signature, ContactTimeNs(12))
+        .unwrap();
+    assert_eq!(verified.accepted.revision, 7);
+    assert_eq!(
+        routes.verify_for_conflict(&peer, &retired_contact, b"bad", ContactTimeNs(12)),
+        Err(ContactError::InvalidSignature)
+    );
+}
+
+#[test]
 fn invalid_statements_cannot_replace_or_freeze_a_good_contact() {
     let (proof, mut routes) = fixture();
     let peer = cedar(ContactScope::Private(1));

@@ -56,7 +56,7 @@ pub enum ContactPurpose {
 
 /// Nanoseconds on the issuer's and verifier's shared time scale, including
 /// elapsed time offline. Neither a process `InstantNs` nor display time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContactTimeNs(pub u64);
 
 /// Inject a fresh local observation on every update and lookup. Report
@@ -65,6 +65,17 @@ pub struct ContactTimeNs(pub u64);
 pub enum Freshness {
     Trusted(ContactTimeNs),
     Unavailable,
+}
+
+/// Comparison state only. Restoring it is not a new time observation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactClock {
+    /// Last trusted observation, including during a rejected update.
+    pub latest: Option<ContactTimeNs>,
+    /// Recovery requires advancing strictly past `latest`.
+    pub time_lost: bool,
+    /// Earliest acceptable issue time after recovery.
+    pub fresh_from: ContactTimeNs,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -95,6 +106,48 @@ pub struct ContactLimits {
     /// name, verification key, addresses, adapter identities and signature.
     pub max_bytes: usize,
     pub max_lifetime: DurationNs,
+}
+
+impl ContactLimits {
+    /// Charge all variable-length fields of one statement together,
+    /// including both names, keys and signatures for a rotation.
+    pub fn check_fields<'a>(
+        &self,
+        fields: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<(), ContactError> {
+        let mut remaining = self.max_bytes;
+        for field in fields {
+            if field.is_empty() {
+                return Err(ContactError::InvalidBounds);
+            }
+            remaining = remaining
+                .checked_sub(field.len())
+                .ok_or(ContactError::InvalidBounds)?;
+        }
+        Ok(())
+    }
+
+    /// The same exclusive, issue-relative deadline applies to contacts,
+    /// withdrawals and key transitions.
+    pub fn deadline(
+        &self,
+        body: &ContactBody,
+        now: ContactTimeNs,
+    ) -> Result<ContactTimeNs, ContactError> {
+        if body.issued_at > now {
+            return Err(ContactError::Future);
+        }
+        let cap = ContactTimeNs(
+            body.issued_at
+                .0
+                .saturating_add(self.max_lifetime.as_nanos()),
+        );
+        let until = body.expires_at.min(cap);
+        if now >= until {
+            return Err(ContactError::Expired);
+        }
+        Ok(until)
+    }
 }
 
 /// Local, deterministic checks. No I/O, clock reads or production encoding
@@ -216,7 +269,8 @@ impl std::error::Error for ContactError {}
 
 struct Entry {
     record: ContactRecord,
-    body: ContactBody,
+    verification_key: Bytes,
+    body: Option<ContactBody>,
 }
 
 /// In-memory route decisions for one local policy and trusted time source.
@@ -226,9 +280,7 @@ pub struct ContactRoutes {
     limits: ContactLimits,
     verifier: Arc<dyn ContactVerifier>,
     entries: BTreeMap<ScopedPeer, Entry>,
-    latest_time: Option<ContactTimeNs>,
-    time_lost: bool,
-    fresh_from: ContactTimeNs,
+    clock: ContactClock,
 }
 
 impl ContactRoutes {
@@ -238,14 +290,57 @@ impl ContactRoutes {
         limits: ContactLimits,
         verifier: Arc<dyn ContactVerifier>,
     ) -> Self {
+        Self::from_history(
+            policy,
+            limits,
+            verifier,
+            ContactClock::default(),
+            BTreeMap::new(),
+        )
+    }
+
+    /// Restore trusted local comparison evidence, never endpoints. The host
+    /// must establish that the snapshot is current and exclude retired keys.
+    /// Even the identical body must pass all checks again before use.
+    #[must_use]
+    pub fn from_history(
+        policy: RoutingPolicy,
+        limits: ContactLimits,
+        verifier: Arc<dyn ContactVerifier>,
+        clock: ContactClock,
+        records: BTreeMap<ScopedPeer, (Bytes, ContactRecord)>,
+    ) -> Self {
+        let entries = records
+            .into_iter()
+            .map(|(peer, (verification_key, record))| {
+                (
+                    peer,
+                    Entry {
+                        record,
+                        verification_key,
+                        body: None,
+                    },
+                )
+            })
+            .collect();
         Self {
             policy,
             limits,
             verifier,
-            entries: BTreeMap::new(),
-            latest_time: None,
-            time_lost: false,
-            fresh_from: ContactTimeNs(0),
+            entries,
+            clock,
+        }
+    }
+
+    #[must_use]
+    pub fn clock(&self) -> ContactClock {
+        self.clock
+    }
+
+    /// Drop the entire address set without lowering the revision floor.
+    pub fn evict_addresses(&mut self, peer: &ScopedPeer) {
+        if let Some(entry) = self.entries.get_mut(peer) {
+            entry.body = None;
         }
     }
 
@@ -259,21 +354,22 @@ impl ContactRoutes {
     /// Recovery requires a trusted observation past the last known time,
     /// then a statement issued at or after recovery for each affected peer.
     pub fn observe_time(&mut self, time: Freshness) -> Result<ContactTimeNs, ContactError> {
+        let clock = &mut self.clock;
         let Freshness::Trusted(now) = time else {
-            self.time_lost = true;
+            clock.time_lost = true;
             return Err(ContactError::UntrustedTime);
         };
-        if let Some(last) = self.latest_time
-            && (now < last || (self.time_lost && now == last))
+        if let Some(last) = clock.latest
+            && (now < last || (clock.time_lost && now == last))
         {
-            self.time_lost = true;
+            clock.time_lost = true;
             return Err(ContactError::UntrustedTime);
         }
-        if self.time_lost {
-            self.fresh_from = now;
-            self.time_lost = false;
+        if clock.time_lost {
+            clock.fresh_from = now;
+            clock.time_lost = false;
         }
-        self.latest_time = Some(now);
+        clock.latest = Some(now);
         Ok(now)
     }
 
@@ -291,7 +387,7 @@ impl ContactRoutes {
 
         if let Some(entry) = self.entries.get_mut(expected) {
             let record = &mut entry.record;
-            if body.verification_key != entry.body.verification_key {
+            if body.verification_key != entry.verification_key {
                 return Err(ContactError::InactiveKey);
             }
             if body.revision < record.accepted.revision {
@@ -306,7 +402,18 @@ impl ContactRoutes {
                     return Err(ContactError::Frozen);
                 }
             } else if body.revision == record.accepted.revision {
-                if body == entry.body {
+                if candidate.accepted == record.accepted
+                    && entry.body.as_ref().is_none_or(|cached| cached == &body)
+                {
+                    if now >= record.valid_until {
+                        return Err(ContactError::Expired);
+                    }
+                    if entry.body.is_none() && body.issued_at < self.clock.fresh_from {
+                        return Err(ContactError::FreshEvidenceRequired);
+                    }
+                    // A change in local limits can shorten but never renew a lease.
+                    record.valid_until = record.valid_until.min(candidate.valid_until);
+                    entry.body = Some(body);
                     return Ok(ContactUpdate::Unchanged);
                 }
                 record.conflicting = Some(candidate.accepted);
@@ -316,19 +423,68 @@ impl ContactRoutes {
             }
         }
         // Pre-interruption evidence can still prove a conflict, never resume routing.
-        if body.issued_at < self.fresh_from {
+        if body.issued_at < self.clock.fresh_from {
             return Err(ContactError::FreshEvidenceRequired);
         }
         let old = self.entries.insert(
             expected.clone(),
             Entry {
                 record: candidate,
-                body,
+                verification_key: body.verification_key.clone(),
+                body: Some(body),
             },
         );
         Ok(ContactUpdate::Installed {
             invalidated: old.map(|entry| entry.record.accepted),
         })
+    }
+
+    /// Record a verified conflicting statement at the same revision (such as a
+    /// withdrawal or rotation) so routing stays frozen until an independently
+    /// confirmed higher contact revision arrives.
+    pub fn record_conflict(
+        &mut self,
+        peer: &ScopedPeer,
+        candidate: ContactRevision,
+    ) -> Result<ContactUpdate, ContactError> {
+        if candidate.body_id.is_empty() || candidate.body_id.len() > self.limits.max_bytes {
+            return Err(ContactError::InvalidBounds);
+        }
+        let entry = self
+            .entries
+            .get_mut(peer)
+            .ok_or(ContactError::UnknownPeer)?;
+        let record = &mut entry.record;
+        if candidate.revision < record.accepted.revision {
+            return Err(ContactError::OlderRevision);
+        }
+        if candidate.revision != record.accepted.revision {
+            return Err(ContactError::InvalidBounds);
+        }
+        if record.conflicting.is_some() {
+            return Err(ContactError::Frozen);
+        }
+        if candidate == record.accepted {
+            return Ok(ContactUpdate::Unchanged);
+        }
+        entry.body = None;
+        record.conflicting = Some(candidate);
+        Ok(ContactUpdate::Frozen {
+            invalidated: record.accepted.clone(),
+        })
+    }
+
+    /// Verify a contact statement against a previously trusted key binding
+    /// without requiring `active_key` or updating routes, for detecting
+    /// equivocation by a retired key at its final revision.
+    pub fn verify_for_conflict(
+        &self,
+        expected: &ScopedPeer,
+        body: &ContactBody,
+        signature: &[u8],
+        now: ContactTimeNs,
+    ) -> Result<ContactRecord, ContactError> {
+        self.verify_body(expected, body, signature, now, false)
     }
 
     /// Return the exact signed routes, without consulting configured peers.
@@ -345,13 +501,17 @@ impl ContactRoutes {
         if now >= entry.record.valid_until {
             return Err(ContactError::Expired);
         }
-        if entry.body.issued_at < self.fresh_from {
+        let body = entry
+            .body
+            .as_ref()
+            .ok_or(ContactError::FreshEvidenceRequired)?;
+        if body.issued_at < self.clock.fresh_from {
             return Err(ContactError::FreshEvidenceRequired);
         }
-        self.check_bindings(&entry.body)?;
+        self.check_bindings(body, true)?;
         Ok(ResolvedContact {
             record: &entry.record,
-            endpoints: &entry.body.endpoints,
+            endpoints: &body.endpoints,
         })
     }
 
@@ -361,6 +521,17 @@ impl ContactRoutes {
         body: &ContactBody,
         signature: &[u8],
         now: ContactTimeNs,
+    ) -> Result<ContactRecord, ContactError> {
+        self.verify_body(expected, body, signature, now, true)
+    }
+
+    fn verify_body(
+        &self,
+        expected: &ScopedPeer,
+        body: &ContactBody,
+        signature: &[u8],
+        now: ContactTimeNs,
+        check_active: bool,
     ) -> Result<ContactRecord, ContactError> {
         if body.purpose != ContactPurpose::Contact {
             return Err(ContactError::WrongPurpose);
@@ -374,25 +545,18 @@ impl ContactRoutes {
         if body.endpoints.is_empty() || body.endpoints.len() > self.limits.max_endpoints {
             return Err(ContactError::InvalidBounds);
         }
-        let mut remaining = self.limits.max_bytes;
-        let mut charge = |bytes: &[u8]| {
-            if bytes.is_empty() {
-                return Err(ContactError::InvalidBounds);
-            }
-            remaining = remaining
-                .checked_sub(bytes.len())
-                .ok_or(ContactError::InvalidBounds)?;
-            Ok(())
-        };
-        charge(expected.peer_id.as_bytes())?;
-        charge(&body.verification_key)?;
-        charge(signature)?;
+        let fields = [
+            expected.peer_id.as_bytes(),
+            &body.verification_key,
+            signature,
+        ];
+        let addresses = body.endpoints.iter().flat_map(|endpoint| {
+            std::iter::once(endpoint.descriptor.as_bytes()).chain(endpoint.adapter_id.as_deref())
+        });
+        self.limits
+            .check_fields(fields.into_iter().chain(addresses))?;
         let mut seen = BTreeSet::new();
         for endpoint in &body.endpoints {
-            charge(endpoint.descriptor.as_bytes())?;
-            if let Some(id) = &endpoint.adapter_id {
-                charge(id)?;
-            }
             let kind = endpoint.descriptor.kind();
             if kind != expected.scope.transport() || !self.policy.allows(kind) {
                 return Err(ContactError::DisallowedTransport);
@@ -401,16 +565,8 @@ impl ContactRoutes {
                 return Err(ContactError::DuplicateEndpoint);
             }
         }
-        if body.issued_at > now {
-            return Err(ContactError::Future);
-        }
-        let lifetime = self.limits.max_lifetime.as_nanos();
-        let cap = ContactTimeNs(body.issued_at.0.saturating_add(lifetime));
-        let valid_until = body.expires_at.min(cap);
-        if now >= valid_until {
-            return Err(ContactError::Expired);
-        }
-        self.check_bindings(body)?;
+        let valid_until = self.limits.deadline(body, now)?;
+        self.check_bindings(body, check_active)?;
         let body_id = self
             .verifier
             .verify_owner(body, signature)
@@ -428,10 +584,11 @@ impl ContactRoutes {
         })
     }
 
-    fn check_bindings(&self, body: &ContactBody) -> Result<(), ContactError> {
-        if !self
-            .verifier
-            .active_key(&body.subject, &body.verification_key)
+    fn check_bindings(&self, body: &ContactBody, check_active: bool) -> Result<(), ContactError> {
+        if check_active
+            && !self
+                .verifier
+                .active_key(&body.subject, &body.verification_key)
         {
             return Err(ContactError::InactiveKey);
         }

@@ -13,7 +13,7 @@ a crate.
 | [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Checks namespaced entities and required children, builds public snapshots in memory, and resolves draft paths for directory listings and file or range reads. |
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore`, checks storage budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces, checks scoped contact updates, and routes bounded requests and chunked byte streams. |
-| [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, and verified replication between peers. Includes an opt-in first-peer search for experiments. |
+| [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, and verified replication between peers. Experiments can find a first peer and remember scoped serving keys across restarts. |
 | [`collective-http`](./collective-http/README.md) | `implementation` | `io` | Sends and serves bounded HTTP/1.1 peer calls and opt-in bulk transfers over supplied streams. Provides loopback TCP for the request-only preview. |
 | [`collective-sim`](./collective-sim/README.md) | `implementation` | `deterministic` | Simulates time, task scheduling, storage, and peer traffic for repeatable experiments. |
 | [`collective-tokio`](./collective-tokio/README.md) | `implementation` | `io` | Supplies standalone hosts with monotonic time, OS-seeded randomness, and Tokio task groups. |
