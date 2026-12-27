@@ -1,4 +1,4 @@
-//! Shared checks for namespaced entity fixtures with valid object framing.
+//! Shared checks for namespaced entity conformance suites.
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,9 @@ use collective_object::{
 };
 use serde_json::Value;
 
+#[allow(dead_code)]
 pub const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
+#[allow(dead_code)]
 pub const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -21,7 +23,7 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn cids(value: &Value) -> Vec<Cid> {
+pub fn cids(value: &Value) -> Vec<Cid> {
     value
         .as_array()
         .unwrap()
@@ -30,6 +32,7 @@ fn cids(value: &Value) -> Vec<Cid> {
         .collect()
 }
 
+#[allow(dead_code)]
 pub fn vectors(format: &str) -> (PathBuf, Value) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../spec/vectors")
@@ -40,6 +43,7 @@ pub fn vectors(format: &str) -> (PathBuf, Value) {
     (dir, manifest)
 }
 
+#[allow(dead_code)]
 pub fn read_vector<'a>(
     dir: &Path,
     row: &Value,
@@ -73,7 +77,7 @@ pub fn read_vector<'a>(
     (reference, raw, encryption)
 }
 
-pub fn check_step_six_error(row: &Value, error: EntityError) {
+pub fn assert_step_six_error(row: &Value, error: EntityError) {
     let id = row["id"].as_str().unwrap();
     assert_eq!(row["step"], 6, "{id}");
     assert_eq!(

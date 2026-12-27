@@ -1,6 +1,6 @@
 //! Directory conformance and single-component lookup (ADR 0018).
 
-mod common;
+mod support;
 
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind, validate_name};
 use collective_fs::draft::{EncodeEntity, encode_entity};
@@ -9,7 +9,7 @@ use collective_object::{
     Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectError, ObjectKey, ObjectRef,
     WriteEncryption, verify_and_decode_envelope,
 };
-use common::{BOUNDS, DRAFT, check_step_six_error, hex, read_vector, vectors};
+use support::{BOUNDS, DRAFT, assert_step_six_error, hex, read_vector, vectors};
 
 #[test]
 fn exact_directory_vectors_and_reversed_writer_input() {
@@ -32,7 +32,7 @@ fn exact_directory_vectors_and_reversed_writer_input() {
             );
             let result = Directory::decode(&reference, &raw, DRAFT);
             if matches!(group, "malformed" | "unsupported") {
-                check_step_six_error(row, result.expect_err(id));
+                assert_step_six_error(row, result.expect_err(id));
                 continue;
             }
 

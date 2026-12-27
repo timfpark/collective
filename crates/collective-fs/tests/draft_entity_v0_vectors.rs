@@ -1,6 +1,6 @@
 //! Conformance for the test-only schemas in spec/vectors/draft-entity-v0.
 
-mod common;
+mod support;
 
 use collective_fs::draft::{Decoder, EncodeEntity, decode_entity, encode_entity};
 use collective_fs::{EntityError, RequiredRefs, Schema};
@@ -10,7 +10,7 @@ use collective_object::{
     decode_uvarint, encode_envelope, encode_object, encode_object_ref_into,
     encode_object_with_serialization, encode_uvarint, verify_and_decode_envelope,
 };
-use common::{BOUNDS, DRAFT, check_step_six_error, hex, read_vector, vectors};
+use support::{BOUNDS, DRAFT, assert_step_six_error, hex, read_vector, vectors};
 
 const V1: Schema<'static> = Schema {
     namespace_uuid: 0x5e6b60ed_ed0c_434d_bce7_8e81add6932d_u128.to_be_bytes(),
@@ -134,7 +134,7 @@ fn draft_entity_v0_bytes_cids_and_step_six_results() {
             let (reference, raw, encryption) = read_vector(&dir, row, &key);
             let result = decode_entity(&reference, &raw, READERS, DRAFT);
             if group == "malformed" {
-                check_step_six_error(row, result.expect_err(id));
+                assert_step_six_error(row, result.expect_err(id));
                 continue;
             }
 

@@ -20,7 +20,8 @@ namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
   schemas. Encode its 16 octets in network byte order, not UUID text or
   a display name. Compare all 16 octets. The draft filesystem namespace
   is `e37cce6b-9a64-4e45-b790-f50720473168`. Its
-  [directory fields](./draft-directory-v0.md) are specified separately.
+  [file and data](./draft-file-v0.md) and
+  [directory](./draft-directory-v0.md) schemas specify their own fields.
 - `entity_type` is 1 to 64 ASCII bytes matching `[a-z][a-z0-9-]*` in
   full. Do not normalize or fold case. Check the length against both
   the limit and the remaining bytes before slicing or allocating.
