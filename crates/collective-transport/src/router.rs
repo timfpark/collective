@@ -7,6 +7,10 @@
 //! Tor-only privacy mode registers no direct backend and structurally cannot
 //! leak clearnet dials even if peers advertise direct TCP descriptors.
 
+mod scoped;
+
+pub use scoped::{RoutedSession, SessionChannel, SessionDialer, SessionQuery};
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::pin;
@@ -315,6 +319,7 @@ impl<T: PeerTransport> EndpointTransport for PeerTransportBackend<T> {
 
 struct RouterState {
     backends: BTreeMap<TransportKind, Arc<dyn EndpointTransport>>,
+    session_dialers: BTreeMap<TransportKind, Arc<dyn SessionDialer>>,
     peer_endpoints: BTreeMap<PeerId, Vec<EndpointDescriptor>>,
     local_endpoints: Vec<EndpointDescriptor>,
 }
@@ -360,6 +365,7 @@ impl TransportRouter {
             clock,
             state: RwLock::new(RouterState {
                 backends: BTreeMap::new(),
+                session_dialers: BTreeMap::new(),
                 peer_endpoints: BTreeMap::new(),
                 local_endpoints: Vec::new(),
             }),

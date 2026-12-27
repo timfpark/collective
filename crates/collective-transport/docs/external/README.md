@@ -46,6 +46,34 @@ work on replacement, conflict, expiry or loss of trusted time. The router's
 request. A signed address proves neither a live session nor private admission
 or consent to serve. The loopback preview still uses only configured peers.
 
+## Use a scoped connection
+
+For [ADR 0021](../../../../docs/adrs/0021-scoped-peer-identities.md)
+experiments, supply a [`SessionVerifier` and `SessionAdmission`](../../src/session/mod.rs).
+These are local checks, not a handshake implementation. Membership owns
+introductions and private admission. Neither role needs a content key.
+
+1. Take a `session_route` from verified contacts or
+   [host history](../../../collective-host/docs/external/host.md#remember-a-serving-key).
+   Use the same clock instance for the route, router and
+   [`ClientWindows`](../../src/session/client.rs). Use separate random
+   streams for independent readers. Switching collection or destination
+   ends the old reader. Give each publication its own window.
+2. Register a [`SessionDialer`](../../src/router/scoped.rs) and use
+   `TransportRouter::open_session`. It tries one signed endpoint, never
+   configured alternatives. Only the resulting `RoutedSession` can send
+   requests on that connection. Use `PeerTransport::scoped_session` for
+   local selection among established channels.
+3. On receipt use `SessionAcceptor` with the local contact and independent
+   channel binding. [`AcceptedStream::authenticate`](../../src/dialer.rs)
+   consumes a failed stream. Only a proved caller gets `PeerContext::peer_id`.
+   A simulator source label confers no authority.
+
+Check `VerifiedSession::for_call` before dispatch. Retain its
+[`SessionValidity`](../../src/session/validity.rs) through the response
+and stream. Watch `invalidated()` while blocked or idle. Never transfer
+reuse or resumption rights to a new contact or credential.
+
 ## Connect backends or test in memory
 
 - [`router`](../../src/router.rs): Configure `TransportRouter` with a

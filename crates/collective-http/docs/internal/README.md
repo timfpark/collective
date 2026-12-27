@@ -15,6 +15,8 @@
 - [`server`](../../src/server.rs) admits a connection before reading, limits
   input before dispatch and holds the permit through response writes. Tie
   the handler's cancellation token to the exchange, not to peer headers.
+  Derive a child context per request and guard the entire connection,
+  including response writes, with any supplied session lifetime.
 - The [bulk writer](../../src/server/stream.rs) watches the request half
   for disconnect while waiting for the producer or flushing a record.
   Report a producer timeout only at a record boundary if the status can

@@ -14,8 +14,8 @@ use collective_runtime::CancellationToken;
 use collective_storage::LocalStoreError;
 use collective_transport::{
     Bytes, ContactEndpoint, ContactError, ContactLimits, ContactRecord, ContactRevision,
-    ContactRoutes, ContactScope, ContactTimeNs, ContactVerifier, Freshness, PeerId, ScopedPeer,
-    ServingRole,
+    ContactRoutes, ContactScope, ContactTimeNs, ContactVerifier, Freshness, PeerId, RoutedSession,
+    ScopedPeer, ServingRole, SessionRoute,
 };
 
 use crate::{Host, PublishError};
@@ -46,6 +46,16 @@ pub trait IdentityVerifier: ContactVerifier {
 pub trait SessionEvidence: Send + Sync {
     fn verified(&self, route: &Route) -> bool;
     fn admitted(&self, route: &Route) -> bool;
+}
+
+impl SessionEvidence for RoutedSession {
+    fn verified(&self, route: &Route) -> bool {
+        self.verified().uses(route.session_route())
+    }
+
+    fn admitted(&self, route: &Route) -> bool {
+        self.verified().uses(route.session_route()) && self.verified().for_call().is_ok()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -105,14 +115,21 @@ pub struct Route {
     pub revision: ContactRevision,
     pub endpoints: Vec<ContactEndpoint>,
     pub valid_until: ContactTimeNs,
-    generation: Arc<CancellationToken>,
+    session: SessionRoute,
 }
 
 impl Route {
     /// Cancellation of one attempt does not cancel other attempts.
     #[must_use]
     pub fn cancellation(&self) -> CancellationToken {
-        self.generation.child_token()
+        self.session.cancellation()
+    }
+
+    /// The router consumes the immutable selection, never caller-editable
+    /// copies of the address, identity or revision.
+    #[must_use]
+    pub fn session_route(&self) -> &SessionRoute {
+        &self.session
     }
 }
 
@@ -127,7 +144,6 @@ pub struct ContactHistory<'a> {
     verifier: Arc<dyn IdentityVerifier>,
     identities: BTreeMap<PeerId, Identity>,
     routes: ContactRoutes,
-    generations: BTreeMap<PeerId, Arc<CancellationToken>>,
     serving: Option<(PeerId, CancellationToken)>,
     closed: CancellationToken,
 }
@@ -316,8 +332,13 @@ impl ContactHistory<'_> {
 
     /// Synchronous, even offline or with a failed store. Not key retirement.
     pub fn stop_serving(&mut self) {
-        if let Some((_, consent)) = self.serving.take() {
+        if let Some((peer_id, consent)) = self.serving.take() {
             consent.cancel();
+            self.routes.evict_addresses(&ScopedPeer {
+                scope: self.scope,
+                role: self.role,
+                peer_id,
+            });
         }
     }
 
@@ -325,19 +346,11 @@ impl ContactHistory<'_> {
     pub fn evict(&mut self, peer: &ScopedPeer) -> Result<(), HistoryError> {
         self.check_scope(peer)?;
         self.routes.evict_addresses(peer);
-        self.cancel_generation(&peer.peer_id);
         Ok(())
-    }
-
-    fn cancel_generation(&mut self, peer: &PeerId) {
-        if let Some(token) = self.generations.remove(peer) {
-            token.cancel();
-        }
     }
 
     fn invalidate(&mut self, peer: &ScopedPeer) {
         self.routes.evict_addresses(peer);
-        self.cancel_generation(&peer.peer_id);
         if self
             .serving
             .as_ref()
@@ -362,24 +375,38 @@ impl ContactHistory<'_> {
         if self.active(peer, Owner::Remote)?.status != KeyStatus::Active {
             return Err(ContactError::FreshEvidenceRequired.into());
         }
-        let current = match self.routes.resolve(peer, time) {
-            Ok(current) => current,
-            Err(error) => {
-                self.cancel_generation(&peer.peer_id);
-                return Err(error.into());
-            }
-        };
-        let generation = self
-            .generations
-            .entry(peer.peer_id.clone())
-            .or_insert_with(|| Arc::new(self.closed.child_token()));
+        let session = self
+            .routes
+            .session_route(peer, time, self.host.clock().clone())?;
         Ok(Route {
             peer: peer.clone(),
-            revision: current.record.accepted.clone(),
-            endpoints: current.endpoints.to_vec(),
-            valid_until: current.record.valid_until,
-            generation: generation.clone(),
+            revision: session.record().accepted.clone(),
+            endpoints: session.endpoints().to_vec(),
+            valid_until: session.record().valid_until,
+            session,
         })
+    }
+
+    /// Select the locally issued contact for a listener. Losing consent
+    /// invalidates even an otherwise current contact and all its sessions.
+    pub async fn serving_route(
+        &mut self,
+        peer: &ScopedPeer,
+        time: Freshness,
+    ) -> Result<SessionRoute, HistoryError> {
+        self.decide(time, |book, _| {
+            book.active(peer, Owner::Local)?;
+            let (_, consent) = book
+                .serving
+                .as_ref()
+                .filter(|(id, token)| id == &peer.peer_id && !token.is_cancelled())
+                .ok_or(HistoryError::NoConsent)?;
+            Ok(book
+                .routes
+                .session_route(peer, time, book.host.clock().clone())?
+                .cancelled_by(consent.clone()))
+        })
+        .await
     }
 
     /// Credit only the time of an observed service, after rechecking the
@@ -393,7 +420,7 @@ impl ContactHistory<'_> {
         self.decide(time, |book, now| {
             let peer = &route.peer;
             let current = book.current_route(peer, time)?;
-            if !Arc::ptr_eq(&current.generation, &route.generation)
+            if !current.session.same_generation(&route.session)
                 || current.revision != route.revision
                 || current.endpoints != route.endpoints
                 || current.valid_until != route.valid_until
@@ -421,20 +448,7 @@ impl ContactHistory<'_> {
         apply: impl FnOnce(&mut Self, ContactTimeNs) -> Result<T, HistoryError>,
     ) -> Result<T, HistoryError> {
         self.check_open()?;
-        let now = self.routes.observe_time(time);
-        self.generations.retain(|peer, token| {
-            let current = now.is_ok_and(|t| {
-                self.identities[peer]
-                    .record
-                    .as_ref()
-                    .is_some_and(|r| t < r.valid_until)
-            });
-            if !current {
-                token.cancel();
-            }
-            current
-        });
-        let decision = match now {
+        let decision = match self.routes.observe_time(time) {
             Ok(now) => apply(self, now),
             Err(error) => {
                 self.stop_serving();

@@ -22,6 +22,7 @@ use crate::{Host, RetireError, ShardAdmissionError, ShardAdmissionTelemetry, Sha
 pub use fetch::RecoverySession;
 pub use release::RecoveryRelease;
 pub use storage::{FRAGMENTS, RECORDS, REFERENCES, RecoveryWrite};
+pub(crate) use wire::decode_request;
 pub use wire::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
 
 /// A local experiment parameter, never an identifier or a descriptor field.

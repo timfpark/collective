@@ -1,5 +1,5 @@
 //! Runtime-neutral peer transport contracts, unified error taxonomy, pull-based
-//! chunked byte streams, policy-gated endpoint router, scoped contact checks,
+//! chunked byte streams, policy-gated endpoint router, scoped contact and session checks,
 //! and contract test double for Collective (ADRs 0006, 0007 and 0021).
 //!
 //! `collective-transport` (`kind = "contract"`, `runtime = "deterministic"`)
@@ -14,6 +14,7 @@ pub mod error;
 pub mod loopback;
 pub mod options;
 pub mod router;
+pub mod session;
 pub mod stream;
 
 pub use bytes::Bytes;
@@ -26,7 +27,7 @@ pub use address::{
 pub use contact::{
     ContactBody, ContactClock, ContactEndpoint, ContactError, ContactLimits, ContactPurpose,
     ContactRecord, ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactUpdate,
-    ContactVerifier, Freshness, ResolvedContact, ScopedPeer, ServingRole,
+    ContactVerifier, Freshness, ResolvedContact, ScopedPeer, ServingRole, SessionRoute,
 };
 pub use contract::{PeerHandler, PeerTransport};
 pub use dialer::{
@@ -40,6 +41,12 @@ pub use options::{
     StreamOptions,
 };
 pub use router::{
-    EndpointTransport, PeerTransportBackend, RouterConfigError, RoutingPolicy, TransportRouter,
+    EndpointTransport, PeerTransportBackend, RoutedSession, RouterConfigError, RoutingPolicy,
+    SessionChannel, SessionDialer, SessionQuery, TransportRouter,
+};
+pub use session::{
+    ChannelBinding, ClientIdentity, ClientRole, ClientWindow, ClientWindows, Permission,
+    ProofDirection, SessionAcceptor, SessionAdmission, SessionBinding, SessionPolicy,
+    SessionProofs, SessionTarget, SessionValidity, SessionVerifier, VerifiedSession,
 };
 pub use stream::{BoxChunkStream, ChunkStream, NextChunkFuture};

@@ -60,6 +60,22 @@ pub(super) fn request(
     }
 }
 
+pub(crate) fn decode_request(
+    op: &OperationId,
+    payload: &[u8],
+    policy: FormatPolicy,
+) -> Result<(Cid, Option<u8>), TransportError> {
+    let (index, payload) = if op == &OP_GET_RECOVERY_FRAGMENT {
+        let (&index, rest) = payload.split_last().ok_or(TransportError::Rejected)?;
+        (Some(index), rest)
+    } else {
+        (None, payload)
+    };
+    let request = decode_get_object_request_with_policy(payload, policy)
+        .map_err(|_| TransportError::Rejected)?;
+    Ok((request.into_cid(), index))
+}
+
 impl<S: LocalStore + 'static> HostPeerHandler<S> {
     pub(crate) async fn handle_recovery_request(
         &self,
@@ -67,15 +83,7 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
         op: &OperationId,
         payload: &[u8],
     ) -> Result<Bytes, TransportError> {
-        let (index, payload) = if op == &OP_GET_RECOVERY_FRAGMENT {
-            let (&index, rest) = payload.split_last().ok_or(TransportError::Rejected)?;
-            (Some(usize::from(index)), rest)
-        } else {
-            (None, payload)
-        };
-        let request = decode_get_object_request_with_policy(payload, self.policy)
-            .map_err(|_| TransportError::Rejected)?;
-        let cid = request.cid();
+        let (ref cid, index) = decode_request(op, payload, self.policy)?;
         let key = cid.as_canonical_bytes();
         let _permit = self.acquire_read_gate(ctx.cancel()).await?;
         let store = self.store.as_ref();
@@ -102,7 +110,7 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
         if ctx.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        let Some(index) = index else {
+        let Some(index) = index.map(usize::from) else {
             return Ok(Bytes::from_owner(raw));
         };
         let key = record

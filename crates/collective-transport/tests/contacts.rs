@@ -1,3 +1,6 @@
+#[path = "contacts/sessions.rs"]
+mod sessions;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 

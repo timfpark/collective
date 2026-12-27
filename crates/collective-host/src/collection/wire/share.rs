@@ -1,0 +1,285 @@
+//! Receiver-side authorization before any storage access, including presence
+//! probes. A grant is for this exact operation and resource, not the socket.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use collective_object::{Cid, CollectionId, FormatPolicy, ShardId};
+use collective_runtime::{OwnedSemaphorePermit, Semaphore};
+use collective_transport::{
+    BoxChunkStream, Bytes, ChunkStream, ClientRole, DEFAULT_MAX_REQUEST_BYTES, OperationId,
+    PeerContext, PeerId, Permission, SessionAcceptor, SessionValidity, TransportError,
+    VerifiedSession,
+};
+
+use super::{
+    CollectionRequest, CollectionScope, CollectionService, is_collection_control_operation,
+};
+use crate::recovery::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
+use crate::{
+    OP_ANNOUNCE_ROOT, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE, OP_GET_OBJECT,
+    OP_GET_SHARD_DESCRIPTOR, OP_GET_SHARD_OBJECTS, OP_HAS_OBJECT, OP_HAS_SHARD, OP_LIST_ROOTS,
+    OP_LIST_SHARDS, PeerWireError, decode_announce_root_request_with_policy,
+    decode_announce_shard_request_with_policy, decode_get_manifest_page_request_with_policy,
+    decode_get_object_request_with_policy, decode_get_shard_descriptor_request_with_policy,
+    decode_get_shard_objects_request_with_policy, decode_has_object_request_with_policy,
+    decode_has_shard_request_with_policy,
+};
+
+/// The local authority must confirm the *entire* selection, not just the
+/// first object in a batch. Inventory means all advertised roots or shards
+/// in this isolated store.
+#[derive(PartialEq, Eq)]
+pub enum ShareResource {
+    Collection(CollectionId),
+    Object(Cid),
+    Shard(ShardId),
+    ShardObjects(ShardId, Vec<Cid>),
+    ManifestPage(Cid),
+    Recovery(Cid, Option<u8>),
+    Inventory,
+}
+
+pub struct ShareRequest<'a> {
+    pub caller: Option<&'a PeerId>,
+    pub role: ClientRole,
+    pub operation: &'a OperationId,
+    pub resource: ShareResource,
+}
+
+#[derive(Clone, Copy)]
+pub struct ShareLimits {
+    pub max_request_bytes: usize,
+    pub max_response_bytes: usize,
+    pub max_stream_bytes: u64,
+    pub max_concurrent: usize,
+}
+
+pub(super) struct Share {
+    pub listener: SessionAcceptor,
+    limits: ShareLimits,
+    slots: Arc<Semaphore>,
+    permit: Box<dyn Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync>,
+}
+
+impl CollectionScope {
+    /// Explicit local consent. Return `None` for anything not confirmed for
+    /// this caller. Revoke the returned grant to stop in-flight work, or
+    /// [`SessionAcceptor::withdraw`] to close this listener and every session.
+    pub fn with_share(
+        mut self,
+        listener: SessionAcceptor,
+        limits: ShareLimits,
+        permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
+    ) -> Result<Self, TransportError> {
+        if listener.server().scope != self.pool || self.share.is_some() {
+            return Err(TransportError::Rejected);
+        }
+        self.share = Some(Arc::new(Share {
+            listener,
+            limits,
+            slots: Arc::new(Semaphore::new(limits.max_concurrent)),
+            permit: Box::new(permit),
+        }));
+        Ok(self)
+    }
+}
+
+pub(super) fn operation_role(op: &OperationId) -> ClientRole {
+    if op == &OP_ANNOUNCE_ROOT || op == &OP_ANNOUNCE_SHARD {
+        ClientRole::Publisher
+    } else {
+        ClientRole::Reader
+    }
+}
+
+pub(super) fn check_operation(
+    session: &VerifiedSession,
+    op: &OperationId,
+) -> Result<(), TransportError> {
+    if operation_role(op) != session.client_role()
+        || (session.caller().is_none() && op != &OP_GET_OBJECT)
+    {
+        return Err(TransportError::Rejected);
+    }
+    Ok(())
+}
+
+fn resource(
+    op: &OperationId,
+    payload: &[u8],
+    policy: FormatPolicy,
+) -> Result<ShareResource, TransportError> {
+    let reject = |_: PeerWireError| TransportError::Rejected;
+    Ok(if is_collection_control_operation(op) {
+        ShareResource::Collection(
+            CollectionRequest::decode(op, payload, policy)
+                .map_err(reject)?
+                .0,
+        )
+    } else if op == &OP_GET_OBJECT {
+        ShareResource::Object(
+            decode_get_object_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_cid(),
+        )
+    } else if op == &OP_HAS_OBJECT {
+        ShareResource::Object(
+            decode_has_object_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_cid(),
+        )
+    } else if op == &OP_ANNOUNCE_ROOT {
+        ShareResource::Object(
+            decode_announce_root_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_root_cid(),
+        )
+    } else if op == &OP_HAS_SHARD {
+        ShareResource::Shard(
+            decode_has_shard_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_shard_id(),
+        )
+    } else if op == &OP_ANNOUNCE_SHARD {
+        ShareResource::Shard(
+            decode_announce_shard_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_shard_id(),
+        )
+    } else if op == &OP_GET_SHARD_DESCRIPTOR {
+        ShareResource::Shard(
+            decode_get_shard_descriptor_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_shard_id(),
+        )
+    } else if op == &OP_GET_MANIFEST_PAGE {
+        ShareResource::ManifestPage(
+            decode_get_manifest_page_request_with_policy(payload, policy)
+                .map_err(reject)?
+                .into_page_cid(),
+        )
+    } else if op == &OP_GET_SHARD_OBJECTS {
+        let (shard, cids) = decode_get_shard_objects_request_with_policy(payload, policy)
+            .map_err(reject)?
+            .into_parts();
+        ShareResource::ShardObjects(shard, cids)
+    } else if op == &OP_GET_RECOVERY_RECORD || op == &OP_GET_RECOVERY_FRAGMENT {
+        let (cid, index) = crate::recovery::decode_request(op, payload, policy)?;
+        ShareResource::Recovery(cid, index)
+    } else if op == &OP_LIST_ROOTS || op == &OP_LIST_SHARDS {
+        ShareResource::Inventory
+    } else {
+        return Err(TransportError::Rejected);
+    })
+}
+
+pub(crate) struct CallPermit {
+    validity: SessionValidity,
+    limits: ShareLimits,
+    slot: OwnedSemaphorePermit,
+}
+
+impl CollectionService {
+    pub(crate) fn admit(
+        &self,
+        ctx: &PeerContext,
+        op: &OperationId,
+        payload: &Bytes,
+        stream: bool,
+        policy: FormatPolicy,
+    ) -> Result<CallPermit, TransportError> {
+        let share = self.share.as_ref().ok_or(TransportError::Rejected)?;
+        let session = ctx.admitted_by(&share.listener)?;
+        let validity = session.for_call()?;
+        check_operation(session, op)?;
+        if stream != (op == &OP_GET_SHARD_OBJECTS)
+            || (stream && share.limits.max_stream_bytes == 0)
+            || (!stream && share.limits.max_response_bytes == 0)
+            || payload.len()
+                > share
+                    .limits
+                    .max_request_bytes
+                    .min(DEFAULT_MAX_REQUEST_BYTES)
+        {
+            return Err(TransportError::Rejected);
+        }
+        let resource = resource(op, payload, policy)?;
+        if matches!(&resource, ShareResource::Collection(id) if id != &self.access.id) {
+            return Err(TransportError::Rejected);
+        }
+        let grant = (share.permit)(ShareRequest {
+            caller: session.caller(),
+            role: session.client_role(),
+            operation: op,
+            resource,
+        })
+        .ok_or(TransportError::Rejected)?;
+        let validity = validity
+            .cancelled_by(self.access.cancel.clone())
+            .cancelled_by(ctx.cancel().clone())
+            .limited_by(grant);
+        validity.check()?;
+        let slot = share
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| TransportError::Overloaded)?;
+        Ok(CallPermit {
+            validity,
+            limits: share.limits,
+            slot,
+        })
+    }
+}
+
+impl CallPermit {
+    pub(crate) async fn request(
+        self,
+        work: impl Future<Output = Result<Bytes, TransportError>>,
+    ) -> Result<Bytes, TransportError> {
+        let bytes = self.validity.guard(work).await?;
+        if bytes.len() > self.limits.max_response_bytes {
+            return Err(TransportError::Rejected);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) async fn stream(
+        self,
+        work: impl Future<Output = Result<BoxChunkStream, TransportError>>,
+    ) -> Result<BoxChunkStream, TransportError> {
+        let inner = self.validity.guard(work).await?;
+        Ok(self
+            .validity
+            .guard_stream(BoxChunkStream::new(SharedStream {
+                inner,
+                remaining: self.limits.max_stream_bytes,
+                _slot: self.slot,
+            })))
+    }
+}
+
+struct SharedStream {
+    inner: BoxChunkStream,
+    remaining: u64,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl ChunkStream for SharedStream {
+    fn poll_next_chunk(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, TransportError>>> {
+        let item = self.inner.poll_next(cx);
+        if let Poll::Ready(Some(Ok(chunk))) = &item {
+            self.remaining = self
+                .remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or(TransportError::Rejected)?;
+        }
+        item
+    }
+}

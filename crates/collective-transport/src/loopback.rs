@@ -131,8 +131,7 @@ impl LoopbackPeerTransport {
         &self.clock
     }
 
-    /// Attach an authenticated local caller [`PeerId`] populated into inbound
-    /// [`PeerContext`]s.
+    /// Label the source of this test channel, without authenticating it.
     #[must_use]
     pub fn with_local_peer(mut self, local_peer: PeerId) -> Self {
         self.local_peer = Some(local_peer);
@@ -338,7 +337,7 @@ impl PeerTransport for LoopbackPeerTransport {
             let call_cancel = opts.cancel.child_token();
             let cancel_guard = call_cancel.drop_guard();
             let ctx = PeerContext::new(self.transport_kind, call_cancel.clone())
-                .with_peer_id(self.local_peer.clone());
+                .with_source(self.local_peer.clone());
 
             let handler_fut = handler.handle_request(&ctx, op, payload);
             let timed = pin!(timeout(self.clock.as_ref(), opts.timeout, handler_fut));
@@ -388,7 +387,7 @@ impl PeerTransport for LoopbackPeerTransport {
 
                 let open_guard = stream_cancel.drop_guard();
                 let ctx = PeerContext::new(self.transport_kind, stream_cancel.clone())
-                    .with_peer_id(self.local_peer.clone());
+                    .with_source(self.local_peer.clone());
 
                 let open_fut = handler.handle_stream(&ctx, op, payload);
                 let timed = pin!(timeout(self.clock.as_ref(), opts.open_timeout, open_fut));

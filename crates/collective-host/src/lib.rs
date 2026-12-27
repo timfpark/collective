@@ -44,7 +44,8 @@
 //! - [`collection`]: durable ADR 0013 policy and head verification, separate
 //!   readable-head promotion, local petnames, explicit [`Host::publish_head`],
 //!   quarantine, [`Host::prepare_head_resolution`], [`Host::audit_conflict_resolution`]
-//!   and scoped read-only [`collection::wire`] exchange.
+//!   and read-only [`collection::wire`] exchange on verified sessions with
+//!   per-operation serving consent.
 //! - [`contact`]: opt-in, pool-local first-peer searches and bounded
 //!   introductions (ADR 0020), and separate [`contact::history`] decisions
 //!   for returning, rotating and retired serving keys (ADR 0021).
@@ -113,7 +114,8 @@ pub use collection::wire::{
     FetchedPolicyChain, MAX_COLLECTION_REQUEST_BYTES, MAX_EQUIVOCATION_RESPONSE_BYTES,
     MAX_GOVERNANCE_CONFLICT_RESPONSE_BYTES, MAX_POLICY_PAGE_BYTES, MAX_POLICY_RECORD_BYTES,
     MAX_SIGNED_HEAD_RESPONSE_BYTES, OP_GET_EQUIVOCATION_PROOF, OP_GET_GOVERNANCE_CONFLICT,
-    OP_GET_POLICY_CHAIN, OP_GET_SIGNED_HEAD, POLICIES_PER_PAGE, is_collection_control_operation,
+    OP_GET_POLICY_CHAIN, OP_GET_SIGNED_HEAD, POLICIES_PER_PAGE, ShareLimits, ShareRequest,
+    ShareResource, is_collection_control_operation,
 };
 pub use collection::{
     CollectionState, CollectionStateError, CollectionVerifier, ConflictAccess, ConflictAudit,

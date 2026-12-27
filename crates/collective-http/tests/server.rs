@@ -4,8 +4,7 @@ use collective_http::wire;
 use collective_runtime::DurationNs;
 use collective_transport::{
     AcceptedStream, Bytes, DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_REQUEST_BYTES,
-    DEFAULT_MAX_RESPONSE_BYTES, OperationId, PeerId, TransportError, TransportKind,
-    box_async_stream,
+    DEFAULT_MAX_RESPONSE_BYTES, OperationId, TransportError, TransportKind, box_async_stream,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -67,12 +66,13 @@ fn assert_reply(bytes: &[u8], status: u16, body: &[u8], connection: &str) {
 }
 
 #[tokio::test]
-async fn sequential_requests_preserve_binary_frames_and_stream_identity() {
+async fn sequential_requests_preserve_binary_frames_without_trusting_headers() {
     let endpoint = Endpoint::new(Reply::Echo);
-    let (mut client, mut stream) = pair(1024);
-    let peer = PeerId::from_u64(42);
-    stream.transport = TransportKind::Custom(7);
-    let mut server = endpoint.serve(stream.with_peer_id(Some(peer.clone())));
+    let (mut client, stream) = duplex(1024);
+    let mut server = endpoint.serve(AcceptedStream::new(
+        box_async_stream(stream.compat()),
+        TransportKind::Custom(7),
+    ));
     client
         .write_all(&post(FRAME, "X-Peer-Id: forged\r\n"))
         .await
@@ -92,7 +92,7 @@ async fn sequential_requests_preserve_binary_frames_and_stream_identity() {
     assert_eq!(calls[0].0.as_str(), "v1.object.get");
     assert_eq!(calls[1].0, op);
     for (_, ctx) in calls.iter() {
-        assert_eq!(ctx.peer_id(), Some(&peer));
+        assert_eq!(ctx.peer_id(), None);
         assert_eq!(ctx.transport(), TransportKind::Custom(7));
         assert!(!ctx.is_cancelled());
     }

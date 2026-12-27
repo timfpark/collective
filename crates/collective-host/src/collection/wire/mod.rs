@@ -28,6 +28,7 @@ mod client;
 mod codec;
 mod handler;
 mod scope;
+mod share;
 
 pub use client::{CollectionPeerError, FetchedGovernanceConflict, FetchedPolicyChain};
 pub use codec::{
@@ -38,3 +39,4 @@ pub use codec::{
 };
 pub use scope::CollectionScope;
 pub(crate) use scope::{CollectionAccess, CollectionService};
+pub use share::{ShareLimits, ShareRequest, ShareResource};

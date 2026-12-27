@@ -43,7 +43,8 @@ defaults.
 - [`network`](../../src/network/mod.rs): Register a `PeerHandler` whenever a
   serving host boots. Use [`SimPeerTransport`](../../src/network/transport.rs)
   for bounded `request` calls or pull-based `open_stream` transfers. Check
-  object bytes against their CIDs.
+  object bytes against their CIDs. `PeerContext::source` labels the
+  simulated channel only. It does not authenticate a caller.
 - [Profiles](../../src/network/profile.rs): A `NetworkProfile` selects a
   direct `LinkProfile` or pairs it with a `TorCircuitProfile` for Tor-only
   or dual transport.

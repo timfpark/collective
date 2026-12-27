@@ -10,10 +10,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use collective_runtime::DurationNs;
+use collective_runtime::{CancellationToken, Clock, DurationNs, InstantNs};
 
 use crate::address::{EndpointDescriptor, PeerId, TransportKind};
 use crate::router::RoutingPolicy;
+use crate::session::{Permission, SessionValidity};
 
 /// The private handle names one invited pool, not an admission or read key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -270,7 +271,100 @@ impl std::error::Error for ContactError {}
 struct Entry {
     record: ContactRecord,
     verification_key: Bytes,
-    body: Option<ContactBody>,
+    body: Option<Arc<ContactBody>>,
+    generation: Option<Arc<Generation>>,
+}
+
+struct Generation {
+    changed: CancellationToken,
+    deadline: InstantNs,
+}
+
+impl Entry {
+    fn invalidate(&mut self) {
+        if let Some(generation) = self.generation.take() {
+            generation.changed.cancel();
+        }
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.invalidate();
+    }
+}
+
+/// Owned, immutable selection from the signed table. A fresh resolution of
+/// the same revision after eviction is a *different* generation.
+#[derive(Clone)]
+pub struct SessionRoute {
+    body: Arc<ContactBody>,
+    record: ContactRecord,
+    verifier: Arc<dyn ContactVerifier>,
+    generation: Arc<Generation>,
+    pub(crate) validity: SessionValidity,
+}
+
+impl SessionRoute {
+    #[must_use]
+    pub fn peer(&self) -> &ScopedPeer {
+        &self.body.subject
+    }
+
+    #[must_use]
+    pub fn record(&self) -> &ContactRecord {
+        &self.record
+    }
+
+    #[must_use]
+    pub fn endpoints(&self) -> &[ContactEndpoint] {
+        &self.body.endpoints
+    }
+
+    #[must_use]
+    pub fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.generation, &other.generation)
+    }
+
+    /// A child of the revision signal for an individual attempt. This
+    /// alone does not watch deadlines or additional serving consent.
+    #[must_use]
+    pub fn cancellation(&self) -> CancellationToken {
+        self.generation.changed.child_token()
+    }
+
+    /// Only the route lifetime. A connection must also watch its own
+    /// [`crate::VerifiedSession::validity`].
+    #[must_use]
+    pub fn validity(&self) -> &SessionValidity {
+        &self.validity
+    }
+
+    /// Further constrain a local route, for example to the lifetime of
+    /// consent to serve. This never grants a new generation.
+    #[must_use]
+    pub fn cancelled_by(mut self, token: CancellationToken) -> Self {
+        self.validity = self.validity.cancelled_by(token);
+        self
+    }
+
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        if !self.validity.is_current() {
+            return false;
+        }
+        if !self
+            .verifier
+            .active_key(self.peer(), &self.body.verification_key)
+            || self
+                .endpoints()
+                .iter()
+                .any(|e| !self.verifier.adapter_matches(self.peer(), e))
+        {
+            self.generation.changed.cancel();
+        }
+        self.validity.is_current()
+    }
 }
 
 /// In-memory route decisions for one local policy and trusted time source.
@@ -281,6 +375,8 @@ pub struct ContactRoutes {
     verifier: Arc<dyn ContactVerifier>,
     entries: BTreeMap<ScopedPeer, Entry>,
     clock: ContactClock,
+    lifetime: CancellationToken,
+    next_expiry: Option<ContactTimeNs>,
 }
 
 impl ContactRoutes {
@@ -319,6 +415,7 @@ impl ContactRoutes {
                         record,
                         verification_key,
                         body: None,
+                        generation: None,
                     },
                 )
             })
@@ -329,7 +426,19 @@ impl ContactRoutes {
             verifier,
             entries,
             clock,
+            lifetime: CancellationToken::new(),
+            next_expiry: None,
         }
+    }
+
+    /// Tie live work to the owning host or recovery checkpoint.
+    #[must_use]
+    pub fn with_lifetime(mut self, lifetime: CancellationToken) -> Self {
+        for entry in self.entries.values_mut() {
+            entry.invalidate();
+        }
+        self.lifetime = lifetime;
+        self
     }
 
     #[must_use]
@@ -341,6 +450,7 @@ impl ContactRoutes {
     pub fn evict_addresses(&mut self, peer: &ScopedPeer) {
         if let Some(entry) = self.entries.get_mut(peer) {
             entry.body = None;
+            entry.invalidate();
         }
     }
 
@@ -354,6 +464,25 @@ impl ContactRoutes {
     /// Recovery requires a trusted observation past the last known time,
     /// then a statement issued at or after recovery for each affected peer.
     pub fn observe_time(&mut self, time: Freshness) -> Result<ContactTimeNs, ContactError> {
+        let observed = self.advance_clock(time);
+        // Ordinary lookups need not walk the table. Eviction or replacement
+        // can leave a conservative early deadline, never a late one.
+        if observed.is_ok_and(|now| self.next_expiry.is_none_or(|until| now < until)) {
+            return observed;
+        }
+        self.next_expiry = None;
+        for entry in self.entries.values_mut() {
+            if !observed.is_ok_and(|now| now < entry.record.valid_until) {
+                entry.invalidate();
+            } else if entry.generation.is_some() {
+                let until = entry.record.valid_until;
+                self.next_expiry = Some(self.next_expiry.unwrap_or(until).min(until));
+            }
+        }
+        observed
+    }
+
+    fn advance_clock(&mut self, time: Freshness) -> Result<ContactTimeNs, ContactError> {
         let clock = &mut self.clock;
         let Freshness::Trusted(now) = time else {
             clock.time_lost = true;
@@ -403,7 +532,7 @@ impl ContactRoutes {
                 }
             } else if body.revision == record.accepted.revision {
                 if candidate.accepted == record.accepted
-                    && entry.body.as_ref().is_none_or(|cached| cached == &body)
+                    && entry.body.as_deref().is_none_or(|cached| cached == &body)
                 {
                     if now >= record.valid_until {
                         return Err(ContactError::Expired);
@@ -413,13 +542,13 @@ impl ContactRoutes {
                     }
                     // A change in local limits can shorten but never renew a lease.
                     record.valid_until = record.valid_until.min(candidate.valid_until);
-                    entry.body = Some(body);
+                    entry.body = Some(Arc::new(body));
                     return Ok(ContactUpdate::Unchanged);
                 }
                 record.conflicting = Some(candidate.accepted);
-                return Ok(ContactUpdate::Frozen {
-                    invalidated: record.accepted.clone(),
-                });
+                let invalidated = record.accepted.clone();
+                entry.invalidate();
+                return Ok(ContactUpdate::Frozen { invalidated });
             }
         }
         // Pre-interruption evidence can still prove a conflict, never resume routing.
@@ -431,11 +560,12 @@ impl ContactRoutes {
             Entry {
                 record: candidate,
                 verification_key: body.verification_key.clone(),
-                body: Some(body),
+                body: Some(Arc::new(body)),
+                generation: None,
             },
         );
         Ok(ContactUpdate::Installed {
-            invalidated: old.map(|entry| entry.record.accepted),
+            invalidated: old.map(|entry| entry.record.accepted.clone()),
         })
     }
 
@@ -469,9 +599,9 @@ impl ContactRoutes {
         }
         entry.body = None;
         record.conflicting = Some(candidate);
-        Ok(ContactUpdate::Frozen {
-            invalidated: record.accepted.clone(),
-        })
+        let invalidated = record.accepted.clone();
+        entry.invalidate();
+        Ok(ContactUpdate::Frozen { invalidated })
     }
 
     /// Verify a contact statement against a previously trusted key binding
@@ -508,10 +638,59 @@ impl ContactRoutes {
         if body.issued_at < self.clock.fresh_from {
             return Err(ContactError::FreshEvidenceRequired);
         }
-        self.check_bindings(body, true)?;
+        self.check_bindings(body, true).inspect_err(|_| {
+            if let Some(generation) = &entry.generation {
+                generation.changed.cancel();
+            }
+        })?;
         Ok(ResolvedContact {
             record: &entry.record,
             endpoints: &body.endpoints,
+        })
+    }
+
+    /// Convert the remaining *trusted* contact lifetime to an exclusive
+    /// monotonic deadline at resolution, not when a dial finishes. Use the
+    /// same clock domain throughout the lifetime of the table.
+    pub fn session_route(
+        &mut self,
+        peer: &ScopedPeer,
+        time: Freshness,
+        clock: Arc<dyn Clock>,
+    ) -> Result<SessionRoute, ContactError> {
+        let start = clock.now();
+        self.resolve(peer, time)?;
+        let now = self.clock.latest.expect("resolved with trusted time");
+        let entry = self.entries.get_mut(peer).expect("resolved contact");
+        let until = entry.record.valid_until;
+        self.next_expiry = Some(self.next_expiry.unwrap_or(until).min(until));
+        let deadline = start.saturating_add(DurationNs(until.0 - now.0));
+        if entry
+            .generation
+            .as_ref()
+            .is_some_and(|g| g.changed.is_cancelled())
+        {
+            entry.invalidate();
+        }
+        let generation = entry.generation.get_or_insert_with(|| {
+            Arc::new(Generation {
+                changed: self.lifetime.child_token(),
+                deadline,
+            })
+        });
+        let permission = Permission {
+            until: deadline.min(generation.deadline),
+            revoked: generation.changed.clone(),
+        };
+        if !permission.current(clock.now()) {
+            return Err(ContactError::Expired);
+        }
+        Ok(SessionRoute {
+            body: entry.body.as_ref().expect("resolved body").clone(),
+            record: entry.record.clone(),
+            verifier: self.verifier.clone(),
+            generation: generation.clone(),
+            validity: SessionValidity::new(clock, permission),
         })
     }
 

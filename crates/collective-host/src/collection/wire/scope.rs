@@ -1,41 +1,41 @@
-//! Network admission is local configuration, independent of read grants.
+//! A collection never falls back to an address-only transport. Knowing the
+//! namespace, a serving name or a read capability grants no network access.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use collective_object::CollectionId;
 use collective_runtime::{BoxFuture, CancellationToken};
 use collective_transport::{
-    BoxChunkStream, Bytes, CallOptions, OperationId, PeerId, PeerTransport, StreamOptions,
-    TransportError,
+    BoxChunkStream, Bytes, CallOptions, ContactScope, OperationId, PeerId, PeerTransport,
+    RoutedSession, SessionQuery, StreamOptions, TransportError,
 };
 
 use super::CollectionPeerError;
+use super::share::{Share, check_operation, operation_role};
 use crate::{CollectionVerifier, Host, HostCapabilities, HostConfig, PeerClient};
 
-/// One serving identity and its collection-specific admission decision. The
-/// transport authenticates logical peer IDs; no request can assert membership.
+/// Local binding between a collection and one independently chosen pool.
+/// New scopes are outbound-only. Use [`Self::with_share`] to opt into serving.
 #[derive(Clone)]
 pub struct CollectionScope {
     id: CollectionId,
-    members: Option<Arc<BTreeSet<PeerId>>>,
+    pub(super) pool: ContactScope,
+    pub(super) share: Option<Arc<Share>>,
 }
 
 impl CollectionScope {
-    /// Open participation, still restricted to the named collection.
     #[must_use]
-    pub const fn public_commons(id: CollectionId) -> Self {
-        Self { id, members: None }
-    }
-
-    /// Supply the authenticated pool from the local invitation authority,
-    /// including this endpoint's own collection-scoped peer ID.
-    #[must_use]
-    pub fn private_community(id: CollectionId, members: impl IntoIterator<Item = PeerId>) -> Self {
+    pub const fn new(id: CollectionId, pool: ContactScope) -> Self {
         Self {
             id,
-            members: Some(Arc::new(members.into_iter().collect())),
+            pool,
+            share: None,
         }
+    }
+
+    #[must_use]
+    pub const fn public_commons(id: CollectionId) -> Self {
+        Self::new(id, ContactScope::PublicDirect)
     }
 
     #[must_use]
@@ -43,19 +43,18 @@ impl CollectionScope {
         &self.id
     }
 
-    pub(super) fn admit(&self, peer: Option<&PeerId>) -> Result<(), TransportError> {
-        if let Some(pool) = &self.members
-            && !peer.is_some_and(|p| pool.contains(p))
-        {
-            return Err(TransportError::Rejected);
-        }
-        Ok(())
+    fn transport(&self, inner: Arc<dyn PeerTransport>) -> Arc<dyn PeerTransport> {
+        Arc::new(PoolTransport {
+            pool: self.pool,
+            id: self.id.clone(),
+            inner,
+        })
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct CollectionAccess {
-    pub(super) scope: CollectionScope,
+    pub(super) id: CollectionId,
     pub(super) verifier: Arc<dyn CollectionVerifier>,
     pub(super) cancel: CancellationToken,
 }
@@ -64,18 +63,13 @@ pub(crate) struct CollectionAccess {
 pub(crate) struct CollectionService {
     pub(super) host: Weak<Host>,
     pub(super) access: CollectionAccess,
-}
-
-impl CollectionService {
-    pub(crate) fn admit(&self, caller: Option<&PeerId>) -> Result<(), TransportError> {
-        self.access.scope.admit(caller)
-    }
+    pub(super) share: Option<Arc<Share>>,
 }
 
 impl Host {
     /// Bind both directions to one collection before registering
     /// [`Self::peer_handler`]. Use separate stores, transports and logical
-    /// identities for unrelated privacy scopes. A private pool also gates
+    /// identities for unrelated privacy scopes. Every pool also gates
     /// ordinary object probes, streams and background calls on this endpoint.
     /// Keep the host alive while serving; its handler holds a weak reference.
     pub fn new_for_collection(
@@ -84,17 +78,16 @@ impl Host {
         scope: CollectionScope,
         verifier: Arc<dyn CollectionVerifier>,
     ) -> Result<Arc<Self>, CollectionPeerError> {
-        scope.admit(Some(&config.local_peer_id))?;
-        scope.id.check_verifiable(config.policy)?;
-        if scope.members.is_some() {
-            capabilities.transport = Arc::new(PoolTransport {
-                scope: scope.clone(),
-                inner: capabilities.transport,
-            });
+        if let Some(share) = &scope.share
+            && share.listener.server().peer_id != config.local_peer_id
+        {
+            return Err(TransportError::Rejected.into());
         }
+        scope.id.check_verifiable(config.policy)?;
+        capabilities.transport = scope.transport(capabilities.transport);
         let mut host = Self::new(config, capabilities);
         let access = CollectionAccess {
-            scope,
+            id: scope.id,
             verifier,
             cancel: host.cancellation_token(),
         };
@@ -103,35 +96,63 @@ impl Host {
             Arc::make_mut(&mut host.peer_handler).collection = Some(CollectionService {
                 host: weak.clone(),
                 access,
+                share: scope.share,
             });
             host
         }))
     }
 }
 
-impl<T: PeerTransport> PeerClient<T> {
-    /// Enable collection calls on a standalone client. For a host use
-    /// [`Host::new_for_collection`] so inbound and outbound admission agree.
+impl<T: PeerTransport + 'static> PeerClient<T> {
+    /// Bind every standalone client call to an existing scoped session.
+    /// Only [`Host::new_for_collection`] can install a local share.
     #[must_use]
     pub fn with_collection_scope(
-        mut self,
+        self,
         scope: CollectionScope,
         verifier: Arc<dyn CollectionVerifier>,
-    ) -> Self {
-        self.collection = Some(CollectionAccess {
-            scope,
-            verifier,
-            cancel: CancellationToken::new(),
-        });
-        self
+    ) -> PeerClient {
+        PeerClient {
+            transport: scope.transport(Arc::new(self.transport)),
+            collection: Some(CollectionAccess {
+                id: scope.id,
+                verifier,
+                cancel: CancellationToken::new(),
+            }),
+            bounds: self.bounds,
+            shard_bounds: self.shard_bounds,
+            policy: self.policy,
+            default_timeout: self.default_timeout,
+        }
     }
 }
 
-// Apply the same private admission rule below every existing host protocol.
-// In particular a generic GetObject must not leak the CID of a pinned policy.
+// Below all host protocols, including ordinary probes, recovery and
+// replication. Never hand the payload to an unscoped implementation.
 struct PoolTransport {
-    scope: CollectionScope,
+    pool: ContactScope,
+    id: CollectionId,
     inner: Arc<dyn PeerTransport>,
+}
+
+impl PoolTransport {
+    fn select(&self, peer: &PeerId, op: &OperationId) -> Result<RoutedSession, TransportError> {
+        let query = SessionQuery {
+            scope: self.pool,
+            peer,
+            collection: self.id.as_canonical_bytes(),
+            role: operation_role(op),
+        };
+        let channel = self
+            .inner
+            .scoped_session(query)
+            .filter(|channel| channel.matches(query))
+            .ok_or(TransportError::Rejected)?;
+        let session = channel.verified();
+        session.check()?;
+        check_operation(session, op)?;
+        Ok(channel)
+    }
 }
 
 impl PeerTransport for PoolTransport {
@@ -142,10 +163,11 @@ impl PeerTransport for PoolTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        match self.scope.admit(Some(peer)) {
-            Ok(()) => self.inner.request(peer, op, payload, opts),
-            Err(err) => Box::pin(async move { Err(err) }),
-        }
+        Box::pin(async move {
+            self.select(peer, &op)?
+                .request(peer, op, payload, opts)
+                .await
+        })
     }
 
     fn open_stream<'a>(
@@ -155,9 +177,10 @@ impl PeerTransport for PoolTransport {
         payload: Bytes,
         opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        match self.scope.admit(Some(peer)) {
-            Ok(()) => self.inner.open_stream(peer, op, payload, opts),
-            Err(err) => Box::pin(async move { Err(err) }),
-        }
+        Box::pin(async move {
+            self.select(peer, &op)?
+                .open_stream(peer, op, payload, opts)
+                .await
+        })
     }
 }

@@ -166,15 +166,13 @@ impl FetchedGovernanceConflict {
 impl<T: PeerTransport> PeerClient<T> {
     fn collection_access(
         &self,
-        peer: &PeerId,
         chain: Option<&VerifiedPolicyChain>,
     ) -> Result<&CollectionAccess, CollectionPeerError> {
         let access = self.collection.as_ref().ok_or(TransportError::Rejected)?;
-        access.scope.admit(Some(peer))?;
         if access.cancel.is_cancelled() {
             return Err(TransportError::Cancelled.into());
         }
-        let id = access.scope.collection_id();
+        let id = &access.id;
         if chain.is_some_and(|chain| chain.collection_id() != id) {
             return Err(TransportError::Rejected.into());
         }
@@ -189,7 +187,7 @@ impl<T: PeerTransport> PeerClient<T> {
         request: CollectionRequest,
     ) -> Result<Bytes, CollectionPeerError> {
         let payload = request
-            .encode(access.scope.collection_id(), self.policy)
+            .encode(&access.id, self.policy)
             .map_err(|_| TransportError::Rejected)?;
         let limit = request.response_limit();
         let opts = CallOptions::new(self.default_timeout, limit)
@@ -209,7 +207,7 @@ impl<T: PeerTransport> PeerClient<T> {
         &self,
         peer: &PeerId,
     ) -> Result<FetchedPolicyChain, CollectionPeerError> {
-        let access = self.collection_access(peer, None)?;
+        let access = self.collection_access(None)?;
         let mut frame = self
             .collection_call(peer, access, CollectionRequest::Policies { after: None })
             .await?;
@@ -217,7 +215,7 @@ impl<T: PeerTransport> PeerClient<T> {
         let mut count = policy_count(&mut rest, 0)?;
         let genesis = take_bytes(&mut rest, MAX_POLICY_RECORD_BYTES)?;
         let mut verified = verify_policy_chain(
-            access.scope.collection_id(),
+            &access.id,
             PolicyChainInput::genesis_only(genesis),
             None,
             &self.bounds,
@@ -275,7 +273,7 @@ impl<T: PeerTransport> PeerClient<T> {
         peer: &PeerId,
         chain: &VerifiedPolicyChain,
     ) -> Result<SignedHead, CollectionPeerError> {
-        let access = self.collection_access(peer, Some(chain))?;
+        let access = self.collection_access(Some(chain))?;
         let request = CollectionRequest::SignedHead {
             policy_cid: chain.active_policy_cid().clone(),
         };
@@ -302,7 +300,7 @@ impl<T: PeerTransport> PeerClient<T> {
         chain: &VerifiedPolicyChain,
         position: HeadPosition,
     ) -> Result<EquivocationProof, CollectionPeerError> {
-        let access = self.collection_access(peer, Some(chain))?;
+        let access = self.collection_access(Some(chain))?;
         let entry = chain
             .entry_at(position.policy_seq)
             .ok_or(TransportError::Rejected)?;
@@ -334,7 +332,7 @@ impl<T: PeerTransport> PeerClient<T> {
         chain: &VerifiedPolicyChain,
         policy_seq: u64,
     ) -> Result<FetchedGovernanceConflict, CollectionPeerError> {
-        let access = self.collection_access(peer, Some(chain))?;
+        let access = self.collection_access(Some(chain))?;
         let parent = policy_seq
             .checked_sub(1)
             .and_then(|seq| chain.entry_at(seq))

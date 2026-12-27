@@ -230,8 +230,7 @@ async fn router_preserves_opaque_chunks_and_applies_backpressure_before_the_next
     let router = TransportRouter::tor_only(f.clock.clone());
     router.register_backend(Arc::new(f.client)).unwrap();
     router.add_peer_endpoint(f.peer.clone(), ADDRESS.clone());
-    let caller = PeerId::from_u64(42);
-    let accepted = accepted(f.dialer.pair(512)).with_peer_id(Some(caller.clone()));
+    let accepted = accepted(f.dialer.pair(512));
     let (p, tx, producer) = Provider::channel();
     let chunks = [
         Bytes::from(vec![0x81; 8193]),
@@ -260,7 +259,7 @@ async fn router_preserves_opaque_chunks_and_applies_backpressure_before_the_next
     served.unwrap();
     let (op, request, ctx) = p.received.lock().unwrap().take().unwrap();
     assert_eq!((op, request), (BULK, payload));
-    assert_eq!(ctx.peer_id(), Some(&caller));
+    assert_eq!(ctx.peer_id(), None);
     assert_eq!(ctx.transport(), ADDRESS.kind);
     assert!(!ctx.is_cancelled() && !producer.is_cancelled());
     assert!(!f.dialer.attempts.lock().unwrap()[0].1.is_cancelled());

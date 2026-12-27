@@ -58,7 +58,8 @@ impl PeerHandler for StaticResponseHandler {
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.last_caller.lock().unwrap() = Some((ctx.peer_id().cloned(), ctx.transport()));
+        assert_eq!(ctx.peer_id(), None);
+        *self.last_caller.lock().unwrap() = Some((ctx.source().cloned(), ctx.transport()));
         Box::pin(async move {
             if op == OP_MISSING {
                 return Err(TransportError::NotFound);
@@ -77,7 +78,8 @@ impl PeerHandler for StaticResponseHandler {
         _payload: Bytes,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.last_caller.lock().unwrap() = Some((ctx.peer_id().cloned(), ctx.transport()));
+        assert_eq!(ctx.peer_id(), None);
+        *self.last_caller.lock().unwrap() = Some((ctx.source().cloned(), ctx.transport()));
         let chunks = self.chunks.clone();
         Box::pin(async move {
             if op == OP_MISSING {

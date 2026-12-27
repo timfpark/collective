@@ -157,12 +157,6 @@ impl ContactHistory<'_> {
             let known = self.identities.get_mut(&peer.peer_id).unwrap();
             known.record = self.routes.record(peer).cloned();
             known.status = KeyStatus::Active;
-            if change != ContactUpdate::Unchanged {
-                self.cancel_generation(&peer.peer_id);
-            }
-            if owner == Owner::Local {
-                self.routes.evict_addresses(peer);
-            }
             return Ok(Decision::Contact(change));
         }
 

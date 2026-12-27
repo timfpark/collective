@@ -364,12 +364,10 @@ fn addressing_identifiers_and_reachability_contracts() {
 
     // Transport-neutral PeerContext.
     let root_cancel = CancellationToken::new();
-    let ctx = PeerContext::authenticated(
-        PeerId::from_static(b"pine"),
-        TransportKind::Tor,
-        root_cancel.child_token(),
-    );
-    assert_eq!(ctx.peer_id(), Some(&PeerId::from_static(b"pine")));
+    let ctx = PeerContext::new(TransportKind::Tor, root_cancel.child_token())
+        .with_source(Some(PeerId::from_static(b"pine")));
+    assert_eq!(ctx.source(), Some(&PeerId::from_static(b"pine")));
+    assert_eq!(ctx.peer_id(), None);
     assert_eq!(ctx.transport(), TransportKind::Tor);
     assert!(!ctx.is_cancelled());
     root_cancel.cancel();
@@ -786,11 +784,11 @@ fn loopback_round_trips_byte_caps_and_fault_injection() {
             .unwrap();
         assert_eq!(exact, collective_transport::Bytes::from_static(b"ok:abcd"));
 
-        // Handler saw authenticated local peer and uncancelled context after Ok.
+        // The test channel's source is not caller proof.
         {
             let seen = cedar_handler.seen_contexts.lock().unwrap();
             assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0].peer_id.as_ref(), Some(&pine));
+            assert_eq!(seen[0].peer_id, None);
             assert_eq!(seen[0].transport, TransportKind::Sim);
             assert!(!seen[0].cancel.is_cancelled());
         }
@@ -1496,8 +1494,7 @@ impl StreamDialer for MemoryStreamEndpoint {
                 return Err(TransportError::Unreachable);
             }
             let (client, server) = memory_duplex_pair();
-            let accepted = AcceptedStream::new(server, self.kind)
-                .with_peer_id(Some(PeerId::from_static(b"client")));
+            let accepted = AcceptedStream::new(server, self.kind);
             self.accepted_tx
                 .send(accepted)
                 .await
@@ -1583,8 +1580,8 @@ fn stream_dialer_and_listener_object_safe_round_trip() {
             .unwrap();
         let ctx = accepted.peer_context(CancellationToken::new());
         assert_eq!(ctx.transport(), TransportKind::Tor);
-        assert_eq!(ctx.peer_id(), Some(&PeerId::from_static(b"client")));
-        let mut server_stream = accepted.stream;
+        assert_eq!(ctx.peer_id(), None);
+        let mut server_stream = accepted.into_stream();
 
         // Write from client, read on server via futures_io traits.
         core::future::poll_fn(|cx| Pin::new(&mut client_stream).poll_write(cx, b"hello-tor"))

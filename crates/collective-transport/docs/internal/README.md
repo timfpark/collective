@@ -54,6 +54,22 @@ of the optional cached body. The [host](../../../collective-host/docs/internal/h
 owns persistence, retirement and rotation. See the [contact tests](../../tests/contacts.rs)
 for restoration without addresses. No statement authenticates a session.
 
+## Guard the whole connection
+
+- [`contact`](../../src/contact.rs) owns a cancellation generation per
+  live route set. Replacement, eviction, conflict and clock loss end it.
+  Convert remaining trusted lifetime to monotonic time at resolution.
+- [`scoped`](../../src/router/scoped.rs) exposes no operation or payload
+  to the dialer. Check private introduction before and after dialing.
+  Verify both directions against the selected endpoint, adapter, revision,
+  roles, peer and local channel binding. Never retry failed proof anonymously.
+- [`session`](../../src/session/mod.rs) keeps original revocations even
+  when checking private admission again. The listener must match by
+  instance, not by name. Keep all verifier doubles in tests.
+- [`validity`](../../src/session/validity.rs) races pending work against
+  revocations and the earliest deadline. Check again after polling so
+  late bytes cannot escape. See the [race tests](../../tests/contacts/sessions.rs).
+
 ## Inject faults deterministically
 
 [`LoopbackPeerTransport`](../../src/loopback.rs) records the call and selects

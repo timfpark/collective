@@ -61,7 +61,7 @@ pub async fn serve_connection_with_bulk_streams(
 }
 
 async fn serve(
-    mut accepted: AcceptedStream,
+    accepted: AcceptedStream,
     handler: &dyn PeerHandler,
     clock: &dyn Clock,
     connections: &Semaphore,
@@ -75,18 +75,41 @@ async fn serve(
         TryAcquireError::Closed => TransportError::Cancelled,
         TryAcquireError::NoPermits => TransportError::Overloaded,
     })?;
+    let connection = accepted.peer_context(shutdown.clone());
+    let work = serve_requests(
+        accepted.into_stream(),
+        &connection,
+        handler,
+        clock,
+        allow_bulk,
+    );
+    match connection.session() {
+        Some(session) => session.validity().guard(work).await,
+        None => work.await,
+    }
+}
+
+async fn serve_requests(
+    mut stream: BoxAsyncStream,
+    connection: &PeerContext,
+    handler: &dyn PeerHandler,
+    clock: &dyn Clock,
+    allow_bulk: bool,
+) -> Result<(), TransportError> {
     for turn in 1..=MAX_REQUESTS_PER_CONNECTION {
-        let ctx = accepted.peer_context(shutdown.child_token());
+        connection.check()?;
+        let ctx = connection.child();
         let guard = ctx.cancel().drop_guard();
         let start = clock.now();
         let result = select_biased! {
             () = ctx.cancel().cancelled() => return Err(TransportError::Cancelled),
-            result = exchange(&mut accepted.stream, handler, &ctx, clock, start, allow_bulk) => result,
+            result = exchange(&mut stream, handler, &ctx, clock, start, allow_bulk) => result,
         };
+        connection.check()?;
         let (status, bytes, close) = match result {
             Ok(None) => return Ok(()),
             Ok(Some(Reply::Stream(chunks))) => {
-                stream::send(&mut accepted.stream, chunks, clock, start, ctx.cancel()).await?;
+                stream::send(&mut stream, chunks, clock, start, ctx.cancel()).await?;
                 let _ = guard.disarm();
                 return Ok(());
             }
@@ -102,9 +125,9 @@ async fn serve(
             }
         };
         select_biased! {
-            () = shutdown.cancelled() => return Err(TransportError::Cancelled),
+            () = connection.cancel().cancelled() => return Err(TransportError::Cancelled),
             () = clock.sleep(DEFAULT_CALL_TIMEOUT) => return Err(TransportError::TimedOut),
-            sent = send(&mut accepted.stream, status, &bytes, close) =>
+            sent = send(&mut stream, status, &bytes, close) =>
                 sent.map_err(|_| TransportError::Unreachable)?,
         }
         let _ = guard.disarm();

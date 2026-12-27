@@ -851,9 +851,9 @@ impl<T: PeerTransport> PeerClient<T> {
 ///   object with an unfamiliar envelope is present but cannot establish
 ///   `complete_copy`. `OP_LIST_ROOTS` lists tracked CIDs in canonical order
 ///   (none on a standalone handler), not confirmed durable copies.
-/// - [`crate::Host::new_for_collection`] enables read-only collection calls.
-///   On a private endpoint, check the authenticated caller before dispatching
-///   any operation, including untyped object and shard probes.
+/// - [`crate::Host::new_for_collection`] requires an explicit share and a
+///   live scoped session for every operation, even untyped presence probes.
+///   Unscoped simulation and preview handlers never accept scoped traffic.
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
     pub(crate) store: Arc<S>,
@@ -980,8 +980,8 @@ pub(crate) fn map_local_store_read_error(err: LocalStoreError) -> TransportError
     }
 }
 
-impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
-    fn handle_request<'a>(
+impl<S: LocalStore + 'static> HostPeerHandler<S> {
+    fn dispatch_request<'a>(
         &'a self,
         ctx: &'a PeerContext,
         op: OperationId,
@@ -992,11 +992,10 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
                 return Err(TransportError::Cancelled);
             }
 
-            if let Some(service) = &self.collection {
-                service.admit(ctx.peer_id())?;
-                if is_collection_control_operation(&op) {
-                    return service.handle_request(ctx, &op, &payload).await;
-                }
+            if let Some(service) = &self.collection
+                && is_collection_control_operation(&op)
+            {
+                return service.handle_request(ctx, &op, &payload).await;
             }
 
             if op == OP_GET_OBJECT {
@@ -1099,6 +1098,26 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
             Err(TransportError::Rejected)
         })
     }
+}
+
+impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
+    fn handle_request<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        if self.collection.is_none() && ctx.session().is_none() {
+            return self.dispatch_request(ctx, op, payload);
+        }
+        Box::pin(async move {
+            let service = self.collection.as_ref().ok_or(TransportError::Rejected)?;
+            let permit = service.admit(ctx, &op, &payload, false, self.policy)?;
+            permit
+                .request(self.dispatch_request(ctx, op, payload))
+                .await
+        })
+    }
 
     fn handle_stream<'a>(
         &'a self,
@@ -1111,7 +1130,13 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
                 return Err(TransportError::Cancelled);
             }
             if let Some(service) = &self.collection {
-                service.admit(ctx.peer_id())?;
+                let permit = service.admit(ctx, &op, &payload, true, self.policy)?;
+                return permit
+                    .stream(self.handle_shard_stream(ctx, &op, payload))
+                    .await;
+            }
+            if ctx.session().is_some() {
+                return Err(TransportError::Rejected);
             }
             self.handle_shard_stream(ctx, &op, payload).await
         })

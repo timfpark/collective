@@ -90,11 +90,11 @@ async fn cancelled_accept_leaves_the_bound_listener_ready_for_an_unauthenticated
             LoopbackTcpDialer.dial(&endpoint, CancellationToken::new()),
             listener.accept(CancellationToken::new()),
         );
-        let mut accepted = accepted.unwrap().unwrap();
-        assert_eq!(accepted.transport, TransportKind::DirectTcp);
-        assert_eq!(accepted.peer_id, None);
+        let accepted = accepted.unwrap().unwrap();
+        assert_eq!(accepted.transport(), TransportKind::DirectTcp);
+        assert_eq!(accepted.peer_id(), None);
         drop(dialed.unwrap());
-        assert_eq!(accepted.stream.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(accepted.into_stream().read(&mut [0]).await.unwrap(), 0);
     })
     .await
     .expect("loopback connection stalled");

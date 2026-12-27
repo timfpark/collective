@@ -5,10 +5,45 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use collective_runtime::{DurationNs, InstantNs, select_biased};
-use collective_transport::{PeerContext, PeerId, TransportError};
+use collective_transport::{ClientRole, ContactScope, PeerContext, PeerId, TransportError};
 
 use super::{Action, Admission, Contact, ContactBounds, Context, Pool, Referrals, Restrictions};
 use crate::Host;
+
+/// The discovery experiment supplies session results separately from the
+/// membership decision. A discovery double cannot construct a verified
+/// `PeerContext` or authorize any collection traffic.
+pub trait IncomingSession: Sync {
+    fn context(&self) -> &PeerContext;
+
+    /// The proven caller on this channel, or `None` for an anonymous
+    /// public introduction. Never infer this from a source or header.
+    fn caller(&self, pool: Pool, server: &PeerId) -> Result<Option<&PeerId>, TransportError>;
+}
+
+impl IncomingSession for PeerContext {
+    fn context(&self) -> &PeerContext {
+        self
+    }
+
+    fn caller(&self, pool: Pool, server: &PeerId) -> Result<Option<&PeerId>, TransportError> {
+        self.check()?;
+        if let Some(session) = self.session() {
+            let scope = match pool {
+                Pool::Public => ContactScope::PublicDirect,
+                Pool::TorOnly => ContactScope::PublicTorOnly,
+                Pool::Private(n) => ContactScope::Private(n),
+            };
+            if session.server().scope != scope
+                || &session.server().peer_id != server
+                || session.client_role() != ClientRole::Reader
+            {
+                return Err(TransportError::Rejected);
+            }
+        }
+        Ok(self.peer_id())
+    }
+}
 
 /// One active request per authenticated source. Anonymous callers share one
 /// bucket, with a reserved public slot and request in each window.
@@ -115,7 +150,7 @@ impl Introducer {
     pub async fn reply<'a, F>(
         &self,
         pool: Pool,
-        caller: &PeerContext,
+        session: &dyn IncomingSession,
         request_bytes: usize,
         sample: impl FnOnce(usize) -> F,
     ) -> Result<Vec<Contact>, TransportError>
@@ -124,20 +159,22 @@ impl Introducer {
     {
         let clock = &self.ctx.clock;
         let deadline = clock.now().saturating_add(self.limits.timeout);
+        let caller = session.context();
         if self.ctx.withdrawn.is_cancelled() || caller.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
+        let peer = session.caller(pool, &self.ctx.local)?;
         if pool != self.ctx.pool
             || !self.ctx.routes.allows(caller.transport())
-            || caller.peer_id() == Some(&self.ctx.local)
-            || (matches!(pool, Pool::Private(_)) && caller.peer_id().is_none())
+            || peer == Some(&self.ctx.local)
+            || (matches!(pool, Pool::Private(_)) && peer.is_none())
             || request_bytes > self.limits.max_request_bytes
         {
             return Err(TransportError::Rejected);
         }
-        let action = Action::IntroduceTo(caller.peer_id());
+        let action = Action::IntroduceTo(peer);
         let grant = self.ctx.permit(action).ok_or(TransportError::Rejected)?;
-        let _slot = self.reserve(caller.peer_id().cloned())?;
+        let _slot = self.reserve(peer.cloned())?;
         let count = self.limits.bounds.max_referrals;
         let volunteers = select_biased! {
             _ = self.ctx.withdrawn.cancelled() => Err(TransportError::Cancelled),
@@ -145,13 +182,18 @@ impl Introducer {
             _ = grant.revoked.cancelled() => Err(TransportError::Rejected),
             _ = clock.sleep_until(grant.until) => Err(TransportError::Rejected),
             _ = clock.sleep_until(deadline) => Err(TransportError::TimedOut),
-            result = async { sample(count).await } => result,
+            result = async {
+                match caller.session() {
+                    Some(s) => s.for_call()?.guard(sample(count)).await,
+                    None => sample(count).await,
+                }
+            } => result,
         }?;
         let mut reply = Referrals::new(count, self.limits.max_reply_bytes, self.ctx.bounds);
         let mut peers = BTreeSet::new();
         let mut endpoints = BTreeSet::new();
         for contact in volunteers.iter().take(count) {
-            if caller.peer_id() != Some(&contact.peer)
+            if peer != Some(&contact.peer)
                 && self.ctx.check(contact, true).is_ok()
                 && contact.control_bytes() <= reply.remaining_bytes()
                 && peers.insert(&contact.peer)
@@ -163,7 +205,10 @@ impl Introducer {
         if self.ctx.withdrawn.is_cancelled() || caller.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
-        if !grant.current(clock.now()) || self.ctx.permit(action).is_none() {
+        if session.caller(pool, &self.ctx.local)? != peer
+            || !grant.current(clock.now())
+            || self.ctx.permit(action).is_none()
+        {
             return Err(TransportError::Rejected);
         }
         if clock.now() >= deadline {
