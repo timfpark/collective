@@ -117,7 +117,8 @@ memory and verify that a peer move ends HTTP connection reuse over
 loopback TCP. The `collective` preview remains plaintext.
 The [account protection library](./crates/collective-storage-fs/README.md)
 encrypts local records, checks private file access and can keep storage
-keys in the [macOS Data Protection Keychain](./platform/macos/README.md).
+keys in the [macOS Data Protection Keychain](./platform/macos/README.md)
+or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/external/linux.md).
 No disk engine or preview command uses it yet.
 Non-loopback TCP, Tor, disk storage,
 frozen durable stored formats, and filesystem mounts are not yet built. The

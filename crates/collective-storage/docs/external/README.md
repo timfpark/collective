@@ -36,8 +36,10 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   implements `StoreProtection` with libsodium. Keep its key handling and
   filesystem access outside this deterministic contract.
 - [`LocalStoreError`](../../src/error.rs): `Busy` means another owner.
-  `Protection` distinguishes access loss, missing keys and a store that
-  cannot be authenticated. A failed record check is `CorruptLocalData`.
+  `Protection` distinguishes lock, denial, cancellation, service loss,
+  unsupported setups, missing keys and a store that cannot be authenticated.
+  Let the adapter name the required provider. Never initialize on failure.
+  A failed record check is `CorruptLocalData`.
   On `OutcomeUnknown`, stop writes, flushes and garbage collection until
   recovery verifies the decision. Do not retry the batch on a guess.
 - [Testing](../../tests/protection.rs): Give `ProtectedMemoryStore` a

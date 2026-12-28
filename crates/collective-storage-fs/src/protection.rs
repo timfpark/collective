@@ -28,12 +28,12 @@ impl ScanBudget {
         rows_left: 256,
     };
 
-    fn charge(&mut self, protection: &SodiumProtection, keys: &Keys, bytes: usize) -> Result<()> {
+    fn charge(&mut self, keys: &Keys, bytes: usize) -> Result<()> {
         // Hashing can stop at the byte boundary; opening a row is indivisible.
         self.bytes_left = self.bytes_left.saturating_sub(bytes);
         self.rows_left -= 1;
         if self.bytes_left == 0 || self.rows_left == 0 {
-            protection.check_access(keys)?;
+            keys.check_access()?;
             *self = Self::FULL;
         }
         Ok(())
@@ -61,7 +61,7 @@ impl SodiumProtection {
             loop {
                 let (chunk, rest) = bytes.split_at(bytes.len().min(budget.bytes_left));
                 hash.update(chunk);
-                budget.charge(self, keys, chunk.len())?;
+                budget.charge(keys, chunk.len())?;
                 if rest.is_empty() {
                     break;
                 }
@@ -218,7 +218,7 @@ impl VerifiedInventory<'_> {
             for (&token, row) in self.rows {
                 let context = record::locate(keys, self.id, token, row)?;
                 names.push(Opened::open(keys, context, row)?.name_only());
-                budget.charge(self.protection, keys, row.len())?;
+                budget.charge(keys, row.len())?;
             }
             names.sort_unstable_by(|a, b| a.parts().cmp(&b.parts()));
             Ok(names)

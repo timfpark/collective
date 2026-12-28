@@ -377,6 +377,8 @@ fn revocation_during_open_discards_plaintext_and_requires_a_fresh_lease() {
         protection.open(expected, &sealed),
         Err(LocalStoreError::Protection(ProtectionError::Denied))
     ));
+    // The access callback can own an authorized provider connection.
+    assert_eq!(Arc::strong_count(&budget), 1);
     budget.store(100, Ordering::SeqCst);
     assert_eq!(
         protection.lookup_token(&record.key),

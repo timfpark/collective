@@ -7,12 +7,14 @@ durable save.
 
 ## Open one generation
 
-- On macOS, [MacKeychain](../../src/keychain/mod.rs) implements
-  `StoreKeyProvider` in a [signed bundle](../../../../platform/macos/README.md).
-  Check for an orphan before confirmed first use. After flushing a new
-  generation, `unlock` it again and verify its checkpoint before switching.
-  Retire the obsolete item only after reopening the durable selection.
-  No Linux key service or CLI command is wired here.
+- On Linux, [LinuxSecretService](../../src/secret_service/mod.rs) requires
+  an [enrolled KeePassXC vault](./linux.md). On macOS, use
+  [MacKeychain](../../src/keychain/mod.rs) in a
+  [signed bundle](../../../../platform/macos/README.md).
+- With either `StoreKeyProvider`, check for an orphan before confirmed
+  first use. After flushing a new generation, `unlock` it again and verify
+  its checkpoint before switching. Retire the obsolete item only after
+  reopening the durable selection. Neither provider is wired into the CLI.
 - Under exclusive ownership, supply [SodiumProtection](../../src/keys.rs)
   with callbacks for the provider item and the original access lease.
   `provision` is for confirmed creation or rotation only. `unlock` reads
