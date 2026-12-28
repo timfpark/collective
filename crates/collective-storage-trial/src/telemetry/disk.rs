@@ -49,8 +49,32 @@ impl Syncs {
 }
 
 #[cfg(target_os = "linux")]
+fn io_counter() -> Option<&'static Mutex<std::fs::File>> {
+    static COUNTER: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    COUNTER
+        .get_or_init(|| std::fs::File::open("/proc/self/io").ok().map(Mutex::new))
+        .as_ref()
+}
+
+/// Retain `/proc/self/io` before `SodiumProtection` sets `PR_SET_DUMPABLE = 0`
+/// on Linux, after which non-root processes cannot open it again.
+pub fn prime_device_counters() {
+    #[cfg(target_os = "linux")]
+    let _ = io_counter();
+}
+
+#[cfg(target_os = "linux")]
 fn device_bytes() -> Result<Option<(u64, u64)>> {
-    let io = std::fs::read_to_string("/proc/self/io").map_err(|_| Failure::CountersUnavailable)?;
+    use std::io::{Read, Seek};
+
+    let mut file = io_counter()
+        .ok_or(Failure::CountersUnavailable)?
+        .lock()
+        .map_err(|_| Failure::CountersUnavailable)?;
+    file.rewind().map_err(|_| Failure::CountersUnavailable)?;
+    let mut io = String::new();
+    file.read_to_string(&mut io)
+        .map_err(|_| Failure::CountersUnavailable)?;
     let counter = |prefix| {
         io.lines()
             .find_map(|line| line.strip_prefix(prefix))
@@ -136,5 +160,22 @@ impl Meter {
                 .ok_or(Failure::CountersUnavailable)?
                 .saturating_sub(self.current),
         })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use collective_storage_fs::SodiumProtection;
+
+    use super::{device_bytes, prime_device_counters};
+
+    #[test]
+    fn device_counters_remain_readable_after_disabling_dumps() {
+        prime_device_counters();
+        let protection = SodiumProtection::provision(None, |_, _| Ok(()), || Ok(())).unwrap();
+        let first = device_bytes().unwrap().unwrap();
+        let second = device_bytes().unwrap().unwrap();
+        assert!(second.0 >= first.0 && second.1 >= first.1);
+        drop(protection);
     }
 }

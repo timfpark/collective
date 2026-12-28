@@ -26,6 +26,7 @@ use crate::engine::{
 use crate::report::{self, Evidence, Machine, Pair, Series};
 use crate::runner;
 use crate::schedule::{CacheState, Candidate, Condition, Phase, REPETITIONS, Run, repetitions};
+use crate::telemetry::disk::prime_device_counters;
 use crate::telemetry::{Failure, LIMITS, Observation, Result};
 use crate::workload::{Key, Workload};
 
@@ -90,6 +91,7 @@ struct Job {
 /// provider callbacks over a private pipe. No key file, argv, environment,
 /// user key service, child pre-exec callback or serialized secret.
 fn provision(pipe: &mut impl Write) -> Result<Protection> {
+    prime_device_counters();
     SodiumProtection::provision(
         None,
         |id, key| {
@@ -111,6 +113,7 @@ fn provision(pipe: &mut impl Write) -> Result<Protection> {
 }
 
 fn unlock(pipe: &mut impl Read) -> Result<Protection> {
+    prime_device_counters();
     let mut version = [0; 4];
     let mut store = [0; 16];
     let mut generation = [0; 16];

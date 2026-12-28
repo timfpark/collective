@@ -8,6 +8,7 @@ use super::*;
 use crate::runner::{measure, prepare, prime};
 use crate::schedule::Phase;
 use crate::telemetry::LIMITS;
+use crate::telemetry::disk::{Syncs, prime_device_counters};
 use crate::workload::Workload;
 
 fn fixture(test: impl FnOnce(&Path)) {
@@ -37,6 +38,7 @@ fn fixture(test: impl FnOnce(&Path)) {
 }
 
 fn protected() -> Protection {
+    prime_device_counters();
     Protection::Protected(SodiumProtection::provision(None, |_, _| Ok(()), || Ok(())).unwrap())
 }
 
@@ -212,4 +214,17 @@ fn blinded_files_are_independent_and_a_changed_page_is_not_a_miss() {
             assert_eq!(disk.get(&key), Err(Failure::Protection));
         });
     }
+}
+
+#[test]
+fn directory_stage_and_sync_each_record_one_sync_barrier() {
+    fixture(|path| {
+        let mut dir = Directory::open(path, true).unwrap();
+        let syncs = Syncs::default();
+        dir.stage(LookupToken(digest(b"row")), b"payload", &syncs)
+            .unwrap();
+        assert_eq!(syncs.checked_count().unwrap(), 1);
+        dir.sync(&syncs).unwrap();
+        assert_eq!(syncs.checked_count().unwrap(), 2);
+    });
 }

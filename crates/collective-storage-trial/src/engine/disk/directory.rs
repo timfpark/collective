@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use collective_storage::LookupToken;
 use collective_storage_fs::PrivateDirectory;
-use rustix::fs::{AtFlags, fsync, unlinkat};
+use rustix::fs::{AtFlags, unlinkat};
 
 use crate::telemetry::disk::Syncs;
 use crate::telemetry::{DiskBlocks, Failure, Result};
@@ -88,9 +88,7 @@ impl Directory {
     }
 
     pub fn sync(&self, syncs: &Syncs) -> Result<()> {
-        syncs
-            .time(|| fsync(&self.root))
-            .map_err(|_| Failure::Durability)
+        sync_handle(&self.root, syncs)
     }
 
     pub fn fixed_blocks(&self) -> Result<u64> {
@@ -166,13 +164,7 @@ impl Directory {
     pub fn stage(&mut self, token: LookupToken, row: &[u8], syncs: &Syncs) -> Result<()> {
         let mut file = self.private.create_file(&filename(token))?;
         file.write_all(row)?;
-        syncs
-            .time(|| fsync(&file))
-            .map_err(|_| Failure::Durability)?;
-        #[cfg(target_os = "macos")]
-        syncs
-            .time(|| rustix::fs::fcntl_fullfsync(&file))
-            .map_err(|_| Failure::Durability)?;
+        sync_handle(&file, syncs)?;
         add(&mut self.staging, file.metadata()?.blocks())
     }
 
@@ -191,6 +183,14 @@ impl Directory {
             .ok_or(Failure::IncorrectCharge)?;
         Ok(())
     }
+}
+
+fn sync_handle(file: &File, syncs: &Syncs) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let result = syncs.time(|| rustix::fs::fcntl_fullfsync(file));
+    #[cfg(target_os = "linux")]
+    let result = syncs.time(|| rustix::fs::fsync(file));
+    result.map_err(|_| Failure::Durability)
 }
 
 fn add(total: &mut u64, blocks: u64) -> Result<()> {
