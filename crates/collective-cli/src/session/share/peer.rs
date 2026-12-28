@@ -26,7 +26,7 @@ pub(super) async fn start(host: &Host) -> Result<SocketAddr, Rejection> {
     Ok(address)
 }
 
-fn spawn(host: &Host, listener: LoopbackTcpListener) -> Result<(), Rejection> {
+fn spawn<L: StreamListener + 'static>(host: &Host, listener: L) -> Result<(), Rejection> {
     let reads = Reads(host.peer_handler());
     let clock = host.clock().clone();
     let task = host
@@ -93,7 +93,40 @@ impl PeerHandler for Reads {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use collective_runtime::CancellationToken;
+    use collective_transport::{AcceptedStream, EndpointDescriptor, TransportKind};
+
     use super::*;
+
+    struct TrackedListener {
+        inner: LoopbackTcpListener,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for TrackedListener {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    impl StreamListener for TrackedListener {
+        fn kind(&self) -> TransportKind {
+            self.inner.kind()
+        }
+
+        fn local_endpoints(&self) -> Vec<EndpointDescriptor> {
+            self.inner.local_endpoints()
+        }
+
+        fn accept<'a>(
+            &'a self,
+            cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<Option<AcceptedStream>, TransportError>> {
+            self.inner.accept(cancel)
+        }
+    }
 
     #[tokio::test]
     async fn failed_task_start_releases_the_bound_listener() {
@@ -102,8 +135,27 @@ mod tests {
             .await
             .unwrap();
         let address = listener.local_addr();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let tracked = TrackedListener {
+            inner: listener,
+            dropped: Arc::clone(&dropped),
+        };
         host.shutdown();
-        assert_eq!(spawn(&host, listener), Err(Rejection::Failed));
-        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        assert_eq!(spawn(&host, tracked), Err(Rejection::Failed));
+        assert!(dropped.load(Ordering::Acquire));
+
+        // Parallel process tests in this binary can briefly inherit the
+        // close-on-exec socket across fork/posix_spawn until exec completes.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if tokio::net::TcpStream::connect(address).await.is_err() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "released listener at {address} still accepted connections"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
