@@ -23,6 +23,20 @@ object keys on output.
 4. Follow the [Stage 2 lifecycle and observer](./stage2.md) through the last
    virtual instant, then the [scoring and comparison path](./scoring.md).
 
+## Read a mixed library citation
+
+Only [`library-replay`](../../src/library_replay.rs) opts into the
+[namespaced fixture codec](../../src/library_replay/format.rs). The
+[bootstrap report](../../src/bootstrap/report.rs) hashes the
+[original fixture source](../../src/fixture.rs) itself. Keep it unchanged.
+Reuse its typed field codecs only after selecting the exact layout and
+identity. Check all required links before following a reference.
+Share [host and link setup](../../src/read_sim.rs) with
+filesystem reads, not the schemas. `Host::write_objects` and
+`Host::fetch_object_bytes` see only stored bytes and bare CIDs.
+The [conformance and process tests](../../tests/sim_cli_e2e/library_replay.rs)
+compare each path with the published vectors, not another writer run.
+
 ## Preserve replay order
 
 Keep the named ChaCha20 substreams and draw order in `run_single_seed_inner`

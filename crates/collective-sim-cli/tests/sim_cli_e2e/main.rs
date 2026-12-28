@@ -7,6 +7,7 @@
 //!   fixture helpers.
 //! - `stage1_library`: Stage 1 Oak/Pine wire-byte fixture helpers and core
 //!   library/CLI E2E tests.
+//! - `library_replay`: opt-in application vectors and mixed-layout citations.
 //! - `smoke_and_compare`: committed Stage 2 scorecard artifact verification,
 //!   compare failure diagnostics, and `compare` CLI enforcement tests.
 //! - `stage2_dag`: Stage 2 synthetic generic-DAG dual-profile determinism,
@@ -38,6 +39,7 @@ mod committed_scenarios;
 mod filesystem_corpus;
 mod filesystem_read;
 mod harness;
+mod library_replay;
 mod reconnect;
 mod recovery;
 mod shard_experiment;

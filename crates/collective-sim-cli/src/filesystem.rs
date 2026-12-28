@@ -14,8 +14,7 @@ use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::reader::Reader;
 use collective_fs::draft::snapshot::{Snapshot, SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_host::{
-    CachePolicy, GetObjectRequest, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, ReadError,
-    ReadTelemetry,
+    CachePolicy, GetObjectRequest, Host, OP_GET_OBJECT, ReadError, ReadTelemetry,
 };
 use collective_object::{Cid, FormatPolicy, ObjectRef};
 use collective_sim::{
@@ -24,17 +23,15 @@ use collective_sim::{
 };
 use collective_transport::{CallKind, TransportKind};
 
-use crate::config::{LoadedLinkProfile, sha256_hex};
+use crate::config::sha256_hex;
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
+use crate::read_sim::{COHORT, Links, PROFILES, host};
 use crate::scorecard::{SIMULATOR_VERSION, nanos_to_ms};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
-const COHORT: &str = "broadband";
-const PROFILES: [(&str, TransportKind); 2] =
-    [("direct", TransportKind::Sim), ("tor", TransportKind::Tor)];
 const FIXTURE_ID: &str = "town-history-v1";
 const DIRECTORY: &str = "town-history";
 const FILE: &str = "town-history/page-07.txt";
@@ -369,22 +366,6 @@ async fn measure(
     Ok(observation)
 }
 
-fn host(ctx: &HostContext, retries: u32, cache: CachePolicy) -> Result<Host, Error> {
-    let capabilities = HostCapabilities::new(
-        ctx.clock_arc(),
-        ctx.rng_source_arc(),
-        ctx.tasks().child_group(),
-        ctx.transport_arc(),
-        ctx.store_arc(),
-    );
-    let config = HostConfig::new(ctx.peer_id().clone())
-        .with_max_retries_per_peer(retries)
-        .with_cache_policy(cache);
-    let host = Host::new(config, capabilities);
-    host.start()?;
-    Ok(host)
-}
-
 fn run_seed(
     sim: &mut Simulator,
     config: &SimHostConfig,
@@ -418,46 +399,6 @@ fn run_seed(
         Ok::<_, Error>(results)
     })??;
     Ok((sim.trace_fingerprint(), observations))
-}
-
-/// Pin both inputs once for all policies, seeds and replay passes.
-struct Links(BTreeMap<&'static str, LoadedLinkProfile>);
-
-impl Links {
-    fn load() -> Result<Self, Error> {
-        Self::from_dir(Path::new("scenarios/profiles"))
-    }
-
-    fn from_dir(dir: &Path) -> Result<Self, Error> {
-        let mut profiles = BTreeMap::new();
-        for (name, _) in PROFILES {
-            let path = dir.join(format!("{name}.json"));
-            let profile = LoadedLinkProfile::from_path(&path)?;
-            if profile.config.name != name {
-                return Err(format!("expected profile {name} in '{}'", path.display()).into());
-            }
-            profiles.insert(name, profile);
-        }
-        Ok(Self(profiles))
-    }
-
-    fn broadband(&self, name: &str, budget: u64) -> Result<(&str, SimHostConfig), Error> {
-        let profile = self.0.get(name).ok_or("unknown filesystem link profile")?;
-        let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
-        let config = SimHostConfig::new(budget)
-            .with_network_profile(link)
-            .with_reachability(reachability);
-        Ok((&profile.sha256, config))
-    }
-
-    fn hashes(&self) -> Json {
-        Json::Object(
-            self.0
-                .iter()
-                .map(|(&name, profile)| (name.into(), Json::string(&profile.sha256)))
-                .collect(),
-        )
-    }
 }
 
 pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {

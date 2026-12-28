@@ -34,8 +34,9 @@ Preserve the [pipeline](../../src/pipeline.rs) order from
 2. Parse the [envelope](../../src/envelope.rs) and reject unsorted or
    duplicate links. Hosts stop here; unknown versions mean unknown children.
 3. Validate the [codec header](../../src/codec.rs) before checking keys.
-   Pin the serialization to the reader's layout. Recognizing a new
-   serialization must not extend the one-byte tag or policy decoders.
+   Pin the serialization to the reader's explicit set of layouts in
+   `decode_object_with_serializations`. Recognizing a new serialization
+   must not extend the one-byte tag or policy decoders.
 4. Check that the [`ObjectRef`](../../src/access.rs) agrees with the codec.
    Reject keyed references to plaintext. For encrypted payloads, require a
    key and authenticate before releasing plaintext.

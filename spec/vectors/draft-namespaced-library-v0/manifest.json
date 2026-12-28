@@ -1,0 +1,758 @@
+{
+  "format": "draft-namespaced-library-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-namespaced-library-v0.md",
+  "namespace_uuid": "ed9d3adbe0e5496fa443bbbeb834887c",
+  "schema_version": 1,
+  "valid": [
+    {
+      "id": "legacy-page-7",
+      "file": "valid/legacy-page-7.bin",
+      "cid": "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f",
+      "links": [],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81008181000082810431383930",
+      "entity_hex": "82810431383930",
+      "entity_type": "page",
+      "content_hex": "31383930"
+    },
+    {
+      "id": "legacy-page-8",
+      "file": "valid/legacy-page-8.bin",
+      "cid": "818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b",
+      "links": [],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81008181000082810b7061676520382074657874",
+      "entity_hex": "82810b7061676520382074657874",
+      "entity_type": "page",
+      "content_hex": "7061676520382074657874"
+    },
+    {
+      "id": "public-page-7",
+      "file": "valid/public-page-7.bin",
+      "cid": "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_type": "page",
+      "content_hex": "31383930"
+    },
+    {
+      "id": "public-page-8",
+      "file": "valid/public-page-8.bin",
+      "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0470616765010b7061676520382074657874",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010b7061676520382074657874",
+      "entity_type": "page",
+      "content_hex": "7061676520382074657874"
+    },
+    {
+      "id": "keyed-page-7",
+      "file": "valid/keyed-page-7.bin",
+      "cid": "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 129,
+      "key_byte": 17,
+      "nonce_byte": 17,
+      "raw_hex": "81008182008111111111111111111111111111111111a1975412a2abc3a8e3cfc203d8ae77469605bd3a2ffca20eb8411f18a6ab6060d06d385adf7836e1095deb073cbb7006b5ccbd9f53d1266b7e1e9ad3a224e882c10037bab84e1a87e3a146fea36e1079745a691e1ed7351143aa44",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_type": "page",
+      "content_hex": "31383930"
+    },
+    {
+      "id": "legacy-book",
+      "file": "valid/legacy-book.bin",
+      "cid": "818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617",
+      "links": [
+        "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f",
+        "818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b"
+      ],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b8181000083810c546f776e20486973746f72790307008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f0800818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b09008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_hex": "83810c546f776e20486973746f72790307008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f0800818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b09008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_type": "book",
+      "title": "Town History",
+      "pages": [
+        {
+          "number": 7,
+          "cid": "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f"
+        },
+        {
+          "number": 8,
+          "cid": "818120d972928d0d1e2dd62c8f3f0dd5f574d03cd3d496c56ef27260a15a2196992b1b"
+        },
+        {
+          "number": 9,
+          "cid": "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f"
+        }
+      ],
+      "mentions": [
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ]
+    },
+    {
+      "id": "public-book",
+      "file": "valid/public-book.bin",
+      "cid": "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "links": [
+        "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+        "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa81820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279030700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b30900818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279030700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b30900818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_type": "book",
+      "title": "Town History",
+      "pages": [
+        {
+          "number": 7,
+          "cid": "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+        },
+        {
+          "number": 8,
+          "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+        },
+        {
+          "number": 9,
+          "cid": "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+        }
+      ],
+      "mentions": [
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ]
+    },
+    {
+      "id": "mixed-book",
+      "file": "valid/mixed-book.bin",
+      "cid": "818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb",
+      "links": [
+        "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f",
+        "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b381820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f72790307008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b309008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f72790307008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b309008181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_type": "book",
+      "title": "Town History",
+      "pages": [
+        {
+          "number": 7,
+          "cid": "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f"
+        },
+        {
+          "number": 8,
+          "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+        },
+        {
+          "number": 9,
+          "cid": "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f"
+        }
+      ],
+      "mentions": [
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ]
+    },
+    {
+      "id": "keyed-book",
+      "file": "valid/keyed-book.bin",
+      "cid": "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73",
+      "links": [
+        "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+        "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 129,
+      "key_byte": 34,
+      "nonce_byte": 34,
+      "raw_hex": "81028181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a0718182008122222222222222222222222222222222e546469dcc713f05967c902dde6b5fca65bbba0df7645154e6caf99d1e87b7f30c7bd330a23c7895228487ec99dd794c0107fdf3b25701f5e303b52ee95a5f4a7feefb4744a72506571e13f9e065107db4ede10acc7bb165e55ca3a73872c553da3bf4caa776792a9783ae8fc4d002ad2e30aeea35bc9a60d20f70f1bec61558f6410967332d734c5fbcee5c2a7bf85c02829b4824bbca124f4ef019bdca38b7d723294f3d80ee230c3a70391705746891a4f727d1ff6ba73b573967dd3e3cbdf05ddacc0d70fb58a5381c69bbfb58af1e1f9f344d52e7cf4f94e6e67a9bdaaeeb7b50b2eb8c7b794bfd5bdaf1f56c71d4065ef5689cfd6536c523967da497c3eaa192afc41381681d32f47fc3e536039d858dcbaac963a4ab58ad31ba7e6e13224b58a30502e08b2fd24f7a14253a92573808015d805fc369",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279030701818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a07120111111111111111111111111111111111111111111111111111111111111111108008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b30901818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071201111111111111111111111111111111111111111111111111111111111111111018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_type": "book",
+      "title": "Town History",
+      "pages": [
+        {
+          "number": 7,
+          "cid": "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071",
+          "key_byte": 17
+        },
+        {
+          "number": 8,
+          "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+        },
+        {
+          "number": 9,
+          "cid": "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071",
+          "key_byte": 17
+        }
+      ],
+      "mentions": [
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ]
+    },
+    {
+      "id": "legacy-collection",
+      "file": "valid/legacy-collection.bin",
+      "cid": "818120aaa30accf2544b7a10fa973bf1486d2761904a289407942a02b27e1c83016771",
+      "links": [
+        "818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617"
+      ],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb83436178181000084810207486973746f727900818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb83436170c546f776e20486973746f727900818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617",
+      "entity_hex": "84810207486973746f727900818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb83436170c546f776e20486973746f727900818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617",
+      "entity_type": "collection",
+      "books": [
+        {
+          "title": "History",
+          "cid": "818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617"
+        },
+        {
+          "title": "Town History",
+          "cid": "818120ee0e5e94544345dca27ba78dbbe8dd44784230a3e8e8a9550763244fb8343617"
+        }
+      ]
+    },
+    {
+      "id": "public-collection",
+      "file": "valid/public-collection.bin",
+      "cid": "818120be331ba18d580ac7281c807cca876def9d373fd31362ddced36b34ed0f401ddf",
+      "links": [
+        "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07581820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef0750c546f776e20486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef0750c546f776e20486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "entity_type": "collection",
+      "books": [
+        {
+          "title": "History",
+          "cid": "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+        },
+        {
+          "title": "Town History",
+          "cid": "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+        }
+      ]
+    },
+    {
+      "id": "mixed-collection",
+      "file": "valid/mixed-collection.bin",
+      "cid": "81812000389eafc3d74abfdcad67dc8e0d7b7ff80189e9fb222a7d1c6e556b57d70b7f",
+      "links": [
+        "818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb"
+      ],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb8181000084810207486973746f727900818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb0c546f776e20486973746f727900818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb",
+      "entity_hex": "84810207486973746f727900818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb0c546f776e20486973746f727900818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb",
+      "entity_type": "collection",
+      "books": [
+        {
+          "title": "History",
+          "cid": "818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb"
+        },
+        {
+          "title": "Town History",
+          "cid": "818120e0f22a66b0708017a1416c12da1d54cf7fe4503087fcf6f9fd01874dab6db6fb"
+        }
+      ]
+    },
+    {
+      "id": "keyed-collection",
+      "file": "valid/keyed-collection.bin",
+      "cid": "818120a106944be66cd198ca9cd0faead2e4f274d6454b34b7890bdd6d3016942d18e6",
+      "links": [
+        "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 129,
+      "key_byte": 51,
+      "nonce_byte": 51,
+      "raw_hex": "8101818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e738182008133333333333333333333333333333333cb756c6fddf3849202f3392ad4861c48eaa4cbf6d77807ef637dc5be92d1b6e2b11308cb797a2a9b9e40f549d24df43fef12b157c78b69983b9bd5f5d2d9a692c431be7e1504643af98debdbaaac439f70dddec8580473105b34a1f67e1ec4d19a60f8315a0244c27f7e3d053f5ecd7c9352f34b618362a3936e974f2eb78c32052a190c91a309c36a026269700add124866c92e17472374905e12a8bbb4534091ae6d0ff560998921cc109f8b877767b6a5ed291530d182c54eb2228576c367061898ba49ceb6f937bb6a294eabbd9d25bd89e342f700213b59027186e2053f7f8085cd0b164b5085f125959e87b16ae6f82e400c4821fd9e773cc3",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e732022222222222222222222222222222222222222222222222222222222222222220c546f776e20486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73202222222222222222222222222222222222222222222222222222222222222222",
+      "entity_type": "collection",
+      "books": [
+        {
+          "title": "History",
+          "cid": "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73",
+          "key_byte": 34
+        },
+        {
+          "title": "Town History",
+          "cid": "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73",
+          "key_byte": 34
+        }
+      ]
+    }
+  ],
+  "boundary": [
+    {
+      "id": "empty-page",
+      "file": "boundary/empty-page.bin",
+      "cid": "8181207591104727438424bf834ce70431cd8d02f6681721729fde7ce1515836661c8a",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c04706167650100",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04706167650100",
+      "entity_type": "page",
+      "content_hex": ""
+    },
+    {
+      "id": "compressed-page-128",
+      "file": "boundary/compressed-page-128.bin",
+      "cid": "818120af7f17c5fd6665354b22e26d5f735d8e07032ecbaf43ef190a941bfa72b0692e",
+      "links": [],
+      "serialization": 130,
+      "compression": 129,
+      "encryption": 0,
+      "raw_hex": "810081828100980117ed9d3adbe0e5496fa443bbbeb834887c0470616765018001fea5",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765018001a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "entity_type": "page",
+      "content_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    },
+    {
+      "id": "number-limits-book",
+      "file": "boundary/number-limits-book.bin",
+      "cid": "818120c65511de4cfa476dc48e8a8c90a8414ded128c96861302b61f8f23ae89b2918a",
+      "links": [
+        "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+        "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa81820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b01054775c3ad610400008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b37f00818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa800100818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efaffffffffffffffffff01008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b300",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b01054775c3ad610400008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b37f00818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa800100818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efaffffffffffffffffff01008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b300",
+      "entity_type": "book",
+      "title": "Guía",
+      "pages": [
+        {
+          "number": 0,
+          "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+        },
+        {
+          "number": 127,
+          "cid": "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+        },
+        {
+          "number": 128,
+          "cid": "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+        },
+        {
+          "number": 18446744073709551615,
+          "cid": "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3"
+        }
+      ],
+      "mentions": []
+    },
+    {
+      "id": "empty-collection",
+      "file": "boundary/empty-collection.bin",
+      "cid": "81812066164b972e1854f03424d64221e839f4612a55acdce2e72c3cb517ea01a86ca4",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e0100",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e0100",
+      "entity_type": "collection",
+      "books": []
+    }
+  ],
+  "malformed": [
+    {
+      "id": "tag-shaped-uuid",
+      "file": "malformed/tag-shaped-uuid.bin",
+      "cid": "818120dd772884ab60c481e6ca8d004a4802523b99070e70417a2ea81c414f837b7a5e",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000828118dbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_hex": "828118dbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "828118dbe0e5496fa443bbbeb834887c",
+        "entity_type": "page",
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "unknown-version",
+      "file": "malformed/unknown-version.bin",
+      "cid": "8181203f581533e186b5af24bac40295103329b578c9e0b05bcb371bb0aa9890c0496b",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b8001",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b8001",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "ed9d3adbe0e5496fa443bbbeb834887c",
+        "entity_type": "book",
+        "schema_version": 128
+      }
+    },
+    {
+      "id": "unknown-type",
+      "file": "malformed/unknown-type.bin",
+      "cid": "818120328989ba7abef80765ceeee1029e13b1eb7d473e4bc0cdf35e7dbe1d66629f04",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c076368617074657201",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c076368617074657201",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "ed9d3adbe0e5496fa443bbbeb834887c",
+        "entity_type": "chapter",
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "legacy-under-namespaced",
+      "file": "malformed/legacy-under-namespaced.bin",
+      "cid": "818120dc84ba2314959b70b880dabf90c6f18de50817ade21ee0d720de19858d5b21ca",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81008182000082810431383930",
+      "entity_hex": "82810431383930",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "namespaced-under-legacy",
+      "file": "malformed/namespaced-under-legacy.bin",
+      "cid": "8181200e001a66870406b211d8b99025c778e55323f301221771b53d9a94f28663fe1b",
+      "links": [],
+      "serialization": 129,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081810000ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-version",
+      "file": "malformed/overlong-version.bin",
+      "cid": "81812007cd3585861bdb71b0dece4e7355adfa91f77429830c67dd7e0deff04b2b125d",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0470616765810000",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765810000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-length",
+      "file": "malformed/overlong-length.bin",
+      "cid": "8181205ded5d5e3e85d96a7b47aa3b5974c24d670264652025159b578959f40cc42791",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0470616765018000",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765018000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-content",
+      "file": "malformed/truncated-content.bin",
+      "cid": "81812001eb51a2143733ed3c6504583d1a80b4a51f78243a4cab9c5ddaea0d58c18dc1",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c04706167650104616263",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04706167650104616263",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "trailing-page",
+      "file": "malformed/trailing-page.bin",
+      "cid": "8181204725be309f619e0de3a8a5e9bd40e9be133c17fb124f08a3b4e33728bc2f3ff4",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0470616765010000",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "invalid-utf8-title",
+      "file": "malformed/invalid-utf8-title.bin",
+      "cid": "818120815cfec67e2f6890b2fe54ea981d054f610ec2451c64cd9a60ff388664bf9c6b",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b0101ff0000",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b0101ff0000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "duplicate-number",
+      "file": "malformed/duplicate-number.bin",
+      "cid": "8181204ea0908966ae08c0299daae2a5b359d9858e80daa15b7eae7bb44ea5421f32e3",
+      "links": [
+        "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+        "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa81820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279020700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa07008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b300",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279020700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa07008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b300",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "duplicate-mention",
+      "file": "malformed/duplicate-mention.bin",
+      "cid": "818120221305626537138e576cdb6919fd8ee4691fc3a8a8e111eb9d22786834ea01eb",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f727900028181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f727900028181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "expected_error": {
+        "variant": "UnsortedOrDuplicateLinks",
+        "fault_attribution": "PostCid",
+        "index": 1,
+        "kind": "Duplicate"
+      }
+    },
+    {
+      "id": "impossible-entry-count",
+      "file": "malformed/impossible-entry-count.bin",
+      "cid": "818120f3c9603feed61e7546800bae60e635b7f1a559be3b179fdc09fb487ab82eee8e",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "810081820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01ffffffffffffffffff01",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01ffffffffffffffffff01",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "unsorted-titles",
+      "file": "malformed/unsorted-titles.bin",
+      "cid": "8181200aaa35fee194dd5394e3c462af801898968baba2bcf6425dc7eb23c3e027cd3a",
+      "links": [
+        "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07581820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01020c546f776e20486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07507486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01020c546f776e20486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07507486973746f727900818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "invalid-reference",
+      "file": "malformed/invalid-reference.bin",
+      "cid": "8181201b3b2b9811a3cd8a62a21feb9c4154da51c88e23712ee2d020f6983e88c86062",
+      "links": [
+        "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07581820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01010c546f776e20486973746f727902818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e01010c546f776e20486973746f727902818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "plaintext-book",
+      "file": "malformed/plaintext-book.bin",
+      "cid": "8181206d5e440464be95e10212e7b0c91eecc3ebfce79dd8e962da359e98a4262a6aed",
+      "links": [
+        "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a07181820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279010701818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a07120111111111111111111111111111111111111111111111111111111111111111100",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279010701818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a07120111111111111111111111111111111111111111111111111111111111111111100",
+      "expected_error": {
+        "variant": "KeyInPlaintext",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "plaintext-collection",
+      "file": "malformed/plaintext-collection.bin",
+      "cid": "818120706d3fa0d1f7f7eafe7e6b5f92b6b6e462333adffdfd2c04ff5df35ba433be53",
+      "links": [
+        "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "8101818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e7381820000ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e732022222222222222222222222222222222222222222222222222222222222222220c546f776e20486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73202222222222222222222222222222222222222222222222222222222222222222",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e732022222222222222222222222222222222222222222222222222222222222222220c546f776e20486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73202222222222222222222222222222222222222222222222222222222222222222",
+      "expected_error": {
+        "variant": "KeyInPlaintext",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "conflicting-page-keys",
+      "file": "malformed/conflicting-page-keys.bin",
+      "cid": "8181208184c5c7f4026e601312713a352a469a84db8f41717a78342eb3ff1899edf7a1",
+      "links": [
+        "818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a071"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 129,
+      "key_byte": 68,
+      "nonce_byte": 68,
+      "raw_hex": "8101818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a0718182008144444444444444444444444444444444f65ad4cab0df30d5d1d3a4fac9f161e232b43e189a020e49e923f2e568255f651a7228c844770a37ce4f351fc5d71669f40f0e85fb97ab642b4a8ea7d65ba7ebf107b8465c7048103e15825e788aa3cae43f7066908008b95171758c2463aaf77814fb30335b06b1678022f55a380ceb7726bc93f58c579557b540d933c062c0bfe6b4141607f4ae6fac135b196fad88c2e3d9068c1f527bacdd239a6d820c6168a1186af9794524e0e43609cc7d5dc6dad5f78ff1300cc86461a3a741de0916dec0d5658720c7bd66a43174ee5212680750545eaea299c6eb7412bd4b0cba3e3ba7d3d9f83cf7fd77a2731701b1725fdc",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279020701818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a0712011111111111111111111111111111111111111111111111111111111111111110901818120a1f655eaa0965be474eee3e04be89137c7a0777cb09ff31b0f931ffc9f76a07120121212121212121212121212121212121212121212121212121212121212121200",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "extra-page-link",
+      "file": "malformed/extra-page-link.bin",
+      "cid": "8181201e9593bb89ff87c1a10ce09b0182a65ba6ca88c67556da0052f817675499040c",
+      "links": [
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a81820000ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0470616765010431383930",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [],
+        "extra": [
+          "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+        ]
+      }
+    },
+    {
+      "id": "book-link-differences",
+      "file": "malformed/book-link-differences.bin",
+      "cid": "8181204100a9be2e3694b24f0a8e4c950c8742402974132d5f0d094d8b14de2a3a6ca7",
+      "links": [
+        "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f",
+        "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 0,
+      "raw_hex": "81028181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a81820000ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279030700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b30900818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c04626f6f6b010c546f776e20486973746f7279030700818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa08008181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b30900818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa018181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [
+          "8181204380f644e8f34cd34009aff9bf092cd8a33aa8564720a47e61585d7c98b621b3",
+          "818120d1958613a5021ffcdbc08033606cbec760922f8ca7c57d01e9de7f943f817efa"
+        ],
+        "extra": [
+          "8181203ae00521321ac6f746fc2a07f16f5ea8b3d0f5662ea0817b1a7e0d9bcae1a67f",
+          "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a"
+        ]
+      }
+    },
+    {
+      "id": "keyed-catalog-links",
+      "file": "malformed/keyed-catalog-links.bin",
+      "cid": "81812086a7532d9670183cd7809e535e7c6e8e118629617076d444e6d6f58788a51aa9",
+      "links": [
+        "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "encryption": 129,
+      "key_byte": 85,
+      "nonce_byte": 85,
+      "raw_hex": "8101818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef07581820081555555555555555555555555555555556f7bc81600151a55c4463ab3f4553fb1dbd69ac6231725acf270943a040e7c103bdfaa92ab631c4dc93747ad5b0cac7a7ee3be1260deded9f583cf107cbebcd3d8dd6e2fee648ca0df601578c26137a4a5fca7853f284e7b6f932d3d4a813c40f285d4df817651a8f3dfdd28556e9e3287294ff209ed9d82762fbc98a16e33b75549c1b08765e9c54c13d901c2a891aa9826c65dd94ec107f766885a9a06797ee712a0e37e7eb09ec2e3f9defe7084869df9f683af1d08e53226639223f00fcbeb1047e71d70c7c9395b81d0ecfaa9fcc947db56bfc5c8f721d29ba8a34b30079601567548e2b0b6fab7f82f1b5c41fab67ec60c698b000379ea6c0a",
+      "entity_hex": "ed9d3adbe0e5496fa443bbbeb834887c0a636f6c6c656374696f6e010207486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e732022222222222222222222222222222222222222222222222222222222222222220c546f776e20486973746f727901818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73202222222222222222222222222222222222222222222222222222222222222222",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [
+          "818120eef8d587183234f4ed7dcf2689b35a960c8d5e609d9eb6c6cfd30457780e8e73"
+        ],
+        "extra": [
+          "818120a75b99eb8414464ae9d36c91adca752b601eff845e62b77cc9611b0191aef075"
+        ]
+      }
+    }
+  ]
+}

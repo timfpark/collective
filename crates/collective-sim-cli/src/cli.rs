@@ -33,6 +33,10 @@ pub enum CliCommand {
     Smoke(SmokeArgs),
     Full(FullArgs),
     Holdout(HoldoutArgs),
+    LibraryReplay {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     FilesystemRead {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -206,6 +210,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli smoke [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli full [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
+     collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
@@ -249,6 +254,7 @@ pub fn usage_text() -> &'static str {
        --rustc <version>          Compiler version used for this build (benchmark only)\n  \
        --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
+       library-replay             Verify original, namespaced and mixed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
@@ -342,7 +348,8 @@ where
                 Ok(CliCommand::BootstrapEvidence(args))
             }
         }
-        cmd @ ("filesystem-read"
+        cmd @ ("library-replay"
+        | "filesystem-read"
         | "filesystem-corpus"
         | "filesystem-experiment"
         | "filesystem-shard-experiment"
@@ -355,7 +362,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -484,6 +491,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             output,
             pipeline,
         },
+        "library-replay" => CliCommand::LibraryReplay { seeds, output },
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
         "filesystem-experiment" => CliCommand::FilesystemExperiment {
             case: case.unwrap_or(Case::Quick),

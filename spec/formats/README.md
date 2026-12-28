@@ -13,6 +13,7 @@ definitions or serialization library defaults
 | --- | --- | --- |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
+| [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |
 | [`draft-file-v0.md`](./draft-file-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Inline files, ordered file parts and bounded data leaves |
 | [`draft-file-cutoffs-v0.md`](./draft-file-cutoffs-v0.md) | Simulation only (`0x82` serialization) | Separate `file` versions for 1 and 16 KiB inline cutoffs |
 | [`draft-file-index-v0.md`](./draft-file-index-v0.md) | Simulation only (`0x82` serialization) | Bounded public file indexes with fixed or content-anchored groups |
@@ -31,7 +32,8 @@ definitions or serialization library defaults
 
 ## Status
 
-`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-file-cutoffs-v0`,
+`draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
+`draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
 `draft-prefix-directory-v0`, `draft-commit-v0`,
 `draft-namespaced-commit-v0`, `draft-namespaced-history-index-v0`,
@@ -42,8 +44,8 @@ definitions or serialization library defaults
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 permits `draft-object-v0`, including `draft-entity-v0` payloads, in the
 disposable public CLI preview, in memory on same-machine loopback.
-The experimental inline cutoffs, file indexes, ordered and prefix
-directory pages, namespaced history, access envelopes and DAG nodes are not part
-of that preview.
+The library fixtures, experimental inline cutoffs, file indexes, ordered
+and prefix directory pages, namespaced history, access envelopes and DAG
+nodes are not part of that preview.
 Durable readers reject all draft identifiers.
 No frozen durable specifications are published yet.
