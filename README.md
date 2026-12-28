@@ -116,8 +116,9 @@ Separate tests use temporary identities to check TLS authentication in
 memory and verify that a peer move ends HTTP connection reuse over
 loopback TCP. The `collective` preview remains plaintext.
 The [account protection library](./crates/collective-storage-fs/README.md)
-encrypts local records and checks private file access, but no storage
-engine or operating system key service is connected to it yet.
+encrypts local records, checks private file access and can keep storage
+keys in the [macOS Data Protection Keychain](./platform/macos/README.md).
+No disk engine or preview command uses it yet.
 Non-loopback TCP, Tor, disk storage,
 frozen durable stored formats, and filesystem mounts are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
@@ -176,6 +177,8 @@ and its self-tests, verify the Rust toolchain, and check formatting,
 scorecard comparison. To run the check outside the container, use the same npm
 registry, tool versions, and Rust toolchain as the
 [Dockerfile](./.devcontainer/Dockerfile).
+On macOS, install the Xcode command line tools for the in-process Swift
+bridge. Ordinary builds and tests need no signing identity.
 
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
 dev container on pushes and pull requests.

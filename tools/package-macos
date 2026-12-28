@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
+
+class PackagingError extends Error {}
+
+function run(tool, args, input) {
+  const result = spawnSync(`/usr/bin/${tool}`, args, { input });
+  if (result.status !== 0) {
+    throw new PackagingError(`${tool} failed; check the profile, signing identity and bundle`);
+  }
+  return result.stdout;
+}
+
+function checkProfile(profile, bundle, identity) {
+  const extract = (key, format = "raw") =>
+    run("plutil", ["-extract", key, format, "-o", "-", "-"], profile).toString().trim();
+  const entitlements = JSON.parse(extract("Entitlements", "json"));
+  const team = entitlements["com.apple.developer.team-identifier"];
+  const app = `${team}.${bundle}`;
+  const groups = entitlements["keychain-access-groups"];
+  const platforms = JSON.parse(extract("Platform", "json"));
+  if (!Array.isArray(platforms) || !platforms.includes("OSX") ||
+      !(Date.parse(extract("ExpirationDate")) > Date.now()) ||
+      typeof team !== "string" || !/^[A-Z0-9]{10}$/.test(team) ||
+      entitlements["com.apple.application-identifier"] !== app ||
+      !Array.isArray(groups) ||
+      !groups.some((group) => [`${team}.*`, `${app}.*`, `${app}.storage`].includes(group))) {
+    throw new PackagingError("expected a current Mac profile for this app and its private storage group");
+  }
+
+  // codesign selects an installed identity by its public certificate fingerprint.
+  const count = Number(extract("DeveloperCertificates"));
+  for (let i = 0; i < count; i++) {
+    const der = Buffer.from(extract(`DeveloperCertificates.${i}`), "base64");
+    if (createHash("sha1").update(der).digest("hex") === identity.toLowerCase()) {
+      return team;
+    }
+  }
+  throw new PackagingError("signing certificate not authorized by this profile");
+}
+
+function pack(args, execute = run) {
+  const [binary, version, bundle, identity, profile, destination] = args;
+  if (args.length !== 6 || !/^\d{1,4}\.\d{1,2}\.\d{1,2}$/.test(version) ||
+      !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(bundle) ||
+      !/^[a-fA-F0-9]{40}$/.test(identity) || !destination.endsWith(".app")) {
+    throw new PackagingError("usage: tools/package-macos BINARY VERSION BUNDLE_ID CERT_SHA1 PROFILE OUTPUT.app");
+  }
+  if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+    throw new PackagingError("choose a new output path; never modify an existing bundle");
+  }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "collective-sign-"));
+  try {
+    const app = path.join(work, "Collective.app");
+    const contents = path.join(app, "Contents");
+    const executable = path.join(contents, "MacOS", "collective");
+    const embedded = path.join(contents, "embedded.provisionprofile");
+    const entitlements = path.join(work, "Collective.entitlements");
+    fs.mkdirSync(path.dirname(executable), { recursive: true });
+    fs.copyFileSync(profile, embedded);
+    const decoded = execute("security", ["cms", "-D", "-i", embedded]);
+    const team = checkProfile(decoded, bundle, identity);
+    const template = (name) => fs.readFileSync(path.join(__dirname, "../platform/macos", name), "utf8")
+      .replaceAll("@TEAM_ID@", team).replaceAll("@BUNDLE_ID@", bundle).replaceAll("@VERSION@", version);
+    fs.writeFileSync(path.join(contents, "Info.plist"), template("Info.plist"));
+    fs.writeFileSync(entitlements, template("Collective.entitlements"));
+    fs.copyFileSync(binary, executable);
+    fs.chmodSync(executable, 0o755);
+
+    execute("codesign", [
+      "--force", "--sign", identity, "--options", "runtime", "--timestamp",
+      "--entitlements", entitlements, app,
+    ]);
+    const requirement = `anchor apple generic and identifier "${bundle}" and certificate leaf[subject.OU] = "${team}"`;
+    execute("codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, app]);
+    const signed = execute("codesign", ["--display", "--entitlements", "-", "--xml", app]);
+    const json = (input) => JSON.parse(run("plutil", ["-convert", "json", "-o", "-", "-"], input));
+    if (!isDeepStrictEqual(json(signed), json(fs.readFileSync(entitlements)))) {
+      throw new PackagingError("signed entitlements differ from the private application scope");
+    }
+    fs.renameSync(app, destination);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (require.main === module) {
+  try {
+    if (process.platform !== "darwin") {
+      throw new PackagingError("building a signed macOS bundle requires macOS");
+    }
+    pack(process.argv.slice(2));
+  } catch (error) {
+    // Never forward tool output, identity, profile contents or private paths.
+    const message = error instanceof PackagingError ? error.message :
+      `cannot package Collective (${error.code || error.name}); check files and output location`;
+    console.error(`error: ${message}`);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { pack };

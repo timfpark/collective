@@ -1,5 +1,11 @@
 # Account protection internals
 
+- [macOS provider](../../src/keychain/mod.rs): [Build](../../build.rs)
+  the [Swift bridge](../../../../platform/macos/Bridge.swift) into the
+  caller, never a helper process. [SecItem](../../../../platform/macos/Keychain.swift)
+  checks the signed group and login and forbids prompts. Each recheck
+  reads the exact item and compares freshly derived keys in locked memory.
+  Only an explicit not-found status establishes absence.
 - [Keys](../../src/keys.rs): Generate selectors, keys and nonces with the
   OS random source. Derive four role keys using libsodium via `alkali`.
   Provider and resident secrets use locked, non-inherited mappings. Check
@@ -18,6 +24,8 @@
   mounts and access control lists on open descriptors. Reject inherited
   permissions before creating children. Never reopen via a resolved alias.
 
-The [record tests](../../tests/protection.rs) use in-memory provider items.
-The [path tests](../../tests/private.rs) use disposable directories. Neither
+The [provider](../../src/keychain/tests.rs) and [record](../../tests/protection.rs)
+tests use in-memory items. On macOS, the [native tests](../../tests/keychain.rs)
+also check real query dictionaries without accessing a user's keys.
+The [path tests](../../tests/private.rs) use disposable directories. None
 replaces [ADR 0026's release evidence](../../../../docs/adrs/0026-local-store-protection.md#evidence-required-before-release).
