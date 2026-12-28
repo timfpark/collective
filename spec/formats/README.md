@@ -23,6 +23,7 @@ definitions or serialization library defaults
 | [`draft-namespaced-commit-v0.md`](./draft-namespaced-commit-v0.md) | Simulation only (`0x82` serialization) | Core `commit` v1 and its schema-bound author transcript |
 | [`draft-namespaced-history-index-v0.md`](./draft-namespaced-history-index-v0.md) | Simulation only (`0x82` serialization) | Core `history-index` v1 rolling windows and paged archives |
 | [`draft-namespaced-access-envelope-v0.md`](./draft-namespaced-access-envelope-v0.md) | Simulation only (`0x82` serialization) | Core `access-envelope` v1, grant bindings and head target selection |
+| [`draft-namespaced-dag-node-v0.md`](./draft-namespaced-dag-node-v0.md) | Simulation only (`0x82` serialization) | Core `dag-node` v1 opaque leaves, ordered branches and required children |
 | [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `PolicyFormatSpec`, signature-free `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead`, clock-free verifiers, and soft freshness |
 | [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, direct proof verifiers, and order-independent conflict classifiers |
 | [`draft-shard-v0.md`](./draft-shard-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 simulation host-layer `ShardDescriptor`, `ShardId`, domain-separated canonical paged Merkle manifest pages, traversal bounds, and fault attribution |
@@ -34,7 +35,7 @@ definitions or serialization library defaults
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
 `draft-prefix-directory-v0`, `draft-commit-v0`,
 `draft-namespaced-commit-v0`, `draft-namespaced-history-index-v0`,
-`draft-namespaced-access-envelope-v0`,
+`draft-namespaced-access-envelope-v0`, `draft-namespaced-dag-node-v0`,
 `draft-collection-v0`, `draft-collection-conflict-v0`,
 `draft-shard-v0`, and `draft-recovery-v0` are published for unstable Stage
 1–2 simulation only, with one exception:
@@ -42,7 +43,7 @@ definitions or serialization library defaults
 permits `draft-object-v0`, including `draft-entity-v0` payloads, in the
 disposable public CLI preview, in memory on same-machine loopback.
 The experimental inline cutoffs, file indexes, ordered and prefix
-directory pages, namespaced history and access envelopes are not part
+directory pages, namespaced history, access envelopes and DAG nodes are not part
 of that preview.
 Durable readers reject all draft identifiers.
 No frozen durable specifications are published yet.

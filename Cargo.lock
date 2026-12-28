@@ -167,6 +167,7 @@ dependencies = [
  "collective-runtime",
  "collective-storage",
  "collective-transport",
+ "serde_json",
 ]
 
 [[package]]

@@ -538,14 +538,7 @@ impl Host {
             Either::First(()) => return Err(PublishError::ShutDown),
             Either::Second(res) => res?,
         };
-        self.config
-            .history_format
-            .decode_data_root(
-                commit.data_root(),
-                &existing_root_bytes,
-                &self.config.bounds,
-                self.config.policy,
-            )
+        self.decode_commit_data_root(commit.data_root(), &existing_root_bytes)
             .map_err(map_local_publish_decode_error)?;
 
         // If any CommitParentRef::Keyed parent is locally retained, verify it
@@ -936,6 +929,25 @@ impl Host {
             envelope_cid,
             telemetry: state.telemetry,
         })
+    }
+
+    // A legacy commit can cite a namespaced DAG. Keep accepting namespaced
+    // application roots for the history reader without enabling DagNode writes.
+    pub(crate) fn decode_commit_data_root(
+        &self,
+        reference: &ObjectRef,
+        raw_bytes: &[u8],
+    ) -> Result<DecodedObject, ObjectError> {
+        let format = match self.config.history_format {
+            HistoryFormat::Legacy => self.config.dag_node_format,
+            HistoryFormat::NamespacedV1 => HistoryFormat::NamespacedV1,
+        };
+        format.decode_data_root(
+            reference,
+            raw_bytes,
+            &self.config.bounds,
+            self.config.policy,
+        )
     }
 
     fn decode_commit_bytes(
