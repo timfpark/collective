@@ -10,41 +10,7 @@ use collective_object::{Cid, FaultAttribution, ObjectError, ObjectRef};
 
 pub mod draft;
 
-/// An application's exact decoder identity, independent of storage codecs.
-/// Generate one UUIDv4 per namespace, not per object or application release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Schema<'a> {
-    pub namespace_uuid: [u8; 16],
-    pub entity_type: &'a str,
-    pub schema_version: u64,
-}
-
-impl Schema<'_> {
-    /// Inclusive limit on the local ASCII name, not the namespace's display name.
-    pub const MAX_TYPE_BYTES: usize = 64;
-
-    /// Require `[a-z][a-z0-9-]*` and a positive version. Never normalize names
-    /// or interpret UUID octets or version numbers as serialization identifiers.
-    pub fn validate(&self) -> Result<(), ObjectError> {
-        let name = self.entity_type.as_bytes();
-        if !(1..=Self::MAX_TYPE_BYTES).contains(&name.len())
-            || !name[0].is_ascii_lowercase()
-            || !name
-                .iter()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "entity type must match [a-z][a-z0-9-]{0,63}",
-            });
-        }
-        if self.schema_version == 0 {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "schema version must be positive",
-            });
-        }
-        Ok(())
-    }
-}
+pub use collective_object::Schema;
 
 /// Enumerate all required child fields, including repeated and nested
 /// references. Exclude bare CID mentions. A leaf returns an empty iterator.

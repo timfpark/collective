@@ -1,8 +1,10 @@
 # Working on `collective-fs`
 
 - Keep the [schema identity and reference contract](../../src/lib.rs)
-  independent of wire layouts. Keep temporary codecs, identifiers and limits
-  inside [draft](../../src/draft.rs), not in callers or storage hosts.
+  independent of storage hosts. `Schema` re-exports the
+  [shared prefix codec](../../../collective-object/src/entity.rs).
+  Keep filesystem field codecs, identifiers and decoder selection inside
+  [draft](../../src/draft.rs).
 - Add field codecs as separate modules. Use the shared object pipeline and
   exact decoder selection. Return any unread bytes for the common end check.
   Enumerate every required `ObjectRef`, including repeats, but not mentions.

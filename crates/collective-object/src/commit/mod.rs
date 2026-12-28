@@ -20,10 +20,11 @@
 //!   binds a canonical domain-separated transcript verified through an explicit
 //!   caller-supplied callback.
 //!
-//! **Non-durable warning:** Draft entity identifiers (`0x87`, `0x88`, schema
-//! version `0x81`) live strictly in the unstable draft namespace (`0x80..=0xFE`)
-//! and are rejected under [`crate::FormatPolicy::DurableOnly`].
+//! [`HistoryFormat::Legacy`] preserves the original `0x87` and `0x88` tags.
+//! Opt into [`HistoryFormat::NamespacedV1`] for ADR 0016 objects and mixed
+//! histories. Neither draft is allowed under [`crate::FormatPolicy::DurableOnly`].
 
+mod format;
 pub mod wire;
 
 use alloc::collections::BTreeSet;
@@ -39,17 +40,19 @@ use crate::codec::PayloadCodecHeader;
 use crate::envelope::{ObjectEnvelope, canonicalize_links};
 use crate::error::{BoundKind, ObjectError};
 
+pub use format::{COMMIT_V1, HISTORY_INDEX_V1, HistoryFormat};
 pub use wire::{
     COMMIT_AUTHOR_SIGNING_DOMAIN, COMMIT_AUTHOR_TAG_ADVISORY_LABEL, COMMIT_AUTHOR_TAG_NONE,
     COMMIT_AUTHOR_TAG_SIGNED, COMMIT_PARENT_REF_TAG_BARE, COMMIT_PARENT_REF_TAG_KEYED,
     COMMITTED_AT_ABSENT, COMMITTED_AT_PRESENT, DRAFT_COMMIT_ENTITY_TYPE,
     DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_HISTORY_INDEX_ENTITY_TYPE,
     DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1, HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT,
-    MIN_COMMIT_PARENT_REF_LEN, commit_author_signing_transcript, decode_commit,
-    decode_commit_object, decode_commit_object_for_parent_ref, decode_commit_object_for_ref,
-    decode_commit_parent_ref, decode_commit_parent_ref_prefix, decode_history_index,
-    decode_history_index_object, encode_commit, encode_commit_object, encode_commit_parent_ref,
-    encode_commit_parent_ref_into, encode_history_index, encode_history_index_object,
+    MIN_COMMIT_PARENT_REF_LEN, NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN,
+    commit_author_signing_transcript, decode_commit, decode_commit_object,
+    decode_commit_object_for_parent_ref, decode_commit_object_for_ref, decode_commit_parent_ref,
+    decode_commit_parent_ref_prefix, decode_history_index, decode_history_index_object,
+    encode_commit, encode_commit_object, encode_commit_parent_ref, encode_commit_parent_ref_into,
+    encode_history_index, encode_history_index_object,
 };
 
 /// Normative bounds enforced on [`Commit`] and [`HistoryIndex`] payloads
@@ -350,6 +353,7 @@ pub enum AuthorVerificationStatus {
 /// [`ObjectEnvelope::links`] is strictly `[data_root.cid()]` — never `parents`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
+    format: HistoryFormat,
     data_root: ObjectRef,
     parents: Vec<CommitParentRef>,
     committed_at: Option<u64>,
@@ -358,7 +362,7 @@ pub struct Commit {
 }
 
 impl Commit {
-    /// Constructs and validates a [`Commit`] against `bounds`.
+    /// Constructs and validates an original-format [`Commit`] against `bounds`.
     ///
     /// Preserves the writer's exact `parents` order while rejecting duplicate
     /// parent CIDs (even across mixed `Bare`/`Keyed` variants) and rejecting
@@ -379,7 +383,31 @@ impl Commit {
         author: Option<CommitAuthor>,
         bounds: &CommitBounds,
     ) -> Result<Self, ObjectError> {
+        Self::new_with_format(
+            HistoryFormat::Legacy,
+            data_root,
+            parents,
+            committed_at,
+            message,
+            author,
+            bounds,
+        )
+    }
+
+    /// Select the stored layout **before** signing. The same selection governs
+    /// encoding, signing and verification, including after a mixed-history read.
+    /// Field validation and errors are the same as for [`Self::new`].
+    pub fn new_with_format(
+        format: HistoryFormat,
+        data_root: ObjectRef,
+        parents: Vec<CommitParentRef>,
+        committed_at: Option<u64>,
+        message: impl Into<String>,
+        author: Option<CommitAuthor>,
+        bounds: &CommitBounds,
+    ) -> Result<Self, ObjectError> {
         let commit = Self {
+            format,
             data_root,
             parents,
             committed_at,
@@ -504,6 +532,12 @@ impl Commit {
         }
     }
 
+    /// The layout of this commit, independent of its parents and data root.
+    #[must_use]
+    pub const fn format(&self) -> HistoryFormat {
+        self.format
+    }
+
     /// Returns the edition data DAG root reference.
     #[must_use]
     pub const fn data_root(&self) -> &ObjectRef {
@@ -557,8 +591,8 @@ impl Commit {
     }
 
     /// Builds the canonical domain-separated [`CommitAuthor::Signed`] signing
-    /// transcript binding `(entity_type, schema_version, data_root, parents,
-    /// committed_at, message, public_key)`.
+    /// transcript binding the full entity prefix (including the UUID for
+    /// namespaced commits), data root, ordered parents, time, message and key.
     ///
     /// # Errors
     ///
@@ -620,6 +654,7 @@ impl Commit {
 
     /// Consumes this commit and returns
     /// `(data_root, parents, committed_at, message, author)`.
+    /// Save [`Self::format`] first if reconstructing a signed commit.
     #[must_use]
     pub fn into_parts(
         self,
@@ -648,12 +683,13 @@ impl Commit {
 /// (`prev_index = None`) and paged archival chains (`prev_index = Some(H_prev)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryIndex {
+    format: HistoryFormat,
     entries: Vec<Cid>,
     prev_index: Option<Cid>,
 }
 
 impl HistoryIndex {
-    /// Constructs and validates a [`HistoryIndex`] against `bounds`.
+    /// Constructs and validates an original-format [`HistoryIndex`] against `bounds`.
     ///
     /// Enforces:
     /// - `1 <= entries.len() <= bounds.max_history_index_entries`.
@@ -669,7 +705,19 @@ impl HistoryIndex {
         prev_index: Option<Cid>,
         bounds: &CommitBounds,
     ) -> Result<Self, ObjectError> {
+        Self::new_with_format(HistoryFormat::Legacy, entries, prev_index, bounds)
+    }
+
+    /// Select this page's layout without prescribing the layout of any target
+    /// or previous page. The same bounds and disjointness checks as [`Self::new`] apply.
+    pub fn new_with_format(
+        format: HistoryFormat,
+        entries: Vec<Cid>,
+        prev_index: Option<Cid>,
+        bounds: &CommitBounds,
+    ) -> Result<Self, ObjectError> {
         let index = Self {
+            format,
             entries,
             prev_index,
         };
@@ -756,6 +804,12 @@ impl HistoryIndex {
         } else {
             Ok(())
         }
+    }
+
+    /// The layout of this page, independent of any earlier page.
+    #[must_use]
+    pub const fn format(&self) -> HistoryFormat {
+        self.format
     }
 
     /// Returns the writer-ordered distinct archived edition target CIDs

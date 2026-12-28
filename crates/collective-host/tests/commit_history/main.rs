@@ -4,4 +4,5 @@ mod enrollment_and_security;
 mod harness;
 mod history_index;
 mod lifecycle;
+mod namespaced;
 mod walk;

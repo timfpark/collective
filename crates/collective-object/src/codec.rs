@@ -412,6 +412,14 @@ impl PayloadCodecHeader {
         expected: SerializationCodec,
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
+        self.validate_for_serializations(&[expected], policy)
+    }
+
+    pub(crate) fn validate_for_serializations(
+        &self,
+        supported: &[SerializationCodec],
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
         if self.version.as_u8() == RESERVED_ZERO {
             return Err(ObjectError::MalformedEncoding {
                 detail: "payload codec version 0x00 is reserved",
@@ -437,7 +445,7 @@ impl PayloadCodecHeader {
                 detail: "serialization codec identifier 0x00 is reserved",
             });
         }
-        if self.serialization != expected || !self.serialization.is_supported() {
+        if !supported.contains(&self.serialization) || !self.serialization.is_supported() {
             return Err(ObjectError::UnsupportedCodec {
                 stage: CodecStage::Serialization,
                 id: self.serialization.as_u8(),

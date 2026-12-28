@@ -12,6 +12,18 @@ edition without changing its identity
 - See [`Commit` and `HistoryIndex`](../../src/commit/mod.rs) for separate
   author signature verification and opt-in archival links for blind hosts.
 
+The original constructors and free-standing readers keep the one-byte
+draft. For the [namespaced draft](../../src/commit/format.rs), pass
+`HistoryFormat::NamespacedV1` to `Commit::new_with_format` **before**
+`sign_author`, or to `HistoryIndex::new_with_format`. The object writers
+use the selected format. Call `decode_commit_object` or
+`decode_history_index_object` **on that format** to read both layouts.
+Each decoded value retains its own format. `verify_author_signature` uses
+only that commit's transcript. Do not reuse an assertion across layouts.
+
+A well-formed but unrecognized triple yields `ObjectError::UnsupportedSchema`
+with the CID and full identity. Neither draft is durable.
+
 ## Signed heads
 
 - Start with the [`CollectionId`](../../src/collection/id.rs) derived from

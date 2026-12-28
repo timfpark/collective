@@ -454,6 +454,26 @@ pub fn decode_object_with_serialization(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<DecodedObject, ObjectError> {
+    decode_object_with_serializations(
+        expected_cid,
+        raw_bytes,
+        key,
+        &[serialization],
+        bounds,
+        policy,
+    )
+}
+
+/// Readers supporting multiple layouts must dispatch on the checked header,
+/// never retry decoding after a failure.
+pub(crate) fn decode_object_with_serializations(
+    expected_cid: &Cid,
+    raw_bytes: &[u8],
+    key: Option<&ObjectKey>,
+    supported: &[SerializationCodec],
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<DecodedObject, ObjectError> {
     // Step 1: CID verification over exact raw received bytes (peer/unverifiable faults).
     expected_cid.verify_raw_bytes_within_bounds(raw_bytes, bounds, policy)?;
 
@@ -463,7 +483,7 @@ pub fn decode_object_with_serialization(
 
     // Step 3: PayloadCodecHeader parse and policy/support validation (before Step 4 key checks).
     let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate_for_serialization(serialization, policy)?;
+    codec_header.validate_for_serializations(supported, policy)?;
 
     // Step 4: Reference/codec agreement and key-committing AEAD decryption.
     codec_header.check_key_agreement(key.is_some())?;
