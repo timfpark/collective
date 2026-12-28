@@ -1,7 +1,7 @@
-//! FSX-09. Freeze directory-only questions and their answers before choosing
+//! FSX-09/10. Freeze directory-only questions and their answers before choosing
 //! a layout. A hit asks for a named reference, not the file's length or body.
 
-mod history;
+pub(super) mod history;
 mod network;
 
 use std::collections::BTreeMap;
@@ -166,18 +166,15 @@ impl<'a> Catalog<'a> {
         })
     }
 
-    fn report(
-        &self,
-        only: Option<Layout>,
-        seeds: &[u64],
-        text: &mut String,
-    ) -> Result<Json, Error> {
+    fn report(&self, selected: &[Layout], seeds: &[u64], text: &mut String) -> Result<Json, Error> {
         let inventory = self.image.inventory();
         let mut layouts = BTreeMap::new();
-        for (name, layout) in [("flat", Layout::Flat), ("ordered", Layout::Ordered)] {
-            if only.is_some_and(|selected| selected != layout) {
-                continue;
-            }
+        for &layout in selected {
+            let name = match layout {
+                Layout::Flat => "flat",
+                Layout::Ordered => "ordered",
+                Layout::Prefix => "prefix",
+            };
             writeln!(text, "{} {name}", self.id)?;
             if layout == Layout::Flat
                 && let Some(limit) = flat::unsupported(Profile::Flat, &inventory)
@@ -218,28 +215,36 @@ struct Publication {
     probes: Vec<Probe>,
 }
 
-fn work_json(w: Work) -> Json {
-    object([
-        ("metadata_objects", Json::uint(w.pages_read as u64)),
-        ("metadata_bytes", Json::uint(w.metadata_bytes as u64)),
-        ("peak_page_bytes", Json::uint(w.peak_page_bytes as u64)),
-        ("peak_leaf_entries", Json::uint(w.peak_leaf_entries as u64)),
-        (
-            "peak_pending_pages",
-            Json::uint(w.peak_pending_pages as u64),
-        ),
-        (
-            "peak_collision_names",
-            Json::uint(w.peak_collision_names as u64),
-        ),
-        ("peak_child_cids", Json::uint(w.peak_child_cids as u64)),
-        ("peak_edit_entries", Json::uint(w.peak_edit_entries as u64)),
-    ])
+fn work_json(layout: Layout, w: Work) -> Json {
+    let mut counts = vec![
+        ("metadata_objects", w.pages_read as u64),
+        ("metadata_bytes", w.metadata_bytes as u64),
+        ("peak_page_bytes", w.peak_page_bytes as u64),
+        ("peak_leaf_entries", w.peak_leaf_entries as u64),
+        ("peak_pending_pages", w.peak_pending_pages as u64),
+        ("peak_collision_names", w.peak_collision_names as u64),
+        ("peak_child_cids", w.peak_child_cids as u64),
+        ("peak_edit_entries", w.peak_edit_entries as u64),
+    ];
+    if layout == Layout::Prefix {
+        counts.extend([
+            ("entries_checked", w.entries_checked as u64),
+            ("sort_entries", w.sort_entries as u64),
+            ("sort_comparisons", w.sort_comparisons),
+            ("peak_sort_entries", w.peak_sort_entries as u64),
+        ]);
+    }
+    Json::Object(
+        counts
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), Json::uint(v)))
+            .collect(),
+    )
 }
 
 pub(crate) fn execute(
     case: Case,
-    only: Option<Layout>,
+    layouts: &[Layout],
     seeds: &[u64],
     output: Option<&Path>,
 ) -> Result<(), Error> {
@@ -262,13 +267,13 @@ pub(crate) fn execute(
                 .ok_or("catalog lacks a seeded hit")?;
             catalogs.push(
                 Catalog::new(checkpoint.id, "", image, Some(&hit.path), "item-missing")?
-                    .report(only, seeds, &mut text)?,
+                    .report(layouts, seeds, &mut text)?,
             );
         } else if checkpoint.id == "pages" {
             for (id, path, hit) in [("empty", "empty", None), ("deep", DEEP, Some("leaf.txt"))] {
                 catalogs.push(
                     Catalog::new(id, path, image, hit, "missing")?
-                        .report(only, seeds, &mut text)?,
+                        .report(layouts, seeds, &mut text)?,
                 );
             }
         }
@@ -278,7 +283,7 @@ pub(crate) fn execute(
         let last = format!("{}063", "s".repeat(252));
         catalogs.push(
             Catalog::new("skewed", SKEWED, &image, Some(&last), "a")?
-                .report(only, seeds, &mut text)?,
+                .report(layouts, seeds, &mut text)?,
         );
     }
     if let Some(path) = output {

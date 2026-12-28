@@ -69,6 +69,15 @@ first. Publication is up to the caller. An error returns neither part.
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
 
+## Experimental inline cutoffs
+
+For the [sizing comparison](../../../collective-sim-cli/docs/external/filesystem-sizes.md)
+only, use `FileSchema::Inline1KiB` or `FileSchema::Inline16KiB` to build
+and decode [separate file versions](../../../../spec/formats/draft-file-cutoffs-v0.md).
+Select that same schema with `Reader::with_file_schema`. The ordinary
+`File` constructors, `File::decode`, path reader and snapshot builder
+still use v1. They do not try another cutoff when a file fails to decode.
+
 ## Experimental file indexes
 
 For simulation only, pass ordered public data references and lengths to
@@ -82,7 +91,7 @@ preview still use `file` v1 with its 256-part limit.
 ## Directory experiments
 
 For the [simulator comparison](../../../collective-sim-cli/docs/external/directory-experiment.md)
-only, choose `Flat` or `Ordered` explicitly in
+only, choose `Flat`, `Ordered` or `Prefix` explicitly in
 [`draft::catalog`](../../src/draft/catalog.rs). `Layout::encode` accepts
 one directory's entries and returns the encoded pages, root last. The
 public reader takes an immutable root and the same bare-CID fetch
@@ -91,7 +100,11 @@ boundary as the path reader above.
 - `lookup` verifies a path to a named reference, **not** its target.
   A final-name miss requires a checked proof, never a failed fetch.
 - `list` starts a cursor. Consume `next` through `Ok(None)` to verify
-  the entire directory. A first window is not proof of completeness.
+  the entire directory. Ordered pages stream in name order. The
+  [prefix layout](../../../../spec/formats/draft-prefix-directory-v0.md)
+  reads all buckets and sorts by name before the first window. Keep
+  the cursor with its original snapshot.
 - `edit` stages an insertion, deletion or rename against that edition.
   Keep the new pages and their referenced children to reopen the new root.
+  The prefix writer rejects more than 256 names on one 15-bit route.
   No operation publishes data or reads a file body.

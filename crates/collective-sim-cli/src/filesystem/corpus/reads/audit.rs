@@ -1,4 +1,4 @@
-//! Plan the exact path from authenticated directory entries and fixed offsets,
+//! Plan the exact path from authenticated directory entries and part lengths,
 //! not from a dry run of `Reader`. Compare it with both sides of the host API:
 //! the reader's lookups (including hits) and the simulator's decoded calls.
 
@@ -18,6 +18,7 @@ pub(super) struct Access {
     cids: Vec<Cid>,
     metadata_count: usize,
     inline_bytes: usize,
+    leaf_lengths: Vec<u64>,
 }
 
 impl Access {
@@ -42,6 +43,7 @@ impl Access {
         }
         let mut metadata_count = cids.len();
         let mut inline_bytes = 0;
+        let mut leaf_lengths = Vec::new();
         if let Some(file) = file {
             inline_bytes = file.inline_bytes;
             if !file.parts.is_empty() {
@@ -68,13 +70,20 @@ impl Access {
                         }
                     }
                     metadata_count = cids.len();
-                    let first = range.start / graph.profile.target();
-                    let end = range.end.div_ceil(graph.profile.target());
-                    let parts = file.parts.get(first..end).ok_or("wrong data part span")?;
-                    for part in parts {
-                        if seen.insert(part.child.cid().clone()) {
+                    let mut offset = 0;
+                    for part in &file.parts {
+                        let end = offset + usize::try_from(part.length)?;
+                        if offset < range.end
+                            && end > range.start
+                            && seen.insert(part.child.cid().clone())
+                        {
                             cids.push(part.child.cid().clone());
+                            leaf_lengths.push(part.length);
                         }
+                        offset = end;
+                    }
+                    if offset as u64 != file.length || range.end > offset {
+                        return Err("wrong data part span".into());
                     }
                 }
             }
@@ -84,6 +93,7 @@ impl Access {
             cids,
             metadata_count,
             inline_bytes,
+            leaf_lengths,
         })
     }
 }
@@ -105,7 +115,8 @@ impl Session {
         let transport = self.ctx.transport();
         let root = ObjectRef::public(access.cids[0].clone());
         let source = self.clone();
-        let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?;
+        let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
+            .with_file_schema(access.profile.file_schema());
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
@@ -136,6 +147,7 @@ impl Session {
             },
         };
         let mut sample = Sample {
+            profile: access.profile,
             start_ns,
             elapsed_ns,
             failure,
@@ -147,7 +159,12 @@ impl Session {
             corrupt_rejections: 0,
             metadata_objects: 0,
             metadata_bytes: 0,
+            metadata_requests: 0,
+            metadata_request_bytes: 0,
             metadata_reply_bytes: 0,
+            inline_payload_bytes: 0,
+            leaf_payload_bytes: 0,
+            remote_body_bytes: 0,
             request_bytes: after.tx_bytes - before.tx_bytes,
             reply_bytes: after.rx_bytes - before.rx_bytes,
             useful_bytes,
@@ -206,6 +223,8 @@ impl Sample {
             self.local_hits += telemetry.local_hits;
             self.corrupt_rejections += telemetry.corrupt_rejections;
             if i < access.metadata_count {
+                self.metadata_requests += lookup.attempts;
+                self.metadata_request_bytes += lookup.request_bytes;
                 self.metadata_reply_bytes += lookup.reply_bytes;
             }
             if let Some(bytes) = &lookup.raw {
@@ -213,12 +232,23 @@ impl Sample {
                     return Err(format!("host returned wrong bytes for {cid}").into());
                 }
                 held.insert(cid.clone());
-                if i < access.metadata_count {
+                let payload = if i < access.metadata_count {
+                    let inline = if i + 1 == access.metadata_count {
+                        access.inline_bytes as u64
+                    } else {
+                        0
+                    };
                     self.metadata_objects += 1;
-                    self.metadata_bytes += bytes.len() as u64;
-                    if i + 1 == access.metadata_count {
-                        self.metadata_bytes -= access.inline_bytes as u64;
-                    }
+                    self.metadata_bytes += bytes.len() as u64 - inline;
+                    self.inline_payload_bytes += inline;
+                    inline
+                } else {
+                    let length = access.leaf_lengths[i - access.metadata_count];
+                    self.leaf_payload_bytes += length;
+                    length
+                };
+                if !local {
+                    self.remote_body_bytes += payload;
                 }
             }
         }

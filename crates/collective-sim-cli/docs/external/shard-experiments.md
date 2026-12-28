@@ -1,5 +1,8 @@
 # Paired shard experiments
 
+To vary a filesystem layout while keeping these cuts and full-copy
+placement fixed, use [`filesystem-shard-experiment`](./filesystem-shards.md).
+
 `shard-experiment` runs one control and one single-factor candidate for
 each **scenario, profile and seed**, then replays both from scratch. It
 checks the input hashes and ordered seeds against the

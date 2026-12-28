@@ -68,10 +68,16 @@ These commands produce separate reports, never inputs to `compare`:
   of a file the publisher actually rescans.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
-  retained. Pass [`--case trees`](./filesystem-trees.md) here or to
+  retained. Pass [`--case sizes`](./filesystem-sizes.md) here or to
+  `filesystem-corpus` to compare inline cutoffs and chunk targets.
+  Pass [`--case trees`](./filesystem-trees.md) here or to
   `filesystem-corpus` to compare file indexes over identical data leaves.
 - [`directory-experiment`](./directory-experiment.md) pairs directory
   proofs, listing windows and edits on flat and ordered public catalogs.
+  Add `--layout all` to compare a hash-prefix index on the same inputs.
+- [`filesystem-shard-experiment`](./filesystem-shards.md) varies one file
+  or directory layout choice and measures edit propagation, publisher loss,
+  repair and verified rereads on fixed full-copy placement.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

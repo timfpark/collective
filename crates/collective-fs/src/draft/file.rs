@@ -25,15 +25,17 @@ const INLINE: u8 = 0;
 const PARTS: u8 = 1;
 const MIN_PART_BYTES: usize = 1 + 1 + MIN_CID_WIRE_LEN; // length, reference tag, CID
 
-/// Exact decoder for a file, independent of the schemas of its children.
-pub const FILE_V1: Decoder<File> = Decoder {
-    schema: Schema {
-        namespace_uuid: FS_NAMESPACE_UUID,
-        entity_type: "file",
-        schema_version: 1,
-    },
-    decode_fields: decode_file_fields,
-};
+/// Exact decoder for the ordinary draft, independent of its children's schemas.
+pub const FILE_V1: Decoder<File> = FileSchema::V1.decoder();
+
+/// Only `V1` is used by the preview. The sizing experiment pins a separate
+/// version for each alternate cutoff, never a caller-supplied bound on v1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileSchema {
+    V1,
+    Inline1KiB,
+    Inline16KiB,
+}
 
 /// Exact decoder for a standalone data leaf. For a file read, use
 /// [`FilePart::decode_data`] to also check the parent's length claim.
@@ -79,6 +81,7 @@ impl FilePart {
 /// and checked against the stored length on read.
 #[derive(Clone, PartialEq, Eq)]
 pub struct File {
+    schema: FileSchema,
     byte_len: u64,
     contents: Contents,
 }
@@ -89,38 +92,74 @@ enum Contents {
     Parts(Vec<FilePart>),
 }
 
-impl File {
-    /// Verify a stored file and all its required links without reading data
-    /// objects. Reject a known directory or data leaf in place of a file.
+impl FileSchema {
+    #[must_use]
+    pub const fn version(self) -> u64 {
+        match self {
+            Self::V1 => 1,
+            Self::Inline1KiB => 2,
+            Self::Inline16KiB => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn inline_limit(self) -> usize {
+        match self {
+            Self::V1 => MAX_INLINE_BYTES,
+            Self::Inline1KiB => 1024,
+            Self::Inline16KiB => 16 * 1024,
+        }
+    }
+
+    const fn decoder(self) -> Decoder<File> {
+        Decoder {
+            schema: Schema {
+                namespace_uuid: FS_NAMESPACE_UUID,
+                entity_type: "file",
+                schema_version: self.version(),
+            },
+            decode_fields: match self {
+                Self::V1 => |fields| decode_file_fields(Self::V1, fields),
+                Self::Inline1KiB => |fields| decode_file_fields(Self::Inline1KiB, fields),
+                Self::Inline16KiB => |fields| decode_file_fields(Self::Inline16KiB, fields),
+            },
+        }
+    }
+
+    /// Accept only this exact version, even if another version would allow
+    /// the same representation at this length.
     pub fn decode(
+        self,
         reference: &ObjectRef,
         raw_bytes: &[u8],
         policy: FormatPolicy,
-    ) -> Result<Self, EntityError> {
+    ) -> Result<File, EntityError> {
         let decoders = [
-            FILE_V1,
+            self.decoder(),
             wrong_kind(directory::SCHEMA),
             wrong_kind(DATA_V1.schema),
         ];
         decode_entity(reference, raw_bytes, &decoders, policy)
     }
 
-    /// Store zero through [`MAX_INLINE_BYTES`] bytes in the file itself.
-    pub fn inline(bytes: &[u8]) -> Result<Self, ObjectError> {
-        if bytes.len() > MAX_INLINE_BYTES {
+    pub fn inline(self, bytes: &[u8]) -> Result<File, ObjectError> {
+        if bytes.len() > self.inline_limit() {
             return Err(ObjectError::MalformedEncoding {
-                detail: "inline file exceeds 4096 bytes",
+                detail: match self {
+                    Self::V1 => "inline file exceeds 4096 bytes",
+                    Self::Inline1KiB => "inline file exceeds 1024 bytes",
+                    Self::Inline16KiB => "inline file exceeds 16384 bytes",
+                },
             });
         }
-        Ok(Self {
+        Ok(File {
+            schema: self,
             byte_len: bytes.len() as u64,
             contents: Contents::Inline(Zeroizing::new(bytes.to_vec())),
         })
     }
 
-    /// Keep caller-selected part boundaries. Repetitions count toward both
-    /// limits and must agree on the length, reference tag and key.
-    pub fn from_parts(parts: Vec<FilePart>) -> Result<Self, ObjectError> {
+    pub fn multipart(self, parts: Vec<FilePart>) -> Result<File, ObjectError> {
         check_part_count(parts.len() as u64)?;
         let mut byte_len = 0_u64;
         let mut seen = BTreeMap::new();
@@ -139,11 +178,47 @@ impl File {
                 });
             }
         }
-        check_parts_length(byte_len)?;
-        Ok(Self {
+        self.check_parts_length(byte_len)?;
+        Ok(File {
+            schema: self,
             byte_len,
             contents: Contents::Parts(parts),
         })
+    }
+
+    fn check_parts_length(self, length: u64) -> Result<(), ObjectError> {
+        if length <= self.inline_limit() as u64 || length > MAX_FILE_BYTES {
+            return Err(ObjectError::MalformedEncoding {
+                detail: match self {
+                    Self::V1 => "file with parts must exceed 4096 bytes and fit in 256 MiB",
+                    _ => "file with parts must exceed its inline limit and fit in 256 MiB",
+                },
+            });
+        }
+        Ok(())
+    }
+}
+
+impl File {
+    /// Verify a v1 file and all its required links without reading data
+    /// objects. Reject a known directory or data leaf in place of a file.
+    pub fn decode(
+        reference: &ObjectRef,
+        raw_bytes: &[u8],
+        policy: FormatPolicy,
+    ) -> Result<Self, EntityError> {
+        FileSchema::V1.decode(reference, raw_bytes, policy)
+    }
+
+    /// Store zero through [`MAX_INLINE_BYTES`] bytes in the v1 file itself.
+    pub fn inline(bytes: &[u8]) -> Result<Self, ObjectError> {
+        FileSchema::V1.inline(bytes)
+    }
+
+    /// Keep caller-selected v1 part boundaries. Repetitions count toward
+    /// both limits and must agree on the length, reference tag and key.
+    pub fn from_parts(parts: Vec<FilePart>) -> Result<Self, ObjectError> {
+        FileSchema::V1.multipart(parts)
     }
 
     /// Total decoded byte length, including every occurrence of a part.
@@ -188,7 +263,7 @@ impl RequiredRefs for File {
 
 impl EncodeEntity for File {
     fn schema(&self) -> Schema<'_> {
-        FILE_V1.schema
+        self.schema.decoder().schema
     }
 
     fn encode_fields(&self, out: &mut Vec<u8>) -> Result<(), ObjectError> {
@@ -211,15 +286,15 @@ impl EncodeEntity for File {
     }
 }
 
-fn decode_file_fields(fields: &[u8]) -> Result<(File, &[u8]), ObjectError> {
+fn decode_file_fields(schema: FileSchema, fields: &[u8]) -> Result<(File, &[u8]), ObjectError> {
     let (length, rest) = decode_uvarint(fields)?;
     let (&form, rest) = rest.split_first().ok_or(ObjectError::MalformedEncoding {
         detail: "missing file representation",
     })?;
     match form {
-        INLINE => Ok((File::inline(exact_content(length, rest)?)?, &[])),
+        INLINE => Ok((schema.inline(exact_content(length, rest)?)?, &[])),
         PARTS => {
-            check_parts_length(length)?;
+            schema.check_parts_length(length)?;
             let (count, mut rest) = decode_uvarint(rest)?;
             check_part_count(count)?;
             if count > (rest.len() / MIN_PART_BYTES) as u64 {
@@ -238,7 +313,7 @@ fn decode_file_fields(fields: &[u8]) -> Result<(File, &[u8]), ObjectError> {
                 });
                 rest = tail;
             }
-            let file = File::from_parts(parts)?;
+            let file = schema.multipart(parts)?;
             if file.byte_len != length {
                 return Err(ObjectError::MalformedEncoding {
                     detail: "sum of part lengths does not match file length",
@@ -256,15 +331,6 @@ fn check_part_count(count: u64) -> Result<(), ObjectError> {
     if !(1..=MAX_FILE_PARTS as u64).contains(&count) {
         return Err(ObjectError::MalformedEncoding {
             detail: "file must contain 1 to 256 parts",
-        });
-    }
-    Ok(())
-}
-
-fn check_parts_length(length: u64) -> Result<(), ObjectError> {
-    if length <= MAX_INLINE_BYTES as u64 || length > MAX_FILE_BYTES {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "file with parts must exceed 4096 bytes and fit in 256 MiB",
         });
     }
     Ok(())

@@ -1,6 +1,5 @@
-//! FSX-05: vary only the data cuts. The writer always starts at byte zero,
-//! including after a splice. Prior cuts are evidence for measuring reuse,
-//! not inputs to the cutter.
+//! FSX-05 recuts from zero. FSX-07 reuses the same buffered preflight,
+//! independent import and identity checks for incremental publications.
 
 mod cutter;
 mod measure;
@@ -9,15 +8,15 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use collective_fs::draft::file::{File, MAX_DATA_BYTES, MAX_FILE_PARTS, MAX_INLINE_BYTES};
+use collective_fs::draft::file::{File, FileSchema, MAX_DATA_BYTES, MAX_FILE_PARTS};
 
 use super::fill::measure::scan;
 use super::flat::Limit;
 use super::graph::{self, Graph, Objects, Profile};
-use super::identity::compare;
+use super::identity::Gate;
 use super::{
     Case, DATA_SEED, Error, Image, Json, MIB, Node, Op, Origin, PATCH, Report, SCAN, Source,
-    Workload, history, object, splice,
+    Workload, history, object, sizes, splice,
 };
 pub(super) use cutter::{Algorithm, Policy, Scan};
 pub(super) use measure::Suffix;
@@ -64,7 +63,12 @@ pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
 
 /// One-shot writer, used for both clean imports and the file produced by
 /// `Graph::apply`. The regular graph writer still handles inline files.
-pub(super) fn encode(policy: Policy, store: &mut Objects, bytes: &[u8]) -> Result<File, Error> {
+pub(super) fn encode(
+    policy: Policy,
+    schema: FileSchema,
+    store: &mut Objects,
+    bytes: &[u8],
+) -> Result<File, Error> {
     let cuts = policy.scan([bytes]);
     if cuts.lengths.len() > MAX_FILE_PARTS {
         return Err(format!("flat file needs {} parts", cuts.lengths.len()).into());
@@ -79,13 +83,14 @@ pub(super) fn encode(policy: Policy, store: &mut Objects, bytes: &[u8]) -> Resul
     if !rest.is_empty() {
         return Err("cuts do not cover file".into());
     }
-    Ok(File::from_parts(parts)?)
+    Ok(schema.multipart(parts)?)
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Edition {
     pub cuts: Scan,
     pub graph: Result<Graph, Limit>,
+    publication_scan: Option<usize>,
 }
 
 fn get(trial: &[Edition], index: usize) -> Result<&Graph, Error> {
@@ -95,8 +100,8 @@ fn get(trial: &[Edition], index: usize) -> Result<&Graph, Error> {
         .ok_or_else(|| format!("missing or unsupported chunk history {index}").into())
 }
 
-async fn run(policy: Policy, workload: &Workload) -> Result<Vec<Edition>, Error> {
-    let profile = Profile::Chunks(policy);
+async fn run(profile: Profile, workload: &Workload) -> Result<Vec<Edition>, Error> {
+    let policy = profile.chunk_policy().ok_or("expected a chunk policy")?;
     let mut trial = Vec::new();
     for c in &workload.checkpoints {
         let Image::Tree(rows) = &c.image else {
@@ -107,7 +112,7 @@ async fn run(policy: Policy, workload: &Workload) -> Result<Vec<Edition>, Error>
         };
         // Independently measure the streamed cuts and preflight capacity.
         // Never supply the oracle bytes or its cut list to the editor.
-        let cuts = if content.len() <= MAX_INLINE_BYTES {
+        let cuts = if content.len() <= profile.file_schema().inline_limit() {
             Scan::default()
         } else {
             let cuts = policy.scan(content.batches());
@@ -118,6 +123,7 @@ async fn run(policy: Policy, workload: &Workload) -> Result<Vec<Edition>, Error>
             }
             cuts
         };
+        let mut publication_scan = None;
         let graph = if cuts.lengths.len() > MAX_FILE_PARTS {
             Err(Limit::parts(SCAN, cuts.lengths.len()))
         } else {
@@ -125,21 +131,33 @@ async fn run(policy: Policy, workload: &Workload) -> Result<Vec<Edition>, Error>
                 Origin::Import(rows) => {
                     profile.import(rows.iter().map(|(p, s)| (p.to_string(), s.node())))?
                 }
+                Origin::Change(parent, edit) if matches!(profile, Profile::Sizes(..)) => {
+                    let (graph, scanned) = sizes::publish(get(&trial, *parent)?, *edit).await?;
+                    publication_scan = Some(scanned);
+                    graph
+                }
                 Origin::Change(parent, edit) => get(&trial, *parent)?.apply(*edit).await?,
                 Origin::Catalog(_) => return Err("unexpected chunk catalog".into()),
             })
         };
-        trial.push(Edition { cuts, graph });
+        trial.push(Edition {
+            cuts,
+            graph,
+            publication_scan,
+        });
     }
     Ok(trial)
 }
 
-async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result<Report, Error> {
-    let profile = Profile::Chunks(policy);
+async fn judge(profile: Profile, workload: &Workload, trial: &[Edition]) -> Result<Report, Error> {
+    let (case, policy) = match profile {
+        Profile::Chunks(policy) => (Case::Chunks, policy),
+        Profile::Sizes(policy, _) => (Case::Sizes, policy),
+        _ => return Err("expected a chunk policy".into()),
+    };
     let mut summary = format!("{}\n", profile.id());
     let mut rows = Vec::new();
-    let mut comparisons = Vec::new();
-    let mut independent = true;
+    let mut gate = Gate::default();
     for (i, c) in workload.checkpoints.iter().enumerate() {
         let id = c.id;
         let edition = trial.get(i).ok_or("missing chunk checkpoint")?;
@@ -161,6 +179,8 @@ async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result
             return Err(format!("{id}: buffered cuts differ from one-shot import").into());
         }
         let mut checked = 0;
+        let mut listed = false;
+        let mut read = false;
         let mut whole_file = false;
         for request in workload.requests.iter().filter(|r| r.target == i) {
             for snapshot in [&fresh, graph] {
@@ -171,9 +191,20 @@ async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result
                 }
             }
             checked += 1;
+            listed |= request.path.is_empty() && matches!(request.op, Op::List(None));
+            read |= request.path == SCAN && matches!(request.op, Op::Read | Op::Range(..));
             whole_file |= request.path == SCAN && matches!(request.op, Op::Read);
         }
-        if !whole_file {
+        if case == Case::Sizes && !(listed && read) {
+            return Err(format!("{id}: missing sizing listing or read").into());
+        }
+        if !whole_file && case == Case::Sizes {
+            // Validate the entire retained publication without adding a
+            // sequential transfer to every timed seek or capacity probe.
+            if graph.answer(SCAN, &Op::Read).await? != c.image.answer(SCAN, &Op::Read)? {
+                return Err(format!("{id}: incorrect complete scan").into());
+            }
+        } else if !whole_file {
             return Err(format!("{id}: missing whole-file verification").into());
         }
         let mut references = vec![(format!("fresh:{id}"), &fresh)];
@@ -181,12 +212,7 @@ async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result
             references.push((workload.checkpoints[prior].id.into(), get(trial, prior)?));
         }
         for (name, other) in references {
-            let check = compare(Case::Chunks, (&name, other), (id, graph))?;
-            if let Some((_, reason)) = check.failure {
-                independent = false;
-                writeln!(summary, "{reason}")?;
-            }
-            comparisons.push(check.evidence);
+            gate.check(case, (&name, other), (id, graph))?;
         }
         let parent = match c.origin {
             Origin::Change(parent, edit) => Some((get(trial, parent)?, edit)),
@@ -195,33 +221,42 @@ async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result
         rows.push(measure::row(
             id,
             graph,
-            &edition.cuts,
+            edition,
             parent,
             checked,
             &mut summary,
         )?);
     }
-    independent &= !comparisons.is_empty();
+    for reason in &gate.failures {
+        writeln!(summary, "{reason}")?;
+    }
+    let independent = gate.independent();
     let disposition = if independent {
         "eligible"
     } else {
         "comparison-only, ineligible"
     };
     writeln!(summary, "  Supported inputs: {disposition}")?;
+    let mut json = object([
+        ("profile", Json::string(profile.id())),
+        ("algorithm", Json::string(policy.algorithm.name())),
+        ("min_bytes", Json::uint(policy.min as u64)),
+        ("target_bytes", Json::uint(policy.target as u64)),
+        ("max_bytes", Json::uint(policy.max as u64)),
+        ("history_independent", Json::Bool(independent)),
+        ("eligible", Json::Bool(independent)),
+        ("comparisons", Json::Array(gate.comparisons)),
+        ("checkpoints", Json::Array(rows)),
+    ]);
+    if let Profile::Sizes(_, schema) = profile
+        && let Json::Object(fields) = &mut json
+    {
+        sizes::describe(fields, policy, schema);
+    }
     Ok(Report {
         passed: independent,
         summary,
-        json: object([
-            ("profile", Json::string(profile.id())),
-            ("algorithm", Json::string(policy.algorithm.name())),
-            ("min_bytes", Json::uint(policy.min as u64)),
-            ("target_bytes", Json::uint(policy.target as u64)),
-            ("max_bytes", Json::uint(policy.max as u64)),
-            ("history_independent", Json::Bool(independent)),
-            ("eligible", Json::Bool(independent)),
-            ("comparisons", Json::Array(comparisons)),
-            ("checkpoints", Json::Array(rows)),
-        ]),
+        json,
     })
 }
 
@@ -229,14 +264,14 @@ async fn judge(policy: Policy, workload: &Workload, trial: &[Edition]) -> Result
 /// A failed identity gate returns diagnostics, never candidate graphs for
 /// later size or transfer trials.
 pub(super) async fn evaluate(
-    policy: Policy,
+    profile: Profile,
     workload: &Workload,
 ) -> Result<(Option<Vec<Edition>>, Report), Error> {
-    let trial = run(policy, workload).await?;
-    if trial != run(policy, workload).await? {
+    let trial = run(profile, workload).await?;
+    if trial != run(profile, workload).await? {
         return Err("chunk replay mismatch".into());
     }
-    let report = judge(policy, workload, &trial).await?;
+    let report = judge(profile, workload, &trial).await?;
     Ok((report.passed.then_some(trial), report))
 }
 
@@ -254,7 +289,7 @@ pub(super) async fn check(workload: &Workload) -> Result<Report, Error> {
     let mut summary = String::new();
     let mut passed = true;
     for policy in policies()? {
-        let (_, report) = evaluate(policy, workload)
+        let (_, report) = evaluate(Profile::Chunks(policy), workload)
             .await
             .map_err(|e| format!("chunks seed {DATA_SEED} {}: {e}", policy.id()))?;
         summary.push_str(&report.summary);

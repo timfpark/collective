@@ -6,7 +6,7 @@ use collective_fs::draft::directory::Directory;
 use collective_fs::draft::file::File;
 use collective_fs::draft::snapshot::{Snapshot, SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_host::GetObjectRequest;
-use collective_object::FormatPolicy;
+use collective_object::{Cid, FormatPolicy};
 
 use super::config::sha256_hex;
 use super::harness::{
@@ -149,6 +149,7 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
     for command in [
         "filesystem-read",
         "filesystem-experiment",
+        "filesystem-shard-experiment",
         "directory-experiment",
     ] {
         for flag in ["holdout", "--seeds=42", "--scenario=stage1-opening-speed"] {
@@ -168,38 +169,230 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
             "{flag}"
         );
     }
-    for flag in ["--case=parts", "--layout=prefix"] {
+    for flag in ["--case=parts", "--case=sizes", "--layout=unknown"] {
         assert_eq!(
             run_cli(&["directory-experiment", flag]).status.code(),
+            Some(2)
+        );
+    }
+    for flag in ["--vary=chunker", "--target-bytes=1024", "--layout=prefix"] {
+        assert_eq!(
+            run_cli(&["filesystem-shard-experiment", "--vary=directory", flag])
+                .status
+                .code(),
             Some(2)
         );
     }
 }
 
 #[test]
+fn filesystem_shard_edits_charge_all_senders_and_preserve_both_citations() {
+    let run = || {
+        run_report(
+            "filesystem-shard-experiment",
+            &["--vary=inline-cutoff", "--seeds=1000"],
+        )
+    };
+    let text = run();
+    assert_eq!(run(), text);
+    assert!(!text.contains("objects_pre_sharding"));
+    let json = TestJson::parse_and_assert_canonical_key_order(&text);
+    let r = json.obj();
+    let parsed = super::json::JsonValue::parse(&text).unwrap();
+    let inputs = parsed.as_object().unwrap()["workload"]
+        .to_canonical_compact()
+        .unwrap();
+    assert_eq!(sha256_hex(inputs.as_bytes()), r["fixture_sha256"].as_str());
+    let network = r["workload"].obj()["network"].obj();
+    let k = network["k_target"].as_u64();
+    assert_eq!(r["pairs"].arr().len(), 2);
+    for (pair, profile) in r["pairs"].arr().iter().zip(["direct", "tor"]) {
+        let pair = pair.obj();
+        assert_eq!(pair["profile"].as_str(), profile);
+        assert_eq!(
+            r["link_profiles_sha256"].obj()[profile].as_str(),
+            sha256_hex_file(&repo_root().join(format!("scenarios/profiles/{profile}.json")))
+        );
+        for label in ["control", "candidate"] {
+            let layout = r[label].obj();
+            let run = pair[label].obj();
+            assert!(run["completed"].as_bool());
+            let snapshots = layout["editions"].arr();
+            let inserted = snapshots[2].obj();
+            assert_eq!(
+                inserted["new_inline_bytes"].as_u64() == 4160,
+                label == "candidate"
+            );
+            assert_eq!(
+                inserted["new_unique_data_objects"].as_u64() == 1,
+                label == "control"
+            );
+            let initial = run["warmup"].obj();
+            let mut prior = initial["storage"].obj()["object_bytes"].as_u64();
+            let mut sent = initial["observed"].obj()["tx_bytes"].as_u64();
+            assert!(sent > 0);
+            for (i, edit) in run["edits"].arr().iter().enumerate() {
+                let edit = edit.obj();
+                let snapshot = snapshots[i + 1].obj();
+                let covering = edit["covering"].obj();
+                assert_eq!(covering["advertised_root"], snapshot["root_cid"]);
+                assert_eq!(covering["fresh_covering_root"], snapshot["root_cid"]);
+                assert_eq!(covering["shard_count"].as_u64(), 1);
+                assert_eq!(edit["shards_changed_per_edit"], covering["new_shards"]);
+                assert_eq!(
+                    covering["new_manifest_pages"],
+                    covering["manifest_page_count"]
+                );
+                let window = edit["window"].obj();
+                assert_eq!(window["min_index_copies"].as_u64(), k);
+                assert_eq!(window["min_shard_copies"].as_u64(), k);
+                let stored = window["storage"].obj();
+                assert_eq!(stored["pins"].as_u64(), i as u64 + 2);
+                let metadata: u64 = [
+                    "descriptor_bytes",
+                    "manifest_bytes",
+                    "index_bytes",
+                    "retention_bytes",
+                    "pin_bytes",
+                ]
+                .iter()
+                .map(|key| stored[*key].as_u64())
+                .sum();
+                assert_eq!(stored["metadata_bytes"].as_u64(), metadata);
+                let wire = window["observed"].obj();
+                let root = Cid::from_text(snapshot["root_cid"].as_str()).unwrap();
+                let index_request = root.as_canonical_bytes().len() as u64;
+                assert_eq!(
+                    wire["index_tx_bytes"].as_u64(),
+                    (k - 1) * (index_request + covering["index_bytes"].as_u64())
+                );
+                // Each remote needs an index, descriptor and manifest. All other
+                // requests, including the deliberately dropped one, are GetObject.
+                let gets = wire["requests"].as_u64() - 3 * (k - 1);
+                let request = GetObjectRequest::new(root).encode().len() as u64;
+                let current = stored["object_bytes"].as_u64();
+                let replies = current - prior - snapshot["new_object_bytes"].as_u64();
+                assert_eq!(wire["payload_tx_bytes"].as_u64(), gets * request + replies);
+                assert_eq!(wire["failed_requests"].as_u64(), u64::from(i == 2));
+                assert_eq!(edit["bytes_sent_per_edit"], wire["tx_bytes"]);
+                assert!(edit["edit_propagation_time_ns"].as_u64() > 0);
+                prior = current;
+                sent += wire["tx_bytes"].as_u64();
+            }
+            let after = run["after_edits"].obj();
+            let repair = after["repair"].obj();
+            assert!(repair["observed"].obj()["tx_bytes"].as_u64() > 0);
+            sent += repair["observed"].obj()["tx_bytes"].as_u64();
+            sent += after["late_repair"].obj()["tx_bytes"].as_u64();
+            for phase in ["publisher_offline", "reader", "reader_offline"] {
+                let visit = after[phase].obj();
+                let tx = visit["wire"].obj()["tx_bytes"].as_u64();
+                assert_eq!(tx == 0, phase != "reader");
+                sent += tx;
+                assert_eq!(visit["verified"].as_u64(), snapshots.len() as u64);
+                for (read, snapshot) in visit["reads"].arr().iter().zip(snapshots) {
+                    assert_eq!(
+                        read.obj()["lookup_cids"].arr()[0],
+                        snapshot.obj()["root_cid"]
+                    );
+                }
+            }
+            assert_eq!(run["run"].obj()["total_tx_bytes"].as_u64(), sent);
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-11 multi-MiB file and 1,024-name directory trials"]
+fn filesystem_shard_pairs_keep_real_interiors_and_failed_repairs() {
+    let trial = |factor: &str| {
+        TestJson::parse_and_assert_canonical_key_order(&run_report(
+            "filesystem-shard-experiment",
+            &["--seeds=1000", "--vary", factor],
+        ))
+    };
+    let target = trial("chunk-target");
+    let cuts = trial("chunker");
+    assert_eq!(target.obj()["fixture_sha256"], cuts.obj()["fixture_sha256"]);
+    for (a, b) in target.obj()["pairs"]
+        .arr()
+        .iter()
+        .zip(cuts.obj()["pairs"].arr())
+    {
+        assert_eq!(a.obj()["candidate"], b.obj()["control"]);
+        let reuse = |arm: &str| {
+            b.obj()[arm].obj()["edits"].arr()[1].obj()["covering"].obj()["reused_shards"].as_u64()
+        };
+        assert!(reuse("candidate") > reuse("control"));
+    }
+    let trees = trial("file-index");
+    for arm in ["control", "candidate"] {
+        let change = trees.obj()[arm].obj()["editions"].arr()[2].obj();
+        assert_eq!(change["new_unique_data_bytes"].as_u64(), 0);
+        assert!(change["new_file_interior_bytes"].as_u64() > 0);
+    }
+    let directories = trial("directory");
+    let added = directories.obj()["pairs"].arr()[0].obj()["control"].obj()["edits"].arr()[0].obj()
+        ["covering"]
+        .obj();
+    assert_ne!(added["shard_count"], added["fresh_shard_count"]);
+    assert_eq!(added["advertised_root"], added["fresh_covering_root"]);
+    for arm in ["control", "candidate"] {
+        let rename = directories.obj()[arm].obj()["editions"].arr()[2].obj();
+        assert_eq!(
+            rename["new_object_bytes"],
+            rename["new_directory_metadata_bytes"]
+        );
+        let tor = directories.obj()["pairs"].arr()[1].obj()[arm].obj();
+        assert_eq!(tor["failed_at"].as_str(), "repair");
+        let repair = tor["after_edits"].obj()["repair"].obj();
+        assert!(!repair["converged"].as_bool());
+        assert!(repair["time_to_target_ns"].is_null() && repair["bytes_to_target"].is_null());
+        assert!(repair["observed"].obj()["tx_bytes"].as_u64() > 0);
+        assert!(repair["shards_below_target"].as_u64() > 0);
+        assert!(tor["after_edits"].obj()["late_repair"].obj()["tx_bytes"].as_u64() > 0);
+    }
+}
+
+#[test]
 fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() {
-    let text = run_report("directory-experiment", &["--seeds=1000"]);
-    let full = TestJson::parse_and_assert_canonical_key_order(&text);
-    let alone = TestJson::parse_and_assert_canonical_key_order(&run_report(
-        "directory-experiment",
-        &["--seeds=1000", "--layout=ordered", "--case=quick"],
-    ));
+    let run = |flags: &[&str]| {
+        TestJson::parse_and_assert_canonical_key_order(&run_report("directory-experiment", flags))
+    };
+    let controls = run(&["--seeds=1000"]);
+    let full = run(&["--seeds=1000", "--layout=all"]);
+    let isolated = [
+        (
+            "ordered",
+            run(&["--seeds=1000", "--layout=ordered", "--case=quick"]),
+        ),
+        ("prefix", run(&["--seeds=1000", "--layout=prefix"])),
+    ];
     let report = full.obj();
+    assert_eq!(report["workload"], controls.obj()["workload"]);
     assert_eq!(
         report["fixture_sha256"].as_str(),
         "870cfc274b5eec470757409ddf9aa73c225da802551208629ab8c0d6497f075a"
     );
     let catalogs = report["catalogs"].arr();
     let mut checked = BTreeSet::new();
-    for (catalog, isolated) in catalogs.iter().zip(alone.obj()["catalogs"].arr()) {
+    for (i, catalog) in catalogs.iter().enumerate() {
         let row = catalog.obj();
         let id = row["id"].as_str();
         checked.insert(id);
         let layouts = row["layouts"].obj();
-        assert_eq!(
-            layouts["ordered"],
-            isolated.obj()["layouts"].obj()["ordered"]
-        );
+        let baseline = controls.obj()["catalogs"].arr()[i].obj();
+        assert_eq!(row["probes"], baseline["probes"]);
+        assert_eq!(row["logical_sha256"], baseline["logical_sha256"]);
+        assert_eq!(baseline["layouts"].obj().len(), 2);
+        for arm in ["flat", "ordered"] {
+            assert_eq!(layouts[arm], baseline["layouts"].obj()[arm]);
+        }
+        for (arm, alone) in &isolated {
+            let individual = alone.obj()["catalogs"].arr()[i].obj()["layouts"].obj();
+            assert_eq!(individual.len(), 1);
+            assert_eq!(layouts[*arm], individual[*arm]);
+        }
         let probes = row["probes"].arr();
         if id.starts_with("names-") {
             let sources: Vec<_> = report["workload"].obj()["requests"]
@@ -213,7 +406,7 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
                 assert_eq!(probes[i].obj()["expected"], sources[i]["expected"]);
             }
         }
-        for arm in ["flat", "ordered"] {
+        for arm in ["flat", "ordered", "prefix"] {
             let layout = layouts[arm].obj();
             if arm == "flat" && id == "names-257" {
                 assert_eq!(layout["status"].as_str(), "unsupported");
@@ -229,13 +422,20 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
             }
             assert_eq!(edits.last().unwrap().obj()["root_cid"], history["root_cid"]);
             if id == "names-257" {
-                // Both insert orders cross the height change at 257.
                 assert_eq!(edits[3].obj()["root_cid"], history["root_cid"]);
                 assert_eq!(edits[5].obj()["root_cid"], history["root_cid"]);
-                assert!(
-                    edits[3].obj()["rewritten_bytes"].as_u64()
-                        < edits[5].obj()["rewritten_bytes"].as_u64()
-                );
+                if arm == "ordered" {
+                    // Both insert orders cross the ordered height change at 257.
+                    assert!(
+                        edits[3].obj()["rewritten_bytes"].as_u64()
+                            < edits[5].obj()["rewritten_bytes"].as_u64()
+                    );
+                } else {
+                    // The cross-slot rename replaces both buckets and the index.
+                    let rename = edits[6].obj();
+                    assert_eq!(rename["new_directory_pages"].as_u64(), 3);
+                    assert_eq!(rename["directory_encodes"], history["directory_pages"]);
+                }
             }
             for name in ["direct", "tor"] {
                 let profile = layout["profiles"].obj()[name].obj();
@@ -267,7 +467,23 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
                         assert_eq!(warm["rewritten_bytes"], edit["rewritten_bytes"]);
                     }
                 }
-                if id == "names-256" {
+                if arm == "prefix" && id.starts_with("names-") {
+                    let count = &probes[3].obj()["expected"].obj()["names"];
+                    for i in [0, 2] {
+                        let point = operations[i].obj();
+                        assert_eq!(point["round_trips"].as_u64(), 2);
+                        assert_eq!(point["work"].obj()["sort_entries"].as_u64(), 0);
+                    }
+                    let first = operations[4].obj();
+                    assert_eq!(first["work"], operations[6].obj()["work"]);
+                    assert_eq!(first["round_trips"], history["directory_pages"]);
+                    assert_eq!(first["reply_bytes"], history["directory_bytes"]);
+                    let work = first["work"].obj();
+                    for key in ["entries_checked", "sort_entries", "peak_sort_entries"] {
+                        assert_eq!(&work[key], count);
+                    }
+                    assert!(work["sort_comparisons"].as_u64() > 0);
+                } else if id == "names-256" {
                     let complete = operations[6].obj()["round_trips"].as_u64();
                     for i in [0, 2, 4] {
                         let calls = operations[i].obj()["round_trips"].as_u64();
@@ -294,30 +510,44 @@ fn filesystem_directories_pair_proofs_and_replay_edits_against_the_fresh_root() 
 }
 
 #[test]
-#[ignore = "opt-in FSX-09 million-name cursor and edit replays"]
+#[ignore = "opt-in million-name cursor and edit replays"]
 fn filesystem_directories_report_partial_cache_residency_without_truncation() {
-    let text = run_report("directory-experiment", &["--case=million", "--seeds=1000"]);
+    let text = run_report(
+        "directory-experiment",
+        &["--case=million", "--seeds=1000", "--layout=all"],
+    );
     let report = TestJson::parse_and_assert_canonical_key_order(&text);
     let catalog = report.obj()["catalogs"].arr()[0].obj();
-    let layout = catalog["layouts"].obj()["ordered"].obj();
+    let layouts = catalog["layouts"].obj();
+    assert_eq!(layouts["flat"].obj()["status"].as_str(), "unsupported");
     assert_eq!(
         catalog["probes"].arr()[3].obj()["expected"].obj()["names"].as_u64(),
         1_000_000
     );
-    for name in ["direct", "tor"] {
-        let rows = layout["profiles"].obj()[name].obj()["runs"].arr()[0].obj()["operations"].arr();
-        let cold = rows[6].obj();
-        let warm = rows[7].obj();
-        assert_eq!(
-            cold["round_trips"],
-            layout["history"].obj()["directory_pages"]
-        );
-        assert!(warm["verified"].as_bool() && warm["wire_bytes"].as_u64() > 0);
-        assert_eq!(
-            warm["local_hits"].as_u64() + warm["round_trips"].as_u64(),
-            cold["round_trips"].as_u64()
-        );
-        assert_eq!(rows[1].obj()["wire_bytes"].as_u64(), 0);
+    for arm in ["ordered", "prefix"] {
+        let layout = layouts[arm].obj();
+        for name in ["direct", "tor"] {
+            let rows =
+                layout["profiles"].obj()[name].obj()["runs"].arr()[0].obj()["operations"].arr();
+            let cold = rows[6].obj();
+            let warm = rows[7].obj();
+            assert_eq!(
+                cold["round_trips"],
+                layout["history"].obj()["directory_pages"]
+            );
+            assert!(warm["verified"].as_bool() && warm["wire_bytes"].as_u64() > 0);
+            assert_eq!(
+                warm["local_hits"].as_u64() + warm["round_trips"].as_u64(),
+                cold["round_trips"].as_u64()
+            );
+            assert_eq!(rows[1].obj()["wire_bytes"].as_u64(), 0);
+            if arm == "prefix" {
+                assert_eq!(rows[0].obj()["round_trips"].as_u64(), 4);
+                assert_eq!(rows[4].obj()["work"], cold["work"]);
+                assert_eq!(rows[5].obj()["wire_bytes"], warm["wire_bytes"]);
+                assert_eq!(cold["work"].obj()["sort_entries"].as_u64(), 1_000_000);
+            }
+        }
     }
 }
 
@@ -456,6 +686,165 @@ fn filesystem_experiment_measures_only_the_intersecting_parts() {
             assert_eq!(costs["metadata_objects"].as_u64(), 2);
             assert!(costs["wire_bytes_per_useful_byte"].as_f64() > 16.0);
         }
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-07 paired sizing sweeps and incremental history checks"]
+fn filesystem_sizes_pair_only_eligible_reads_and_distinguish_payload_from_wire() {
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=sizes"],
+    ));
+    let text = run_report("filesystem-experiment", &["--case=sizes", "--seeds=1000"]);
+    let result = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = result.obj();
+    assert_eq!(report["workload"], local.obj()["workload"]);
+    assert_eq!(
+        report["fixture_sha256"].as_str(),
+        "be370b577dfcb252a8eccf1e5d52e228b5b690beafe5881aecf2ce84108cdf67"
+    );
+    let layouts = report["layouts"].arr();
+    let controls = local.obj()["file_sizes"].obj()["layouts"].arr();
+    assert_eq!(layouts.len(), controls.len());
+    let inputs = report["combined_inputs"].obj();
+    assert_eq!(inputs.len(), layouts.len());
+    let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut thresholds = BTreeSet::new();
+    let mut chunk_profile = None;
+    for (index, (layout, control)) in layouts.iter().zip(controls).enumerate() {
+        let layout = layout.obj();
+        assert_eq!(&layout["control"], control);
+        let c = control.obj();
+        assert!(c["eligible"].as_bool() && c["history_independent"].as_bool());
+        let input = inputs[c["profile"].as_str()].obj();
+        assert_eq!(input["layout_index"].as_u64(), index as u64);
+        let supported = c["checkpoints"]
+            .arr()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.obj()["status"].as_str() == "verified")
+            .map(|(i, _)| i as u64);
+        assert!(
+            input["checkpoint_indices"]
+                .arr()
+                .iter()
+                .map(TestJson::as_u64)
+                .eq(supported)
+        );
+        let algorithm = c["algorithm"].as_str();
+        let fixed = algorithm == "fixed";
+        let target = c["target_bytes"].as_u64();
+        let cutoff = c["encoding"].obj()["inline_limit_bytes"].as_u64();
+        if cutoff == 4096 {
+            assert!(targets.entry(algorithm).or_default().insert(target));
+        }
+        if fixed && target == 1 << 20 {
+            assert_eq!(
+                *chunk_profile.get_or_insert(&c["chunk_profile"]),
+                &c["chunk_profile"]
+            );
+            assert!(thresholds.insert(cutoff));
+        }
+        let row = |name: &str| {
+            c["checkpoints"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .find(|r| r["id"].as_str() == name)
+                .unwrap()
+        };
+        assert_eq!(
+            row("overwrite")["root_cid"],
+            row("overwrite-via-insert")["root_cid"]
+        );
+        assert_eq!(
+            row("original")["reachable_sha256"],
+            row("undo")["reachable_sha256"]
+        );
+        let insert = row("insert");
+        assert_eq!(insert["delta"].obj()["retained_bytes"].as_u64() == 0, fixed);
+        assert_eq!(
+            insert["publication_scan_bytes"].as_u64()
+                + insert["suffix"].obj()["reused_bytes"].as_u64(),
+            (8 << 20) + 64
+        );
+        let limited = (fixed && target == 65536) || algorithm == "rabin64";
+        if limited {
+            assert_eq!(row("capacity")["part_count"].as_u64(), 256);
+            let over = row("over-capacity");
+            assert_eq!(over["status"].as_str(), "unsupported");
+            assert_eq!(over["required"].as_u64(), 257);
+            assert!(!over.contains_key("root_cid"));
+        }
+        for network in ["direct", "tor"] {
+            let profile = layout["profiles"].obj()[network].obj();
+            let stats = |op: &str, phase: &str| {
+                profile["summary"]
+                    .arr()
+                    .iter()
+                    .map(TestJson::obj)
+                    .find(|s| s["operation"].as_str() == op && s["phase"].as_str() == phase)
+                    .unwrap()
+            };
+            for phase in ["one_shot", "after_listing"] {
+                for op in [
+                    "first_64_kib",
+                    "random_range",
+                    "aligned_range",
+                    "cross_boundary_range",
+                    "sequential_read",
+                ] {
+                    let s = stats(op, phase);
+                    assert_eq!(s["verified_successes"], s["scheduled"]);
+                    assert!(
+                        s["p50_ns"].as_u64() > 0 && s["p95_ns"].as_u64() >= s["p50_ns"].as_u64()
+                    );
+                    let costs = s["costs"].obj();
+                    assert!(costs["useful_bytes_per_second"].as_f64() > 0.0);
+                    assert_eq!(
+                        costs["wire_bytes"].as_u64(),
+                        costs["wire_overhead_bytes"].as_u64() + costs["remote_body_bytes"].as_u64()
+                    );
+                    if fixed && matches!(op, "aligned_range" | "cross_boundary_range") {
+                        let leaves = if op == "aligned_range" { 1 } else { 2 };
+                        let ratio = (leaves * target) as f64 / 65536.0;
+                        assert_eq!(costs["leaf_payload_bytes_per_useful_byte"].as_f64(), ratio);
+                        assert!(costs["wire_bytes_per_useful_byte"].as_f64() > ratio);
+                    }
+                }
+                for n in [1023, 1024, 1025, 4095, 4096, 4097, 16383, 16384, 16385] {
+                    let id = format!("page_{n}");
+                    let page = stats(&id, phase);
+                    assert_eq!(page["verified_successes"].as_u64(), 1);
+                    assert_eq!(row(&id)["inline"].as_bool(), n <= cutoff);
+                    let costs = page["costs"].obj();
+                    assert_eq!(
+                        costs["inline_payload_bytes"].as_u64(),
+                        if n <= cutoff { n } else { 0 }
+                    );
+                    assert_eq!(costs["data_requests"].as_u64(), u64::from(n > cutoff));
+                }
+                let over = stats("over-capacity", phase);
+                assert_eq!(over["eligible_attempts"].as_u64(), u64::from(!limited));
+                assert_eq!(over["costs"].is_null(), limited);
+            }
+            assert_eq!(
+                stats("sequential_read", "repeat")["costs"].obj()["wire_bytes"].as_u64(),
+                0
+            );
+            assert!(
+                stats("empty_file", "one_shot")["costs"].obj()["wire_bytes_per_useful_byte"]
+                    .is_null()
+            );
+        }
+    }
+    assert_eq!(thresholds, BTreeSet::from([1024, 4096, 16384]));
+    for method in ["fixed", "fastcdc-gear", "rabin64"] {
+        assert_eq!(
+            targets[method],
+            BTreeSet::from([65536, 262144, 524288, 1048576])
+        );
     }
 }
 

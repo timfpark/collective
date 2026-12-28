@@ -9,9 +9,9 @@ use collective_host::{
     OP_GET_MANIFEST_PAGE, OP_GET_SHARD_DESCRIPTOR, SHARD_DESCRIPTORS_NAMESPACE,
     SHARD_MANIFEST_PAGES_NAMESPACE, SHARD_RETENTION_NAMESPACE,
 };
-use collective_object::{Cid, ShardId};
+use collective_object::Cid;
 use collective_sim::{HostId, OperationWireTelemetry, Simulator};
-use collective_storage::shard_index::{HintKind, IndexLayout};
+use collective_storage::shard_index::{HintKind, IndexLayout, ShardIndex};
 use collective_storage::{CutHeuristic, RootPolicy, metadata_entry_bytes};
 use collective_transport::OperationId;
 
@@ -19,7 +19,9 @@ use crate::config::{EditMutationSpec, ScenarioManifest, sha256_hex};
 use crate::json::JsonValue as Json;
 use crate::recovery;
 use crate::runner::RunError;
-use crate::scorecard::{SIMULATOR_VERSION, SeedRunResult, nanos_to_ms, nanos_to_secs};
+use crate::scorecard::{
+    HonestHostStorageCheck, SIMULATOR_VERSION, SeedRunResult, nanos_to_ms, nanos_to_secs,
+};
 use crate::stage2::WireByteSplit;
 use crate::suite::SuiteInputs;
 
@@ -108,7 +110,7 @@ impl Trial {
     }
 }
 
-fn arm(config: Arm) -> Json {
+pub(super) fn arm(config: Arm) -> Json {
     let mut output = object([
         (
             "representation",
@@ -245,6 +247,157 @@ fn metadata_wire(bytes: impl Fn(&OperationId) -> u64) -> Json {
     ])
 }
 
+pub(super) struct Covering {
+    pub row: Json,
+    pub added: u64,
+    pub new_pages: u64,
+    pub new_page_bytes: u64,
+}
+
+pub(super) fn covering(
+    root: &Cid,
+    index: &ShardIndex,
+    prior: Option<&ShardIndex>,
+    implicit: bool,
+) -> Covering {
+    let previous: BTreeSet<_> = prior.into_iter().flat_map(ShardIndex::shard_ids).collect();
+    let previous_pages: BTreeSet<_> = prior
+        .into_iter()
+        .filter(|_| !implicit)
+        .flat_map(|idx| idx.partition().cuts())
+        .flat_map(|cut| cut.shard.manifest().pages().keys())
+        .collect();
+    let previous_blocks: BTreeSet<_> = prior.into_iter().flat_map(records).map(|b| b.key).collect();
+    let cuts = index.partition().cuts();
+    let objects: BTreeSet<&Cid> = cuts.iter().flat_map(|c| &c.owned).collect();
+    let ids: BTreeSet<_> = index.shard_ids().collect();
+    let added = ids.difference(&previous).count() as u64;
+    let pages = if implicit {
+        BTreeMap::new()
+    } else {
+        cuts.iter()
+            .flat_map(|cut| cut.shard.manifest().pages())
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (new_pages, new_page_bytes) = pages
+        .iter()
+        .filter(|(cid, _)| !previous_pages.contains(*cid))
+        .fold((0, 0), |(n, bytes), (_, page)| {
+            (n + 1, bytes + page.len() as u64)
+        });
+    let new_blocks = records(index)
+        .filter(|block| !previous_blocks.contains(block.key))
+        .map(|block| block.bytes.len() as u64)
+        .sum();
+    let labels: Vec<_> = ids
+        .iter()
+        .flat_map(|id| id.as_canonical_bytes())
+        .copied()
+        .collect();
+    let row = object([
+        ("root_cid", Json::string(root.to_string())),
+        (
+            "advertised_root",
+            Json::string(index.edition_root().to_string()),
+        ),
+        ("shard_set_sha256", Json::string(sha256_hex(&labels))),
+        ("raw_object_count", Json::uint(objects.len() as u64)),
+        ("shard_count", Json::uint(ids.len() as u64)),
+        (
+            "owned_occurrences",
+            Json::uint(cuts.iter().map(|c| c.owned.len() as u64).sum()),
+        ),
+        ("reused_shards", Json::uint(ids.len() as u64 - added)),
+        (
+            "max_shard_bytes",
+            Json::opt_uint(
+                cuts.iter()
+                    .map(|c| c.shard.descriptor().total_bytes())
+                    .max(),
+            ),
+        ),
+        (
+            "max_shard_objects",
+            Json::opt_uint(
+                cuts.iter()
+                    .map(|c| c.shard.descriptor().total_objects())
+                    .max(),
+            ),
+        ),
+        ("manifest_page_count", Json::uint(pages.len() as u64)),
+        (
+            "reused_manifest_pages",
+            Json::uint(pages.len() as u64 - new_pages),
+        ),
+        (
+            "max_manifest_page_bytes",
+            Json::opt_uint(pages.values().map(|b| b.len() as u64).max()),
+        ),
+        (
+            "manifest_bytes",
+            Json::uint(pages.values().map(|b| b.len() as u64).sum()),
+        ),
+        ("new_index_and_hint_bytes", Json::uint(new_blocks)),
+        (
+            "index_root",
+            Json::string(
+                index
+                    .index_blocks()
+                    .next()
+                    .expect("index root")
+                    .cid()
+                    .to_text(),
+            ),
+        ),
+        (
+            "index_bytes",
+            Json::uint(index.index_blocks().map(|b| b.bytes().len() as u64).sum()),
+        ),
+        (
+            "hint_bytes",
+            Json::uint(index.hint_blocks().map(|b| b.bytes().len() as u64).sum()),
+        ),
+    ]);
+    Covering {
+        row,
+        added,
+        new_pages,
+        new_page_bytes,
+    }
+}
+
+pub(super) fn storage(totals: &Totals, hosts: &[HonestHostStorageCheck]) -> Json {
+    let stored = hosts.iter().map(|h| h.durable_bytes).sum::<u64>();
+    let budget = hosts.iter().map(|h| h.budget_bytes).sum::<u64>();
+    let busiest = hosts
+        .iter()
+        .filter(|h| h.budget_bytes != 0)
+        .map(|h| h.durable_bytes as f64 / h.budget_bytes as f64)
+        .reduce(f64::max);
+    object([
+        ("budget_bytes", Json::uint(budget)),
+        ("durable_bytes", Json::uint(stored)),
+        (
+            "object_bytes",
+            Json::uint(hosts.iter().map(|h| h.durable_object_bytes).sum()),
+        ),
+        (
+            "metadata_bytes",
+            Json::uint(hosts.iter().map(|h| h.durable_metadata_bytes).sum()),
+        ),
+        ("descriptor_bytes", Json::uint(totals.descriptors)),
+        ("manifest_bytes", Json::uint(totals.manifests)),
+        ("retention_bytes", Json::uint(totals.retention)),
+        ("index_bytes", Json::uint(totals.indexes)),
+        ("hint_bytes", Json::uint(totals.hints)),
+        (
+            "post_dedup_storage_utilization",
+            Json::opt_float((budget > 0).then(|| stored as f64 / budget as f64)),
+        ),
+        ("busiest_storage_utilization", Json::opt_float(busiest)),
+    ])
+}
+
 pub(super) fn measurements(
     trial: &Trial,
     manifest: &ScenarioManifest,
@@ -257,101 +410,17 @@ pub(super) fn measurements(
     if stage.editions.len() != catalog.editions.len() {
         return Err(RunError::new("missing edition directory"));
     }
-    let mut previous = BTreeSet::<&ShardId>::new();
-    let mut previous_pages = BTreeMap::new();
-    let mut previous_blocks = BTreeSet::new();
+    let mut prior = None;
     let mut editions = Vec::new();
     let mut changed = Vec::new();
     for (edition, index) in stage.editions.iter().zip(&catalog.editions) {
         if index.edition_root() != edition.envelope_cid.as_ref().unwrap_or(&edition.root_cid) {
             return Err(RunError::new("directory does not cover advertised root"));
         }
-        let cuts = index.partition().cuts();
-        let objects: BTreeSet<&Cid> = cuts.iter().flat_map(|c| &c.owned).collect();
-        let ids: BTreeSet<_> = index.shard_ids().collect();
-        let added = ids.difference(&previous).count() as u64;
-        let pages = if trial.arm.implicit {
-            BTreeMap::new()
-        } else {
-            cuts.iter()
-                .flat_map(|cut| cut.shard.manifest().pages())
-                .collect::<BTreeMap<_, _>>()
-        };
-        let reused_pages = pages
-            .keys()
-            .filter(|cid| previous_pages.contains_key(*cid))
-            .count();
-        let new_blocks = records(index)
-            .filter(|block| !previous_blocks.contains(block.key))
-            .map(|block| block.bytes.len() as u64)
-            .sum();
+        let Covering { mut row, added, .. } =
+            covering(&edition.root_cid, index, prior, trial.arm.implicit);
         changed.push(added);
-        let labels: Vec<_> = ids
-            .iter()
-            .flat_map(|id| id.as_canonical_bytes())
-            .copied()
-            .collect();
-        let mut row = object([
-            ("root_cid", Json::string(edition.root_cid.to_string())),
-            (
-                "advertised_root",
-                Json::string(index.edition_root().to_string()),
-            ),
-            ("shard_set_sha256", Json::string(sha256_hex(&labels))),
-            ("raw_object_count", Json::uint(objects.len() as u64)),
-            ("shard_count", Json::uint(ids.len() as u64)),
-            (
-                "owned_occurrences",
-                Json::uint(cuts.iter().map(|c| c.owned.len() as u64).sum()),
-            ),
-            ("reused_shards", Json::uint(ids.len() as u64 - added)),
-            (
-                "max_shard_bytes",
-                Json::opt_uint(
-                    cuts.iter()
-                        .map(|c| c.shard.descriptor().total_bytes())
-                        .max(),
-                ),
-            ),
-            (
-                "max_shard_objects",
-                Json::opt_uint(
-                    cuts.iter()
-                        .map(|c| c.shard.descriptor().total_objects())
-                        .max(),
-                ),
-            ),
-            ("manifest_page_count", Json::uint(pages.len() as u64)),
-            ("reused_manifest_pages", Json::uint(reused_pages as u64)),
-            (
-                "max_manifest_page_bytes",
-                Json::opt_uint(pages.values().map(|b| b.len() as u64).max()),
-            ),
-            (
-                "manifest_bytes",
-                Json::uint(pages.values().map(|b| b.len() as u64).sum()),
-            ),
-            ("new_index_and_hint_bytes", Json::uint(new_blocks)),
-            (
-                "index_root",
-                Json::string(
-                    index
-                        .index_blocks()
-                        .next()
-                        .expect("index root")
-                        .cid()
-                        .to_text(),
-                ),
-            ),
-            (
-                "index_bytes",
-                Json::uint(index.index_blocks().map(|b| b.bytes().len() as u64).sum()),
-            ),
-            (
-                "hint_bytes",
-                Json::uint(index.hint_blocks().map(|b| b.bytes().len() as u64).sum()),
-            ),
-        ]);
+        prior = Some(index);
         if let Json::Object(fields) = &mut row
             && trial.arm.recovery.is_some()
         {
@@ -367,9 +436,6 @@ pub(super) fn measurements(
             );
         }
         editions.push(row);
-        previous = ids;
-        previous_pages = pages;
-        previous_blocks = records(index).map(|block| block.key).collect();
     }
     let edits = stage
         .edits
@@ -455,14 +521,6 @@ pub(super) fn measurements(
             row
         })
         .collect();
-    let hosts = &result.safety.honest_host_checks;
-    let stored = hosts.iter().map(|h| h.durable_bytes).sum::<u64>();
-    let budget = hosts.iter().map(|h| h.budget_bytes).sum::<u64>();
-    let busiest = hosts
-        .iter()
-        .filter(|h| h.budget_bytes != 0)
-        .map(|h| h.durable_bytes as f64 / h.budget_bytes as f64)
-        .reduce(f64::max);
     let timeline = &stage.storage_timeline;
     let mut output = object([
         ("trace_fingerprint", Json::string(&result.trace_fingerprint)),
@@ -512,28 +570,7 @@ pub(super) fn measurements(
         ),
         (
             "final_storage",
-            object([
-                ("budget_bytes", Json::uint(budget)),
-                ("durable_bytes", Json::uint(stored)),
-                (
-                    "object_bytes",
-                    Json::uint(hosts.iter().map(|h| h.durable_object_bytes).sum()),
-                ),
-                (
-                    "metadata_bytes",
-                    Json::uint(hosts.iter().map(|h| h.durable_metadata_bytes).sum()),
-                ),
-                ("descriptor_bytes", Json::uint(totals.descriptors)),
-                ("manifest_bytes", Json::uint(totals.manifests)),
-                ("retention_bytes", Json::uint(totals.retention)),
-                ("index_bytes", Json::uint(totals.indexes)),
-                ("hint_bytes", Json::uint(totals.hints)),
-                (
-                    "post_dedup_storage_utilization",
-                    Json::opt_float((budget > 0).then(|| stored as f64 / budget as f64)),
-                ),
-                ("busiest_storage_utilization", Json::opt_float(busiest)),
-            ]),
+            storage(totals, &result.safety.honest_host_checks),
         ),
         (
             "control_traffic_fraction",

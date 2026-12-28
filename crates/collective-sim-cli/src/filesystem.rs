@@ -120,6 +120,7 @@ struct Lookup {
     telemetry: ReadTelemetry,
     attempts: u64,
     failed_calls: u64,
+    request_bytes: u64,
     reply_bytes: u64,
 }
 
@@ -220,6 +221,7 @@ impl Session {
                 telemetry,
                 attempts: after.requests_sent - before.requests_sent,
                 failed_calls: after.requests_failed - before.requests_failed,
+                request_bytes: after.tx_bytes - before.tx_bytes,
                 reply_bytes: after.rx_bytes - before.rx_bytes,
             });
         result.map(|object| object.raw_bytes)

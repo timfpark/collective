@@ -101,7 +101,7 @@ fn inline_files_bypass_the_cutter_and_capacity_counts_real_parts_not_targets() {
             .unwrap();
     }
     w.schedule(Case::Chunks).unwrap();
-    let (trial, _) = ready(evaluate(policy, &w)).unwrap();
+    let (trial, _) = ready(evaluate(Profile::Chunks(policy), &w)).unwrap();
     let trial = trial.unwrap();
     for index in 0..2 {
         let (_, file) = scan(get(&trial, index).unwrap()).unwrap();
@@ -141,7 +141,7 @@ fn equal_cids_at_shifted_offsets_are_not_an_aligned_suffix() {
     w.add("shifted", insert(1)).unwrap();
     w.add("aligned", insert(4)).unwrap();
     w.schedule(Case::Chunks).unwrap();
-    let (trial, report) = ready(evaluate(policy, &w)).unwrap();
+    let (trial, report) = ready(evaluate(Profile::Chunks(policy), &w)).unwrap();
     assert!(trial.is_some());
     let rows = report.json.as_object().unwrap()["checkpoints"]
         .as_array()
@@ -174,8 +174,9 @@ fn correct_bytes_with_different_cuts_are_comparison_only() {
     w.add("undo", Origin::Change(change, splice(SCAN, 64, 64, "")))
         .unwrap();
     w.schedule(Case::Chunks).unwrap();
-    let mut trial = ready(run(policy, &w)).unwrap();
-    assert!(ready(judge(policy, &w, &trial)).unwrap().passed);
+    let profile = Profile::Chunks(policy);
+    let mut trial = ready(run(profile, &w)).unwrap();
+    assert!(ready(judge(profile, &w, &trial)).unwrap().passed);
 
     // Simulate an editor publishing a single part under the original policy.
     let other = Profile::Flat
@@ -183,7 +184,7 @@ fn correct_bytes_with_different_cuts_are_comparison_only() {
         .unwrap();
     trial[change].graph =
         Ok(Graph::reachable(Profile::Chunks(policy), other.root, other.objects).unwrap());
-    let report = ready(judge(policy, &w, &trial)).unwrap();
+    let report = ready(judge(profile, &w, &trial)).unwrap();
     assert!(!report.passed);
     assert_eq!(
         report.json.as_object().unwrap()["eligible"],

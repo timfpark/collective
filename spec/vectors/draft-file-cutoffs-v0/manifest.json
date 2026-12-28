@@ -1,0 +1,145 @@
+{
+  "format": "draft-file-cutoffs-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-file-cutoffs-v0.md",
+  "namespace_uuid": "e37cce6b9a644e45b790f50720473168",
+  "entity_type": "file",
+  "valid": [
+    {
+      "id": "v2-inline",
+      "file": "valid/v2-inline.bin",
+      "schema_version": 2,
+      "cid": "818120c6890f1b44a95e2c7a6242d891eba91cf53d1732f7407266d9aa64c8d9af384b",
+      "links": [],
+      "fill_byte": 66,
+      "length": 0
+    },
+    {
+      "id": "v3-inline",
+      "file": "valid/v3-inline.bin",
+      "schema_version": 3,
+      "cid": "8181200d91a1c6bc42f4b08819ddb6758c15d4e50f6064111d9da9e722bc5685a0c024",
+      "links": [],
+      "fill_byte": 67,
+      "length": 4097
+    }
+  ],
+  "boundary": [
+    {
+      "id": "v2-inline-max",
+      "file": "boundary/v2-inline-max.bin",
+      "schema_version": 2,
+      "cid": "81812080cbe9f061f76d8630a81a3b9b8653841420c76c5fd8563c8d0ec7f7d3a15ac6",
+      "links": [],
+      "fill_byte": 66,
+      "length": 1024
+    },
+    {
+      "id": "v2-first-part",
+      "file": "boundary/v2-first-part.bin",
+      "schema_version": 2,
+      "cid": "818120113ea94d996f31f0a9e8911923442036b555226597bdc264d69c71c505ff5efe",
+      "links": [
+        "818120986bb3b49450de9a90ab2b5196ecf224d654bf2f651959460343f31758f7f80c"
+      ],
+      "fill_byte": 66,
+      "length": 1025,
+      "child_file": "boundary/v2-data.bin"
+    },
+    {
+      "id": "v3-inline-max",
+      "file": "boundary/v3-inline-max.bin",
+      "schema_version": 3,
+      "cid": "818120341d30b9e498f77012a0571fd929f1ca09538aa6d32d888b946ae50276d28bc6",
+      "links": [],
+      "fill_byte": 67,
+      "length": 16384
+    },
+    {
+      "id": "v3-first-part",
+      "file": "boundary/v3-first-part.bin",
+      "schema_version": 3,
+      "cid": "81812007a791f4799e2b666c13e82ca6dc79e9c235ae5aee3957f62126990928b71876",
+      "links": [
+        "818120d6ec220e13cf4c5314ba0db5d2ce83395f98c192f236a2b07fdf582e8f81db4b"
+      ],
+      "fill_byte": 67,
+      "length": 16385,
+      "child_file": "boundary/v3-data.bin"
+    }
+  ],
+  "malformed": [
+    {
+      "id": "v2-inline-over",
+      "file": "malformed/v2-inline-over.bin",
+      "schema_version": 2,
+      "cid": "81812068b07b916915fb461d62068aae74c8b96496284df81577574c93a47d8eccd704",
+      "links": [],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "MalformedEncoding"
+    },
+    {
+      "id": "v2-parts-at-limit",
+      "file": "malformed/v2-parts-at-limit.bin",
+      "schema_version": 2,
+      "cid": "818120a9befa09f5dc07d9076aa093e466658c7104452a504ce16c3ccd34c781751fe9",
+      "links": [
+        "818120f39ebe7b9297fc9e72f7c6fb7a3fe06bef4bfce3fa4048668c0080545cd619d3"
+      ],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "MalformedEncoding"
+    },
+    {
+      "id": "v2-missing-link",
+      "file": "malformed/v2-missing-link.bin",
+      "schema_version": 2,
+      "cid": "81812038881585a533beb51c5861c357d1e01a98dc5309ff1df0e6d084869f072957dd",
+      "links": [],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "LinkMismatch",
+      "missing": [
+        "818120986bb3b49450de9a90ab2b5196ecf224d654bf2f651959460343f31758f7f80c"
+      ],
+      "extra": []
+    },
+    {
+      "id": "v3-inline-over",
+      "file": "malformed/v3-inline-over.bin",
+      "schema_version": 3,
+      "cid": "81812074e860055e67d8b1224d933aed375981eec8d1d94ee8e565aea7b242de847dc7",
+      "links": [],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "MalformedEncoding"
+    },
+    {
+      "id": "v3-parts-at-limit",
+      "file": "malformed/v3-parts-at-limit.bin",
+      "schema_version": 3,
+      "cid": "8181206fcda396808394a7b10469eb7cb98219abeca4f43b473d17bc30bd899e848a97",
+      "links": [
+        "8181208b3226f16a01f0e7e5f4421603e2c564e0bb1f3b70b6505d7d2e23d173fdff19"
+      ],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "MalformedEncoding"
+    },
+    {
+      "id": "v3-missing-link",
+      "file": "malformed/v3-missing-link.bin",
+      "schema_version": 3,
+      "cid": "818120a121340c41f09945067f7331fa6646cff90b1668561ecd130f3f11b6acae01fc",
+      "links": [],
+      "step": 6,
+      "fault": "PostCid",
+      "error": "LinkMismatch",
+      "missing": [
+        "818120d6ec220e13cf4c5314ba0db5d2ce83395f98c192f236a2b07fdf582e8f81db4b"
+      ],
+      "extra": []
+    }
+  ]
+}

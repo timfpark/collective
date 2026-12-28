@@ -149,6 +149,12 @@ compares skipped bytes with the suffix reconstructed from stored parts.
 See the [negative tests](../../src/filesystem/corpus/hybrid/tests.rs)
 and [paired results](../external/filesystem-corpus.md#incremental-rechunking).
 
+The [sizing trial](../../src/filesystem/corpus/sizes.rs) shares the chunk
+preflight and history gate. Resume multipart edits from the previous
+publication. Rebuild the edited file on an inline transition. Keep
+the file version in the profile, not the cutter or the host. Only gated
+graphs feed the [network measurements and combined inputs](../external/filesystem-sizes.md).
+
 The [tree trial](../../src/filesystem/corpus/trees.rs) shares one ordered
 leaf sequence across policies and keeps each prior index for splices.
 [Measure](../../src/filesystem/corpus/trees/measure.rs) actual encodes
@@ -159,8 +165,9 @@ state. Only the opt-in reader sees the new schema. See the
 
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
-out of `Session::fetch`: derive them from directory entries and fixed
-offsets, then check the host lookups, simulated calls and flushed cache.
+out of `Session::fetch`: intersect the range with the complete ordered
+part lengths, not a nominal stride. Check the host lookups, simulated
+calls and flushed cache. Charge a shared leaf once per read.
 The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
 priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
 and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)
@@ -180,6 +187,12 @@ compares complete reachable maps, then passes only metadata to the
 [network trials](../../src/filesystem/corpus/directories/network.rs).
 Replay the actual edit against its prior root. Check each encode against
 the gated batch, not just the new root or the number of writes.
+Keep `--layout all` and `--layout prefix` on those same probes. The
+[prefix reader](../../../collective-fs/src/draft/catalog/prefix.rs)
+selects a hash route only for point proofs. Charge the full scan and
+name sort to the first window, including when all pages are cached.
+The [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) compare
+the paired controls against the unchanged default run.
 
 ## Follow a shard experiment
 
@@ -200,6 +213,20 @@ the gated batch, not just the new root or the number of writes.
   samples to verified partitions. The [observer](./stage2.md) waits for
   durable index blocks and new retention markers as well as objects for
   experimental edit convergence.
+
+For [filesystem edit costs](../external/filesystem-shards.md), the
+[input adapter](../../src/filesystem/corpus/shards/inputs.rs) keeps the
+complete graphs from the sizing, tree and directory editors. Check alternate
+histories before timing. Only bare roots and verified bytes cross into the
+[full-copy driver](../../src/experiment/copies.rs). It uses `Trial::place`
+and `Placement::prepare` with no synthetic DAG or scorecard edit.
+
+Step to the first event meeting the copy target and audit the catalog
+against the actual stores. Wait out the reserved window even on success.
+Keep late repair out of both the deadline result and the [citation
+reads](../../src/filesystem/corpus/shards/reads.rs). The [fault tests](../../src/filesystem/corpus/shards/tests.rs)
+and [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) check
+failed windows, copy evidence, pins and sender totals.
 
 ## Follow a shard transfer
 

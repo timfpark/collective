@@ -21,6 +21,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `fill` | [Measure file edits](#measuring-file-edits) at four initial fills, including a 64-byte prepend, overwrite and insertion, repeated edits, deletion, undo and publication. |
 | `chunks` | [Compare fixed, Gear and Rabin cuts](#comparing-content-defined-cuts) after repeated insertions near the beginning, middle and end of the same scan. |
 | `hybrid` | [Check incremental rechunking](#incremental-rechunking) on overlapping and reordered edits, shifted repeats, undo and 32 prepend/delete cycles. |
+| `sizes` | [Compare chunk targets and inline cutoffs](./filesystem-sizes.md) across the same edits, page sizes and 64 KiB ranges. |
 | `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
@@ -32,7 +33,8 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
 `control`, `history_independence` for `history`, `fill_factors` for `fill`,
-`chunking` for `chunks`, `rechunking` for `hybrid` or `file_trees` for `trees`.
+`chunking` for `chunks`, `rechunking` for `hybrid`, `file_sizes` for `sizes`
+or `file_trees` for `trees`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. `public-archive-v1` fixes data and request seeds, paired
