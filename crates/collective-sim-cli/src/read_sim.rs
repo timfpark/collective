@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig};
+use collective_host::{CachePolicy, Host, HostCapabilities};
 use collective_sim::{HostConfig as SimHostConfig, HostContext};
 use collective_transport::TransportKind;
 
 use crate::config::LoadedLinkProfile;
 use crate::json::JsonValue as Json;
+use crate::runner::workload_host_config;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -24,7 +25,7 @@ pub(crate) fn host(ctx: &HostContext, retries: u32, cache: CachePolicy) -> Resul
         ctx.transport_arc(),
         ctx.store_arc(),
     );
-    let config = HostConfig::new(ctx.peer_id().clone())
+    let config = workload_host_config(ctx.peer_id().clone())
         .with_max_retries_per_peer(retries)
         .with_cache_policy(cache);
     let host = Host::new(config, capabilities);

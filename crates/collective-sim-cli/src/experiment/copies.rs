@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use collective_host::{
-    CachePolicy, Host, HostCapabilities, HostConfig, MAX_TRACKED_ROOTS_LIMIT, OP_GET_MANIFEST_PAGE,
+    CachePolicy, Host, HostCapabilities, MAX_TRACKED_ROOTS_LIMIT, OP_GET_MANIFEST_PAGE,
     OP_GET_OBJECT, OP_GET_SHARD_DESCRIPTOR,
 };
 use collective_object::Cid;
@@ -23,7 +23,7 @@ use super::wire::{GET_INDEX, records};
 use super::{Arm, Placement, Trial, object, peer, report};
 use crate::config::ReplicationScheduleSpec;
 use crate::json::JsonValue as Json;
-use crate::runner::{RunError, seed_store_objects, verify_safety_invariants};
+use crate::runner::{RunError, seed_store_objects, verify_safety_invariants, workload_host_config};
 use crate::stage2::{Stage2Observer, WireByteSplit};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -226,7 +226,7 @@ impl Cluster {
                 ctx.transport_arc(),
                 ctx.store_arc(),
             );
-            let cfg = HostConfig::new(ctx.peer_id().clone())
+            let cfg = workload_host_config(ctx.peer_id().clone())
                 .with_cache_policy(CachePolicy::OpportunisticDurable)
                 .with_max_retries_per_peer(RETRIES)
                 .with_request_timeout(TIMEOUT);

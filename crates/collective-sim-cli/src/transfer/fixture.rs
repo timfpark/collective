@@ -3,23 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use collective_host::encode_shard_object_stream_frame;
+use collective_host::{DagNode, encode_shard_object_stream_frame};
 use collective_object::{
-    BuiltShard, Cid, CompressionCodec, ManifestEntry, ManifestVerification, ObjectBounds,
-    ShardBounds, ShardFormat, VerifiedManifest, WriteEncryption, build_shard, canonicalize_links,
-    encode_object, verify_manifest, verify_manifest_entry_bytes,
+    BuiltShard, Cid, ManifestEntry, ManifestVerification, ShardBounds, ShardFormat,
+    VerifiedManifest, WriteEncryption, build_shard, verify_manifest, verify_manifest_entry_bytes,
 };
 use collective_sim::SimLocalStore;
 
 use super::{Arm, DRAFT, Error};
 use crate::config::sha256_hex;
+use crate::dag_workload::encode_fixture_node;
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
 use crate::runner::seed_store_objects;
 
 const LEAVES: u8 = 10;
 const LEAF_BYTES: usize = 16 * 1024;
-const ROOT_PAYLOAD: &str = "public-shard-transfer-v1";
+const FIXTURE_ID: &str = "public-shard-transfer-v2";
 
 pub(super) struct Fixture {
     pub shard: BuiltShard,
@@ -32,21 +32,17 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub fn build() -> Result<Self, Error> {
-        let encode = |links: &[Cid], bytes: &[u8]| {
-            encode_object(
-                links,
-                bytes,
-                CompressionCodec::NONE,
-                WriteEncryption::None,
-                &ObjectBounds::DRAFT_DEFAULT,
-                DRAFT,
-            )
-        };
         let mut leaves = (0..LEAVES)
-            .map(|i| encode(&[], &vec![i; LEAF_BYTES]))
+            .map(|i| {
+                encode_fixture_node(&DagNode::leaf(vec![i; LEAF_BYTES]), WriteEncryption::None)
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        let links = canonicalize_links(leaves.iter().map(|leaf| leaf.cid().clone()));
-        let root = encode(&links, ROOT_PAYLOAD.as_bytes())?;
+        let branch = DagNode::branch(
+            (0..LEAVES)
+                .zip(&leaves)
+                .map(|(i, leaf)| ([i], leaf.public_ref())),
+        );
+        let root = encode_fixture_node(&branch, WriteEncryption::None)?;
         let root_cid = root.cid().clone();
         // Pin a complete leaf. Pinning the root would protect the incoming
         // children independently of this admission's rollback.
@@ -166,7 +162,7 @@ impl Fixture {
             .map(|cid| self.objects[cid].len() as u64)
             .sum();
         object([
-            ("id", Json::string(ROOT_PAYLOAD)),
+            ("id", Json::string(FIXTURE_ID)),
             ("leaf_count", Json::uint(u64::from(LEAVES))),
             ("leaf_payload_bytes", Json::uint(LEAF_BYTES as u64)),
             ("pinned_cid", Json::string(self.pinned.to_text())),

@@ -45,6 +45,23 @@ impl TempTestDir {
     fn path(&self, rel: &str) -> PathBuf {
         self.path.join(rel)
     }
+
+    // Raw reports have only provenance, never a milestone's explicit re-baseline ID.
+    fn thresholds_for_raw_pairs(&self) -> PathBuf {
+        fn remove_ids(value: &mut JsonValue) {
+            if let JsonValue::Object(fields) = value {
+                fields.remove("rebaseline_id");
+                fields.values_mut().for_each(remove_ids);
+            }
+        }
+        let text = fs::read_to_string(repo_root().join("scorecard/thresholds.json")).unwrap();
+        let mut thresholds = JsonValue::parse(&text).unwrap();
+        remove_ids(&mut thresholds);
+        self.write_file(
+            "raw-thresholds.json",
+            &thresholds.to_canonical_pretty().unwrap(),
+        )
+    }
 }
 
 impl Drop for TempTestDir {
@@ -170,7 +187,7 @@ fn record_produces_bit_identical_canonical_json_and_supports_previous_modes() {
         Some("0001-stage1-baseline")
     );
 
-    // Stage 1 -> Stage 2 continuity on stage1-opening-speed produces comparable 0.0 delta.
+    // The same seeds and manifests do not make the old library bytes comparable.
     let s1_ttfp = parsed.at(&[
         "scenarios",
         "stage1-opening-speed",
@@ -187,16 +204,17 @@ fn record_produces_bit_identical_canonical_json_and_supports_previous_modes() {
     );
     assert_eq!(
         s1_ttfp.at(&["delta_vs_previous", "comparable"]).as_bool(),
-        Some(true)
+        Some(false)
     );
     assert_eq!(
         s1_ttfp.at(&["delta_vs_previous", "kind"]).as_str(),
-        Some("median_diff")
+        Some("not_comparable")
     );
     assert_eq!(
-        s1_ttfp.at(&["delta_vs_previous", "median_delta"]).as_f64(),
-        Some(0.0)
+        s1_ttfp.at(&["delta_vs_previous", "reason"]).as_str(),
+        Some("rebaseline_changed")
     );
+    assert!(s1_ttfp.at(&["delta_vs_previous", "median_delta"]).is_null());
 
     // Stage 2 newly active Edit Cost metric preserves `objects_pre_sharding` and marks activation.
     let s2_edit = parsed.at(&[
@@ -224,6 +242,7 @@ fn record_produces_bit_identical_canonical_json_and_supports_previous_modes() {
 
     // Passing a raw baseline JSON as --previous produces paired_median with 95% CI.
     let out_raw_prev = tmp.path("r_raw_prev.json");
+    let raw_thresholds = tmp.thresholds_for_raw_pairs();
     let raw_prev_out = run_cli(&[
         "record",
         "--id",
@@ -237,7 +256,7 @@ fn record_produces_bit_identical_canonical_json_and_supports_previous_modes() {
         "--previous",
         "scorecard/baselines/smoke.json",
         "--thresholds",
-        "scorecard/thresholds.json",
+        raw_thresholds.to_str().unwrap(),
         "--out",
         out_raw_prev.to_str().unwrap(),
     ]);
@@ -1376,6 +1395,7 @@ fn milestone_wide_amendment_applies_to_measurements_and_marks_boundary() {
 #[test]
 fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() {
     let tmp = TempTestDir::new("nonconstant-paired-delta");
+    let thresholds = tmp.thresholds_for_raw_pairs();
     let records_dir = tmp.path("records");
     fs::create_dir_all(&records_dir).unwrap();
 
@@ -1471,7 +1491,7 @@ fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() 
             "--baseline",
             b1_path.to_str().unwrap(),
             "--thresholds",
-            "scorecard/thresholds.json",
+            thresholds.to_str().unwrap(),
             "--out",
             m1_path.to_str().unwrap(),
         ]),
@@ -1492,7 +1512,7 @@ fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() 
             "--previous",
             b1_path.to_str().unwrap(),
             "--thresholds",
-            "scorecard/thresholds.json",
+            thresholds.to_str().unwrap(),
             "--out",
             m2_path.to_str().unwrap(),
         ]),
@@ -1513,7 +1533,7 @@ fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() 
             "--previous",
             m2_path.to_str().unwrap(),
             "--thresholds",
-            "scorecard/thresholds.json",
+            thresholds.to_str().unwrap(),
             "--out",
             m3_path.to_str().unwrap(),
         ]),
@@ -1550,7 +1570,7 @@ fn raw_baseline_previous_preserves_and_distinguishes_nonconstant_paired_delta() 
             "--records-dir",
             records_dir.to_str().unwrap(),
             "--thresholds",
-            "scorecard/thresholds.json",
+            thresholds.to_str().unwrap(),
             "--out",
             history_path.to_str().unwrap(),
         ]),

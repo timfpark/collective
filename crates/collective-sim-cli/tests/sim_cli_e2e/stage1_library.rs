@@ -5,11 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use collective_host::{GetObjectRequest, encode_get_object_request};
-use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
+use collective_object::WriteEncryption;
 
-use crate::fixture::{
-    Book, Collection, Page, encode_book_object, encode_collection_object, encode_page_object,
-};
+use crate::fixture::{Book, Collection, Page};
 use crate::harness::{
     TempTestDir, TestJson, direct_profile_json, run_cli, sha256_hex_file, tor_profile_json,
 };
@@ -27,9 +25,6 @@ struct ExpectedOakPineWire {
 /// Oak/Pine fixture (`page 7`, `page 3`, `page 7`) from the Stage 1 library
 /// fixture and `GetObject` request encoders.
 fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
-    let bounds = ObjectBounds::DRAFT_DEFAULT;
-    let policy = FormatPolicy::AllowDraft;
-
     let mut pages = BTreeMap::new();
     let mut page7_obj_bytes = 0u64;
     let mut page7_req_bytes = 0u64;
@@ -47,14 +42,9 @@ fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
             buf[0] = page_num as u8;
             buf
         };
-        let encoded = encode_page_object(
-            &Page::new(content),
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        )
-        .expect("encode page object");
+        let encoded = Page::new(content)
+            .encode_draft_object(WriteEncryption::None)
+            .expect("encode page object");
         let req_len =
             encode_get_object_request(&GetObjectRequest::new(encoded.cid().clone())).len() as u64;
         let obj_len = encoded.raw_bytes().len() as u64;
@@ -69,14 +59,9 @@ fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
     }
 
     let book = Book::new("Town History", pages);
-    let encoded_book = encode_book_object(
-        &book,
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &bounds,
-        policy,
-    )
-    .expect("encode book object");
+    let encoded_book = book
+        .encode_draft_object(WriteEncryption::None)
+        .expect("encode book object");
     let book_req_bytes =
         encode_get_object_request(&GetObjectRequest::new(encoded_book.cid().clone())).len() as u64;
     let book_obj_bytes = encoded_book.raw_bytes().len() as u64;
@@ -84,14 +69,9 @@ fn expected_oak_pine_wire_bytes() -> ExpectedOakPineWire {
     let mut catalog = BTreeMap::new();
     catalog.insert("Town History".to_owned(), encoded_book.public_ref());
     let collection = Collection::new(catalog);
-    let encoded_root = encode_collection_object(
-        &collection,
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &bounds,
-        policy,
-    )
-    .expect("encode collection root object");
+    let encoded_root = collection
+        .encode_draft_object(WriteEncryption::None)
+        .expect("encode collection root object");
     let root_req_bytes =
         encode_get_object_request(&GetObjectRequest::new(encoded_root.cid().clone())).len() as u64;
     let root_obj_bytes = encoded_root.raw_bytes().len() as u64;

@@ -732,42 +732,27 @@ fn corrupt_durable_copy_never_satisfies_warmup_repair_or_edit_convergence_in_eit
 #[test]
 fn corrupt_primary_or_first_host_copy_falls_back_to_intact_copy_for_path_resolution_and_member_collection()
  {
-    use collective_host::encode_dag_node_object;
-    use collective_object::{CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption};
+    use crate::dag_workload::encode_fixture_node;
+    use collective_object::WriteEncryption;
 
-    let bounds = ObjectBounds::DRAFT_DEFAULT;
-    let policy = FormatPolicy::AllowDraft;
-
-    let leaf_enc = encode_dag_node_object(
-        &DagNode::Leaf(vec![b'p'; 1024]),
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &bounds,
-        policy,
-    )
-    .expect("encode leaf");
+    let leaf_enc = encode_fixture_node(&DagNode::Leaf(vec![b'p'; 1024]), WriteEncryption::None)
+        .expect("encode leaf");
     let branch_key = b"c0000".to_vec();
     let leaf_key = b"c0000".to_vec();
-    let branch_enc = encode_dag_node_object(
+    let branch_enc = encode_fixture_node(
         &DagNode::Branch(BTreeMap::from([(
             leaf_key.clone(),
             ObjectRef::public(leaf_enc.cid().clone()),
         )])),
-        CompressionCodec::NONE,
         WriteEncryption::None,
-        &bounds,
-        policy,
     )
     .expect("encode branch");
-    let root_enc = encode_dag_node_object(
+    let root_enc = encode_fixture_node(
         &DagNode::Branch(BTreeMap::from([(
             branch_key.clone(),
             ObjectRef::public(branch_enc.cid().clone()),
         )])),
-        CompressionCodec::NONE,
         WriteEncryption::None,
-        &bounds,
-        policy,
     )
     .expect("encode root");
 

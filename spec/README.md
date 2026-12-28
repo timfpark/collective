@@ -16,6 +16,23 @@ and produce identical bytes
 - [`vectors/`](./vectors/README.md) — raw binary fixtures and structured hex
   **test vectors** (example inputs paired with exact expected bytes and content
   identifiers).
+- [`verifiers/`](./verifiers/) — independent readers that check the published
+  examples without using Collective's Rust implementation.
+
+## Check the public candidates
+
+From the repository root, run both suites against the same committed examples:
+
+```sh
+./tools/check-spec-conformance
+cargo test --locked -p collective-object --lib candidate::
+```
+
+The [first command](../tools/check-spec-conformance) needs only Node.js 24.
+It selects the test bindings, verifies the original bytes before parsing,
+reconstructs the objects from their fields and checks history walks and
+the first failure of each negative example. No package install, Rust build
+or network access is needed. [The full check](../tools/check) runs both suites.
 
 ## Status
 
@@ -69,9 +86,8 @@ language-neutral test vectors
 [`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md),
 [`vectors/draft-recovery-v0/`](./vectors/draft-recovery-v0/README.md)) are
 published for in-memory simulation and conformance testing. No **durable**
-stored-format specifications are published yet. Independent second-language
-verifiers will be added under `verifiers/` before any format freezes for
-durable retention
+stored-format specifications are published yet. Agreement on test bindings
+does not freeze identifiers or authorize durable retention
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
 

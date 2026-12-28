@@ -44,8 +44,12 @@ and [`draft-object-v0.md`](./formats/draft-object-v0.md):
   conformance suite
   ([`draft_object_v0_vectors.rs`](../crates/collective-object/tests/draft_object_v0_vectors.rs))
   strictly synchronized with the spec and vectors.
+- Keep the [public candidate verifier](./verifiers/public.mjs) independent.
+  Use only the published specifications, fixture tables and examples, and
+  Node.js 24 built-ins. Never import, generate from or invoke the Rust codecs.
 
 ```sh
+./tools/check-spec-conformance
 cargo test --locked -p collective-object
 ./tools/check
 ```

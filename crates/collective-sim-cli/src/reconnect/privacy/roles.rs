@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::Arc;
 
 use collective_host::{
-    AccessGrantBuilder, AnnounceRootRequest, AnnounceRootResponse, DraftAccessGrantBuilder,
-    GetObjectRequest, GetShardObjectsRequest, OP_ANNOUNCE_ROOT, OP_GET_OBJECT,
-    OP_GET_SHARD_OBJECTS, decode_shard_object_stream_frame, encode_shard_object_stream_frame,
+    AccessGrantBuilder, AnnounceRootRequest, AnnounceRootResponse, DagNode,
+    DraftAccessGrantBuilder, GetObjectRequest, GetShardObjectsRequest, OP_ANNOUNCE_ROOT,
+    OP_GET_OBJECT, OP_GET_SHARD_OBJECTS, decode_shard_object_stream_frame,
+    encode_shard_object_stream_frame,
 };
 use collective_object::{
-    AccessEnvelope, Cid, CompressionCodec, FormatPolicy, ManifestEntry, ObjectBounds, ObjectKey,
-    ObjectRef, ShardBounds, ShardFormat, ShardId, WriteEncryption, build_shard,
-    encode_access_envelope_object, encode_object, encode_object_ref,
+    AccessEnvelope, Cid, CompressionCodec, CoreFormat, FormatPolicy, ManifestEntry, ObjectBounds,
+    ObjectKey, ObjectRef, ShardBounds, ShardFormat, ShardId, WriteEncryption, build_shard,
+    encode_access_envelope_object,
 };
 use collective_runtime::{
     BoxFuture, Clock, CryptoRngStream, DeterministicRngExt, DurationNs, InstantNs, RngSource,
@@ -25,6 +26,7 @@ use collective_transport::{
 };
 
 use super::{Activity, Channels, Error, Evidence, Network, Notice, Rules, Statements, Window};
+use crate::dag_workload::encode_fixture_node;
 use crate::reconnect::evidence::{Change, peer};
 use crate::reconnect::network::{Connector, Contact, Service};
 use crate::reconnect::{CEDAR, END, FEED_ADDRESS, FORWARDER, LAST_ADDRESS, OLD_ADDRESS, TENANT};
@@ -58,7 +60,7 @@ fn edition(
 ) -> Result<(Edition, Objects), Error> {
     let mut objects = Objects::new();
     let bounds = &ObjectBounds::DRAFT_DEFAULT;
-    let mut write = |links: &[Cid], bytes: &[u8]| -> Result<ObjectRef, Error> {
+    let mut write = |node: DagNode| -> Result<ObjectRef, Error> {
         let key =
             (scope != ContactScope::PublicDirect).then(|| ObjectKey::from_array(rng.fill_array()));
         let encryption = match &key {
@@ -68,15 +70,7 @@ fn edition(
                 nonce: rng.fill_array(),
             },
         };
-        let (cid, raw) = encode_object(
-            links,
-            bytes,
-            CompressionCodec::NONE,
-            encryption,
-            bounds,
-            DRAFT,
-        )?
-        .into_parts();
+        let (cid, raw) = encode_fixture_node(&node, encryption)?.into_parts();
         objects.push((cid.clone(), Arc::from(raw)));
         Ok(match key {
             None => ObjectRef::public(cid),
@@ -86,16 +80,19 @@ fn edition(
             }
         })
     };
-    let child = write(&[], b"archive page")?;
-    let root = write(
-        std::slice::from_ref(child.cid()),
-        &encode_object_ref(&child),
-    )?;
+    let child = write(DagNode::leaf(b"archive page"))?;
+    let root = write(DagNode::branch([("page", child)]))?;
     let entry = if matches!(scope, ContactScope::Private(_)) {
         let recipient = ObjectKey::from_array(rng.fill_array());
         keys.push(recipient.clone());
         let slots = DraftAccessGrantBuilder::new([recipient]).build_slots(&root, rng)?;
-        let envelope = AccessEnvelope::new(root.cid().clone(), slots, vec![], None)?;
+        let envelope = AccessEnvelope::new_with_format(
+            CoreFormat::NamespacedV1,
+            root.cid().clone(),
+            slots,
+            vec![],
+            None,
+        )?;
         let (cid, raw) =
             encode_access_envelope_object(&envelope, CompressionCodec::NONE, bounds, DRAFT)?
                 .into_parts();

@@ -7,8 +7,8 @@ candidate protocol and storage changes are evaluated on paired simulation seeds
 
 ## Baselines
 
-All three active Stage 2 baselines were recorded from the untouched pre-sharding
-whole-DAG Stage 2 implementation (`simulator_version = "0.1.0"`) in canonical
+All three active Stage 2 baselines use namespaced draft entities and whole-DAG
+replication (`simulator_version = "0.1.0"`). The runner writes canonical
 sorted-key UTF-8 JSON with exact integer raw measurements, full per-seed
 duplicate-seed trace repeatability checks, and SHA-256 provenance hashes:
 
@@ -34,11 +34,57 @@ duplicate-seed trace repeatability checks, and SHA-256 provenance hashes:
   `pinned_eviction_count == 0`, and 100% duplicate-seed trace repeatability on
   every seed, scenario, and profile.
 
-### Stage 1 to Stage 2 Opening Speed continuity
+### Namespaced fixture re-baseline
+
+[Issue #418](https://github.com/timfpark/collective/issues/418) changes the
+fixture bytes, not the protocol. A [namespaced prefix](../../spec/formats/draft-entity-v0.md)
+adds 20 bytes to a page or book, 26 to a catalog and 24 to a DAG node
+before compression. The logical content is unchanged, but the CIDs,
+transfer times and cache hits can change. The manifests, profiles and
+seeds have the same hashes or values as before, so every metric carries
+`rebaseline_id: "draft-namespaced-v1-0x82"`. The [ledger](../HISTORY.md)
+starts new series at milestones 0005–0007 rather than reporting a protocol
+gain or loss across the boundary.
+
+For human review, these are the median wire bytes per useful byte,
+`0x81` to `0x82`. The ratios include the actual requests, retries and
+local reads, not a fixed surcharge per logical page.
+
+| Scenario | Direct | Simulated Tor | Dual |
+| --- | ---: | ---: | ---: |
+| `stage1-opening-speed` | 1.324 to 1.334 | 1.432 to 1.442 | Not run |
+| `stage2-edits-and-departures` | 1.673 to 1.764 | 1.749 to 1.848 | Not run |
+| `full-churn-edits-small-objects` | 1.800 to 1.823 | 2.198 to 2.222 | 1.751 to 1.771 |
+| `holdout-mobile-harsh-small-objects` | 1.834 to 1.834 | 2.075 to 2.071 | 1.664 to 1.686 |
+
+The paired audit also found higher costs. The following are the median
+**per-seed increases** classified as regressions by `compare`, not
+differences of the two medians. Traffic and storage are GB per useful GB.
+
+| Scenario | Profile | Increase |
+| --- | --- | --- |
+| `full-churn-edits-small-objects` | Direct | Traffic 1.5205 (2.5167 per day) |
+| `full-churn-edits-small-objects` | Dual | Traffic 0.6118 (1.0127 per day) |
+| `holdout-edit-offsets-shared-dag` | Direct | Traffic 0.6827 |
+| `holdout-mobile-harsh-small-objects` | Direct | Storage 0.4602 |
+| `holdout-mobile-harsh-small-objects` | Dual | Storage 0.3537 and read amplification 0.0515x |
+| `holdout-retirement-collect-unreferenced` | Direct | Storage 0.5237 |
+| `holdout-retirement-collect-unreferenced` | Dual | Storage 0.3177 |
+| `holdout-retirement-unpin-only` | Dual | Traffic 0.4340 |
+
+For each positive time or cost median, [thresholds.json](../thresholds.json)
+scales the old floor by `new median / old median`, rounding **down** to
+four significant digits. This preserves or tightens the relative margin
+for neutral refactors. Zero medians keep their absolute tolerances.
+Success and loss rates, worst-seed limits, changed-object counts, targets,
+practical effect sizes and safety rules keep their previous limits.
+
+### Historical Stage 1 to Stage 2 Opening Speed continuity
 
 The superseded Stage 1 baseline (`smoke-stage1.json`, preserved in Git history)
-covered only `stage1-opening-speed`. Recording Stage 2 `smoke.json` produced
-bit-for-bit identical trace fingerprints and Opening Speed measurements on
+covered only `stage1-opening-speed`. The
+[original Stage 2 recording](../records/0002-stage2-baseline.json)
+produced bit-for-bit identical trace fingerprints and Opening Speed measures on
 `stage1-opening-speed` across both `direct` and `tor`, confirming zero
 protocol or simulator drift during Stage 2 re-baselining:
 

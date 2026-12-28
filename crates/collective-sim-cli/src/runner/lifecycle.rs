@@ -9,11 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use collective_host::{
     DagNode, DagNodeEdit, EditDiff, EditError, EditOptions, Host, PublishAccessEnvelope, ReadError,
-    ReplicationError, RetireError, RetireOptions, decode_dag_node_object,
+    ReplicationError, RetireError, RetireOptions, decode_dag_node_for_ref,
 };
 use collective_object::{
-    Cid, FormatPolicy, ObjectBounds, ObjectKey, ObjectRef, decode_object_for_ref,
-    verify_and_decode_envelope,
+    Cid, FormatPolicy, ObjectBounds, ObjectKey, ObjectRef, verify_and_decode_envelope,
 };
 use collective_runtime::{
     CancellationToken, ChaCha20Rng, Clock, DeterministicRng, DurationNs, Either, InstantNs,
@@ -24,7 +23,7 @@ use collective_sim::{HostId, HostState, SimLocalStore, Simulator};
 use crate::config::{
     DagSpec, EditEventSpec, EditTargetSpec, HostSelectionSpec, ScenarioManifest, SleepOutageSpec,
 };
-use crate::dag_workload::{dag_leaves_under_prefix, mutate_dag_leaf_payload};
+use crate::dag_workload::{DAG_FORMAT, dag_leaves_under_prefix, mutate_dag_leaf_payload};
 use crate::experiment::Placement;
 use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, Stage2Observer,
@@ -975,15 +974,16 @@ pub(super) fn resolve_dag_leaf_path(
                     "internal error: DAG ancestor {cur_cid} missing from durable store at depth {depth}"
                 )));
             };
-            let decoded =
-                decode_object_for_ref(&current_ref, &raw, &bounds, policy).map_err(|e| {
-                    RunError::new(format!(
-                        "internal error: failed to decode DAG ancestor at depth {depth}: {e}"
-                    ))
-                })?;
-            let node = decode_dag_node_object(&decoded, &bounds, policy).map_err(|e| {
+            let (_, node) = decode_dag_node_for_ref(
+                DAG_FORMAT,
+                &current_ref,
+                &raw,
+                &bounds,
+                policy,
+            )
+            .map_err(|e| {
                 RunError::new(format!(
-                    "internal error: failed to decode DagNode at depth {depth}: {e}"
+                    "internal error: failed to decode DAG ancestor {cur_cid} at depth {depth}: {e}"
                 ))
             })?;
             match node {

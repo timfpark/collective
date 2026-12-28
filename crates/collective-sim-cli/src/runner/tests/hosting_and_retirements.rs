@@ -1227,9 +1227,12 @@ fn stage2_partial_retirement_prevents_rediscovery_reuses_slots_and_preserves_run
 fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_peer_io() {
     use collective_host::{
         CommitOptions, CommitParentRef, DagNode, DagNodeEdit, EditOptions, Host, HostCapabilities,
-        HostConfig as CollectiveHostConfig, ObjectEncryption, PublishOptions, RetireOptions,
+        ObjectEncryption, PublishOptions, RetireOptions,
     };
-    use collective_object::CompressionCodec;
+    use collective_object::{
+        COMMIT_V1, CompressionCodec, FormatPolicy, ObjectBounds, Schema, SerializationCodec,
+        decode_object_with_serialization,
+    };
     use collective_storage::LocalStore;
     use collective_transport::PeerId;
 
@@ -1243,7 +1246,7 @@ fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_pe
 
     let build_host = |ctx: &collective_sim::HostContext| {
         Arc::new(Host::new(
-            CollectiveHostConfig::new(PeerId::from_static(b"gc-sim-host")),
+            workload_host_config(PeerId::from_static(b"gc-sim-host")),
             HostCapabilities::new(
                 ctx.clock_arc(),
                 ctx.rng_source_arc(),
@@ -1307,9 +1310,8 @@ fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_pe
                 .unwrap();
 
             let (stray, stray_ref) = host_ref
-                .encode_object(
-                    &[],
-                    b"stray-sim-orphan",
+                .encode_dag_node(
+                    &DagNode::leaf(b"stray-sim-orphan"),
                     CompressionCodec::NONE,
                     ObjectEncryption::Public,
                 )
@@ -1343,6 +1345,29 @@ fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_pe
         })
         .unwrap()
     };
+
+    for (cid, expected) in [
+        (&r1_cid, collective_host::DAG_NODE_V1),
+        (&r2_cid, collective_host::DAG_NODE_V1),
+        (&shared_cid, collective_host::DAG_NODE_V1),
+        (&c1_cid, COMMIT_V1),
+        (&c2_cid, COMMIT_V1),
+    ] {
+        let raw = store.get_durable_object(cid).unwrap();
+        let decoded = decode_object_with_serialization(
+            cid,
+            &raw,
+            None,
+            SerializationCodec::DRAFT_NAMESPACED_V1,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap();
+        assert_eq!(
+            Schema::decode_prefix(decoded.entity_bytes()).unwrap().0,
+            expected
+        );
+    }
 
     // Crash and restart: stray stays deleted, opt-in history pin survives and still protects C1!
     let restarted_ctx = sim.crash_and_restart_host(host_id).unwrap();

@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collective_host::contact::{ContactBounds, Pool, SearchLimits};
-use collective_host::{
-    CachePolicy, Host, HostCapabilities, HostConfig, ObjectEncryption, PeerOrder,
+use collective_host::{CachePolicy, Host, HostCapabilities, PeerOrder};
+use collective_object::{
+    Cid, CompressionCodec, SerializationCodec, WriteEncryption, encode_object_with_serialization,
 };
-use collective_object::{Cid, CompressionCodec};
 use collective_runtime::{DurationNs, InstantNs, timeout};
 use collective_sim::{
     HostConfig as SimHostConfig, HostContext, HostId, NetworkProfile, Simulator, TraceFingerprint,
@@ -25,9 +25,10 @@ use collective_transport::{PeerId, PeerTransport, ReachabilityMode, TransportKin
 
 use crate::config::LoadedLinkProfile;
 use crate::fixture::{
-    BookDraft, Collection, CollectionDraft, CollectionPublishOptions, PublishedCollection,
-    encode_collection, publish_collection,
+    BookDraft, Collection, CollectionDraft, CollectionPublishOptions, LibraryEntity,
+    PublishedCollection, publish_collection,
 };
+use crate::runner::workload_host_config;
 use audit::{Audit, Traffic, Wire};
 pub(crate) use gate::execute as execute_evidence;
 use reader::{Hints, Read, Reader};
@@ -203,7 +204,7 @@ fn schedule(case: Case, pool: Pool) -> Vec<Visit> {
 
 fn host(ctx: &HostContext, transport: Arc<dyn PeerTransport>) -> Result<Host, Error> {
     let host = Host::new(
-        HostConfig::new(ctx.peer_id().clone())
+        workload_host_config(ctx.peer_id().clone())
             .with_peer_order(PeerOrder::Configured)
             .with_cache_policy(CachePolicy::OpportunisticDurable)
             .with_request_timeout(REQUEST_TIMEOUT)
@@ -281,19 +282,23 @@ async fn prepare(
         .with_book(book)
         .with_book(BookDraft::new("Atlas").with_page(7, b"North\n"));
     let mut edition =
-        publish_collection(&publisher, &draft, &CollectionPublishOptions::public()).await?;
+        publish_collection(&publisher, &draft, CollectionPublishOptions::public()).await?;
     if case == Case::InvalidLinks {
-        let payload = encode_collection(&Collection::new(edition.book_refs.clone()));
-        edition.root_ref = publisher
-            .write_object(
-                &[],
-                &payload,
-                CompressionCodec::NONE,
-                ObjectEncryption::Public,
-                true,
-            )
-            .await?
-            .object_ref;
+        let catalog = LibraryEntity::Collection(Collection::new(edition.book_refs.clone()));
+        let config = publisher.config();
+        let invalid = encode_object_with_serialization(
+            &[],
+            &catalog.payload()?,
+            SerializationCodec::DRAFT_NAMESPACED_V1,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &config.bounds,
+            config.policy,
+        )?;
+        edition.root_ref = invalid.public_ref();
+        publisher
+            .write_objects([invalid], std::slice::from_ref(edition.root_ref.cid()))
+            .await?;
     }
     audit::check_store(source.store(), Some(edition.root_ref.cid()))?;
     if case != Case::NoHolder {

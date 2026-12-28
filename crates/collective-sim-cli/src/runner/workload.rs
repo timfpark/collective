@@ -121,28 +121,29 @@ pub(super) fn publish_initial_dataset(
         DatasetSpec::Collection(col_spec) => {
             let fixture = build_collection_fixture(col_spec);
             let publish_options = match col_spec.publish_mode {
-                FixturePublishMode::Public => CollectionPublishOptions::public()
-                    .with_page_compression(col_spec.page_compression)
-                    .with_pin_roots(col_spec.pin_published_roots),
-                FixturePublishMode::Keyed => CollectionPublishOptions::keyed()
-                    .with_page_compression(col_spec.page_compression)
-                    .with_pin_roots(col_spec.pin_published_roots),
-                FixturePublishMode::KeyedEnvelope => {
-                    let keys = envelope_recipient_keys
-                        .expect("keyed_envelope keys created")
-                        .clone();
-                    CollectionPublishOptions::keyed_with_envelope(
-                        PublishAccessEnvelope::for_draft_recipients(keys),
+                FixturePublishMode::Public => CollectionPublishOptions::public(),
+                FixturePublishMode::Keyed | FixturePublishMode::KeyedEnvelope => {
+                    let envelope = (col_spec.publish_mode == FixturePublishMode::KeyedEnvelope)
+                        .then(|| {
+                            PublishAccessEnvelope::for_draft_recipients(
+                                envelope_recipient_keys
+                                    .expect("keyed_envelope keys created")
+                                    .clone(),
+                            )
+                        });
+                    CollectionPublishOptions::keyed(
+                        primary_pub.rng_source().crypto_stream("library-publish"),
+                        envelope,
                     )
-                    .with_page_compression(col_spec.page_compression)
-                    .with_pin_roots(col_spec.pin_published_roots)
                 }
-            };
+            }
+            .with_page_compression(col_spec.page_compression)
+            .with_pin_roots(col_spec.pin_published_roots);
             let draft_for_pub = fixture.draft.clone();
             let pub_host = Arc::clone(primary_pub);
             let published: PublishedCollection = sim
                 .block_on(async move {
-                    publish_collection(&pub_host, &draft_for_pub, &publish_options).await
+                    publish_collection(&pub_host, &draft_for_pub, publish_options).await
                 })?
                 .map_err(|err| {
                     RunError::new(format!(

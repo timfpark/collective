@@ -31,6 +31,7 @@ bytes. Verify the raw bytes first and match the object's own triple.
 Encode from the logical inputs, verify and decode, then re-encode.
 Require identical bytes, CIDs, fields and links. For `malformed`, check
 the first `expected_error`, including `step`, `fault` and all details.
+For `UnsupportedSchema`, pair its triple with the row's `cid`.
 `keyed: true` supplies a keyed caller reference. Only `bit-flip` has
 a mismatched digest. The over-limit counts and length intentionally
 end early: reject the bound before attempting to read the missing bytes.
@@ -70,7 +71,9 @@ or `incomplete` for a stopped walk. Keeping only `correction` still opens
 the corrected file. Keeping both commits independently or keeping `page`
 also retains the earlier edition.
 
-Run `cargo test --locked -p collective-object --lib candidate::` for
+From the repository root, run `./tools/check-spec-conformance` for the
+[independent Node.js verifier](../../verifiers/public.test.mjs) and
+`cargo test --locked -p collective-object --lib candidate::` for
 the [Rust examples](../../../crates/collective-object/src/candidate/vectors/history.rs)
 and the common suite. Independent qualification and a reviewed freeze
 are [separate gates](../../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
