@@ -3,12 +3,15 @@
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use async_io::block_on;
 use collective_storage::ProtectionError::*;
-use collective_storage::{CheckpointId, LookupToken, SealedInventory};
+use collective_storage::{
+    CheckpointId, LookupToken, MetadataNamespace, RecordContext, RecordKey, RecordPurpose,
+    SealedInventory, StoreRecord,
+};
 use futures_lite::{StreamExt, future};
 use rustix::process::geteuid;
 use serde::Serialize;
@@ -40,6 +43,7 @@ fn enrollment() -> LinuxEnrollment {
 enum Fault {
     #[default]
     None,
+    NonDumpableNative,
     WrongUser,
     WrongExecutable,
     DeletedExecutable,
@@ -50,6 +54,7 @@ enum Fault {
     Plain,
     Locked,
     ItemLocked,
+    AllowOnce,
     Denied,
     CancelPrompt,
     CancelSave,
@@ -58,6 +63,7 @@ enum Fault {
     WrongSession,
     IgnoreDelete,
     Relocked,
+    ItemChanged,
 }
 
 type Attributes = HashMap<String, String>;
@@ -78,6 +84,7 @@ struct State {
     items: Vec<Entry>,
     changes: Vec<VaultChange>,
     reads: usize,
+    checks: usize,
     lose_service_at: usize,
     confirmed_at: Option<usize>,
 }
@@ -114,12 +121,25 @@ impl Double {
 }
 
 impl login::Login for Double {
-    fn executable(&self, pid: u32) -> Access<PathBuf> {
+    fn process(&self, pid: u32, _enrollment: &LinuxEnrollment) -> Access<login::OwnerProcess> {
         assert_eq!(pid, 73);
         Ok(match self.0.lock().unwrap().fault {
-            Fault::WrongExecutable => "/other/keepassxc".into(),
-            Fault::DeletedExecutable => "/usr/bin/keepassxc (deleted)".into(),
-            _ => EXECUTABLE.into(),
+            Fault::WrongExecutable => login::OwnerProcess::Executable("/other/keepassxc".into()),
+            Fault::DeletedExecutable => {
+                login::OwnerProcess::Executable("/usr/bin/keepassxc (deleted)".into())
+            }
+            Fault::NonDumpableNative => {
+                login::OwnerProcess::NonDumpable(login::NonDumpableProcess {
+                    comm: "keepassxc".into(),
+                    uids: [geteuid().as_raw(); 4],
+                    ns_pids: Some(vec![pid]),
+                    argv0: b"keepassxc".to_vec(),
+                    resolved_argv0: None,
+                    cgroup: "0::/user.slice/user-1000.slice/app.slice/app-org.keepassxc.KeePassXC.scope\n".into(),
+                    enrolled_installed: true,
+                })
+            }
+            _ => login::OwnerProcess::Executable(EXECUTABLE.into()),
         })
     }
 
@@ -259,7 +279,41 @@ impl Peer {
                     }),
                     (COLLECTION, "Locked") => Value::from(state.fault == Fault::Locked),
                     ("org.freedesktop.Secret.Item", "Locked") => {
-                        Value::from(state.fault == Fault::ItemLocked)
+                        if state.fault == Fault::Denied {
+                            return vec![
+                                Message::error(&header, "org.freedesktop.DBus.Error.AccessDenied")
+                                    .unwrap()
+                                    .sender(OWNER)
+                                    .unwrap()
+                                    .build(&"sensitive provider diagnostic")
+                                    .unwrap(),
+                            ];
+                        }
+                        state.checks += 1;
+                        if state.checks == state.lose_service_at {
+                            state.fault = Fault::NewOwner;
+                        }
+                        let response =
+                            reply(request, Value::from(state.fault == Fault::ItemLocked));
+                        if state.fault == Fault::Relocked {
+                            let signal = Message::signal(ROOT, SERVICE, "CollectionChanged")
+                                .unwrap()
+                                .sender(OWNER)
+                                .unwrap()
+                                .build(&path(VAULT))
+                                .unwrap();
+                            return vec![signal, response];
+                        }
+                        if state.fault == Fault::ItemChanged {
+                            let signal = Message::signal(VAULT, COLLECTION, "ItemChanged")
+                                .unwrap()
+                                .sender(OWNER)
+                                .unwrap()
+                                .build(&path(target))
+                                .unwrap();
+                            return vec![signal, response];
+                        }
+                        return vec![response];
                     }
                     ("org.freedesktop.Secret.Item", "Label") => Value::from("Collective"),
                     ("org.freedesktop.Secret.Item", "Attributes") => {
@@ -392,17 +446,9 @@ impl Peer {
                 );
                 no_plain_key(&response, &entry.key);
                 state.reads += 1;
-                if state.reads == state.lose_service_at {
-                    state.fault = Fault::NewOwner;
-                }
-                if state.fault == Fault::Relocked {
-                    let signal = Message::signal(ROOT, SERVICE, "CollectionChanged")
-                        .unwrap()
-                        .sender(OWNER)
-                        .unwrap()
-                        .build(&path(VAULT))
-                        .unwrap();
-                    return vec![signal, response];
+                if state.fault == Fault::AllowOnce {
+                    // KeePassXC consumes a one-shot grant on GetSecret.
+                    state.fault = Fault::ItemLocked;
                 }
                 response
             }
@@ -630,14 +676,16 @@ fn loss_during_a_checkpoint_or_an_intervening_lock_permanently_closes_the_lease(
     let rows = SealedInventory::from([(LookupToken([0; 32]), Arc::from(vec![0; 1024 * 1024 + 1]))]);
     {
         let mut state = bus.0.lock().unwrap();
-        state.lose_service_at = state.reads + 3;
+        state.lose_service_at = state.checks + 3;
     }
     assert_eq!(lease.seal_checkpoint(id, &rows), Err(Unavailable.into()));
     bus.fault(Fault::None);
     assert_eq!(lease.recheck(), Err(Locked.into()));
     for (fault, expected) in [
         (Fault::Relocked, Locked),
+        (Fault::ItemChanged, Locked),
         (Fault::Locked, Locked),
+        (Fault::ItemLocked, Locked),
         (Fault::Denied, Denied),
         (Fault::WrongExecutable, Unsupported),
     ] {
@@ -647,4 +695,68 @@ fn loss_during_a_checkpoint_or_an_intervening_lock_permanently_closes_the_lease(
         bus.fault(Fault::None);
         assert_eq!(lease.recheck(), Err(Locked.into()));
     }
+}
+
+#[test]
+fn non_dumpable_owner_works_and_rechecks_do_not_repeat_dh_reads() {
+    let bus = Double::default();
+    bus.fault(Fault::NonDumpableNative);
+    let provider = bus.provider(true).unwrap();
+    let lease = provider.provision(None).unwrap();
+    let identity = lease.identity();
+    let (reads_after_provision, sessions_after_provision) = {
+        let state = bus.0.lock().unwrap();
+        (state.reads, state.sessions)
+    };
+    assert_eq!(reads_after_provision, 1);
+
+    let checkpoint = CheckpointId {
+        identity,
+        revision: 1,
+    };
+    let record = StoreRecord {
+        key: RecordKey::Metadata(MetadataNamespace::new("note"), b"hello".as_slice().into()),
+        value: b"world".as_slice().into(),
+    };
+    let token = lease.lookup_token(&record.key).unwrap();
+    let context = RecordContext {
+        checkpoint,
+        purpose: RecordPurpose::Metadata,
+        token,
+    };
+    let sealed = lease.seal(context, &record).unwrap();
+    let opened = lease.open(context, &sealed).unwrap();
+    assert!(opened.key == record.key);
+    assert!(opened.value == record.value);
+    let rows = SealedInventory::from([(token, sealed)]);
+    let proof = lease.seal_checkpoint(checkpoint, &rows).unwrap();
+    lease.verify_checkpoint(checkpoint, &rows, &proof).unwrap();
+    lease.recheck().unwrap();
+    {
+        let state = bus.0.lock().unwrap();
+        assert_eq!(state.reads, reads_after_provision);
+        assert_eq!(state.sessions, sessions_after_provision);
+    }
+
+    // Unlock reads the secret exactly once and uses lightweight checks thereafter.
+    let reopened = provider.unlock(identity).unwrap();
+    let (reads_after_unlock, sessions_after_unlock) = {
+        let state = bus.0.lock().unwrap();
+        (state.reads, state.sessions)
+    };
+    assert_eq!(reads_after_unlock, reads_after_provision + 1);
+    assert_eq!(sessions_after_unlock, sessions_after_provision + 1);
+    reopened
+        .verify_checkpoint(checkpoint, &rows, &proof)
+        .unwrap();
+    reopened.recheck().unwrap();
+    {
+        let state = bus.0.lock().unwrap();
+        assert_eq!(state.reads, reads_after_unlock);
+        assert_eq!(state.sessions, sessions_after_unlock);
+    }
+
+    // A one-shot "Allow Once" grant is consumed on GetSecret and fails immediately.
+    bus.fault(Fault::AllowOnce);
+    assert_eq!(provider.unlock(identity).err(), Some(Locked.into()));
 }

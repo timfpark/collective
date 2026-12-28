@@ -90,16 +90,23 @@ pub struct LinuxSecretService {
 
 impl LinuxSecretService {
     /// Read existing items only, without prompting or attempting an unlock.
+    /// Because KeePassXC keeps per-client item authorizations only in memory
+    /// per D-Bus connection, a fresh unattended process succeeds without
+    /// prompting only when the vault is already unlocked and KeePassXC's
+    /// "Confirm access to item" setting is disabled.
     #[cfg(target_os = "linux")]
     pub fn unattended(enrollment: LinuxEnrollment) -> Result<Self, LinuxCustodyError> {
         Self::connect(enrollment, Arc::new(login::LocalLogin), None)
     }
 
     /// Allow KeePassXC to request item authorization and to confirm changes.
-    /// Call `provision` or `retire` only on explicit user request. `confirm`
-    /// must return success only after the user saved, closed and reopened
-    /// the dedicated vault from disk. Return `Cancelled` if interrupted.
-    /// The callback receives no selectors, vault paths or key material.
+    /// When prompted, choose **Allow** (remember for the session), not
+    /// "Allow Once" (which KeePassXC consumes on read so the post-read lock
+    /// check fails immediately). Call `provision` or `retire` only on explicit
+    /// user request. `confirm` must return success only after the user saved,
+    /// closed and reopened the dedicated vault from disk. Return `Cancelled`
+    /// if interrupted. The callback receives no selectors, vault paths or key
+    /// material.
     #[cfg(target_os = "linux")]
     pub fn interactive(
         enrollment: LinuxEnrollment,
@@ -151,13 +158,12 @@ impl StoreKeyProvider for LinuxSecretService {
         // Never roll back a successful add. Only a new connection after
         // the disk round trip can prove the item matches the resident keys.
         confirm(VaultChange::Created)?;
-        self.lease(protection.identity())?.bind(protection)
+        self.lease(protection.identity())?
+            .verify_and_bind(protection)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
-        let lease = self.lease(identity)?;
-        let protection = lease.unlock(identity)?;
-        lease.bind(protection)
+        self.lease(identity)?.into_protection(identity)
     }
 
     fn retire(&self, obsolete: StoreIdentity) -> Result<()> {

@@ -27,22 +27,38 @@ still runs in memory. It does not enroll a vault or save a store.
    `unix:path=/run/user/1000/bus` for user 1000. Never supply a database
    file path, password or key. No alias, provider search or auto-start.
 
-Native, Nix and Snap installs require a visible canonical executable
-named `keepassxc`. Flatpak, AppImage, deleted executables and sessions
-where the owner cannot be verified through `/proc` are unsupported.
-The socket must belong to the user inside a user-owned `0700` directory.
-The socket itself may be `0666`.
+Native, Nix and Snap installs require an installed canonical executable
+named `keepassxc`. When `/proc/<pid>/exe` is readable (such as Snap
+builds), the adapter checks the running binary's canonical path and inode
+directly and rejects deleted binaries. Native and Nix KeePassXC release
+builds set `PR_SET_DUMPABLE=0`, making `/proc/<pid>/exe` unreadable
+(`EACCES`) even to same-UID processes; in that case the adapter verifies
+the installed enrolled executable on disk together with the owner's
+readable `/proc/<pid>` metadata (`Name`, all four `Uid` fields matching
+the owning account, same PID namespace via `NSpid`, `cmdline` `argv[0]`
+and cgroup). Flatpak, AppImage, deleted executables, cross-UID or setuid
+owners and sessions where `/proc` owner metadata cannot be verified are
+unsupported. The socket must belong to the user inside a user-owned
+`0700` directory. The socket itself may be `0666`.
 
 ## Confirm changes and reopen
 
 - Hold the account lock. Use `interactive` for explicit creation, rotation
-  or retirement. Grant access to the specific item in KeePassXC. The
-  confirmation callback must require **save, close and reopen from disk**
-  after each change, including a retried deletion. Cancel if unsure.
-  Secret Service cannot prove a disk save. The adapter checks the result
-  over a new connection, not the session that made the change.
-- `unattended` only reads previously provisioned items. The login session,
-  unlocked vault and authorization for repeated reads must already exist.
+  or retirement. When KeePassXC prompts to authorize access to the item,
+  choose **Allow** (remember for the session), not **Allow Once**:
+  KeePassXC consumes a one-shot grant during `GetSecret`, so the
+  immediate post-read lock check sees the item locked again and fails the
+  lease. The confirmation callback must require **save, close and reopen
+  from disk** after each change, including a retried deletion. Cancel if
+  unsure. Secret Service cannot prove a disk save. The adapter checks the
+  result over a new connection, not the session that made the change.
+- `unattended` only reads previously provisioned items. KeePassXC stores
+  per-client item authorizations only in memory per D-Bus connection
+  unique name and discards them on disconnect, so a fresh `unattended`
+  process cannot inherit an earlier interactive grant. Unattended access
+  succeeds without prompting only when the login session and vault are
+  already unlocked **and** KeePassXC's **Confirm access to item** setting
+  (under **Tools > Settings > Secret Service Integration**) is disabled.
   A required prompt or cold boot without unlock stops the operation.
   There is no boot helper. Neither mode asks for login credentials.
 

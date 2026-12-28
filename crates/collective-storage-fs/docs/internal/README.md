@@ -1,11 +1,17 @@
 # Account protection internals
 
 - [Linux provider](../../src/secret_service/mod.rs): [Check](../../src/secret_service/login.rs)
-  the local socket and executable. [Pin](../../src/secret_service/bus.rs)
-  the unique bus owner and recheck the enrolled collection without a
-  property cache. [Item operations](../../src/secret_service/items.rs)
-  use only that collection. Negotiate a fresh [encrypted transfer](../../src/secret_service/transfer.rs)
-  for each key. Never prompt during a recheck. See [setup](../external/linux.md).
+  the local socket and owner process (strict `/proc/<pid>/exe` inode check
+  when readable, or installed enrolled binary plus readable `/proc/<pid>`
+  status/cmdline/cgroup checks when `PR_SET_DUMPABLE=0` returns `EACCES`).
+  [Pin](../../src/secret_service/bus.rs) the unique bus owner and recheck
+  the enrolled collection without a property cache.
+  [Item operations](../../src/secret_service/items.rs) use only that
+  collection, negotiate a fresh [encrypted transfer](../../src/secret_service/transfer.rs)
+  for initial unlock and post-save persistence verification, and use
+  lightweight signal + owner/collection/item lock-state checks during
+  active operations without repeating `GetSecret` or prompting. See
+  [setup](../external/linux.md).
 - [macOS provider](../../src/keychain/mod.rs): [Build](../../build.rs)
   the [Swift bridge](../../../../platform/macos/Bridge.swift) into the
   caller, never a helper process. [SecItem](../../../../platform/macos/Keychain.swift)

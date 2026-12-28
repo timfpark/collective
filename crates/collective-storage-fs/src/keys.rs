@@ -179,6 +179,7 @@ impl SodiumProtection {
 
     // Bind a live item to this lease without caching the master or a separate
     // verifier. The first comparison also checks the persisted result of add.
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn require_reopen(
         mut self,
         load: impl Fn(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>
@@ -204,6 +205,33 @@ impl SodiumProtection {
         *slot = Some(Keys {
             material,
             access: Box::new(check),
+        });
+        Ok(self)
+    }
+
+    // Verify once that `load` reopens the exact resident derived keys without
+    // caching the master key, then bind `access` as the recurring lease check.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn verify_reopen_and_bind(
+        mut self,
+        load: impl FnOnce(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>,
+        access: impl Fn() -> Result<(), ProtectionError> + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let identity = self.identity;
+        let slot = self.keys.get_mut().map_err(|_| ProtectionError::Locked)?;
+        let Keys { material, .. } = slot.take().ok_or(ProtectionError::Locked)?;
+        access()?;
+        let fresh = Keys::load(identity, load)?;
+        let same = material.with(|resident| {
+            fresh.with(|current| resident.as_flattened().ct_eq(current.as_flattened()))
+        });
+        if !bool::from(same) {
+            return Err(ProtectionError::CannotVerifyStore.into());
+        }
+        access()?;
+        *slot = Some(Keys {
+            material,
+            access: Box::new(move |_| access().map_err(Into::into)),
         });
         Ok(self)
     }

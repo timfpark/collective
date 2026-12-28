@@ -137,12 +137,11 @@ impl Client {
             return Err(Denied);
         }
         let pid = credential("GetConnectionUnixProcessID")?;
-        if pid == 0
-            || self.login.executable(pid)?.as_os_str() != self.enrollment.executable.as_os_str()
-        {
+        if pid == 0 {
             return Err(Unsupported);
         }
-        Ok(())
+        let process = self.login.process(pid, &self.enrollment)?;
+        self.enrollment.verify_process(pid, self.uid, &process)
     }
 
     pub(super) fn collection(&self) -> &str {
@@ -255,22 +254,42 @@ impl Client {
             .add_arg(NAME)
             .map_err(failure)?
             .build();
-        Ok(Changes(Mutex::new([
-            self.signals(owner)?,
-            self.signals(collection)?,
+        Ok(Changes(Mutex::new(vec![
+            (self.signals(owner)?, Unavailable),
+            (self.signals(collection)?, Locked),
         ])))
     }
 }
 
-pub(super) struct Changes(Mutex<[MessageStream; 2]>);
+pub(super) struct Changes(Mutex<Vec<(MessageStream, ProtectionError)>>);
 
 impl Changes {
+    pub(super) fn watch_item(&self, client: &Client, item: &OwnedObjectPath) -> Access<()> {
+        let rule = MatchRule::builder()
+            .msg_type(message::Type::Signal)
+            .sender(client.owner.as_str())
+            .map_err(failure)?
+            .path(client.collection())
+            .map_err(failure)?
+            .interface(COLLECTION)
+            .map_err(failure)?
+            .add_arg_path(item.as_str())
+            .map_err(failure)?
+            .build();
+        let stream = client.signals(rule)?;
+        self.0
+            .lock()
+            .map_err(|_| Unavailable)?
+            .push((stream, Locked));
+        Ok(())
+    }
+
     pub(super) fn check(&self) -> Access<()> {
         let mut streams = self.0.lock().map_err(|_| Unavailable)?;
-        for (stream, error) in streams.iter_mut().zip([Unavailable, Locked]) {
+        for (stream, error) in streams.iter_mut() {
             match block_on(future::poll_once(stream.next())) {
                 None => {}
-                Some(Some(Ok(_))) => return Err(error),
+                Some(Some(Ok(_))) => return Err(*error),
                 Some(_) => return Err(Unavailable),
             }
         }

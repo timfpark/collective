@@ -2,6 +2,7 @@
 //! user to unlock unrelated vaults and never establishes absence here.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use collective_storage::ProtectionError::{
     CannotVerifyStore, Denied, IncompleteCreation, Locked, MissingKey, Unsupported,
@@ -182,17 +183,19 @@ impl Lease {
         })
     }
 
-    fn check(&self, id: StoreIdentity) -> Access<()> {
+    fn check(&self) -> Access<()> {
         self.changes.check()?;
-        if self.client.find(id)?.ok_or(MissingKey)? != self.item {
-            return Err(CannotVerifyStore);
-        }
+        self.client.verify()?;
         self.client.authorize(&self.item, false)?;
         self.changes.check()
     }
 
-    fn read(&self, id: StoreIdentity, key: &mut GenerationKey<'_>) -> Access<()> {
-        self.check(id)?;
+    fn watch_item(&self) -> Access<()> {
+        self.changes.watch_item(&self.client, &self.item)?;
+        self.check()
+    }
+
+    fn read(&self, key: &mut GenerationKey<'_>) -> Access<()> {
         self.client.with_session(|session, cipher| {
             let (path, iv, data, content): Secret =
                 self.client
@@ -202,27 +205,48 @@ impl Lease {
                 return Err(Unsupported);
             }
             cipher.decrypt(&iv, &data, key.as_bytes_mut())
-        })?;
-        self.client.verify()?;
-        self.client.authorize(&self.item, false)?;
-        self.changes.check()
+        })
     }
 
-    pub(super) fn unlock(&self, id: StoreIdentity) -> Result<SodiumProtection> {
-        SodiumProtection::unlock(id, |id, key| self.read(id, key), self.client.access())
+    pub(super) fn into_protection(self, id: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
+        let lease = Arc::new(self);
+        let reader = Arc::clone(&lease);
+        let checker = Arc::clone(&lease);
+        let protection =
+            SodiumProtection::unlock(id, move |_, key| reader.read(key), move || checker.check())?;
+        lease.watch_item()?;
+        Ok(Box::new(protection))
     }
 
-    pub(super) fn bind(self, protection: SodiumProtection) -> Result<Box<dyn StoreProtection>> {
-        let checked = protection.require_reopen(move |id, key| self.read(id, key))?;
+    pub(super) fn verify_and_bind(
+        self,
+        protection: SodiumProtection,
+    ) -> Result<Box<dyn StoreProtection>> {
+        let lease = Arc::new(self);
+        let reader = Arc::clone(&lease);
+        let checker = Arc::clone(&lease);
+        let checked = protection
+            .verify_reopen_and_bind(move |_, key| reader.read(key), move || checker.check())?;
+        lease.watch_item()?;
         Ok(Box::new(checked))
     }
 
-    pub(super) fn delete(&self, id: StoreIdentity) -> Result<()> {
-        drop(self.unlock(id)?);
-        self.check(id)?;
-        let prompt: OwnedObjectPath = self.client.call(self.item.as_str(), ITEM, "Delete", &())?;
+    pub(super) fn delete(self, id: StoreIdentity) -> Result<()> {
+        let lease = Arc::new(self);
+        let reader = Arc::clone(&lease);
+        let checker = Arc::clone(&lease);
+        drop(SodiumProtection::unlock(
+            id,
+            move |_, key| reader.read(key),
+            move || checker.check(),
+        )?);
+        lease.check()?;
+        let prompt: OwnedObjectPath =
+            lease
+                .client
+                .call(lease.item.as_str(), ITEM, "Delete", &())?;
         if prompt.as_str() != "/" {
-            self.client.prompt(&prompt)?;
+            lease.client.prompt(&prompt)?;
         }
         Ok(())
     }
