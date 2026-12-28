@@ -9,7 +9,7 @@ use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, MetricDirection, MetricUnit, PairedTest,
     RawMetricKind, RawPerSeedValues, paired_raw_statistics,
 };
-use crate::filesystem::corpus::{Case, MIB, chunks, graph::Profile, sizes};
+use crate::filesystem::corpus::{Case, MIB, chunks, combined, graph::Profile, sizes};
 use crate::scorecard::LatencyMetricSummary;
 
 pub(super) fn field<'a>(value: &'a Json, key: &str) -> Result<&'a Json, Error> {
@@ -99,7 +99,16 @@ impl Sample {
                         .id(),
                     )
                 }
-                _ => (text(control, "policy")?, Profile::Trees(None).id()),
+                Case::Trees => (text(control, "policy")?, Profile::Trees(None).id()),
+                Case::Combined => {
+                    let policy = text(control, "policy")?;
+                    if layouts.len() != combined::ARMS.len() || combined::ARMS[index].id() != policy
+                    {
+                        return Err("combined policy drift".into());
+                    }
+                    (policy, Profile::Flat.id())
+                }
+                _ => return Err("unexpected filesystem evidence case".into()),
             };
             self.controls.insert(policy.into(), reference);
             for checkpoint in list(control, "checkpoints")? {

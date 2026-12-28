@@ -10,7 +10,7 @@ use std::sync::Arc;
 use collective_sim::Simulator;
 use collective_transport::DEFAULT_CALL_TIMEOUT;
 
-use super::{Answer, Error, Plan, Profile, RETRIES, Run, Sample, run};
+use super::{Answer, Error, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
 use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
 use crate::filesystem::{COHORT, Links, PROFILES};
@@ -65,13 +65,21 @@ fn costs(samples: &[&Sample]) -> Json {
         ("reply_bytes_per_useful_byte", per_byte(rx)),
         ("wire_bytes_per_useful_byte", per_byte(tx + rx)),
     ]);
-    if matches!(samples[0].profile, Profile::Sizes(..))
+    if matches!(samples[0].case, Case::Sizes | Case::Combined)
         && let Json::Object(fields) = &mut result
     {
         let metadata_requests = sum(|s| s.metadata_requests);
         let metadata_tx = sum(|s| s.metadata_request_bytes);
         let leaves = sum(|s| s.leaf_payload_bytes);
         let body = sum(|s| s.remote_body_bytes);
+        if samples[0].case == Case::Combined {
+            let directory = sum(|s| s.directory_requests);
+            fields.insert("directory_requests".into(), Json::uint(directory));
+            fields.insert(
+                "file_metadata_requests".into(),
+                Json::uint(metadata_requests - directory),
+            );
+        }
         fields.extend([
             ("metadata_requests".into(), Json::uint(metadata_requests)),
             ("metadata_request_bytes".into(), Json::uint(metadata_tx)),
@@ -315,6 +323,7 @@ pub(in crate::filesystem::corpus) fn measure(
         mut controls,
     } = corpus;
     let label = match case {
+        Case::Combined => "composition only, not single-factor evidence",
         Case::Trees => "file trees",
         Case::Sizes => "inline cutoffs and chunk targets",
         _ => "flat control",
@@ -328,13 +337,13 @@ pub(in crate::filesystem::corpus) fn measure(
     if case == Case::Sizes {
         results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
     }
-    if matches!(case, Case::Trees | Case::Sizes) {
+    if matches!(case, Case::Trees | Case::Sizes | Case::Combined) {
         let mut layouts = Vec::new();
         for control in controls {
             text.push_str(&control.report.summary);
             let profiles = if control.report.passed {
                 paired(
-                    Plan::new(requests.clone(), control.graphs)?,
+                    Plan::new(case, requests.clone(), control.graphs)?,
                     seeds,
                     links,
                     &mut text,
@@ -351,7 +360,7 @@ pub(in crate::filesystem::corpus) fn measure(
     } else {
         let control = controls.pop().ok_or("missing flat control")?;
         let profiles = paired(
-            Plan::new(requests, control.graphs)?,
+            Plan::new(case, requests, control.graphs)?,
             seeds,
             links,
             &mut text,

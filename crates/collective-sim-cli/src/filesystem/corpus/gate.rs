@@ -66,6 +66,7 @@ impl Trial {
         [
             Self::Files(Case::Sizes),
             Self::Files(Case::Trees),
+            Self::Files(Case::Combined),
             Self::Directory(Case::Quick),
         ]
         .into_iter()

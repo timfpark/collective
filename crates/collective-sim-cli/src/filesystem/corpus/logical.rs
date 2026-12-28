@@ -107,7 +107,7 @@ impl Node {
     }
 }
 
-/// One root-entry change per checkpoint. Splice offsets address the parent,
+/// One entry change per checkpoint. Splice offsets address the parent,
 /// not the original import. A zero-length removal inserts; empty text deletes.
 #[derive(Clone, Copy)]
 pub(super) enum Edit {
@@ -208,12 +208,16 @@ impl Image {
     }
 
     pub fn edit(&self, edit: Edit) -> Result<Self, Error> {
-        let Self::Tree(rows) = self else {
-            return Err("cannot edit a generated catalog".into());
+        self.edit_with_seed(edit, DATA_SEED)
+    }
+
+    pub fn edit_with_seed(&self, edit: Edit, seed: u64) -> Result<Self, Error> {
+        let mut rows = match self {
+            Self::Tree(rows) => rows.clone(),
+            Self::Catalog(_) => self.entries().collect(),
         };
-        let mut rows = rows.clone();
         let (name, value) = match edit {
-            Edit::Create(path, source) => (path, source.node()),
+            Edit::Create(path, source) => (path, source.node_with_seed(seed)),
             Edit::Remove(path) => {
                 rows.remove(path).ok_or("cannot remove absent entry")?;
                 return Ok(Self::Tree(rows));
@@ -233,12 +237,24 @@ impl Image {
                     .checked_add(remove)
                     .filter(|&n| n <= file.len())
                     .ok_or("splice outside file")?;
-                let mut bytes = file.range(0..offset).into_owned();
-                for _ in 0..copies {
-                    bytes.extend_from_slice(insert.as_bytes());
+                // Keep the repeated capacity probe compact across append/undo.
+                if let Content::Fill(byte, length) = file
+                    && insert.bytes().all(|b| b == byte)
+                {
+                    let size = insert
+                        .len()
+                        .checked_mul(copies)
+                        .and_then(|n| n.checked_add(length - remove))
+                        .ok_or("splice length overflow")?;
+                    (path, Node::File(Content::Fill(byte, size)))
+                } else {
+                    let mut bytes = file.range(0..offset).into_owned();
+                    for _ in 0..copies {
+                        bytes.extend_from_slice(insert.as_bytes());
+                    }
+                    bytes.extend_from_slice(&file.range(end..file.len()));
+                    (path, Node::file(bytes))
                 }
-                bytes.extend_from_slice(&file.range(end..file.len()));
-                (path, Node::file(bytes))
             }
         };
         if rows.insert(name.into(), value).is_some() {

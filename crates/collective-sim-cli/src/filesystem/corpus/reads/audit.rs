@@ -3,19 +3,24 @@
 //! the reader's lookups (including hits) and the simulator's decoded calls.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
+use collective_fs::draft::catalog::{FANOUT, PAGE_SIZE};
 use collective_fs::draft::directory::{Directory, EntryKind};
 use collective_fs::draft::reader::{ReadError as FsError, Reader};
-use collective_host::ReadError;
+use collective_host::{PeerClientError, ReadError};
 use collective_object::{Cid, ObjectRef};
+use collective_transport::TransportError;
 
-use super::{Answer, Error, Graph, Objects, Op, RETRIES, Request, Sample, Session, Target};
-use crate::filesystem::corpus::graph::{Profile, reader_answer};
+use super::{Answer, Error, Fault, Graph, Objects, Op, RETRIES, Request, Sample, Session, Target};
+use crate::filesystem::corpus::combined;
+use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
 use crate::filesystem::{DRAFT, Lookup};
 
 pub(super) struct Access {
     profile: Profile,
-    cids: Vec<Cid>,
+    pub(super) cids: Vec<Cid>,
+    directory_count: usize,
     metadata_count: usize,
     inline_bytes: usize,
     leaf_lengths: Vec<u64>,
@@ -30,8 +35,78 @@ impl Request {
     }
 }
 
+impl combined::Directory {
+    /// Select the pages covering these ranks from a full traversal in
+    /// preorder. This depends on left packing, not the reader's fence search.
+    fn proof(&self, ranks: Range<usize>, output: &mut Vec<Cid>) -> Result<(), Error> {
+        let mut capacity = PAGE_SIZE;
+        while capacity < self.entries.len() {
+            capacity *= FANOUT;
+        }
+        let mut pending = vec![(0, capacity)];
+        for cid in &self.pages {
+            let (start, size) = pending.pop().ok_or("extra ordered page")?;
+            if start < ranks.end && start + size > ranks.start {
+                output.push(cid.clone());
+            }
+            if size > PAGE_SIZE {
+                let span = size / FANOUT;
+                for i in (0..FANOUT).rev() {
+                    let child = start + i * span;
+                    if child < self.entries.len() {
+                        pending.push((child, span));
+                    }
+                }
+            }
+        }
+        if !pending.is_empty() {
+            return Err("incomplete ordered directory".into());
+        }
+        Ok(())
+    }
+}
+
 impl Access {
-    pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
+    fn ordered_path(
+        graph: &Graph,
+        request: &Request,
+    ) -> Result<(Vec<Cid>, Option<FileLayout>), Error> {
+        let mut child = graph.root.clone();
+        let mut cids = Vec::new();
+        let mut components = request.path.split_terminator('/').peekable();
+        while let Some(name) = components.next() {
+            let dir = combined::Directory::load(graph, &child)?;
+            let rank = dir.entries.partition_point(|e| e.name.as_str() < name);
+            let Some(entry) = dir.entries.get(rank).filter(|e| e.name == name) else {
+                if components.peek().is_some() || request.expected != Answer::Absent {
+                    return Err(format!("missing ordered entry {name}").into());
+                }
+                // In a gap both neighbors are required, even across leaves.
+                dir.proof(rank.saturating_sub(1)..rank + 1, &mut cids)?;
+                return Ok((cids, None));
+            };
+            dir.proof(rank..rank + 1, &mut cids)?;
+            child = entry.child.clone();
+            if entry.kind == EntryKind::File {
+                if components.peek().is_some() {
+                    return Err("file used as an ordered ancestor".into());
+                }
+                cids.push(child.cid().clone());
+                return Ok((cids, Some(graph.file_layout(&child)?)));
+            }
+        }
+        let dir = combined::Directory::load(graph, &child)?;
+        let Op::List(limit) = request.op else {
+            return Err("expected a directory listing".into());
+        };
+        dir.proof(0..limit.unwrap_or(dir.entries.len()).max(1), &mut cids)?;
+        Ok((cids, None))
+    }
+
+    fn flat_path(
+        graph: &Graph,
+        request: &Request,
+    ) -> Result<(Vec<Cid>, Option<FileLayout>), Error> {
         let mut child = graph.root.clone();
         let mut cids = vec![child.cid().clone()];
         let mut file = None;
@@ -50,6 +125,16 @@ impl Access {
                 file = Some(graph.file_layout(&child)?);
             }
         }
+        Ok((cids, file))
+    }
+
+    pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
+        let (mut cids, file) = if graph.profile == Profile::Combined {
+            Self::ordered_path(graph, request)?
+        } else {
+            Self::flat_path(graph, request)?
+        };
+        let directory_count = cids.len() - usize::from(file.is_some());
         let mut metadata_count = cids.len();
         let mut inline_bytes = 0;
         let mut leaf_lengths = Vec::new();
@@ -100,6 +185,7 @@ impl Access {
         Ok(Self {
             profile: graph.profile,
             cids,
+            directory_count,
             metadata_count,
             inline_bytes,
             leaf_lengths,
@@ -113,6 +199,7 @@ impl Session {
         target: &Target,
         objects: &Objects,
         cached: &[Cid],
+        fault: Option<Fault>,
     ) -> Result<Sample, Error> {
         let access = target.access.as_ref().ok_or("unsupported control")?;
         let mut held: BTreeSet<_> = cached.iter().cloned().collect();
@@ -124,18 +211,48 @@ impl Session {
         let transport = self.ctx.transport();
         let root = ObjectRef::public(access.cids[0].clone());
         let source = self.clone();
-        let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
-            .with_file_schema(access.profile.file_schema());
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
-        let result = reader_answer(&mut reader, access.profile, &request.path, &request.op).await;
+        let result = if access.profile == Profile::Combined {
+            combined::answer(root, &request.path, &request.op, async move |cid| {
+                source.fetch(cid).await
+            })
+            .await
+        } else {
+            let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
+                .with_file_schema(access.profile.file_schema());
+            reader_answer(&mut reader, access.profile, &request.path, &request.op).await
+        };
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
         let lookups = self.log.take_lookups();
         let requests = self.log.take_requests(&self.ctx, self.transport)?;
         if retained && (before != after || !requests.is_empty() || result.is_err()) {
             return Err("fully retained operation failed or used the network".into());
+        }
+        if let Some(fault) = fault {
+            let Some(FsError::Fetch {
+                cid,
+                source: ReadError::FetchFailed { last_error, .. },
+            }) = result
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<FsError<ReadError>>())
+            else {
+                return Err(format!("expected {fault:?} archive fetch failure").into());
+            };
+            if Some(cid) != access.cids.last()
+                || !matches!(
+                    (fault, last_error),
+                    (
+                        Fault::Missing,
+                        PeerClientError::Transport(TransportError::NotFound)
+                    ) | (Fault::Corrupt, PeerClientError::IntegrityMismatch { .. })
+                )
+            {
+                return Err(format!("wrong archive failure at {cid}: {last_error}").into());
+            }
         }
 
         let mut useful_bytes = 0;
@@ -156,7 +273,7 @@ impl Session {
             },
         };
         let mut sample = Sample {
-            profile: access.profile,
+            case: target.case,
             start_ns,
             elapsed_ns,
             failure,
@@ -169,6 +286,7 @@ impl Session {
             metadata_objects: 0,
             metadata_bytes: 0,
             metadata_requests: 0,
+            directory_requests: 0,
             metadata_request_bytes: 0,
             metadata_reply_bytes: 0,
             inline_payload_bytes: 0,
@@ -179,6 +297,9 @@ impl Session {
             useful_bytes,
         };
         sample.audit(access, objects, &mut held, &lookups)?;
+        if fault == Some(Fault::Corrupt) && sample.corrupt_rejections != 1 {
+            return Err("corrupt archive reply was not rejected exactly once".into());
+        }
         if store.live_object_cids() != held || store.durable_object_cids() != held {
             return Err("reader retained more or less than the verified path".into());
         }
@@ -231,6 +352,9 @@ impl Sample {
             }
             self.local_hits += telemetry.local_hits;
             self.corrupt_rejections += telemetry.corrupt_rejections;
+            if i < access.directory_count {
+                self.directory_requests += lookup.attempts;
+            }
             if i < access.metadata_count {
                 self.metadata_requests += lookup.attempts;
                 self.metadata_request_bytes += lookup.request_bytes;

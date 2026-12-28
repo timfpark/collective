@@ -98,7 +98,15 @@ pub struct Reader<F> {
 pub enum Edit {
     Insert(DirectoryEntry),
     Remove(String),
-    Rename { from: String, to: String },
+    Rename {
+        from: String,
+        to: String,
+    },
+    /// Update an existing file without changing its name or kind.
+    ReplaceFile {
+        name: String,
+        child: ObjectRef,
+    },
 }
 
 impl<F, B, E> Reader<F>
@@ -209,7 +217,7 @@ where
         };
         match &edit {
             Edit::Insert(entry) => check(&entry.name),
-            Edit::Remove(name) => check(name),
+            Edit::Remove(name) | Edit::ReplaceFile { name, .. } => check(name),
             Edit::Rename { from, to } => check(from).and_then(|()| check(to)),
         }
         .map_err(ReadError::InvalidPath)?;
@@ -234,6 +242,18 @@ where
             Edit::Rename { from, to } => {
                 let i = position(&current, &entries, &from)?;
                 entries[i].name = to;
+            }
+            Edit::ReplaceFile { name, child } => {
+                let i = position(&current, &entries, &name)?;
+                let entry = &mut entries[i];
+                if entry.kind != EntryKind::File {
+                    return Err(ReadError::WrongKind {
+                        cid: entry.child.cid().clone(),
+                        expected: EntryKind::File,
+                        declared: entry.kind,
+                    });
+                }
+                entry.child = child;
             }
         }
         self.work.peak_edit_entries = self.work.peak_edit_entries.max(buffered + entries.len());

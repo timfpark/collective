@@ -9,14 +9,17 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use collective_host::CachePolicy;
+use collective_host::{CachePolicy, GetObjectRequest, OP_GET_OBJECT};
 use collective_object::Cid;
-use collective_sim::{HostConfig, Simulator, TraceFingerprint};
+use collective_sim::{
+    FaultCallContext, FaultDecision, HostConfig, HostId, NetworkFaultHook, SimFaultAction,
+    Simulator, TraceFingerprint,
+};
 use collective_storage::LocalStore;
-use collective_transport::TransportKind;
+use collective_transport::{TransportError, TransportKind};
 
-use super::graph::{Graph, Objects, Profile};
-use super::{Answer, Error, Op, READER_BUDGET, Request, WINDOW};
+use super::graph::{Graph, Objects};
+use super::{Answer, Case, Error, Fault, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
 pub(crate) use report::execute;
@@ -26,6 +29,7 @@ const RETRIES: u32 = 1;
 const CACHE: CachePolicy = CachePolicy::OpportunisticDurable;
 
 struct Target {
+    case: Case,
     request: Request,
     parent_listing: usize,
     access: Option<Access>,
@@ -34,6 +38,8 @@ struct Target {
 impl Request {
     pub(super) fn kind(&self) -> &'static str {
         match (&self.op, &self.expected) {
+            (Op::Lookup, Answer::Absent) if self.fault.is_some() => "missing_proof",
+            (Op::Lookup, _) if self.fault.is_some() => "missing_file",
             (Op::Lookup, Answer::Absent) => "lookup_miss",
             (Op::Lookup, _) => "path_hit",
             (Op::List(Some(_)), _) => "first_listing",
@@ -52,7 +58,7 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(requests: Vec<Request>, graphs: Vec<Option<Graph>>) -> Result<Self, Error> {
+    fn new(case: Case, requests: Vec<Request>, graphs: Vec<Option<Graph>>) -> Result<Self, Error> {
         // Even the cache-priming operations have answers frozen by FSX-01.
         let listings: BTreeMap<_, _> = requests
             .iter()
@@ -71,6 +77,7 @@ impl Plan {
                 .map(|graph| Access::plan(graph, &request))
                 .transpose()?;
             targets.push(Target {
+                case,
                 request,
                 parent_listing,
                 access,
@@ -87,7 +94,7 @@ impl Plan {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Sample {
-    profile: Profile,
+    case: Case,
     start_ns: u64,
     elapsed_ns: u64,
     failure: Option<String>,
@@ -100,6 +107,7 @@ struct Sample {
     metadata_objects: u64,
     metadata_bytes: u64,
     metadata_requests: u64,
+    directory_requests: u64,
     metadata_request_bytes: u64,
     metadata_reply_bytes: u64,
     inline_payload_bytes: u64,
@@ -133,15 +141,22 @@ async fn visit(
     let target = &plan.targets[index];
     let listing = &plan.targets[target.parent_listing];
     let objects = &plan.objects;
-    let one_shot = cold.measure(target, objects, &[]).await?;
-    let cold_list = browse.measure(listing, objects, &[]).await?;
+    let one_shot = cold
+        .measure(target, objects, &[], target.request.fault)
+        .await?;
+    let cold_list = browse.measure(listing, objects, &[], None).await?;
     // Do not label a subsequent attempt "warm" if its prerequisite failed.
     let mut after_listing = None;
     let mut repeat = None;
     if cold_list.failure.is_none() {
-        let open = browse.measure(target, objects, &cold_list.lookups).await?;
+        let open = browse
+            .measure(target, objects, &cold_list.lookups, None)
+            .await?;
         if open.failure.is_none() {
-            repeat = Some(browse.measure(target, objects, &open.lookups).await?);
+            // A complete listing can also have retained sibling pages that
+            // the target's point proof never needed.
+            let held = [cold_list.lookups.as_slice(), &open.lookups].concat();
+            repeat = Some(browse.measure(target, objects, &held, None).await?);
         }
         after_listing = Some(open);
     }
@@ -151,6 +166,30 @@ async fn visit(
         after_listing,
         repeat,
     })
+}
+
+/// Fail the same logical step in each layout, not the same call ordinal.
+/// The browsing reader and subsequent retained read stay fault-free.
+struct LastObjectFault {
+    reader: HostId,
+    cid: Cid,
+    fault: Fault,
+}
+
+impl NetworkFaultHook for LastObjectFault {
+    fn on_call(&self, call: &FaultCallContext) -> FaultDecision {
+        if call.from_host == self.reader
+            && call.op == OP_GET_OBJECT
+            && GetObjectRequest::decode(&call.payload).is_ok_and(|r| r.cid() == &self.cid)
+        {
+            FaultDecision::Inject(match self.fault {
+                Fault::Missing => SimFaultAction::Fail(TransportError::NotFound),
+                Fault::Corrupt => SimFaultAction::bit_flip(0, 1),
+            })
+        } else {
+            FaultDecision::PassThrough
+        }
+    }
 }
 
 fn run(
@@ -183,13 +222,24 @@ fn run(
     };
     let mut visits = Vec::new();
     for (index, target) in plan.targets.iter().enumerate() {
-        if target.access.is_none() {
+        let Some(access) = &target.access else {
             visits.push(Visit::default());
             continue;
-        }
+        };
         let cold = session(sim)?;
         let browse = session(sim)?;
         let ids = [cold.ctx.host_id(), browse.ctx.host_id()];
+        let hook = target.request.fault.map(|fault| {
+            sim.add_fault_hook(Arc::new(LastObjectFault {
+                reader: ids[0],
+                cid: access
+                    .cids
+                    .last()
+                    .expect("verified path includes root")
+                    .clone(),
+                fault,
+            }))
+        });
         let data = Arc::clone(plan);
         let result = sim.block_on(async move {
             let result = visit(&data, index, &cold, &browse).await;
@@ -197,6 +247,9 @@ fn run(
             browse.reader.shutdown();
             result
         })?;
+        if hook.is_some_and(|id| !sim.remove_fault_hook(id)) {
+            return Err("lost archive fault hook".into());
+        }
         visits.push(result.map_err(|e| format!("request {index} '{}': {e}", target.request.path))?);
         for id in ids {
             sim.depart_host(id)?;

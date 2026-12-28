@@ -71,8 +71,8 @@ explicit draft permission. It is not for durable data or real secrets.
 
 ## Experimental inline cutoffs
 
-For the [sizing comparison](../../../collective-sim-cli/docs/external/filesystem-sizes.md)
-only, use `FileSchema::Inline1KiB` or `FileSchema::Inline16KiB` to build
+For the [sizing comparison](../../../collective-sim-cli/docs/external/filesystem-sizes.md),
+use `FileSchema::Inline1KiB` or `FileSchema::Inline16KiB` to build
 and decode [separate file versions](../../../../spec/formats/draft-file-cutoffs-v0.md).
 Select that same schema with `Reader::with_file_schema`. The ordinary
 `File` constructors, `File::decode`, path reader and snapshot builder
@@ -86,7 +86,12 @@ whole leaf occurrences without altering the old index. Retain the data
 objects as well as `nodes()`. Use `Reader::read_indexed` with the same
 [grouping policy](../../../../spec/formats/draft-file-index-v0.md) and a
 range or `None` for the whole file. Ordinary reads, snapshots and the
-preview still use `file` v1 with its 256-part limit.
+preview still use `file` v1 with its 256-part limit. In the
+[combined simulation](../../../collective-sim-cli/docs/external/filesystem-experiment.md#combined-public-tree),
+use inline `file` v3 through 16 KiB and an anchored index above it.
+After catalog lookup, pass the reference and its verified
+`IndexNode::decode_root` result to `Reader::read_indexed_root` to avoid
+fetching the root twice.
 
 ## Directory experiments
 
@@ -104,7 +109,8 @@ boundary as the path reader above.
   [prefix layout](../../../../spec/formats/draft-prefix-directory-v0.md)
   reads all buckets and sorts by name before the first window. Keep
   the cursor with its original snapshot.
-- `edit` stages an insertion, deletion or rename against that edition.
+- `edit` stages an insertion, deletion, rename or replacement of an
+  existing file reference against that edition.
   Keep the new pages and their referenced children to reopen the new root.
   The prefix writer rejects more than 256 names on one 15-bit route.
   No operation publishes data or reads a file body.

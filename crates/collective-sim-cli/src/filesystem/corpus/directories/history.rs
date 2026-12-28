@@ -18,7 +18,10 @@ use super::{
 type Snapshot = Graph<Layout>;
 type Row = (String, Node);
 
-fn store_batch(store: &mut Objects, batch: Vec<EncodedObject>) -> Result<ObjectRef, Error> {
+pub(in crate::filesystem::corpus) fn store_batch(
+    store: &mut Objects,
+    batch: Vec<EncodedObject>,
+) -> Result<ObjectRef, Error> {
     let root = batch.last().ok_or("empty directory batch")?.public_ref();
     for object in batch {
         let (cid, raw) = object.into_parts();
@@ -40,6 +43,18 @@ pub(in crate::filesystem::corpus) fn build(
             objects: graph.objects,
         });
     }
+    build_with(layout, layout, rows, reverse, |store, name, node| {
+        Profile::Flat.entry(store, name, node)
+    })
+}
+
+pub(in crate::filesystem::corpus) fn build_with<P>(
+    profile: P,
+    layout: Layout,
+    rows: impl Iterator<Item = Row>,
+    reverse: bool,
+    mut file: impl FnMut(&mut Objects, String, Node) -> Result<DirectoryEntry, Error>,
+) -> Result<Graph<P>, Error> {
     let mut store = Objects::new();
     let mut directories = BTreeMap::from([(String::new(), Vec::new())]);
     for (path, node) in rows {
@@ -49,7 +64,7 @@ pub(in crate::filesystem::corpus) fn build(
                 directories.entry(path).or_default();
             }
             Node::File(_) => {
-                let entry = Profile::Flat.entry(&mut store, name.into(), node)?;
+                let entry = file(&mut store, name.into(), node)?;
                 directories.entry(parent.into()).or_default().push(entry);
             }
         }
@@ -61,7 +76,7 @@ pub(in crate::filesystem::corpus) fn build(
         }
         let child = store_batch(&mut store, layout.encode(entries, DRAFT)?)?;
         if path.is_empty() {
-            return Graph::reachable(layout, child, store);
+            return Graph::reachable(profile, child, store);
         }
         let (parent, name) = split(&path);
         directories

@@ -23,6 +23,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `hybrid` | [Check incremental rechunking](#incremental-rechunking) on overlapping and reordered edits, shifted repeats, undo and 32 prepend/delete cycles. |
 | `sizes` | [Compare chunk targets and inline cutoffs](./filesystem-sizes.md) across the same edits, page sizes and 64 KiB ranges. |
 | `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
+| `combined` | [Check one composition](./filesystem-experiment.md#combined-public-tree) across nested edits, inline transitions, 256/257 names and parts, and retained citations. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
 repeated bytes are hashed in batches. The [snapshot builder](../../../collective-fs/docs/external/README.md#a-public-snapshot)
@@ -33,13 +34,13 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
 `control`, `history_independence` for `history`, `fill_factors` for `fill`,
-`chunking` for `chunks`, `rechunking` for `hybrid`, `file_sizes` for `sizes`
-or `file_trees` for `trees`.
+`chunking` for `chunks`, `rechunking` for `hybrid`, `file_sizes` for `sizes`,
+`file_trees` for `trees` or `combined` for `combined`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. The default `public-archive-v1` fixes data and request seeds,
 paired seeds 1000 through 1004, publisher and reader budgets (1 GiB and
-64 MiB) and an empty failure schedule. Only the [explicit evidence gate](./filesystem-experiment.md#full-and-protected-runs)
+64 MiB). Only `combined` schedules failures. Only the [explicit evidence gate](./filesystem-experiment.md#full-and-protected-runs)
 changes the paired seeds or draws new file data and ranges.
 The [paired read experiment](./filesystem-experiment.md)
 uses these same inputs and keeps direct and simulated Tor separate under
@@ -56,7 +57,7 @@ The [directory experiment](./directory-experiment.md) reuses `quick` and
 2. `input.from` selects an earlier edition. Apply its `edit` to a copy:
    create, remove, rename or splice. At byte `offset` replace `remove_bytes`
    bytes with UTF-8 `insert_text` (a string, or `text` repeated `copies`
-   times in `history`, `fill`, `hybrid` and `trees`). `same_as` identifies
+   times in `history`, `fill`, `hybrid`, `trees` and `combined`). `same_as` identifies
    the first earlier edition with exactly equal paths, kinds and bytes,
    including empty directories. There is no other metadata. `null` means no
    earlier match.
