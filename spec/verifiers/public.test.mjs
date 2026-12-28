@@ -1,13 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import objectTable from "../vectors/candidate-public-object-v1/bindings.json" with { type: "json" };
-import historyTable from "../vectors/candidate-public-history-v1/bindings.json" with { type: "json" };
+import objectTable from "../vectors/public-object-v1/bindings.json" with { type: "json" };
+import historyTable from "../vectors/public-history-v1/bindings.json" with { type: "json" };
 import { PublicReader, VerificationError, objectBounds, historyBounds } from "./public.mjs";
 import { checkHex, checkRoundTrip, loadSuite, readCase } from "./fixtures.mjs";
 
 const reader = new PublicReader(objectTable, historyTable);
-const objects = loadSuite("candidate-public-object-v1", objectBounds);
-const history = loadSuite("candidate-public-history-v1", historyBounds);
+const objects = loadSuite("public-object-v1", objectBounds);
+const history = loadSuite("public-history-v1", historyBounds);
 
 function expectProblem(operation, expected) {
   assert.throws(operation, error => {
@@ -147,8 +147,34 @@ test("a flipped envelope byte fails hashing first, then fails its own registry i
     step: 1, fault: "Local", code: "CorruptLocalData", computed_cid,
   });
   expectProblem(() => reader.verify(computed_cid, changed), {
-    step: 2, fault: "PostCid", code: "DraftNotAllowed", id: objectTable.identifiers.SHA256,
+    step: 2, fault: "PostCid", code: "MalformedEncoding",
   });
+});
+
+test("each registry rejects every other octet, including all retired stand-ins", () => {
+  const cid = objects.cid("leaf");
+  const leaf = objects.objects.get(cid);
+  const stages = ["PayloadCodecVersion", "Serialization", "Compression", "Encryption"];
+  for (let byte = 0; byte <= 255; byte++) {
+    const id = byte.toString(16).padStart(2, "0");
+    function check(step, operation, unknown) {
+      const problem = byte === 0 || byte === 255 ? { code: "MalformedEncoding" }
+        : byte >= 128 ? { code: "DraftNotAllowed", id } : { ...unknown, id };
+      expectProblem(operation, { step, fault: step === 1 ? "Unverifiable" : "PostCid", ...problem });
+    }
+    if (byte !== 1) {
+      check(1, () => reader.verify(id + cid.slice(2), leaf), { code: "UnsupportedCidVersion" });
+      check(1, () => reader.verify("01" + id + cid.slice(4), leaf), { code: "UnsupportedHashAlgorithm" });
+    }
+    for (const offset of [0, 2, 3, 4, 5]) {
+      if (leaf[offset] === byte) continue;
+      const raw = Buffer.from(leaf);
+      raw[offset] = byte;
+      const verify = () => reader.verify(reader.cid(raw), raw);
+      if (offset === 0) check(2, verify, { code: "UnknownEnvelopeVersion" });
+      else check(3, () => reader.prefix(verify()), { code: "UnsupportedCodec", stage: stages[offset - 2] });
+    }
+  }
 });
 
 test("a matching digest does not excuse a non-minimal link count", () => {
@@ -162,8 +188,10 @@ test("a matching digest does not excuse a non-minimal link count", () => {
 test("reject a redirected table, identifier drift and conflicting schema definitions", () => {
   const wrong = { ...historyTable, object_bindings: "bindings.json" };
   const drift = { ...objectTable, identifiers: { ...objectTable.identifiers, CODEC: "f6" } };
+  const retired = { ...historyTable, namespace_uuid: "ddc03f6c4575411ba99f9e0804c2d27d" };
   const schemas = { ...objectTable.schemas, text: objectTable.schemas.leaf };
   assert.throws(() => new PublicReader(objectTable, wrong), assert.AssertionError);
   assert.throws(() => new PublicReader(drift, historyTable), assert.AssertionError);
+  assert.throws(() => new PublicReader(objectTable, retired), assert.AssertionError);
   assert.throws(() => new PublicReader({ ...objectTable, schemas }, historyTable), /Conflicting schema/);
 });

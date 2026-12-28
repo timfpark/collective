@@ -19,31 +19,30 @@ and produce identical bytes
 - [`verifiers/`](./verifiers/) — independent readers that check the published
   examples without using Collective's Rust implementation.
 
-## Check the public candidates
+## Check the frozen public formats
 
 From the repository root, run both suites against the same committed examples:
 
 ```sh
 ./tools/check-spec-conformance
-cargo test --locked -p collective-object --lib candidate::
+cargo test --locked -p collective-object --test public_v1
 ```
 
 The [first command](../tools/check-spec-conformance) needs only Node.js 24.
-It selects the test bindings, verifies the original bytes before parsing,
+It checks the frozen mappings, verifies the original bytes before parsing,
 reconstructs the objects from their fields and checks history walks and
 the first failure of each negative example. No package install, Rust build
 or network access is needed. [The full check](../tools/check) runs both suites.
 
 ## Status
 
-The [public object candidate](./formats/candidate-public-object-v1.md)
-and [public history candidate](./formats/candidate-public-history-v1.md)
-exercise the profile selected in
-[ADR 0027](../docs/adrs/0027-durable-public-object-profile.md). Their
-[object](./vectors/candidate-public-object-v1/README.md) and
-[history](./vectors/candidate-public-history-v1/README.md) examples
-use isolated test bindings, not assignments. Neither the simulator nor
-the disposable preview uses them.
+[Public object v1](./formats/public-object-v1.md) and
+[public history v1](./formats/public-history-v1.md) freeze the core of
+[ADR 0027](../docs/adrs/0027-durable-public-object-profile.md). Keep the
+[object](./vectors/public-object-v1/README.md) and
+[history](./vectors/public-history-v1/README.md) examples with their
+decoders. The synthetic application chooses no filesystem layout. This
+does not enable durable saves, sharing or conversion of preview caches.
 
 Unstable Stage 1–2 simulation draft formats
 [`draft-object-v0`](./formats/draft-object-v0.md),
@@ -83,11 +82,9 @@ language-neutral test vectors
 [`vectors/draft-collection-conflict-v0/`](./vectors/draft-collection-conflict-v0/README.md),
 [`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md),
 [`vectors/draft-recovery-v0/`](./vectors/draft-recovery-v0/README.md)) are
-published for in-memory simulation and conformance testing. No **durable**
-stored-format specifications are published yet. Agreement on test bindings
-does not freeze identifiers or authorize durable retention
-([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
-[ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+published for in-memory simulation and conformance testing. Only the
+[disposable preview](../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
+may use a subset outside simulation. No draft identifier is durable.
 
 All draft entities use [namespaced serialization `0x82`](./formats/draft-entity-v0.md).
 The [retired one-byte assignments](./formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry)

@@ -12,17 +12,18 @@ edition without changing its identity
 - See [`Commit` and `HistoryIndex`](../../src/commit/mod.rs) for separate
   author signature verification and opt-in archival links for blind hosts.
 
-Use `Commit::new` or `HistoryIndex::new` for the
-[namespaced drafts](../../src/commit/format.rs). The author transcript
-binds the full commit prefix. Check `verify_author_signature` after
-object verification. When decoding an already verified entity, supply
-that object's CID: `ObjectError::UnsupportedSchema` reports the CID and
-the full unrecognized identity.
+For [public history](../../../../spec/vectors/public-history-v1/README.md)
+use `Commit::new` or `HistoryIndex::new` with `CommitBounds::PUBLIC_V1`.
+Pass `DurableOnly` to `encode_commit_object` or `encode_history_index_object`
+and the matching object decoders. Use only public targets, bare parents
+and absent time and author fields. No signing transcript. A valid page
+opened as a commit is `WrongEntityType`; `UnsupportedSchema` reports the
+CID and full unknown identity without inspecting fields.
 
-The separate [public history examples](../../../../spec/vectors/candidate-public-history-v1/README.md)
-are offline tests, not a runtime format option. They have no timestamp,
-author or signing transcript. The commit links just the data root;
-only an optional archive page requires its listed commits.
+The standalone `encode_commit` and `encode_history_index` payload writers
+remain [draft-only](../../src/commit/format.rs). Only draft commits can
+carry an author signature. Check `verify_author_signature` separately
+after object verification.
 
 ## Signed heads
 

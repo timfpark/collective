@@ -3,6 +3,10 @@
 //! Pure `#![no_std]` + `alloc` stored-object and access-control reference
 //! contract for Collective.
 //!
+//! [`FormatPolicy::DurableOnly`] selects public-object-v1 and public-history-v1
+//! (ADR 0027). [`FormatPolicy::AllowDraft`] keeps the separate simulation and
+//! disposable preview formats. No automatic upgrade or fallback.
+//!
 //! Stored objects and related records (ADRs 0002, 0003, 0004, 0007, 0009,
 //! 0010, 0013, and 0014):
 //!
@@ -108,15 +112,15 @@ pub use commit::{
     COMMITTED_AT_ABSENT, COMMITTED_AT_PRESENT, Commit, CommitAuthor, CommitBounds, CommitParentRef,
     HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT, HISTORY_INDEX_V1, HeadTarget,
     HistoryIndex, MIN_COMMIT_PARENT_REF_LEN, NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN,
-    commit_author_signing_transcript, decode_commit, decode_commit_object,
-    decode_commit_object_for_parent_ref, decode_commit_object_for_ref, decode_commit_parent_ref,
-    decode_commit_parent_ref_prefix, decode_head_target_object, decode_history_index,
-    decode_history_index_object, encode_commit, encode_commit_object, encode_commit_parent_ref,
-    encode_commit_parent_ref_into, encode_history_index, encode_history_index_object,
-    verify_commit_author_signature, verify_commit_codec, verify_commit_links,
-    verify_history_index_codec, verify_history_index_links,
+    PUBLIC_COMMIT_V1, PUBLIC_HISTORY_INDEX_V1, commit_author_signing_transcript, decode_commit,
+    decode_commit_object, decode_commit_object_for_parent_ref, decode_commit_object_for_ref,
+    decode_commit_parent_ref, decode_commit_parent_ref_prefix, decode_head_target_object,
+    decode_history_index, decode_history_index_object, encode_commit, encode_commit_object,
+    encode_commit_parent_ref, encode_commit_parent_ref_into, encode_history_index,
+    encode_history_index_object, verify_commit_author_signature, verify_commit_codec,
+    verify_commit_links, verify_history_index_codec, verify_history_index_links,
 };
-pub use entity::{CORE_NAMESPACE_UUID, Schema};
+pub use entity::{CORE_NAMESPACE_UUID, DURABLE_CORE_NAMESPACE_UUID, Schema};
 pub use envelope::{
     ENVELOPE_VERSION_LEN, EnvelopeVersion, MIN_LINK_COUNT_FRAMING_LEN, ObjectEnvelope,
     canonical_links_from_refs, canonicalize_links, validate_canonical_links,
@@ -167,12 +171,10 @@ pub use shard::{
 pub use wire::{
     MAX_UVARINT_LEN, OBJECT_REF_TAG_KEYED, OBJECT_REF_TAG_PUBLIC, ROSTER_ABSENT, ROSTER_PRESENT,
     decode_access_envelope, decode_envelope, decode_object_ref, decode_object_ref_prefix,
-    decode_payload_codec_header, decode_uvarint, encode_access_envelope, encode_envelope,
-    encode_envelope_with_policy, encode_object_ref, encode_object_ref_into, encode_uvarint,
-    envelope_encoded_len, uvarint_encoded_len,
+    decode_payload_codec_header, decode_public_ref_prefix, decode_uvarint, encode_access_envelope,
+    encode_envelope, encode_envelope_with_policy, encode_object_ref, encode_object_ref_into,
+    encode_uvarint, envelope_encoded_len, uvarint_encoded_len,
 };
 
-#[cfg(test)]
-mod candidate;
 #[cfg(test)]
 mod tests;

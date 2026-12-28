@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256, Sha512};
 use subtle::ConstantTimeEq;
 
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
-use crate::id::{FormatPolicy, RESERVED_ZERO, is_draft_id, is_durable_id};
+use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
 
 /// Length in bytes of the fixed self-delimiting CID header (`version`,
 /// `hash_algorithm`, `digest_len`).
@@ -48,6 +48,9 @@ pub const SHA512_DIGEST_LEN: usize = 64;
 pub struct CidVersion(u8);
 
 impl CidVersion {
+    /// Frozen self-delimiting public CID.
+    pub const V1: Self = Self(0x01);
+
     /// Unstable Stage 1 simulation CID version (draft namespace `0x80..=0xFE`).
     ///
     /// Rejected by durable readers and never promoted in place to a durable ID.
@@ -80,13 +83,20 @@ impl CidVersion {
     /// Returns `true` if this build implements verification for this CID version.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_V1)
+        matches!(self, Self::V1 | Self::DRAFT_V1)
+    }
+
+    /// Whether the selected profile can verify this version.
+    #[must_use]
+    pub const fn is_supported_with_policy(self, policy: FormatPolicy) -> bool {
+        self.is_supported() && self.is_draft() == policy.allows_draft()
     }
 }
 
 impl fmt::Debug for CidVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::V1 => f.write_str("CidVersion::V1"),
             Self::DRAFT_V1 => f.write_str("CidVersion::DRAFT_V1"),
             Self(raw) => write!(f, "CidVersion(0x{raw:02x})"),
         }
@@ -101,6 +111,9 @@ impl fmt::Debug for CidVersion {
 pub struct HashAlgorithm(u8);
 
 impl HashAlgorithm {
+    /// Frozen SHA-256, using all 32 digest bytes.
+    pub const SHA256: Self = Self(0x01);
+
     /// Unstable Stage 1 simulation SHA-256 (32-byte digest; draft namespace).
     ///
     /// Rejected by durable readers and never promoted in place to a durable ID.
@@ -132,7 +145,7 @@ impl HashAlgorithm {
     #[must_use]
     pub const fn digest_len(self) -> Option<usize> {
         match self {
-            Self::DRAFT_SHA256 => Some(SHA256_DIGEST_LEN),
+            Self::SHA256 | Self::DRAFT_SHA256 => Some(SHA256_DIGEST_LEN),
             Self::DRAFT_SHA512 => Some(SHA512_DIGEST_LEN),
             _ => None,
         }
@@ -153,13 +166,20 @@ impl HashAlgorithm {
     /// Returns `true` if this build implements hashing for this algorithm.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_SHA256 | Self::DRAFT_SHA512)
+        self.digest_len().is_some()
+    }
+
+    /// Whether the selected profile can verify this hash.
+    #[must_use]
+    pub const fn is_supported_with_policy(self, policy: FormatPolicy) -> bool {
+        self.is_supported() && self.is_draft() == policy.allows_draft()
     }
 }
 
 impl fmt::Debug for HashAlgorithm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::SHA256 => f.write_str("HashAlgorithm::SHA256"),
             Self::DRAFT_SHA256 => f.write_str("HashAlgorithm::DRAFT_SHA256"),
             Self::DRAFT_SHA512 => f.write_str("HashAlgorithm::DRAFT_SHA512"),
             Self(raw) => write!(f, "HashAlgorithm(0x{raw:02x})"),
@@ -189,7 +209,8 @@ impl Cid {
     ///
     /// Returns [`ObjectError::UnsupportedCidVersion`] if `version` is not
     /// supported, or [`ObjectError::UnsupportedHashAlgorithm`] if
-    /// `hash_algorithm` is not supported.
+    /// `hash_algorithm` is not supported for this version. Public v1 also
+    /// enforces its raw object size ceiling before hashing.
     pub fn from_raw_bytes(
         version: CidVersion,
         hash_algorithm: HashAlgorithm,
@@ -197,6 +218,17 @@ impl Cid {
     ) -> Result<Self, ObjectError> {
         if !version.is_supported() {
             return Err(ObjectError::UnsupportedCidVersion { version });
+        }
+        if version.is_draft() != hash_algorithm.is_draft() || !hash_algorithm.is_supported() {
+            return Err(ObjectError::UnsupportedHashAlgorithm {
+                algorithm: hash_algorithm,
+            });
+        }
+        if version == CidVersion::V1 {
+            check_raw_size(
+                raw_bytes.len(),
+                ObjectBounds::PUBLIC_V1.max_raw_object_bytes,
+            )?;
         }
         let digest = compute_digest(hash_algorithm, raw_bytes)?;
         Ok(Self::from_validated_parts(version, hash_algorithm, &digest))
@@ -235,7 +267,7 @@ impl Cid {
     /// # Errors
     ///
     /// Returns [`ObjectError::MalformedEncoding`] if `version` or
-    /// `hash_algorithm` is reserved (`0x00`), if `digest` is empty, or if a
+    /// `hash_algorithm` is reserved (`0x00` or `0xff`), if `digest` is empty, or if a
     /// recognized algorithm's canonical digest length does not match. Returns
     /// [`ObjectError::BoundsExceeded`] if `digest.len() > MAX_DIGEST_LEN`.
     pub fn from_parts(
@@ -243,7 +275,8 @@ impl Cid {
         hash_algorithm: HashAlgorithm,
         digest: &[u8],
     ) -> Result<Self, ObjectError> {
-        validate_cid_parts(version, hash_algorithm, digest)?;
+        validate_identifiers(version, hash_algorithm, FormatPolicy::AllowDraft)?;
+        validate_digest(hash_algorithm, digest)?;
         Ok(Self::from_validated_parts(version, hash_algorithm, digest))
     }
 
@@ -257,9 +290,13 @@ impl Cid {
     /// # Errors
     ///
     /// Returns [`ObjectError::MalformedEncoding`] if `bytes` is truncated, uses
-    /// reserved `0x00` identifiers, declares an empty digest, or mismatches a
+    /// reserved identifiers, declares an empty digest, or mismatches a
     /// recognized algorithm's canonical digest length.
     pub fn decode_prefix(bytes: &[u8]) -> Result<(Self, &[u8]), ObjectError> {
+        Self::parse_prefix(bytes, FormatPolicy::AllowDraft)
+    }
+
+    fn parse_prefix(bytes: &[u8], policy: FormatPolicy) -> Result<(Self, &[u8]), ObjectError> {
         if bytes.len() < CID_HEADER_LEN {
             return Err(ObjectError::MalformedEncoding {
                 detail: "CID canonical encoding shorter than 3-byte header",
@@ -267,6 +304,7 @@ impl Cid {
         }
         let version = CidVersion::from_u8(bytes[0]);
         let hash_algorithm = HashAlgorithm::from_u8(bytes[1]);
+        validate_identifiers(version, hash_algorithm, policy)?;
         let digest_len = usize::from(bytes[2]);
         let expected_len = CID_HEADER_LEN + digest_len;
         if bytes.len() < expected_len {
@@ -276,7 +314,7 @@ impl Cid {
         }
         let cid_bytes = &bytes[..expected_len];
         let digest = &cid_bytes[CID_HEADER_LEN..];
-        validate_cid_parts(version, hash_algorithm, digest)?;
+        validate_digest(hash_algorithm, digest)?;
         Ok((
             Self {
                 canonical_bytes: Box::from(cid_bytes),
@@ -285,16 +323,47 @@ impl Cid {
         ))
     }
 
+    /// Frame a child or mention in public-object-v1. Unfamiliar durable
+    /// identifiers are skippable; draft identifiers are not, even when the
+    /// following digest would also fail a draft-specific length check.
+    pub fn decode_public_prefix(bytes: &[u8]) -> Result<(Self, &[u8]), ObjectError> {
+        Self::parse_prefix(bytes, FormatPolicy::DurableOnly).map_err(embedded_error)
+    }
+
+    /// Check a public link, reference or mention without requiring that
+    /// this reader can verify the target.
+    pub fn validate_public_reference(&self) -> Result<(), ObjectError> {
+        self.check_public_identifiers().map_err(embedded_error)
+    }
+
+    pub(crate) fn check_public_identifiers(&self) -> Result<(), ObjectError> {
+        validate_identifiers(
+            self.version(),
+            self.hash_algorithm(),
+            FormatPolicy::DurableOnly,
+        )
+    }
+
     /// Parses and validates a [`Cid`] from its self-delimiting canonical binary
     /// encoding `[cid_version, hash_algorithm, digest_len, digest...]`.
     ///
     /// # Errors
     ///
     /// Returns [`ObjectError::MalformedEncoding`] if the slice is truncated,
-    /// has trailing bytes, uses reserved `0x00` identifiers, declares an empty
+    /// has trailing bytes, uses reserved identifiers, declares an empty
     /// digest, or mismatches a known algorithm's canonical digest length.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, ObjectError> {
-        let (cid, remaining) = Self::decode_prefix(bytes)?;
+        Self::from_canonical_bytes_with_policy(bytes, FormatPolicy::AllowDraft)
+    }
+
+    /// Frame an expected CID. Under [`FormatPolicy::DurableOnly`], reject
+    /// draft identifiers before checking the digest length. An unfamiliar
+    /// durable identifier can be framed but cannot be used for verification.
+    pub fn from_canonical_bytes_with_policy(
+        bytes: &[u8],
+        policy: FormatPolicy,
+    ) -> Result<Self, ObjectError> {
+        let (cid, remaining) = Self::parse_prefix(bytes, policy)?;
         if !remaining.is_empty() {
             return Err(ObjectError::MalformedEncoding {
                 detail: "trailing bytes after CID canonical encoding",
@@ -303,7 +372,7 @@ impl Cid {
         Ok(cid)
     }
 
-    /// Formats this [`Cid`] in the draft canonical lowercase hexadecimal text
+    /// Formats this [`Cid`] in the canonical lowercase hexadecimal text
     /// encoding (strict base16 over [`Self::as_canonical_bytes`]).
     #[must_use]
     pub fn to_text(&self) -> String {
@@ -316,7 +385,7 @@ impl Cid {
         out
     }
 
-    /// Parses a [`Cid`] from the draft canonical lowercase hexadecimal text
+    /// Parses a [`Cid`] from the canonical lowercase hexadecimal text
     /// encoding.
     ///
     /// Only lowercase ASCII hex digits (`0-9`, `a-f`) with no prefix or
@@ -328,10 +397,15 @@ impl Cid {
     /// Returns [`ObjectError::MalformedEncoding`] if `text` is not canonical
     /// lowercase hexadecimal or fails binary CID validation.
     pub fn from_text(text: &str) -> Result<Self, ObjectError> {
-        Self::from_canonical_bytes(&Self::decode_text_bytes(text)?)
+        Self::from_text_with_policy(text, FormatPolicy::AllowDraft)
     }
 
-    pub(crate) fn decode_text_bytes(text: &str) -> Result<Vec<u8>, ObjectError> {
+    /// Decode canonical hex, then apply [`Self::from_canonical_bytes_with_policy`].
+    pub fn from_text_with_policy(text: &str, policy: FormatPolicy) -> Result<Self, ObjectError> {
+        Self::from_canonical_bytes_with_policy(&Self::decode_text_bytes(text)?, policy)
+    }
+
+    fn decode_text_bytes(text: &str) -> Result<Vec<u8>, ObjectError> {
         let max_text_len = (CID_HEADER_LEN + MAX_DIGEST_LEN) * 2;
         if text.len() < MIN_CID_WIRE_LEN * 2
             || text.len() > max_text_len
@@ -384,8 +458,8 @@ impl Cid {
         self.version().is_draft() || self.hash_algorithm().is_draft()
     }
 
-    /// Verifies `raw_bytes` against this [`Cid`] using supported algorithms
-    /// (including Stage 1 draft identifiers).
+    /// Verifies `raw_bytes` using the default draft profile. For public v1
+    /// explicitly select [`FormatPolicy::DurableOnly`].
     ///
     /// # Errors
     ///
@@ -404,14 +478,14 @@ impl Cid {
     /// # Errors
     ///
     /// Returns [`ObjectError::UnsupportedCidVersion`],
-    /// [`ObjectError::UnsupportedHashAlgorithm`], or [`ObjectError::CidMismatch`].
+    /// [`ObjectError::UnsupportedHashAlgorithm`], [`ObjectError::RawObjectTooLarge`]
+    /// or [`ObjectError::CidMismatch`].
     pub fn verify_raw_bytes_with_policy(
         &self,
         raw_bytes: &[u8],
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
-        let (version, algorithm) = self.check_verifiable(policy)?;
-        self.verify_checked_raw_bytes(version, algorithm, raw_bytes)
+        self.verify_with_limit(raw_bytes, usize::MAX, policy)
     }
 
     /// Executes Step 1 of the ADR 0009 verification pipeline: checks CID version
@@ -422,7 +496,8 @@ impl Cid {
     ///
     /// Returns [`ObjectError::UnsupportedCidVersion`],
     /// [`ObjectError::UnsupportedHashAlgorithm`],
-    /// [`ObjectError::RawObjectTooLarge`] (pre-verification peer fault), or
+    /// [`ObjectError::RawObjectTooLarge`] (pre-verification peer fault),
+    /// [`ObjectError::ResourceLimit`] for a tighter local limit, or
     /// [`ObjectError::CidMismatch`] (peer fault).
     pub fn verify_raw_bytes_within_bounds(
         &self,
@@ -430,42 +505,49 @@ impl Cid {
         bounds: &ObjectBounds,
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
-        let (version, algorithm) = self.check_verifiable(policy)?;
-        if raw_bytes.len() > bounds.max_raw_object_bytes {
-            return Err(ObjectError::RawObjectTooLarge {
-                actual: raw_bytes.len(),
-                limit: bounds.max_raw_object_bytes,
-            });
-        }
-        self.verify_checked_raw_bytes(version, algorithm, raw_bytes)
+        self.verify_with_limit(raw_bytes, bounds.max_raw_object_bytes, policy)
     }
 
-    fn check_verifiable(
-        &self,
-        policy: FormatPolicy,
-    ) -> Result<(CidVersion, HashAlgorithm), ObjectError> {
+    /// Check support for both identifiers before lookup, traversal or hashing.
+    /// This does not verify any object bytes.
+    pub fn check_verifiable(&self, policy: FormatPolicy) -> Result<(), ObjectError> {
         let version = self.version();
-        if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
+        if !version.is_supported_with_policy(policy) {
             return Err(ObjectError::UnsupportedCidVersion { version });
         }
         let algorithm = self.hash_algorithm();
-        if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
+        if !algorithm.is_supported_with_policy(policy) {
             return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
         }
-        Ok((version, algorithm))
+        Ok(())
     }
 
-    fn verify_checked_raw_bytes(
+    fn verify_with_limit(
         &self,
-        version: CidVersion,
-        algorithm: HashAlgorithm,
         raw_bytes: &[u8],
+        limit: usize,
+        policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
+        self.check_verifiable(policy)?;
+        let actual = raw_bytes.len();
+        if policy == FormatPolicy::DurableOnly {
+            check_raw_size(actual, ObjectBounds::PUBLIC_V1.max_raw_object_bytes)?;
+            if actual > limit {
+                return Err(ObjectError::ResourceLimit {
+                    kind: BoundKind::RawObjectBytes,
+                    actual,
+                    limit,
+                });
+            }
+        } else {
+            check_raw_size(actual, limit)?;
+        }
+        let algorithm = self.hash_algorithm();
         let computed = compute_digest(algorithm, raw_bytes)?;
         if bool::from(self.digest().ct_eq(&computed)) {
             Ok(())
         } else {
-            let actual = Self::from_validated_parts(version, algorithm, &computed);
+            let actual = Self::from_validated_parts(self.version(), algorithm, &computed);
             Err(ObjectError::CidMismatch {
                 expected: self.clone(),
                 actual,
@@ -489,21 +571,52 @@ impl Cid {
     }
 }
 
-fn validate_cid_parts(
+fn check_raw_size(actual: usize, limit: usize) -> Result<(), ObjectError> {
+    if actual > limit {
+        return Err(ObjectError::RawObjectTooLarge { actual, limit });
+    }
+    Ok(())
+}
+
+// A disallowed identifier inside already verified bytes is a post-CID
+// failure, not a failure to verify the containing object.
+fn embedded_error(error: ObjectError) -> ObjectError {
+    match error {
+        ObjectError::UnsupportedCidVersion { version } => ObjectError::DraftNotAllowed {
+            id: version.as_u8(),
+        },
+        ObjectError::UnsupportedHashAlgorithm { algorithm } => ObjectError::DraftNotAllowed {
+            id: algorithm.as_u8(),
+        },
+        other => other,
+    }
+}
+
+fn validate_identifiers(
     version: CidVersion,
-    hash_algorithm: HashAlgorithm,
-    digest: &[u8],
+    algorithm: HashAlgorithm,
+    policy: FormatPolicy,
 ) -> Result<(), ObjectError> {
-    if version.as_u8() == RESERVED_ZERO {
+    if matches!(version.as_u8(), RESERVED_ZERO | RESERVED_MAX) {
         return Err(ObjectError::MalformedEncoding {
-            detail: "CID version 0x00 is reserved",
+            detail: "reserved CID version",
         });
     }
-    if hash_algorithm.as_u8() == RESERVED_ZERO {
+    if !policy.allows_draft() && version.is_draft() {
+        return Err(ObjectError::UnsupportedCidVersion { version });
+    }
+    if matches!(algorithm.as_u8(), RESERVED_ZERO | RESERVED_MAX) {
         return Err(ObjectError::MalformedEncoding {
-            detail: "hash algorithm 0x00 is reserved",
+            detail: "reserved hash algorithm",
         });
     }
+    if !policy.allows_draft() && algorithm.is_draft() {
+        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
+    }
+    Ok(())
+}
+
+fn validate_digest(hash_algorithm: HashAlgorithm, digest: &[u8]) -> Result<(), ObjectError> {
     if digest.is_empty() {
         return Err(ObjectError::MalformedEncoding {
             detail: "CID digest must not be empty",
@@ -532,7 +645,7 @@ pub(crate) fn compute_digest_parts(
     parts: &[&[u8]],
 ) -> Result<Vec<u8>, ObjectError> {
     match algorithm {
-        HashAlgorithm::DRAFT_SHA256 => {
+        HashAlgorithm::SHA256 | HashAlgorithm::DRAFT_SHA256 => {
             let mut hasher = Sha256::new();
             for part in parts {
                 hasher.update(part);

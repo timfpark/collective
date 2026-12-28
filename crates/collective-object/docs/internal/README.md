@@ -11,8 +11,8 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   [`Cid::decode_prefix`](../../src/cid.rs) consumes one self-delimiting
   child CID even when its hash is unfamiliar. Standalone records must reject
   trailing bytes.
-- [`entity.rs`](../../src/entity.rs) owns the shared `draft-entity-v0`
-  prefix and core UUID, not a schema registry.
+- [`entity.rs`](../../src/entity.rs) owns shared prefix framing and the
+  distinct draft and durable core UUIDs, not a schema registry.
   [Head targets](../../src/commit/format.rs) check serialization at
   step 3 and the complete identity at step 6. Reuse the access and commit
   field decoders. Namespaced envelopes, archive pages and policies use the same
@@ -28,13 +28,11 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   Durable IDs (`0x01..=0x7F`) require the
   [ADR 0004](../../../../docs/adrs/0004-implementation-language-and-stored-formats.md)
   publication and independent verification checks.
-- The [public candidate](../../src/candidate/mod.rs) is `#[cfg(test)]`,
-  not a third policy. Keep its [stand-ins](../../../../spec/vectors/candidate-public-object-v1/bindings.json)
-  out of the registries. Share framing, bounds and link comparison, not
-  draft algorithm selection. The [example schemas](../../src/candidate/example.rs)
-  belong only to the fixtures. The [history candidate](../../src/candidate/history.rs)
-  uses a separate test namespace. Check bare parents without adding them
-  to links; an archive page requires every entry and its predecessor.
+- The [frozen core](../../../../spec/formats/README.md#durable-registry)
+  uses the same pipeline, not a test codec. Keep the [example schemas](../../tests/public_v1/example.rs)
+  in tests. [Public history](../../src/commit/format.rs) checks the
+  actual schema, fields and links before the requested role. Bare parents
+  add no links; an archive page requires every entry and its predecessor.
 
 ## Object verification order
 
@@ -46,8 +44,9 @@ Preserve the [pipeline](../../src/pipeline.rs) order from
 2. Parse the [envelope](../../src/envelope.rs) and reject unsorted or
    duplicate links. Hosts stop here; unknown versions mean unknown children.
 3. Validate the [codec header](../../src/codec.rs) before checking keys.
-   Only `0x82` is a supported serialization. Never retry a failed decode
-   with another schema or infer a layout from the first payload byte.
+   Serialization is `0x01` for public v1 and `0x82` for drafts.
+   Never retry a failed decode with another schema or infer a layout
+   from the first payload byte.
 4. Check that the [`ObjectRef`](../../src/access.rs) agrees with the codec.
    Reject keyed references to plaintext. For encrypted payloads, require a
    key and authenticate before releasing plaintext.
@@ -67,8 +66,8 @@ boundary cases, and errors with fault attribution.
 
 | Vector suite | Implementation | Conformance test |
 | --- | --- | --- |
-| [Public candidate](../../../../spec/vectors/candidate-public-object-v1/README.md) | [Test-only wire codec](../../src/candidate/mod.rs) | [Offline unit suite](../../src/candidate/vectors.rs) |
-| [Public history candidate](../../../../spec/vectors/candidate-public-history-v1/README.md) | [Test-only commits and pages](../../src/candidate/history.rs) | [Exact vectors and retention walks](../../src/candidate/vectors/history.rs) |
+| [Public objects](../../../../spec/vectors/public-object-v1/README.md) | [Object pipeline](../../src/pipeline.rs) | [Wire and reader conformance](../../tests/public_v1/main.rs) |
+| [Public history](../../../../spec/vectors/public-history-v1/README.md) | [Commits and pages](../../src/commit/wire.rs) | [Exact vectors and retention walks](../../tests/public_v1/history.rs) |
 | [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
 | [Namespaced envelopes](../../../../spec/vectors/draft-namespaced-access-envelope-v0/README.md) | [Access invariants](../../src/access.rs), [fields](../../src/wire.rs) and [verified reader](../../src/pipeline.rs) | [Access and target vectors](../../tests/commit/namespaced.rs) |
 | [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [Schema identities](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Citations and transcript vectors](../../tests/commit/namespaced.rs) |

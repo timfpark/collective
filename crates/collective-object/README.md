@@ -4,10 +4,13 @@
 - **Runtime:** `no_std`
 - **Workspace dependencies:** None
 
-`collective-object` defines how to encode and verify stored objects, access
-envelopes, commit history, collection policies and signed heads, and shard
-manifests. It also provides an opt-in draft shard recovery codec. It uses
-`core` and `alloc` without I/O or an async runtime.
+`collective-object` encodes and verifies [public objects](../../spec/formats/public-object-v1.md),
+[commits and history indexes](../../spec/formats/public-history-v1.md)
+under `FormatPolicy::DurableOnly`. This freezes the core formats, not
+a filesystem layout or a save command. `AllowDraft` keeps the simulation
+and preview separate. Access envelopes, policies, signed heads, shard
+manifests and recovery codecs remain drafts. The library uses `core`
+and `alloc` without I/O or an async runtime.
 
 [Blind hosts](../../docs/adrs/0003-storage-objects-and-application-entities.md)
 verify the exact stored bytes against a content identifier (`Cid`) before

@@ -1,5 +1,5 @@
-//! Explicit canonical binary wire encoders and decoders for `draft-object-v0`
-//! and `draft-namespaced-access-envelope-v0` (ADRs 0003, 0004, 0009, 0010, 0016).
+//! Canonical binary framing for `public-object-v1`, `draft-object-v0`
+//! and `draft-namespaced-access-envelope-v0`.
 //!
 //! Every stored byte sequence is defined explicitly by the byte-level
 //! specifications in `spec/formats/` — never by derived serialization
@@ -13,7 +13,10 @@ use alloc::vec::Vec;
 use crate::access::{ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, ObjectKey, ObjectRef};
 use crate::cid::{Cid, MIN_CID_WIRE_LEN};
 use crate::codec::PayloadCodecHeader;
-use crate::envelope::{ENVELOPE_VERSION_LEN, EnvelopeVersion, ObjectEnvelope};
+use crate::envelope::{
+    ENVELOPE_VERSION_LEN, EnvelopeVersion, ObjectEnvelope, validate_envelope_version,
+    validate_next_link,
+};
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
 
@@ -101,7 +104,7 @@ pub fn decode_uvarint(bytes: &[u8]) -> Result<(u64, &[u8]), ObjectError> {
     })
 }
 
-/// Computes the exact `draft-object-v0` encoded byte length of an
+/// Computes the exact encoded byte length of an
 /// [`ObjectEnvelope`], or `None` on `usize` overflow.
 #[must_use]
 pub fn envelope_encoded_len(envelope: &ObjectEnvelope) -> Option<usize> {
@@ -131,7 +134,7 @@ pub(crate) fn append_envelope_prefix(version: EnvelopeVersion, links: &[Cid], ou
     }
 }
 
-/// Encodes a validated [`ObjectEnvelope`] into its canonical `draft-object-v0`
+/// Encodes a validated [`ObjectEnvelope`] into its canonical
 /// raw byte representation:
 /// `envelope_version || uvarint(link_count) || links... || payload_section`.
 #[must_use]
@@ -144,7 +147,7 @@ pub fn encode_envelope(envelope: &ObjectEnvelope) -> Vec<u8> {
 }
 
 /// Validates an [`ObjectEnvelope`] against `bounds` and `policy` using its
-/// exact wire length and encodes it into canonical `draft-object-v0` raw bytes.
+/// exact wire length and encodes it into canonical raw bytes.
 ///
 /// # Errors
 ///
@@ -206,37 +209,32 @@ pub(crate) fn decode_envelope_with_offset(
         });
     }
     let version = EnvelopeVersion::from_u8(raw_bytes[0]);
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-        return Err(ObjectError::UnknownEnvelopeVersion { version });
-    }
-    if raw_bytes.len() > bounds.max_raw_object_bytes {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
-            actual: raw_bytes.len(),
-            limit: bounds.max_raw_object_bytes,
-        });
-    }
+    validate_envelope_version(version, policy)?;
+    bounds.check_encoded_size(raw_bytes.len(), policy)?;
 
     let (link_count_u64, mut remaining) = decode_uvarint(&raw_bytes[1..])?;
-    if link_count_u64 > bounds.max_links as u64 {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::LinkCount,
-            actual: usize::try_from(link_count_u64).unwrap_or(usize::MAX),
-            limit: bounds.max_links,
+    let link_count = bounds.link_count(link_count_u64, policy)?;
+    if link_count > remaining.len() / MIN_CID_WIRE_LEN {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "truncated link list",
         });
     }
-    let link_count = link_count_u64 as usize;
 
-    let safe_cap = link_count.min(remaining.len() / MIN_CID_WIRE_LEN);
-    let mut links = Vec::with_capacity(safe_cap);
-    for _ in 0..link_count {
-        let (cid, rest) = Cid::decode_prefix(remaining)?;
+    let mut links = Vec::with_capacity(link_count);
+    for index in 0..link_count {
+        let (cid, rest) = match policy {
+            FormatPolicy::DurableOnly => Cid::decode_public_prefix(remaining)?,
+            FormatPolicy::AllowDraft => Cid::decode_prefix(remaining)?,
+        };
+        if let Some(prev) = links.last() {
+            validate_next_link(prev, &cid, index)?;
+        }
         links.push(cid);
         remaining = rest;
     }
 
     let payload_section_offset = raw_bytes.len() - remaining.len();
-    let envelope = ObjectEnvelope::new(version, links, remaining.to_vec())?;
+    let envelope = ObjectEnvelope::from_parsed_parts(version, links, remaining.to_vec());
     Ok((envelope, payload_section_offset))
 }
 
@@ -268,10 +266,12 @@ pub fn decode_payload_codec_header(
     Ok((header, &payload_section[PayloadCodecHeader::WIRE_LEN..]))
 }
 
-/// Appends the tagged canonical `draft-object-v0` binary encoding of an
+/// Appends the tagged canonical binary encoding of an
 /// [`ObjectRef`] to `out`:
 /// - `Public { cid }`: `[0x00] || cid_bytes` (zero key bytes)
 /// - `Keyed { cid, key }`: `[0x01] || cid_bytes || uvarint(key.len()) || key_bytes`
+///
+/// Call [`ObjectRef::validate_public`] first for public-object-v1 fields.
 pub fn encode_object_ref_into(reference: &ObjectRef, out: &mut Vec<u8>) {
     match reference {
         ObjectRef::Public { cid } => {
@@ -302,7 +302,22 @@ pub fn encode_object_ref(reference: &ObjectRef) -> Vec<u8> {
     out
 }
 
-/// Decodes one tagged canonical [`ObjectRef`] prefix from `bytes`, returning
+/// Decode a public-object-v1 field. Reject a keyed tag immediately, without
+/// attempting to parse a key or even the CID that would follow it.
+pub fn decode_public_ref_prefix(bytes: &[u8]) -> Result<(ObjectRef, &[u8]), ObjectError> {
+    match bytes {
+        [OBJECT_REF_TAG_PUBLIC, rest @ ..] => {
+            let (cid, tail) = Cid::decode_public_prefix(rest)?;
+            Ok((ObjectRef::public(cid), tail))
+        }
+        [OBJECT_REF_TAG_KEYED, ..] => Err(ObjectError::KeyInPlaintext),
+        _ => Err(ObjectError::MalformedEncoding {
+            detail: "missing or invalid public reference tag",
+        }),
+    }
+}
+
+/// Decodes one tagged draft [`ObjectRef`] prefix from `bytes`, returning
 /// `(reference, remaining)`.
 ///
 /// # Errors

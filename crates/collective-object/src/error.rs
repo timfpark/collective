@@ -6,6 +6,7 @@ use core::fmt;
 
 use crate::cid::{Cid, CidVersion, HashAlgorithm};
 use crate::envelope::EnvelopeVersion;
+use crate::id::FormatPolicy;
 
 /// Normative format bounds enforced against untrusted object inputs (ADR 0004, ADR 0009).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,12 +20,100 @@ pub struct ObjectBounds {
 }
 
 impl ObjectBounds {
+    /// Frozen public-object-v1 ceilings. The entity budget also subtracts
+    /// the actual link list and its count from the raw byte budget.
+    pub const PUBLIC_V1: Self = Self {
+        max_raw_object_bytes: 4_194_304,
+        max_links: 4_096,
+        max_decompressed_bytes: 4_194_298,
+    };
+
     /// Stage 1 draft default bounds for in-memory simulation and validation.
     pub const DRAFT_DEFAULT: Self = Self {
         max_raw_object_bytes: 4 * 1024 * 1024,
         max_links: 4_096,
         max_decompressed_bytes: 16 * 1024 * 1024,
     };
+
+    pub(crate) fn link_count(
+        &self,
+        count: u64,
+        policy: FormatPolicy,
+    ) -> Result<usize, ObjectError> {
+        check_bound(
+            count,
+            BoundKind::LinkCount,
+            self.max_links,
+            Self::PUBLIC_V1.max_links,
+            policy,
+        )
+    }
+
+    pub(crate) fn check_encoded_size(
+        &self,
+        len: usize,
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
+        check_bound(
+            len as u64,
+            BoundKind::RawObjectBytes,
+            self.max_raw_object_bytes,
+            Self::PUBLIC_V1.max_raw_object_bytes,
+            policy,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn check_entity_size(
+        &self,
+        len: usize,
+        header_bytes: usize,
+        policy: FormatPolicy,
+    ) -> Result<(), ObjectError> {
+        check_bound(
+            len as u64,
+            BoundKind::DecompressedBytes,
+            self.max_decompressed_bytes,
+            Self::PUBLIC_V1
+                .max_raw_object_bytes
+                .saturating_sub(header_bytes)
+                .min(Self::PUBLIC_V1.max_decompressed_bytes),
+            policy,
+        )?;
+        Ok(())
+    }
+}
+
+// A caller can spend less than the frozen limit, but cannot relax it or
+// turn a local resource decision into a format violation.
+pub(crate) fn check_bound(
+    value: u64,
+    kind: BoundKind,
+    configured: usize,
+    frozen: usize,
+    policy: FormatPolicy,
+) -> Result<usize, ObjectError> {
+    let limit = if policy.allows_draft() {
+        configured
+    } else {
+        frozen
+    };
+    if value > limit as u64 {
+        return Err(ObjectError::BoundsExceeded {
+            kind,
+            actual: usize::try_from(value).unwrap_or(usize::MAX),
+            limit,
+        });
+    }
+    let actual = value as usize;
+    if actual > configured {
+        return Err(ObjectError::ResourceLimit {
+            kind,
+            actual,
+            limit: configured,
+        });
+    }
+    Ok(actual)
 }
 
 /// Fault classification distinguishing peer transport faults from post-CID writer
@@ -37,8 +126,8 @@ pub enum FaultAttribution {
     /// digest did not match the expected CID ([`ObjectError::CidMismatch`]).
     /// The serving peer delivered invalid or mismatched bytes.
     Peer,
-    /// This node cannot verify the CID because its CID version or hash algorithm
-    /// is unsupported; neither peer corruption nor writer fault is established.
+    /// This node cannot verify the CID because its version or hash is unsupported
+    /// or a local limit stopped hashing. Neither peer nor writer fault is established.
     Unverifiable,
     /// Raw bytes passed Step 1 CID verification, so the serving peer delivered
     /// exact requested bytes. Failure implicates the object writer, format
@@ -175,6 +264,9 @@ pub enum ObjectError {
     /// envelope version (unknown children — never treated as empty links).
     UnknownEnvelopeVersion { version: EnvelopeVersion },
 
+    /// A CID embedded in a public object uses a draft version or hash.
+    DraftNotAllowed { id: u8 },
+
     /// Step 2 post-CID fault: visible or subgroup links are not strictly sorted
     /// and duplicate-free in canonical unsigned-byte lexicographic CID order.
     UnsortedOrDuplicateLinks {
@@ -184,6 +276,13 @@ pub enum ObjectError {
 
     /// Post-CID or structural normative size, count, or nesting bound exceeded.
     BoundsExceeded {
+        kind: BoundKind,
+        actual: usize,
+        limit: usize,
+    },
+
+    /// The object fits the frozen format but exceeds a tighter local budget.
+    ResourceLimit {
         kind: BoundKind,
         actual: usize,
         limit: usize,
@@ -219,6 +318,9 @@ pub enum ObjectError {
     /// Step 6: intact namespaced entity with no matching decoder (ADR 0016).
     UnsupportedSchema(Box<UnsupportedSchema>),
 
+    /// A recognized, well-formed entity was opened in the wrong role.
+    WrongEntityType,
+
     /// Step 6 post-CID fault: decoded entity's required child references disagree
     /// with the object envelope's visible `links`.
     LinkMismatch { missing: Vec<Cid>, extra: Vec<Cid> },
@@ -247,12 +349,17 @@ impl ObjectError {
     pub const fn fault_attribution(&self) -> FaultAttribution {
         match self {
             Self::CidMismatch { .. } | Self::RawObjectTooLarge { .. } => FaultAttribution::Peer,
-            Self::UnsupportedCidVersion { .. } | Self::UnsupportedHashAlgorithm { .. } => {
-                FaultAttribution::Unverifiable
-            }
+            Self::UnsupportedCidVersion { .. }
+            | Self::UnsupportedHashAlgorithm { .. }
+            | Self::ResourceLimit {
+                kind: BoundKind::RawObjectBytes,
+                ..
+            } => FaultAttribution::Unverifiable,
             Self::UnknownEnvelopeVersion { .. }
+            | Self::DraftNotAllowed { .. }
             | Self::UnsortedOrDuplicateLinks { .. }
             | Self::BoundsExceeded { .. }
+            | Self::ResourceLimit { .. }
             | Self::UnsupportedCodec { .. }
             | Self::MissingPermission
             | Self::ReferenceCodecMismatch
@@ -260,6 +367,7 @@ impl ObjectError {
             | Self::DecompressionFailed
             | Self::MalformedEncoding { .. }
             | Self::UnsupportedSchema(_)
+            | Self::WrongEntityType
             | Self::LinkMismatch { .. }
             | Self::KeyInPlaintext
             | Self::InvalidSignature => FaultAttribution::PostCid,
@@ -305,6 +413,9 @@ impl fmt::Display for ObjectError {
                     version.as_u8()
                 )
             }
+            Self::DraftNotAllowed { id } => {
+                write!(f, "draft identifier 0x{id:02x} in a durable reference")
+            }
             Self::UnsortedOrDuplicateLinks { index, kind } => {
                 write!(f, "non-canonical link list ({kind} link at index {index})")
             }
@@ -314,6 +425,13 @@ impl fmt::Display for ObjectError {
                 limit,
             } => {
                 write!(f, "{kind} bound exceeded: {actual} > {limit}")
+            }
+            Self::ResourceLimit {
+                kind,
+                actual,
+                limit,
+            } => {
+                write!(f, "local {kind} limit exceeded: {actual} > {limit}")
             }
             Self::UnsupportedCodec { stage, id, reason } => match reason {
                 UnsupportedCodecReason::Unknown => {
@@ -345,6 +463,7 @@ impl fmt::Display for ObjectError {
                 schema.entity_type,
                 schema.schema_version,
             ),
+            Self::WrongEntityType => f.write_str("known entity in the wrong role"),
             Self::LinkMismatch { missing, extra } => {
                 write!(
                     f,

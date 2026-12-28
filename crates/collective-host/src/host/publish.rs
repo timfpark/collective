@@ -5,8 +5,8 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject, ObjectError, ObjectKey, ObjectRef,
-    WriteEncryption, decode_envelope, encode_object, verify_and_decode_envelope,
+    Cid, CidVersion, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject, ObjectError, ObjectKey,
+    ObjectRef, WriteEncryption, decode_envelope, encode_object, verify_and_decode_envelope,
 };
 use collective_runtime::{DeterministicRngExt, Either, SemaphorePermit, select_biased};
 use collective_storage::{LocalStoreError, MetadataNamespace};
@@ -307,6 +307,7 @@ impl Host {
         &self,
         objects: impl IntoIterator<Item = EncodedObject>,
     ) -> Result<Vec<EncodedObject>, ObjectError> {
+        self.require_draft_writer()?;
         let mut ordered = Vec::new();
         let mut seen = BTreeSet::new();
         for obj in objects {
@@ -325,6 +326,16 @@ impl Host {
         Ok(ordered)
     }
 
+    // Selecting a verification policy does not authorize durable saves (ADR 0027).
+    pub(crate) fn require_draft_writer(&self) -> Result<(), ObjectError> {
+        if !self.config.policy.allows_draft() {
+            return Err(ObjectError::UnsupportedCidVersion {
+                version: CidVersion::DRAFT_V1,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn encode_with_mode<F>(
         &self,
         is_keyed: bool,
@@ -333,6 +344,7 @@ impl Host {
     where
         F: FnOnce(WriteEncryption<'_>) -> Result<EncodedObject, ObjectError>,
     {
+        self.require_draft_writer()?;
         if is_keyed {
             let (key, nonce) = self.generate_key_and_nonce();
             let enc = encode(WriteEncryption::DraftAeadV1 { key: &key, nonce })?;

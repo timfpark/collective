@@ -40,7 +40,8 @@ use crate::cid::{Cid, CidVersion, HashAlgorithm};
 use crate::codec::{
     CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion, SerializationCodec,
 };
-use crate::envelope::{EnvelopeVersion, ObjectEnvelope, validate_canonical_links};
+use crate::entity::Schema;
+use crate::envelope::{EnvelopeVersion, ObjectEnvelope, check_link_ids, validate_canonical_links};
 use crate::error::{BoundKind, CodecStage, ObjectBounds, ObjectError, UnsupportedCodecReason};
 use crate::id::FormatPolicy;
 use crate::wire::{
@@ -261,7 +262,9 @@ pub fn verify_and_decode_envelope(
 
 /// Encodes an immutable stored object following ADR 0009's write pipeline
 /// (`compress -> encrypt -> object envelope -> raw-byte CID`) with the
-/// [`SerializationCodec::DRAFT_NAMESPACED_V1`] layout.
+/// selected profile's namespaced layout. [`FormatPolicy::DurableOnly`] writes
+/// public-object-v1 with a UUIDv4 prefix, no compression and no encryption.
+/// The application owns the schema fields and their reference projection.
 ///
 /// `links` must already be canonically sorted and duplicate-free (use
 /// [`crate::canonicalize_links`] or [`crate::canonical_links_from_refs`]);
@@ -283,7 +286,7 @@ pub fn encode_object(
     encode_object_with_serialization(
         links,
         entity_bytes,
-        SerializationCodec::DRAFT_NAMESPACED_V1,
+        SerializationCodec::for_policy(policy),
         compression,
         encryption,
         bounds,
@@ -294,6 +297,8 @@ pub fn encode_object(
 /// Like [`encode_object`], but declares the caller's serialization in the
 /// codec header before encryption and CID computation. The caller owns the
 /// entity layout and supplies its canonical bytes and required links.
+/// An explicit draft layout requests a draft object, including its CID;
+/// changing the policy cannot retarget that writer to public v1.
 pub fn encode_object_with_serialization(
     links: &[Cid],
     entity_bytes: &[u8],
@@ -303,39 +308,50 @@ pub fn encode_object_with_serialization(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    if !policy.allows_draft() {
+    if serialization == SerializationCodec::DRAFT_NAMESPACED_V1 && !policy.allows_draft() {
         return Err(ObjectError::UnsupportedCidVersion {
             version: CidVersion::DRAFT_V1,
         });
     }
-
+    let (version, hash, envelope, codec) = match policy {
+        FormatPolicy::DurableOnly => (
+            CidVersion::V1,
+            HashAlgorithm::SHA256,
+            EnvelopeVersion::V1,
+            PayloadCodecVersion::V1,
+        ),
+        FormatPolicy::AllowDraft => (
+            CidVersion::DRAFT_V1,
+            HashAlgorithm::DRAFT_SHA256,
+            EnvelopeVersion::DRAFT_V1,
+            PayloadCodecVersion::DRAFT_V1,
+        ),
+    };
     let encryption_codec = match encryption {
         WriteEncryption::None => EncryptionCodec::NONE,
         WriteEncryption::DraftAeadV1 { .. } => EncryptionCodec::DRAFT_AEAD_V1,
     };
     let codec_header = PayloadCodecHeader::new_with_policy(
-        PayloadCodecVersion::DRAFT_V1,
+        codec,
         serialization,
         compression,
         encryption_codec,
         policy,
     )?;
 
-    if links.len() > bounds.max_links {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::LinkCount,
-            actual: links.len(),
-            limit: bounds.max_links,
-        });
-    }
+    check_link_ids(links, bounds, policy)?;
     validate_canonical_links(links)?;
 
-    if entity_bytes.len() > bounds.max_decompressed_bytes {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::DecompressedBytes,
-            actual: entity_bytes.len(),
-            limit: bounds.max_decompressed_bytes,
-        });
+    let ad_len = envelope_prefix_encoded_len(links)
+        .and_then(|len| len.checked_add(PayloadCodecHeader::WIRE_LEN))
+        .ok_or(ObjectError::BoundsExceeded {
+            kind: BoundKind::RawObjectBytes,
+            actual: usize::MAX,
+            limit: bounds.max_raw_object_bytes,
+        })?;
+    bounds.check_entity_size(entity_bytes.len(), ad_len, policy)?;
+    if policy == FormatPolicy::DurableOnly {
+        Schema::decode_public_prefix(entity_bytes)?;
     }
 
     let compressed: Cow<'_, [u8]> = match compression {
@@ -350,18 +366,6 @@ pub fn encode_object_with_serialization(
         }
     };
 
-    let env_prefix_len = envelope_prefix_encoded_len(links).ok_or(ObjectError::BoundsExceeded {
-        kind: BoundKind::RawObjectBytes,
-        actual: usize::MAX,
-        limit: bounds.max_raw_object_bytes,
-    })?;
-    let ad_len = env_prefix_len
-        .checked_add(PayloadCodecHeader::WIRE_LEN)
-        .ok_or(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
-            actual: usize::MAX,
-            limit: bounds.max_raw_object_bytes,
-        })?;
     let payload_wire_len = match encryption {
         WriteEncryption::None => compressed.len(),
         WriteEncryption::DraftAeadV1 { .. } => compressed
@@ -381,16 +385,10 @@ pub fn encode_object_with_serialization(
                 actual: usize::MAX,
                 limit: bounds.max_raw_object_bytes,
             })?;
-    if total_raw_len > bounds.max_raw_object_bytes {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
-            actual: total_raw_len,
-            limit: bounds.max_raw_object_bytes,
-        });
-    }
+    bounds.check_encoded_size(total_raw_len, policy)?;
 
     let mut raw_bytes = Vec::with_capacity(total_raw_len);
-    append_envelope_prefix(EnvelopeVersion::DRAFT_V1, links, &mut raw_bytes);
+    append_envelope_prefix(envelope, links, &mut raw_bytes);
     raw_bytes.extend_from_slice(&codec_header.to_bytes());
 
     match encryption {
@@ -401,16 +399,12 @@ pub fn encode_object_with_serialization(
         }
     }
 
-    let cid = Cid::from_raw_bytes(
-        CidVersion::DRAFT_V1,
-        HashAlgorithm::DRAFT_SHA256,
-        &raw_bytes,
-    )?;
+    let cid = Cid::from_raw_bytes(version, hash, &raw_bytes)?;
     Ok(EncodedObject { cid, raw_bytes })
 }
 
 /// Executes Steps 1–5 of the ADR 0009 verification and decoding pipeline
-/// for the [`SerializationCodec::DRAFT_NAMESPACED_V1`] layout:
+/// for the selected profile's namespaced layout:
 ///
 /// 1. Raw-byte CID hash verification within `bounds.max_raw_object_bytes`.
 /// 2. `ObjectEnvelope` parsing, bounds check, and canonical link check.
@@ -419,7 +413,8 @@ pub fn encode_object_with_serialization(
 ///    decryption binding `envelope_version || link_count || links || payload_codec`.
 /// 5. Bounded decompression within `bounds.max_decompressed_bytes`.
 ///
-/// Call [`DecodedObject::verify_required_links`] or
+/// Public v1 additionally checks the namespaced prefix. Match the exact
+/// schema before reading fields. Call [`DecodedObject::verify_required_links`] or
 /// [`DecodedObject::verify_required_refs`] after entity deserialization to
 /// complete Step 6.
 ///
@@ -438,7 +433,7 @@ pub fn decode_object(
         expected_cid,
         raw_bytes,
         key,
-        SerializationCodec::DRAFT_NAMESPACED_V1,
+        SerializationCodec::for_policy(policy),
         bounds,
         policy,
     )
@@ -491,12 +486,9 @@ pub fn decode_object_with_serialization(
     // Step 5: Bounded decompression.
     let entity_bytes = match codec_header.compression() {
         CompressionCodec::NONE => {
-            if decrypted.len() > bounds.max_decompressed_bytes {
-                return Err(ObjectError::BoundsExceeded {
-                    kind: BoundKind::DecompressedBytes,
-                    actual: decrypted.len(),
-                    limit: bounds.max_decompressed_bytes,
-                });
+            bounds.check_entity_size(decrypted.len(), ad_end, policy)?;
+            if policy == FormatPolicy::DurableOnly {
+                Schema::decode_public_prefix(&decrypted)?;
             }
             decrypted.into_owned()
         }
@@ -550,9 +542,10 @@ pub fn encode_access_envelope_object(
 ) -> Result<EncodedObject, ObjectError> {
     let links = envelope.required_links();
     let entity_bytes = encode_access_envelope(envelope);
-    encode_object(
+    encode_object_with_serialization(
         &links,
         &entity_bytes,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         compression,
         WriteEncryption::None,
         bounds,

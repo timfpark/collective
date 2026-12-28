@@ -164,13 +164,18 @@ export function requiredLinks(entity) {
 export class PublicReader {
   constructor(object, history) {
     for (const table of [object, history]) {
-      assert.equal(table.status, "test-only");
+      assert.equal(table.status, "frozen");
       assert.equal(table.table_version, 1);
     }
-    assert.equal(history.object_bindings, "../candidate-public-object-v1/bindings.json");
-    // Pin the test table independently of the examples, never infer it from bytes.
+    assert.equal(history.object_bindings, "../public-object-v1/bindings.json");
+    // Pin the published registries and core identities independently of the fixtures.
     assert.deepEqual(object.identifiers, {
-      CID: "f1", SHA256: "f2", ENVELOPE: "f3", CODEC: "f4", NAMESPACED: "f5",
+      CID: "01", SHA256: "01", ENVELOPE: "01", CODEC: "01", NAMESPACED: "01",
+    });
+    assert.equal(history.namespace_uuid, "3d0aa31731d645938a6e55780bbe254b");
+    assert.deepEqual(history.schemas, {
+      commit: { type: "commit", version: "1" },
+      "history-index": { type: "history-index", version: "1" },
     });
     this.ids = { ...object.identifiers };
     this.schemas = new Map();

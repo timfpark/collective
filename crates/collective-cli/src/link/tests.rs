@@ -115,7 +115,9 @@ fn a_root_must_be_a_single_canonical_verifiable_draft_cid() {
         );
     }
     for (version, hash) in [
-        (CidVersion::from_u8(0x01), HashAlgorithm::DRAFT_SHA256),
+        (CidVersion::V1, HashAlgorithm::DRAFT_SHA256),
+        (CidVersion::DRAFT_V1, HashAlgorithm::SHA256),
+        (CidVersion::from_u8(0xf1), HashAlgorithm::from_u8(0xf2)),
         (CidVersion::DRAFT_V1, HashAlgorithm::from_u8(0x82)),
     ] {
         let cid = Cid::from_parts(version, hash, &[0; 32]).unwrap();
@@ -129,9 +131,8 @@ fn a_root_must_be_a_single_canonical_verifiable_draft_cid() {
 }
 
 #[test]
-fn candidate_cids_cannot_be_published_or_opened_as_preview_links() {
-    let text =
-        include_str!("../../../../spec/vectors/candidate-public-object-v1/valid/leaf-cid-text.bin");
+fn durable_cids_cannot_be_published_or_opened_as_preview_links() {
+    let text = include_str!("../../../../spec/vectors/public-object-v1/valid/leaf-cid-text.bin");
     let root = Cid::from_text(text).unwrap();
     assert_eq!(
         PublicLink::new(root, "town", PEER.parse().unwrap()),

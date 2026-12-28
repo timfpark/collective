@@ -1014,10 +1014,10 @@ pub(crate) fn check_cid_params_verifiable(
     hash_algorithm: HashAlgorithm,
     policy: FormatPolicy,
 ) -> Result<(), ShardError> {
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
+    if !version.is_supported_with_policy(policy) {
         return Err(ShardError::UnsupportedCidVersion { version });
     }
-    if !hash_algorithm.is_supported() || (!policy.allows_draft() && hash_algorithm.is_draft()) {
+    if !hash_algorithm.is_supported_with_policy(policy) {
         return Err(ShardError::UnsupportedHashAlgorithm {
             algorithm: hash_algorithm,
         });
@@ -1067,6 +1067,9 @@ pub(crate) fn map_cid_err(err: ObjectError) -> ShardError {
         },
         ObjectError::MalformedEncoding { detail } => ShardError::MalformedEncoding { detail },
         ObjectError::BoundsExceeded { .. }
+        | ObjectError::ResourceLimit { .. }
+        | ObjectError::DraftNotAllowed { .. }
+        | ObjectError::WrongEntityType
         | ObjectError::UnknownEnvelopeVersion { .. }
         | ObjectError::UnsortedOrDuplicateLinks { .. }
         | ObjectError::UnsupportedCodec { .. }

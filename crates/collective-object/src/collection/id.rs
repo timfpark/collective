@@ -696,7 +696,7 @@ pub(crate) const fn check_version_id(
             detail: sentinel_detail,
         });
     }
-    if !supported {
+    if !supported || (policy.allows_draft() && !draft) {
         return Err(CollectionError::UnsupportedFormat {
             field,
             id: raw,

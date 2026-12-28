@@ -17,8 +17,9 @@ specifications and conformance fixtures outside `crates/`
 
 ## Draft vs. durable identifier namespaces
 
-Per [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)
-and [`draft-object-v0.md`](./formats/draft-object-v0.md):
+See the [durable assignments](./formats/public-object-v1.md#profile-selection)
+and [draft registry](./formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry).
+Select the profile before reading any bytes. Never fall back to the other.
 
 - `0x00`: reserved sentinel, or `none` for optional `compression`/`encryption`
   stages.
@@ -30,7 +31,14 @@ and [`draft-object-v0.md`](./formats/draft-object-v0.md):
 - `0x80..=0xFE`: unstable/draft simulation namespace (Stage 1–2). Durable
   readers must reject draft IDs, and draft IDs are **never** promoted in place
   to durable IDs.
-- `0xFF`: reserved upper sentinel (rejected as unsupported or malformed).
+- `0xFF`: reserved upper sentinel (malformed in public v1).
+
+Keep [public object v1](./formats/public-object-v1.md) and
+[public history v1](./formats/public-history-v1.md), their identifiers,
+schema triples and vectors immutable. Follow [ADR 0027](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+for a new version. Never reuse the retired `0xf1..=0xf5` test octets
+or the test core namespace. The freeze does not authorize filesystem
+formats, durable saves or sharing.
 
 ## Keeping vectors and conformance tests in sync
 
@@ -40,11 +48,10 @@ and [`draft-object-v0.md`](./formats/draft-object-v0.md):
   malformed inputs (including error/fault attribution and
   [ADR 0010](../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md)
   reference/codec checks).
-- Keep [`collective-object`](../crates/collective-object/README.md) and its
-  conformance suite
-  ([`draft_object_v0_vectors.rs`](../crates/collective-object/tests/draft_object_v0_vectors.rs))
-  strictly synchronized with the spec and vectors.
-- Keep the [public candidate verifier](./verifiers/public.mjs) independent.
+- Keep the [public](../crates/collective-object/tests/public_v1/main.rs)
+  and [draft](../crates/collective-object/tests/draft_object_v0_vectors.rs)
+  Rust conformance suites synchronized with their own specifications.
+- Keep the [public verifier](./verifiers/public.mjs) independent.
   Use only the published specifications, fixture tables and examples, and
   Node.js 24 built-ins. Never import, generate from or invoke the Rust codecs.
 

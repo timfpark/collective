@@ -9,7 +9,7 @@ a crate.
 | Crate | `kind` | `runtime` | Responsibility |
 | --- | --- | --- | --- |
 | [`collective-runtime`](./collective-runtime/README.md) | `kit` | `deterministic` | Provides clocks, seeded randomness, cancellation, and bounded concurrency independent of the executor. |
-| [`collective-object`](./collective-object/README.md) | `contract` | `no_std` | Encodes and verifies stored objects, access envelopes, commit history, collection policies, signed heads, and shard manifests. |
+| [`collective-object`](./collective-object/README.md) | `contract` | `no_std` | Encodes and verifies frozen public objects and history, plus separate drafts for simulation and preview. |
 | [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Checks namespaced entities and required children, builds and reads draft snapshots, and provides experimental directory proofs and edits. |
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore` and account-store protection, models recovery in memory, checks budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces, checks scoped contacts and session proofs, and routes bounded requests and chunked byte streams. |

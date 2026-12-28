@@ -12,8 +12,9 @@ use collective_host::{
     PublishOptions, ReadError, StepError,
 };
 use collective_object::{
-    AccessSlot, Cid, CompressionCodec, ObjectBounds, ObjectError, ObjectKey, ObjectRef,
-    canonical_links_from_refs,
+    AccessSlot, Cid, Commit, CommitBounds, CompressionCodec, FormatPolicy, HistoryIndex,
+    ObjectBounds, ObjectError, ObjectKey, ObjectRef, WriteEncryption, canonical_links_from_refs,
+    decode_object, encode_object,
 };
 use collective_runtime::CryptoRng;
 use collective_storage::{LocalStore, LocalStoreError, MemoryLocalStore};
@@ -23,6 +24,65 @@ use crate::harness::{
     ControllableStore, TestNet, TestNode, block_on_ready, decode_test_node, encode_leaf_object,
     encode_test_node_payload,
 };
+
+#[test]
+fn a_durable_reader_policy_does_not_enable_host_authoring_or_batch_publication() {
+    let net = TestNet::new();
+    let store = Arc::new(MemoryLocalStore::unlimited());
+    let policy = FormatPolicy::DurableOnly;
+    let host = net.host(
+        HostConfig::new(PeerId::from_static(b"reader")).with_policy(policy),
+        140,
+        Arc::clone(&store),
+    );
+    let raw = include_bytes!("../../../../spec/vectors/public-object-v1/valid/leaf.bin");
+    let cid = Cid::from_text(include_str!(
+        "../../../../spec/vectors/public-object-v1/valid/leaf-cid-text.bin"
+    ))
+    .unwrap();
+    let decoded = decode_object(&cid, raw, None, &ObjectBounds::PUBLIC_V1, policy).unwrap();
+    let entity = decoded.entity_bytes();
+    let leaf = encode_object(
+        &[],
+        entity,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::PUBLIC_V1,
+        policy,
+    )
+    .unwrap();
+    let commit =
+        Commit::genesis(leaf.public_ref(), None, "", None, &CommitBounds::PUBLIC_V1).unwrap();
+    let index =
+        HistoryIndex::rolling_window(vec![leaf.cid().clone()], &CommitBounds::PUBLIC_V1).unwrap();
+    assert!(
+        host.encode_object(
+            &[],
+            entity,
+            CompressionCodec::NONE,
+            ObjectEncryption::Public
+        )
+        .is_err()
+    );
+    assert!(
+        host.encode_commit(&commit, CompressionCodec::NONE, ObjectEncryption::Public)
+            .is_err()
+    );
+    assert!(
+        host.encode_history_index(&index, CompressionCodec::NONE)
+            .is_err()
+    );
+    assert!(matches!(
+        block_on_ready(host.write_objects([leaf], &[])),
+        Err(PublishError::Object(
+            ObjectError::UnsupportedCidVersion { .. }
+        ))
+    ));
+    assert_eq!(
+        block_on_ready(store.storage_usage()).unwrap().live_bytes(),
+        0
+    );
+}
 
 #[test]
 fn write_object_write_objects_and_publish_dag_enforce_bounds_policy_and_envelope_rules() {

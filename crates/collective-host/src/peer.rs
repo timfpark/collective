@@ -330,15 +330,7 @@ impl std::error::Error for FetchAndStoreError {
 }
 
 pub(crate) fn validate_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ObjectError> {
-    let version = cid.version();
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-        return Err(ObjectError::UnsupportedCidVersion { version });
-    }
-    let algorithm = cid.hash_algorithm();
-    if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
-        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
-    }
-    Ok(())
+    cid.check_verifiable(policy)
 }
 
 fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClientError> {

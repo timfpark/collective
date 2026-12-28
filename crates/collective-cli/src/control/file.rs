@@ -96,7 +96,7 @@ async fn receive(stream: &mut UnixStream) -> io::Result<Result<FileRead, Rejecti
         return Err(ErrorKind::InvalidData.into());
     };
     let root = Cid::from_canonical_bytes(root).map_err(|_| ErrorKind::InvalidData)?;
-    if !root.version().is_supported() || !root.hash_algorithm().is_supported() {
+    if !crate::link::is_preview_cid(&root) {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(Ok(FileRead {

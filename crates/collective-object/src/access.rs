@@ -226,6 +226,14 @@ impl ObjectRef {
         matches!(self, Self::Keyed { .. })
     }
 
+    /// Check a reference before serializing it in a public-object-v1 entity.
+    pub fn validate_public(&self) -> Result<(), ObjectError> {
+        if self.is_keyed() {
+            return Err(ObjectError::KeyInPlaintext);
+        }
+        self.cid().validate_public_reference()
+    }
+
     /// Consumes this reference and returns only its bare [`Cid`], dropping and
     /// zeroizing any attached [`ObjectKey`].
     #[must_use]

@@ -216,6 +216,7 @@ impl Host {
         index: &HistoryIndex,
         compression: CompressionCodec,
     ) -> Result<EncodedObject, ObjectError> {
+        self.require_draft_writer()?;
         encode_history_index_object(
             index,
             compression,

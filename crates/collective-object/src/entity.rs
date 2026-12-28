@@ -1,4 +1,4 @@
-//! Shared `draft-entity-v0` framing. Applications select their own decoders
+//! Shared namespaced entity framing. Applications select their own decoders
 //! and check the required children only after an exact schema match.
 
 use alloc::boxed::Box;
@@ -8,6 +8,10 @@ use crate::{Cid, ObjectError, UnsupportedSchema, decode_uvarint, encode_uvarint}
 
 /// Collective's core draft namespace, in network byte order. Not a codec ID.
 pub const CORE_NAMESPACE_UUID: [u8; 16] = 0xd767acf7_bf5c_45e5_885c_6dc4fd70e5d7_u128.to_be_bytes();
+
+/// Permanent public-history-v1 namespace, in network byte order (ADR 0027).
+pub const DURABLE_CORE_NAMESPACE_UUID: [u8; 16] =
+    0x3d0aa317_31d6_4593_8a6e_55780bbe254b_u128.to_be_bytes();
 
 /// An application's exact decoder identity, independent of storage codecs.
 /// Generate one UUIDv4 per namespace, not per object or application release.
@@ -81,6 +85,19 @@ impl<'a> Schema<'a> {
             schema_version,
         };
         schema.validate()?;
+        Ok((schema, fields))
+    }
+
+    /// Parse a public-object-v1 prefix, including the UUIDv4 version and variant.
+    /// The draft framing did not impose these bits on unfamiliar namespaces.
+    pub fn decode_public_prefix(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), ObjectError> {
+        let (schema, fields) = Self::decode_prefix(bytes)?;
+        let uuid = schema.namespace_uuid;
+        if uuid[6] >> 4 != 4 || uuid[8] >> 6 != 2 {
+            return Err(ObjectError::MalformedEncoding {
+                detail: "public namespace must be a UUIDv4",
+            });
+        }
         Ok((schema, fields))
     }
 
