@@ -44,7 +44,8 @@ and limited to explicit loopback addresses on this machine. Reject private
 and Tor-only inputs before dialing.
 
 Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amended 2026-12-27 by [ADR 0027](./0027-durable-public-object-profile.md)
 
 ## A volunteer's first correction
 
@@ -342,11 +343,13 @@ exclusive, and bare `collective serve` fails with a hint showing both
 forms rather than guessing between working files and the latest commit.
 
 `serve --edition <n>` serves only that edition's immutable directory
-root (`R_n`) and its reachable file objects, using the same snapshot
-link and single-share consent rules as `serve <directory>`
-([ADR 0019](./0019-cli-sessions-and-hosting-consent.md)). It never
-serves the `Commit` object (`C_n`), commit notes, parent references or
-earlier editions, even if a peer knows their CIDs. Serving a `Commit`
+root (`R_n`) and its reachable file objects. Both forms of `serve` use
+[ADR 0019's single-share consent rules](./0019-cli-sessions-and-hosting-consent.md).
+For durable snapshots both use
+[ADR 0027's versioned link](./0027-durable-public-object-profile.md#two-public-links-no-automatic-upgrade),
+not the preview link. Neither serves the `Commit` object (`C_n`),
+commit notes, parent references or earlier editions, even if a peer
+knows their CIDs. Serving a `Commit`
 object (`C_n`) for history-bearing citations is deferred to a separate
 decision so sharing one edition cannot accidentally expose earlier
 drafts or notes.
@@ -419,8 +422,10 @@ flush cannot make data survive a process exit. Apply
 [ADR 0004's release gates](./0004-implementation-language-and-stored-formats.md#when-a-specification-is-ready-for-durable-data),
 including published specifications, vectors and independent verification.
 Never persist or promote preview objects or draft identifiers. Start
-from original files, not a preview cache. The layout decision and draft
-retirement stay with [#218](https://github.com/timfpark/collective/issues/218).
+from original files, not a preview cache.
+[#218](https://github.com/timfpark/collective/issues/218) decides the
+filesystem layout. [#363](https://github.com/timfpark/collective/issues/363)
+covers migration and preview retirement.
 
 ## Follow-up for human triage
 
