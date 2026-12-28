@@ -21,6 +21,15 @@ pub(super) struct Access {
     leaf_lengths: Vec<u64>,
 }
 
+impl Request {
+    pub(in crate::filesystem::corpus) fn planned_lookups(
+        &self,
+        graph: &Graph,
+    ) -> Result<Vec<Cid>, Error> {
+        Ok(Access::plan(graph, self)?.cids)
+    }
+}
+
 impl Access {
     pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
         let mut child = graph.root.clone();

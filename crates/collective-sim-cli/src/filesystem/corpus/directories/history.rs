@@ -312,7 +312,7 @@ pub(in crate::filesystem::corpus) fn policy(layout: Layout) -> String {
 pub(super) async fn check(
     catalog: &Catalog<'_>,
     layout: Layout,
-) -> Result<(Publication, Json), Error> {
+) -> Result<(Publication, Json, Snapshot), Error> {
     let image = catalog.image;
     let base = build(layout, image.entries(), false)?;
     require_match(&base, &build(layout, image.entries(), true)?)?;
@@ -341,11 +341,12 @@ pub(super) async fn check(
     Ok((
         Publication {
             layout,
-            root: base.root,
+            root: base.root.clone(),
             pages,
             probes: history.probes,
         },
         evidence,
+        base,
     ))
 }
 

@@ -205,6 +205,43 @@ impl Edition {
     }
 }
 
+/// A single policy replay retains its own leaves and prior index, just as
+/// `evaluate` does across the paired arms. Never recut from the final image.
+pub(super) struct Writer {
+    grouping: Option<Grouping>,
+    leaves: Leaves,
+    index: Option<FileIndex>,
+}
+
+impl Writer {
+    pub fn import(grouping: Option<Grouping>, image: &Image) -> Result<(Graph, Self), Error> {
+        let leaves = Leaves::import(image)?;
+        let edition = Edition::build(grouping, &leaves, None)?;
+        Ok((
+            edition.graph,
+            Self {
+                grouping,
+                leaves,
+                index: edition.index,
+            },
+        ))
+    }
+
+    pub fn edit(&self, edit: Edit) -> Result<(Graph, Self), Error> {
+        let (leaves, splice) = self.leaves.apply(edit)?;
+        let change = self.index.as_ref().map(|index| (index, &splice));
+        let edition = Edition::build(self.grouping, &leaves, change)?;
+        Ok((
+            edition.graph,
+            Self {
+                grouping: self.grouping,
+                leaves,
+                index: edition.index,
+            },
+        ))
+    }
+}
+
 struct Arm {
     grouping: Option<Grouping>,
     editions: Vec<Option<Edition>>,

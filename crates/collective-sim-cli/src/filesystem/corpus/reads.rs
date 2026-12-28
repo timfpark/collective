@@ -30,9 +30,9 @@ struct Target {
     access: Option<Access>,
 }
 
-impl Target {
-    fn kind(&self) -> &'static str {
-        match (&self.request.op, &self.request.expected) {
+impl Request {
+    pub(super) fn kind(&self) -> &'static str {
+        match (&self.op, &self.expected) {
             (Op::Lookup, Answer::Absent) => "lookup_miss",
             (Op::Lookup, _) => "path_hit",
             (Op::List(Some(_)), _) => "first_listing",

@@ -195,7 +195,7 @@ fn run_json<'a>(plan: &Plan, seed: u64, run: &'a Run, totals: &mut Groups<'a>) -
             ("repeat", "retained", index, &visit.repeat),
         ] {
             let target = &plan.targets[input];
-            let kind = target.kind();
+            let kind = target.request.kind();
             let outcome = match sample {
                 None if target.access.is_none() => "unsupported",
                 None => "prerequisite_failed",

@@ -11,7 +11,7 @@
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
-//!   `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
+//!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
@@ -127,6 +127,7 @@ fn main() -> ExitCode {
         Ok(CliCommand::FilesystemCorpus { case, output }) => {
             finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
+        Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::FilesystemExperiment {
             case,
             seeds,

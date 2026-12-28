@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use collective_fs::draft::catalog::{Layout, Reader};
-use collective_fs::draft::directory::EntryKind;
 use collective_host::{CachePolicy, GetObjectRequest};
 use collective_sim::{HostConfig, SimConfig, Simulator, TraceFingerprint, TraceMode};
 use collective_storage::LocalStore;
@@ -14,8 +13,8 @@ use collective_transport::TransportKind;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Answer, DRAFT, Error, Goal, Json, PUBLISHER_BUDGET, Probe, Publication, READER_BUDGET, Work,
-    hash_name, object, work_json,
+    DRAFT, Error, Json, PUBLISHER_BUDGET, Probe, Publication, READER_BUDGET, Work, object,
+    work_json,
 };
 use crate::filesystem::{PROFILES, ReadLog, Session, broadband, host};
 use crate::scorecard::{nanos_to_ms, nearest_rank_u64};
@@ -62,46 +61,16 @@ async fn query(session: &Session, data: &Publication, probe: &Probe) -> Result<S
     let mut cache_bytes = session.ctx.store().usage_snapshot().live_object_bytes;
     let transport = session.ctx.transport();
     let source = session.clone();
-    let root = match &probe.goal {
-        Goal::Edit(update) => &update.before,
-        _ => &data.root,
-    };
-    let mut reader = Reader::new(data.layout, root.clone(), DRAFT, async move |cid| {
+    let mut reader = Reader::new(data.layout, probe.root(data), DRAFT, async move |cid| {
         source.fetch(cid).await
     })?;
     let before = transport.telemetry();
     let start = session.reader.clock().now().as_nanos();
-    let verified = match &probe.goal {
-        Goal::Lookup(expected) => reader.lookup(&probe.path).await? == *expected,
-        Goal::List { first, expected } => {
-            let mut cursor = reader.list(&probe.path).await?;
-            let mut count = 0;
-            let mut hash = Sha256::new();
-            while let Some(window) = cursor.next().await? {
-                for entry in window {
-                    hash_name(&mut hash, &entry.name, entry.kind == EntryKind::Directory);
-                    count += 1;
-                }
-                if *first {
-                    break;
-                }
-            }
-            Answer::Listing(count, format!("{:x}", hash.finalize())) == *expected
-        }
-        Goal::Edit(update) => {
-            let batch = reader.edit(&probe.path, update.edit.clone()).await?;
-            batch.len() == update.encoded.len()
-                && batch.iter().zip(&update.encoded).all(|(page, cid)| {
-                    page.cid() == cid
-                        && data.pages.get(cid).map(AsRef::as_ref) == Some(page.raw_bytes())
-                })
-        }
-    };
+    let reply = probe.run(&mut reader).await?;
     let latency_ns = session.reader.clock().now().as_nanos() - start;
     let after = transport.telemetry();
-    if !verified {
-        return Err(format!("incorrect {} at '{}'", probe.operation(), probe.path).into());
-    }
+    probe.verify(data, &reply)?;
+    drop(reply);
 
     // Reconcile the application's lookups with the independently decoded
     // GetObject calls, the accepted cache contents and actual wire totals.
