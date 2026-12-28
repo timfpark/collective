@@ -57,8 +57,17 @@ Other platforms have no control channel or network fallback.
   verify and unlink their socket before releasing the lease. Session commands
   never enable stale socket recovery. Empty lock directories can remain;
   they contain no session records.
-- The default registry depends on the effective user ID, not `HOME` or
-  `TMPDIR`. Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
+- Choose one registry per effective account, independent of the working
+  directory, `HOME`, `TMPDIR` and `XDG_RUNTIME_DIR`. Check the OS runtime
+  directory itself for account ownership and `0700` before using its
+  `collective` child. On Linux use `/run/user/<euid>/collective`. Only if
+  `/run/user` or the account directory is absent under checked ancestors
+  (for example, in a minimal container), use `/tmp/collective-<euid>`.
+  On macOS query `/usr/bin/getconf DARWIN_USER_TEMP_DIR` with an empty
+  environment and replace the leading `/var/` with `/private/var/` without
+  following links. Any other lookup or trust failure means unknown, not
+  permission to try another location.
+- Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
   The [real-process walkthrough](../../tests/walkthrough.rs) sets it separately
   for each installation's children, including `stop`. Pass the path through
   the same checks without resolving symlinks or falling back to the real

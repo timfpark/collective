@@ -2,7 +2,8 @@
 //! owner holds its own subdirectory lock through teardown. No PID, address,
 //! consent or session records are written to disk.
 
-use std::path::Path;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
@@ -15,6 +16,65 @@ use crate::control::{self, Attachment, Lease, Rejection, Server};
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
 const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
+
+// Check the OS directory itself as private, not just as an ancestor of
+// the registry. Only the registry can be created by a starting session.
+fn runtime_root(parent: &Path) -> io::Result<PathBuf> {
+    control::directory(parent, false)?.ok_or(ErrorKind::NotFound)?;
+    Ok(parent.join("collective"))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn default_root() -> io::Result<PathBuf> {
+    linux_root(Path::new("/run/user"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_root(users: &Path) -> io::Result<PathBuf> {
+    let uid = rustix::process::geteuid().as_raw();
+    match runtime_root(&users.join(uid.to_string())) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Ok(PathBuf::from(format!("/tmp/collective-{uid}")))
+        }
+        result => result,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn default_root() -> io::Result<PathBuf> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    darwin_root(&output)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn darwin_root(output: &std::process::Output) -> io::Result<PathBuf> {
+    if !output.status.success() {
+        return Err(io::Error::other("DARWIN_USER_TEMP_DIR lookup failed"));
+    }
+    runtime_root(&darwin_temp_dir(&output.stdout)?)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn darwin_temp_dir(stdout: &[u8]) -> io::Result<PathBuf> {
+    let dir = str::from_utf8(stdout)
+        .map_err(|_| ErrorKind::InvalidData)?
+        .strip_suffix('\n')
+        .filter(|dir| dir.starts_with('/') && !dir.contains(['\n', '\r', '\0']))
+        .ok_or(ErrorKind::InvalidData)?;
+    // Spell out the system /var symlink without following any other links.
+    let path = Path::new(dir);
+    Ok(match path.strip_prefix("/var") {
+        Ok(rest) => Path::new("/private/var").join(rest),
+        Err(_) => path.to_owned(),
+    })
+}
 
 impl Owner {
     const ALL: [Self; 3] = [
@@ -247,5 +307,97 @@ impl Status {
             self.include(owner, &reply.map_err(|_| Error::Unknown)?)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    use super::*;
+    use crate::control::PrivateDir;
+
+    #[test]
+    fn linux_falls_back_only_for_missing_runtime_directories() {
+        let dir = PrivateDir::new();
+        let users = dir.0.join("user");
+        let uid = rustix::process::geteuid().as_raw();
+        let runtime = users.join(uid.to_string());
+        let fallback = PathBuf::from(format!("/tmp/collective-{uid}"));
+
+        assert_eq!(linux_root(&users).unwrap(), fallback);
+        fs::DirBuilder::new().mode(0o755).create(&users).unwrap();
+        assert_eq!(linux_root(&users).unwrap(), fallback);
+        assert!(!runtime.exists());
+
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+        let root = linux_root(&users).unwrap();
+        assert_eq!(root, runtime.join("collective"));
+        assert!(!root.exists());
+
+        // Acceptable as an ancestor, but not as the private runtime directory.
+        fs::set_permissions(&runtime, Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            linux_root(&users).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn unsafe_prefixes_do_not_count_as_a_missing_account() {
+        let dir = PrivateDir::new();
+        let users = dir.0.join("user");
+        let denied = || {
+            assert_eq!(
+                linux_root(&users).unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+        };
+        symlink("missing", &users).unwrap();
+        denied();
+        fs::remove_file(&users).unwrap();
+        fs::create_dir(&users).unwrap();
+        fs::set_permissions(&users, Permissions::from_mode(0o777)).unwrap();
+        denied();
+    }
+
+    #[test]
+    fn darwin_requires_one_absolute_path_and_expands_only_the_var_alias() {
+        let expected = Path::new("/private/var/folders/ab/account/T");
+        assert_eq!(
+            darwin_temp_dir(b"/var/folders/ab/account/T/\n").unwrap(),
+            expected
+        );
+        assert_eq!(
+            darwin_temp_dir(b"/private/var/folders/ab/account/T/\n").unwrap(),
+            expected
+        );
+        for invalid in ["", "undefined\n", "/var/one\n/var/two\n"] {
+            assert!(darwin_temp_dir(invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn darwin_requires_a_successful_lookup_and_an_existing_private_parent() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+
+        let dir = PrivateDir::new();
+        let parent = dir.0.join("T");
+        let lookup = |code| {
+            darwin_root(&Output {
+                status: ExitStatus::from_raw(code << 8),
+                stdout: [parent.as_os_str().as_encoded_bytes(), b"/\n"].concat(),
+                stderr: Vec::new(),
+            })
+        };
+
+        assert_eq!(lookup(0).unwrap_err().kind(), ErrorKind::NotFound);
+        fs::DirBuilder::new().mode(0o700).create(&parent).unwrap();
+        assert_eq!(lookup(0).unwrap(), parent.join("collective"));
+        assert!(lookup(1).is_err());
+        fs::set_permissions(&parent, Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(lookup(0).unwrap_err().kind(), ErrorKind::PermissionDenied);
     }
 }

@@ -124,17 +124,7 @@ pub(super) fn run(operation: Operation<'_>) -> Result<Option<Vec<u8>>, Error> {
         return run_in(Path::new(&root), operation, Preview);
     }
 
-    // One location per effective account, independent of the invoking
-    // shell's working directory, HOME, TMPDIR or other configuration.
-    #[cfg(target_os = "linux")]
-    let parent = Path::new("/tmp");
-    #[cfg(target_os = "macos")]
-    let parent = Path::new("/private/tmp");
-    let root = parent.join(format!(
-        "collective-{}",
-        rustix::process::geteuid().as_raw()
-    ));
-    run_in(&root, operation, Preview)
+    run_in(&registry::default_root()?, operation, Preview)
 }
 
 struct Interrupt {
