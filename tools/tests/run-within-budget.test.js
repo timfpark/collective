@@ -87,6 +87,15 @@ function withTempCheckRepo(fn) {
       'if (logPath) {',
       '  fs.appendFileSync(logPath, JSON.stringify(args) + "\\n", "utf8");',
       '}',
+      'if (args[0] === "test" && process.env.FAKE_TEST_MODE) {',
+      '  const failed = process.env.FAKE_TEST_MODE === "fail";',
+      '  fs.writeSync(2, "Finished `test` profile [unoptimized] target(s) in 0.01s\\n");',
+      '  fs.writeSync(2, "Running crates/collective-sim-cli/tests/probe.rs (target/debug/deps/probe-01)\\n");',
+      '  fs.writeSync(1, `test probe ... ${failed ? "FAILED" : "ok"}\\n`);',
+      '  fs.writeSync(1, `test result: ${failed ? "FAILED" : "ok"}. finished in 0.02s\\n`);',
+      '  process.exitCode = failed ? 37 : 0;',
+      '  return;',
+      '}',
       'const isSmoke = args.includes("smoke");',
       'const isCompare = args.includes("compare");',
       'const isHistory = args.includes("history");',
@@ -339,6 +348,51 @@ describe("tools/run-within-budget CLI", () => {
 });
 
 describe("tools/check PR smoke runtime budget integration", () => {
+  it("observes one unchanged cargo test, reuses the smoke timer and preserves failures even without a writable report", () => {
+    withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
+      fs.cpSync(path.join(REPO_ROOT, "tools", "dx"), path.join(repoDir, "tools", "dx"), { recursive: true });
+      const dir = path.join(repoDir, "target", "dx");
+      const env = {
+        ...process.env, PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}`,
+        FAKE_CARGO_LOG: logFile, FAKE_TEST_MODE: "pass",
+      };
+      delete env.COLLECTIVE_DX;
+      const run = (extra = {}) => {
+        fs.writeFileSync(logFile, "");
+        const res = spawnSync("./tools/check", [], { cwd: repoDir, encoding: "utf8", env: { ...env, ...extra } });
+        const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+        assert.deepEqual(calls.filter(([cmd]) => cmd === "test"), [["test", "--locked"]]);
+        const candidate = calls.find((args) => args.includes("smoke"))?.at(-1);
+        return { ...res, calls: calls.map((args) => args.map((arg) => arg === candidate ? "<candidate>" : arg)) };
+      };
+      const plain = run({ COLLECTIVE_DX: "0" });
+      assert.equal(plain.status, 0, plain.stderr);
+      assert.equal(fs.existsSync(dir), false);
+      const timed = run();
+      assert.equal(timed.status, plain.status, timed.stderr);
+      assert.deepEqual(timed.calls, plain.calls);
+      assert.equal(timed.stdout, plain.stdout);
+      assert.match(timed.stderr, /collective\.dx v1/);
+      const file = path.join(dir, fs.readdirSync(dir)[0]);
+      const report = JSON.parse(fs.readFileSync(file, "utf8"));
+      assert.ok(report.samples.some((s) => s.metric === "smoke.compare" && s.value > 0));
+      const read = spawnSync(process.execPath, ["tools/dx", file, file], { cwd: repoDir, encoding: "utf8" });
+      assert.equal(read.status, 0, read.stderr);
+      assert.equal(read.stdout.match(/collective\.dx v1/g).length, 1);
+
+      const failed = run({ FAKE_TEST_MODE: "fail" });
+      assert.equal(failed.status, 37, failed.stderr);
+      assert.match(failed.stderr, /assertion, exit 37.*diagnostic only/);
+      assert.match(failed.stderr, /collective-sim-cli:probe::probe/);
+      assert.ok(!failed.calls.some((args) => args.includes("smoke")));
+      fs.renameSync(dir, `${dir}-saved`);
+      fs.writeFileSync(dir, "not a directory");
+      const noReport = run({ FAKE_SMOKE_MODE: "fail" });
+      assert.equal(noReport.status, 42, noReport.stderr);
+      assert.match(noReport.stderr, /could not save record; summary only/);
+    });
+  });
+
   function installShortBudgetWrapper(repoDir, invokedBudgetLog, shortBudgetSeconds) {
     // Wrap the real run-within-budget inside the temp repo to assert tools/check
     // requests the exact 120s budget once, then exercise the real overrun path
