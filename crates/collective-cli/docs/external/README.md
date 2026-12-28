@@ -8,6 +8,9 @@ changing the snapshot.
 
 You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
+The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
+are a design, not part of the preview. `status` reports sessions only.
+`serve` doesn't apply working-folder exclusions or Git ignore rules.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 keeps snapshots and the temporary reader cache in memory only. Reading
