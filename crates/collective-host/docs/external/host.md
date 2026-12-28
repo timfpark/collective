@@ -42,6 +42,10 @@ transport. `start` runs configured background work; `shutdown` cancels it.
 - `read_object` also decodes the payload using a public or keyed `ObjectRef`.
   `read_object_via_envelope` first resolves the grant. In both cases the
   caller must [check the entity's required links](../../../collective-object/docs/external/README.md).
+  With the [namespaced DAG opt-in](./edit.md), these reads, traversals
+  and `publish_dag` root checks accept both draft serializations. Match
+  the checked header at each hop. `encode_object` still writes the
+  original serialization; use `encode_dag_node` for the selected layout.
 - Use [`resolve_dag_path`](../../src/host/traversal.rs) or
   `traverse_dag_subtree` to validate the entity and select children in a
   callback before caching. `fetch_dag_subtree_bytes` follows visible links

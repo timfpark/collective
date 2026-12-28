@@ -1,11 +1,13 @@
 //! Schema-agnostic draft Merkle DAG node container ([`DagNode`]) with explicit
-//! canonical binary wire codecs (ADRs 0002, 0003, 0004, 0009, and 0010).
+//! canonical binary wire codecs (ADRs 0002, 0003, 0004, 0009, 0010, and 0016).
 //!
 //! [`DagNode`] lives strictly in the unstable draft identifier namespace
 //! (`0x80..=0xFE`), is rejected under [`FormatPolicy::DurableOnly`], uses an
 //! explicit definite-length canonical byte layout (zero derived serialization
 //! traits), and embeds zero application domain semantics (no files,
 //! directories, books, or pages).
+//! The original layout remains the default. [`CoreFormat::NamespacedV1`]
+//! writes [`DAG_NODE_V1`] and reads either layout, independently at each hop.
 //!
 //! Per ADR 0003 and ADR 0010:
 //! - [`DagNode::Branch`] derives visible object `links` solely from its
@@ -21,10 +23,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use collective_object::{
-    BoundKind, Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, MIN_CID_WIRE_LEN,
-    ObjectBounds, ObjectError, ObjectRef, WriteEncryption, canonical_links_from_refs,
-    decode_object_ref_prefix, decode_uvarint, encode_object, encode_object_ref_into,
-    encode_uvarint, uvarint_encoded_len,
+    BoundKind, CORE_NAMESPACE_UUID, Cid, CidVersion, CodecStage, CompressionCodec, CoreFormat,
+    DecodedObject, EncodedObject, FormatPolicy, MIN_CID_WIRE_LEN, ObjectBounds, ObjectError,
+    ObjectRef, Schema, SerializationCodec, UnsupportedCodecReason, WriteEncryption,
+    canonical_links_from_refs, decode_object_ref_prefix, decode_uvarint, encode_object_ref_into,
+    encode_object_with_serialization, encode_uvarint, uvarint_encoded_len,
+};
+
+/// Identity of the opt-in `draft-namespaced-dag-node-v0` entity.
+pub const DAG_NODE_V1: Schema<'static> = Schema {
+    namespace_uuid: CORE_NAMESPACE_UUID,
+    entity_type: "dag-node",
+    schema_version: 1,
 };
 
 /// Unstable draft entity-type identifier for [`DagNode`] payloads
@@ -51,7 +61,8 @@ const MIN_DAG_BRANCH_ENTRY_BYTES: usize = 1 + 1 + MIN_CID_WIRE_LEN;
 /// leaf bytes or canonically ordered opaque byte keys mapped to required child
 /// [`ObjectRef`] capabilities (ADRs 0002, 0003, 0009, and 0010).
 ///
-/// Canonical wire layout (`draft-dag-node-v1`):
+/// The original `draft-dag-node-v1` layout is below. In the namespaced
+/// draft, the [`DAG_NODE_V1`] prefix replaces the first two bytes only.
 /// ```text
 /// dag_node_payload := entity_type (u8 = 0x85)
 ///                  || schema_version (u8 = 0x81)
@@ -202,6 +213,38 @@ impl DagNode {
             Self::Branch(children) => canonical_links_from_refs(children.values()),
         }
     }
+
+    fn check_key_visibility(&self, format: CoreFormat, encrypted: bool) -> Result<(), ObjectError> {
+        if !encrypted && self.has_keyed_children() {
+            return Err(match format {
+                CoreFormat::Legacy => ObjectError::MalformedEncoding {
+                    detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
+                },
+                CoreFormat::NamespacedV1 => ObjectError::KeyInPlaintext,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn checked_payload(
+        &self,
+        format: CoreFormat,
+        encrypted: bool,
+        policy: FormatPolicy,
+    ) -> Result<Vec<u8>, ObjectError> {
+        if !policy.allows_draft() {
+            return Err(match format {
+                CoreFormat::Legacy => ObjectError::MalformedEncoding {
+                    detail: "draft DagNode entity rejected under durable format policy",
+                },
+                CoreFormat::NamespacedV1 => ObjectError::UnsupportedCidVersion {
+                    version: CidVersion::DRAFT_V1,
+                },
+            });
+        }
+        self.check_key_visibility(format, encrypted)?;
+        Ok(encode_payload(self, format))
+    }
 }
 
 fn check_decompressed_bound(bytes: &[u8], bounds: &ObjectBounds) -> Result<(), ObjectError> {
@@ -270,29 +313,35 @@ fn decode_bytes_field<'a>(
 /// bytes.
 #[must_use]
 pub fn encode_dag_node(node: &DagNode) -> Vec<u8> {
+    encode_payload(node, CoreFormat::Legacy)
+}
+
+fn encode_payload(node: &DagNode, format: CoreFormat) -> Vec<u8> {
+    let mut out = Vec::new();
+    match format {
+        CoreFormat::Legacy => {
+            out.extend_from_slice(&[DRAFT_DAG_NODE_ENTITY_TYPE, DRAFT_DAG_NODE_SCHEMA_VERSION_V1]);
+        }
+        CoreFormat::NamespacedV1 => DAG_NODE_V1
+            .encode_prefix(&mut out)
+            .expect("valid dag-node schema"),
+    }
     match node {
         DagNode::Leaf(data) => {
-            let mut out =
-                Vec::with_capacity(3 + uvarint_encoded_len(data.len() as u64) + data.len());
-            out.push(DRAFT_DAG_NODE_ENTITY_TYPE);
-            out.push(DRAFT_DAG_NODE_SCHEMA_VERSION_V1);
+            out.reserve(1 + uvarint_encoded_len(data.len() as u64) + data.len());
             out.push(DAG_NODE_TAG_LEAF);
             encode_bytes_field(data, &mut out);
-            out
         }
         DagNode::Branch(children) => {
-            let mut out = Vec::new();
-            out.push(DRAFT_DAG_NODE_ENTITY_TYPE);
-            out.push(DRAFT_DAG_NODE_SCHEMA_VERSION_V1);
             out.push(DAG_NODE_TAG_BRANCH);
             encode_uvarint(children.len() as u64, &mut out);
             for (key, child_ref) in children {
                 encode_bytes_field(key, &mut out);
                 encode_object_ref_into(child_ref, &mut out);
             }
-            out
         }
     }
+    out
 }
 
 /// Decode and validate a [`DagNode`] from its canonical `draft-dag-node-v1`
@@ -318,7 +367,10 @@ pub fn decode_dag_node(
         "unsupported DagNode schema version identifier",
         "draft DagNode entity rejected under durable format policy",
     )?;
+    decode_fields(rest, bounds)
+}
 
+fn decode_fields(rest: &[u8], bounds: &ObjectBounds) -> Result<DagNode, ObjectError> {
     let (&tag, body) = rest.split_first().ok_or(ObjectError::MalformedEncoding {
         detail: "DagNode payload missing variant tag",
     })?;
@@ -386,8 +438,9 @@ pub fn decode_dag_node(
     }
 }
 
-/// Encode a [`DagNode`] into a complete content-addressed [`EncodedObject`]
-/// whose visible `links` equal [`DagNode::required_links`].
+/// Encode a [`DagNode`] in the original layout with visible `links` equal
+/// to [`DagNode::required_links`]. Use [`encode_dag_node_object_with_format`]
+/// to select the namespaced layout.
 ///
 /// Rejects unencrypted (`WriteEncryption::None`) branches carrying
 /// [`ObjectRef::Keyed`] children so symmetric decryption keys cannot leak into
@@ -404,41 +457,111 @@ pub fn encode_dag_node_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    if !policy.allows_draft() {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "draft DagNode entity rejected under durable format policy",
-        });
-    }
-    if matches!(encryption, WriteEncryption::None) && node.has_keyed_children() {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
-        });
-    }
-    let links = node.required_links();
-    let payload = encode_dag_node(node);
-    encode_object(&links, &payload, compression, encryption, bounds, policy)
+    encode_dag_node_object_with_format(
+        CoreFormat::Legacy,
+        node,
+        compression,
+        encryption,
+        bounds,
+        policy,
+    )
 }
 
-/// Execute Step 6 decoding on a verified [`DecodedObject`] for a [`DagNode`]:
+/// Write one node using the selected draft. The same choice determines the
+/// entity prefix and the serialization authenticated by the object codec.
+pub fn encode_dag_node_object_with_format(
+    format: CoreFormat,
+    node: &DagNode,
+    compression: CompressionCodec,
+    encryption: WriteEncryption<'_>,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<EncodedObject, ObjectError> {
+    let payload =
+        node.checked_payload(format, !matches!(encryption, WriteEncryption::None), policy)?;
+    encode_object_with_serialization(
+        &node.required_links(),
+        &payload,
+        format.serialization(),
+        compression,
+        encryption,
+        bounds,
+        policy,
+    )
+}
+
+/// Execute Step 6 decoding on a verified [`DecodedObject`] in the original layout:
 /// parses the canonical payload, rejects unencrypted branches carrying
 /// [`ObjectRef::Keyed`] child capabilities (ADR 0010), and cross-checks
 /// visible `links` against [`DagNode::required_links`].
 ///
 /// # Errors
 ///
-/// Returns [`ObjectError::MalformedEncoding`], [`ObjectError::BoundsExceeded`],
-/// or [`ObjectError::LinkMismatch`].
+/// Rejects other serializations with [`ObjectError::UnsupportedCodec`].
+/// Use [`decode_dag_node_object_with_format`] for a mixed tree.
 pub fn decode_dag_node_object(
     decoded: &DecodedObject,
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<DagNode, ObjectError> {
-    let node = decode_dag_node(decoded.entity_bytes(), bounds, policy)?;
-    if decoded.codec_header().encryption().is_none() && node.has_keyed_children() {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
-        });
-    }
+    decode_verified_node(None, decoded, bounds, policy)
+}
+
+/// Verify the reference against the received bytes and complete all six
+/// checks. A namespaced reader can also open an original citation.
+pub fn decode_dag_node_for_ref(
+    format: CoreFormat,
+    reference: &ObjectRef,
+    raw_bytes: &[u8],
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<(DecodedObject, DagNode), ObjectError> {
+    let decoded = format.decode_data_root(reference, raw_bytes, bounds, policy)?;
+    let node =
+        decode_dag_node_object_with_format(format, reference.cid(), &decoded, bounds, policy)?;
+    Ok((decoded, node))
+}
+
+/// Step 6 for a traversal callback. Pass the CID verified at this hop, not
+/// the edition root: an unsupported schema identifies this exact object.
+pub fn decode_dag_node_object_with_format(
+    format: CoreFormat,
+    cid: &Cid,
+    decoded: &DecodedObject,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<DagNode, ObjectError> {
+    let namespaced_cid = (format == CoreFormat::NamespacedV1).then_some(cid);
+    decode_verified_node(namespaced_cid, decoded, bounds, policy)
+}
+
+fn decode_verified_node(
+    namespaced_cid: Option<&Cid>,
+    decoded: &DecodedObject,
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<DagNode, ObjectError> {
+    let header = decoded.codec_header();
+    let bytes = decoded.entity_bytes();
+    let (format, node) = match (header.serialization(), namespaced_cid) {
+        (SerializationCodec::DRAFT_CANONICAL_V1, _) => {
+            (CoreFormat::Legacy, decode_dag_node(bytes, bounds, policy)?)
+        }
+        (SerializationCodec::DRAFT_NAMESPACED_V1, Some(cid)) => {
+            header.validate(policy)?;
+            check_decompressed_bound(bytes, bounds)?;
+            let fields = DAG_NODE_V1.fields(cid, bytes)?;
+            (CoreFormat::NamespacedV1, decode_fields(fields, bounds)?)
+        }
+        (other, _) => {
+            return Err(ObjectError::UnsupportedCodec {
+                stage: CodecStage::Serialization,
+                id: other.as_u8(),
+                reason: UnsupportedCodecReason::Unknown,
+            });
+        }
+    };
+    node.check_key_visibility(format, header.is_encrypted())?;
     match &node {
         DagNode::Leaf(_) => decoded.verify_required_links(std::iter::empty::<&Cid>())?,
         DagNode::Branch(children) => decoded.verify_required_refs(children.values())?,

@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use collective_object::{
     Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject, ObjectError, ObjectKey, ObjectRef,
-    WriteEncryption, decode_envelope, decode_object_for_ref, encode_object,
-    verify_and_decode_envelope,
+    WriteEncryption, decode_envelope, encode_object, verify_and_decode_envelope,
 };
 use collective_runtime::{DeterministicRngExt, Either, SemaphorePermit, select_biased};
 use collective_storage::{LocalStoreError, MetadataNamespace};
@@ -155,7 +154,7 @@ impl Host {
     /// `root_ref` refers to an object either in `objects` or already retained
     /// in [`collective_storage::LocalStore`] (such as a previously saved offline edit or commit
     /// from [`Self::edit_dag`] / [`Self::commit_edition`]) and passes
-    /// ADR 0009/0010 decoding (`decode_object_for_ref`) before building
+    /// ADR 0009/0010 decoding (steps 1-5) before building
     /// grants, optionally wrap a keyed `root_ref` in a recipient-anonymous
     /// [`collective_object::AccessEnvelope`] via [`crate::AccessGrantBuilder`],
     /// persist all distinct objects into [`collective_storage::LocalStore`],
@@ -221,12 +220,7 @@ impl Host {
             .iter()
             .find(|obj| obj.cid() == root_ref.cid())
         {
-            decode_object_for_ref(
-                &root_ref,
-                root_obj.raw_bytes(),
-                &self.config.bounds,
-                self.config.policy,
-            )?;
+            self.decode_dag_object(&root_ref, root_obj.raw_bytes())?;
             None
         } else {
             let permit = self.acquire_storage_write_permit().await?;
@@ -240,13 +234,8 @@ impl Host {
                 Either::First(()) => return Err(PublishError::ShutDown),
                 Either::Second(res) => res?,
             };
-            decode_object_for_ref(
-                &root_ref,
-                &existing_root_bytes,
-                &self.config.bounds,
-                self.config.policy,
-            )
-            .map_err(map_local_publish_decode_error)?;
+            self.decode_dag_object(&root_ref, &existing_root_bytes)
+                .map_err(map_local_publish_decode_error)?;
             Some(permit)
         };
 

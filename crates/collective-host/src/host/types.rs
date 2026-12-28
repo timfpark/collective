@@ -95,6 +95,8 @@ pub struct HostConfig {
     pub history_format: HistoryFormat,
     /// Format for new access envelopes and the corresponding reader.
     pub access_envelope_format: CoreFormat,
+    /// Format for new [`crate::DagNode`] values and reader support for DAG objects.
+    pub dag_node_format: CoreFormat,
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
     /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
@@ -127,6 +129,7 @@ impl HostConfig {
             commit_bounds: CommitBounds::DRAFT_DEFAULT,
             history_format: HistoryFormat::Legacy,
             access_envelope_format: CoreFormat::Legacy,
+            dag_node_format: CoreFormat::Legacy,
             policy: FormatPolicy::AllowDraft,
             replication: None,
             shard_replication: None,
@@ -212,6 +215,16 @@ impl HostConfig {
     #[must_use]
     pub const fn with_access_envelope_format(mut self, format: CoreFormat) -> Self {
         self.access_envelope_format = format;
+        self
+    }
+
+    /// Opt into namespaced [`crate::DagNode`] writes and edits. DAG reads
+    /// then accept either serialization; custom traversal callbacks must
+    /// dispatch on the verified codec header. History, access envelopes and
+    /// the opaque [`crate::Host::encode_object`] writer are unchanged.
+    #[must_use]
+    pub const fn with_dag_node_format(mut self, format: CoreFormat) -> Self {
+        self.dag_node_format = format;
         self
     }
 

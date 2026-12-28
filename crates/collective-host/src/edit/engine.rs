@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, DecodedObject, EncodedObject, ObjectError, ObjectRef, decode_object_for_ref,
+    Cid, DecodedObject, EncodedObject, ObjectError, ObjectRef, encode_object_with_serialization,
 };
 use collective_runtime::{Either, select_biased};
 use collective_storage::LocalStoreError;
@@ -329,13 +329,8 @@ impl Host {
                                     });
                                 }
                             };
-                            let node_enc = spec.encryption.unwrap_or(default_encryption);
-                            let (enc, new_ref) = self.encode_object(
-                                &spec.links,
-                                &spec.payload,
-                                spec.compression,
-                                node_enc,
-                            )?;
+                            let mode = spec.encryption.unwrap_or(default_encryption);
+                            let (enc, new_ref) = self.encode_edit_spec(&spec, mode)?;
                             if new_ref == finished.old_ref {
                                 finished.old_ref.clone()
                             } else {
@@ -418,21 +413,11 @@ impl Host {
                 .iter()
                 .find(|obj| obj.cid() == ext_ref.cid())
             {
-                decode_object_for_ref(
-                    ext_ref,
-                    pending_obj.raw_bytes(),
-                    &self.config.bounds,
-                    self.config.policy,
-                )?;
+                self.decode_dag_object(ext_ref, pending_obj.raw_bytes())?;
                 continue;
             }
             if let Some(staged_bytes) = staged_remote.get(ext_ref.cid()) {
-                decode_object_for_ref(
-                    ext_ref,
-                    staged_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )?;
+                self.decode_dag_object(ext_ref, staged_bytes)?;
                 continue;
             }
             let raw = match select_biased(
@@ -461,7 +446,7 @@ impl Host {
                 }
                 Either::Second(Err(err)) => return Err(EditError::LocalStore(err)),
             };
-            decode_object_for_ref(ext_ref, &raw, &self.config.bounds, self.config.policy)
+            self.decode_dag_object(ext_ref, &raw)
                 .map_err(map_local_publish_decode_error)?;
         }
 
@@ -556,14 +541,15 @@ impl Host {
         })
     }
 
-    async fn resolve_edit_raw_object(
+    async fn resolve_edit_object(
         &self,
-        cid: &Cid,
+        reference: &ObjectRef,
         allow_remote_fetch: bool,
         staged_remote: &StagedRemoteObjects,
         cancel: &ReadCancel,
         state: &mut ReadState,
-    ) -> Result<EditRawSource, ReadError> {
+    ) -> Result<(DecodedObject, Option<Arc<[u8]>>), ReadError> {
+        let cid = reference.cid();
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
@@ -576,42 +562,58 @@ impl Host {
                 telemetry: state.telemetry,
             });
         }
+        let decode_remote = |bytes: &[u8], telemetry| {
+            self.decode_dag_object(reference, bytes)
+                .map_err(|source| ReadError::Object {
+                    cid: cid.clone(),
+                    source,
+                    telemetry,
+                })
+        };
         if let Some(raw_bytes) = staged_remote.get(cid) {
             // Reusing bytes fetched remotely earlier in this edit transaction
             // avoids a redundant peer fetch without consulting LocalStore, so
             // do not count it as a LocalStore hit.
-            return Ok(EditRawSource::Staged(Arc::clone(raw_bytes)));
+            return Ok((decode_remote(raw_bytes, state.telemetry)?, None));
         }
-        if allow_remote_fetch {
-            return match self.resolve_raw_object(cid, cancel, state).await? {
-                RawSource::Local(raw) => Ok(EditRawSource::Local(raw)),
-                RawSource::Remote(raw) => Ok(EditRawSource::Remote(Arc::from(raw.as_ref()))),
-            };
-        }
-        let local_lookup =
+        let local = if allow_remote_fetch {
+            match self.resolve_raw_object(cid, cancel, state).await? {
+                RawSource::Local(raw) => raw,
+                RawSource::Remote(raw) => {
+                    let decoded = decode_remote(&raw, state.telemetry)?;
+                    return Ok((decoded, Some(Arc::from(raw.as_ref()))));
+                }
+            }
+        } else {
             match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
                 Either::First(()) => {
                     return Err(ReadError::Cancelled {
                         telemetry: state.telemetry,
                     });
                 }
-                Either::Second(res) => res,
-            };
-        match local_lookup {
-            Ok(raw_bytes) => {
-                state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                Ok(EditRawSource::Local(raw_bytes))
+                Either::Second(Ok(raw)) => {
+                    state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
+                    raw
+                }
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                    return Err(ReadError::UnavailableLocally {
+                        cid: cid.clone(),
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(Err(source)) => {
+                    return Err(ReadError::LocalStore {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    });
+                }
             }
-            Err(LocalStoreError::UnavailableLocally) => Err(ReadError::UnavailableLocally {
-                cid: cid.clone(),
-                telemetry: state.telemetry,
-            }),
-            Err(source) => Err(ReadError::LocalStore {
-                cid: cid.clone(),
-                source,
-                telemetry: state.telemetry,
-            }),
-        }
+        };
+        let decoded = self
+            .decode_dag_object(reference, &local)
+            .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+        Ok((decoded, None))
     }
 
     async fn acquire_edit_write_permit<E>(
@@ -659,9 +661,9 @@ impl Host {
         C: DagEditCodec<K>,
     {
         let cid = reference.cid();
-        let raw = self
-            .resolve_edit_raw_object(
-                cid,
+        let (decoded, remote_bytes) = self
+            .resolve_edit_object(
+                reference,
                 options.allow_remote_fetch,
                 staged_remote,
                 cancel,
@@ -669,55 +671,6 @@ impl Host {
             )
             .await
             .map_err(|source| EditError::Read { depth, source })?;
-        let (decoded, remote_bytes) = match raw {
-            EditRawSource::Local(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| EditError::Read {
-                    depth,
-                    source: map_local_decode_error(cid, source, state.telemetry),
-                })?;
-                (decoded, None)
-            }
-            EditRawSource::Remote(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| EditError::Read {
-                    depth,
-                    source: ReadError::Object {
-                        cid: cid.clone(),
-                        source,
-                        telemetry: state.telemetry,
-                    },
-                })?;
-                (decoded, Some(raw_bytes))
-            }
-            EditRawSource::Staged(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| EditError::Read {
-                    depth,
-                    source: ReadError::Object {
-                        cid: cid.clone(),
-                        source,
-                        telemetry: state.telemetry,
-                    },
-                })?;
-                (decoded, None)
-            }
-        };
 
         let verified_links = decoded.links().to_vec();
         match codec.decode_node(depth, reference, decoded) {
@@ -780,19 +733,9 @@ impl Host {
                             .find(|obj| obj.cid() == new_ref.cid())
                     })
                 {
-                    decode_object_for_ref(
-                        &new_ref,
-                        target_obj.raw_bytes(),
-                        &self.config.bounds,
-                        self.config.policy,
-                    )?;
+                    self.decode_dag_object(&new_ref, target_obj.raw_bytes())?;
                 } else if let Some(staged_bytes) = staged_remote.get(new_ref.cid()) {
-                    decode_object_for_ref(
-                        &new_ref,
-                        staged_bytes,
-                        &self.config.bounds,
-                        self.config.policy,
-                    )?;
+                    self.decode_dag_object(&new_ref, staged_bytes)?;
                 } else if old_ref != Some(&new_ref) {
                     external_refs_to_verify.push(new_ref.clone());
                 }
@@ -839,10 +782,9 @@ impl Host {
             }
             DagMutation::Transform(transform) => {
                 let (old_decoded, remote_bytes) = if let Some(existing_ref) = old_ref {
-                    let cid = existing_ref.cid();
-                    let raw = self
-                        .resolve_edit_raw_object(
-                            cid,
+                    let (decoded, remote_bytes) = self
+                        .resolve_edit_object(
+                            existing_ref,
                             options.allow_remote_fetch,
                             staged_remote,
                             cancel,
@@ -850,55 +792,7 @@ impl Host {
                         )
                         .await
                         .map_err(|source| EditError::Read { depth, source })?;
-                    match raw {
-                        EditRawSource::Local(raw_bytes) => {
-                            let decoded = decode_object_for_ref(
-                                existing_ref,
-                                &raw_bytes,
-                                &self.config.bounds,
-                                self.config.policy,
-                            )
-                            .map_err(|source| EditError::Read {
-                                depth,
-                                source: map_local_decode_error(cid, source, state.telemetry),
-                            })?;
-                            (Some(decoded), None)
-                        }
-                        EditRawSource::Remote(raw_bytes) => {
-                            let decoded = decode_object_for_ref(
-                                existing_ref,
-                                &raw_bytes,
-                                &self.config.bounds,
-                                self.config.policy,
-                            )
-                            .map_err(|source| EditError::Read {
-                                depth,
-                                source: ReadError::Object {
-                                    cid: cid.clone(),
-                                    source,
-                                    telemetry: state.telemetry,
-                                },
-                            })?;
-                            (Some(decoded), Some(raw_bytes))
-                        }
-                        EditRawSource::Staged(raw_bytes) => {
-                            let decoded = decode_object_for_ref(
-                                existing_ref,
-                                &raw_bytes,
-                                &self.config.bounds,
-                                self.config.policy,
-                            )
-                            .map_err(|source| EditError::Read {
-                                depth,
-                                source: ReadError::Object {
-                                    cid: cid.clone(),
-                                    source,
-                                    telemetry: state.telemetry,
-                                },
-                            })?;
-                            (Some(decoded), None)
-                        }
-                    }
+                    (Some(decoded), remote_bytes)
                 } else {
                     (None, None)
                 };
@@ -977,6 +871,24 @@ impl Host {
         }
     }
 
+    fn encode_edit_spec(
+        &self,
+        spec: &EncodedNodeSpec,
+        mode: ObjectEncryption,
+    ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
+        self.encode_with_mode(mode == ObjectEncryption::Keyed, |encryption| {
+            encode_object_with_serialization(
+                &spec.links,
+                &spec.payload,
+                spec.serialization,
+                spec.compression,
+                encryption,
+                &self.config.bounds,
+                self.config.policy,
+            )
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn encode_spec_if_changed<E>(
         &self,
@@ -992,12 +904,7 @@ impl Host {
         let target_enc = spec.encryption.unwrap_or(default_encryption);
         match target_enc {
             ObjectEncryption::Public => {
-                let (obj, new_ref) = self.encode_object(
-                    &spec.links,
-                    &spec.payload,
-                    spec.compression,
-                    ObjectEncryption::Public,
-                )?;
+                let (obj, new_ref) = self.encode_edit_spec(&spec, target_enc)?;
                 if old_ref == Some(&new_ref) {
                     Ok(None)
                 } else {
@@ -1010,10 +917,7 @@ impl Host {
                     && existing_ref.is_keyed()
                 {
                     if let Some(decoded) = old_decoded {
-                        if decoded.links() == spec.links.as_slice()
-                            && decoded.entity_bytes() == spec.payload.as_slice()
-                            && decoded.codec_header().compression() == spec.compression
-                        {
+                        if spec.matches(decoded) {
                             return Ok(None);
                         }
                     } else if let Some(staged_bytes) = staged_remote.get(existing_ref.cid()) {
@@ -1021,14 +925,8 @@ impl Host {
                         // earlier in this batch (0 additional peer bytes) so
                         // shared keyed leaves detect logical no-ops without
                         // prematurely mutating LocalStore.
-                        if let Ok(decoded) = decode_object_for_ref(
-                            existing_ref,
-                            staged_bytes,
-                            &self.config.bounds,
-                            self.config.policy,
-                        ) && decoded.links() == spec.links.as_slice()
-                            && decoded.entity_bytes() == spec.payload.as_slice()
-                            && decoded.codec_header().compression() == spec.compression
+                        if let Ok(decoded) = self.decode_dag_object(existing_ref, staged_bytes)
+                            && spec.matches(&decoded)
                         {
                             return Ok(None);
                         }
@@ -1055,18 +953,9 @@ impl Host {
                         };
                         match local {
                             Ok(raw_bytes) => {
-                                match decode_object_for_ref(
-                                    existing_ref,
-                                    &raw_bytes,
-                                    &self.config.bounds,
-                                    self.config.policy,
-                                ) {
+                                match self.decode_dag_object(existing_ref, &raw_bytes) {
                                     Ok(decoded) => {
-                                        if decoded.links() == spec.links.as_slice()
-                                            && decoded.entity_bytes() == spec.payload.as_slice()
-                                            && decoded.codec_header().compression()
-                                                == spec.compression
-                                        {
+                                        if spec.matches(&decoded) {
                                             return Ok(None);
                                         }
                                     }
@@ -1085,22 +974,11 @@ impl Host {
                         }
                     }
                 }
-                let (obj, new_ref) = self.encode_object(
-                    &spec.links,
-                    &spec.payload,
-                    spec.compression,
-                    ObjectEncryption::Keyed,
-                )?;
+                let (obj, new_ref) = self.encode_edit_spec(&spec, target_enc)?;
                 Ok(Some((obj, new_ref)))
             }
         }
     }
-}
-
-enum EditRawSource {
-    Local(Arc<[u8]>),
-    Remote(Arc<[u8]>),
-    Staged(Arc<[u8]>),
 }
 
 #[derive(Default)]
