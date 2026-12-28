@@ -11,6 +11,7 @@ members = [
     "crates/collective-sim-cli",
     "crates/collective-storage",
     "crates/collective-storage-fs",
+    "crates/collective-storage-trial",
     "crates/collective-tokio",
     "crates/collective-transport",
 ]
@@ -26,6 +27,7 @@ default-members = [
     "crates/collective-sim-cli",
     "crates/collective-storage",
     "crates/collective-storage-fs",
+    "crates/collective-storage-trial",
     "crates/collective-tokio",
     "crates/collective-transport",
 ]

@@ -1,0 +1,29 @@
+[package]
+name = "collective-storage-trial"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Non-shipping synthetic storage trial and paired evidence analyzer."
+publish = false
+
+[package.metadata.collective]
+kind = "binary"
+runtime = "io"
+
+[[bin]]
+name = "collective-storage-trial"
+path = "src/main.rs"
+
+[dependencies]
+collective-runtime = { path = "../collective-runtime" }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nix = { workspace = true, features = ["resource"] }
+
+[lints]
+workspace = true
