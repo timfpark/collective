@@ -86,12 +86,13 @@ Paya's critique sharpens why Collective is **not** designed as a
 token-incentivized commercial cloud-storage marketplace
 ([project goals][readme]):
 
-- **No tokens, no global billing, no proof-of-storage overhead.** Collective
-  avoids blockchains, financial staking, and continuous cryptographic storage
-  proofs. Participants store collections and communities they personally value
-  within explicit local capacity budgets, rather than competing with S3 on
-  commodity dollar-per-terabyte economics ([ADR 0001][adr-0001],
-  [ADR 0011][adr-0011]).
+- **No tokens, no global billing, no on-chain proof markets.** Collective
+  avoids blockchains, financial staking, and heavy on-chain storage proofs,
+  relying instead on bounded, randomized live-byte challenges where needed
+  ([ADR 0012][adr-0012]). Participants store collections and communities they
+  personally value within explicit local capacity budgets, rather than
+  competing with S3 on commodity dollar-per-terabyte economics
+  ([ADR 0001][adr-0001], [ADR 0011][adr-0011]).
 - **Encryption is cleanly separated from blind storage.** Consistent with
   Paya's observation that confidentiality should not require trusting the host,
   Collective keeps storage hosts schema-agnostic and blind to plaintext while
