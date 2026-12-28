@@ -101,9 +101,11 @@ impl fmt::Display for GenerationKey<'_> {
 pub struct SodiumProtection {
     pub(crate) identity: StoreIdentity,
     owner: u32,
-    access: Box<dyn Fn() -> Result<(), ProtectionError> + Send + Sync>,
+    access: Box<AccessCheck>,
     keys: Mutex<Option<Keys>>,
 }
+
+type AccessCheck = dyn Fn(&Keys) -> Result<()> + Send + Sync;
 
 impl fmt::Debug for SodiumProtection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -163,17 +165,45 @@ impl SodiumProtection {
         }
         disable_dumps()?;
         access()?;
-        let mut master =
-            GuardedKey::allocate_transient().map_err(|_| ProtectionError::Unavailable)?;
-        master.with_key_bytes_mut(|bytes| load(identity, &mut GenerationKey(bytes)))?;
-        let keys = Keys::derive(master)?;
+        let keys = Keys::load(identity, load)?;
         access()?;
         Ok(Self {
             identity,
             owner: std::process::id(),
-            access: Box::new(access),
+            access: Box::new(move |_| access().map_err(Into::into)),
             keys: Mutex::new(Some(keys)),
         })
+    }
+
+    // Bind a live item to this lease without caching the master or a separate
+    // verifier. The first comparison also checks the persisted result of add.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn require_reopen(
+        mut self,
+        load: impl Fn(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self> {
+        let identity = self.identity;
+        let session = self.access;
+        let check = move |keys: &Keys| {
+            session(keys)?;
+            let fresh = Keys::load(identity, &load)?;
+            let same = keys.0.with(|resident| {
+                fresh
+                    .0
+                    .with(|current| resident.as_flattened().ct_eq(current.as_flattened()))
+            });
+            if !bool::from(same) {
+                return Err(ProtectionError::CannotVerifyStore.into());
+            }
+            Ok(())
+        };
+        let keys = self.keys.get_mut().map_err(|_| ProtectionError::Locked)?;
+        check(keys.as_ref().ok_or(ProtectionError::Locked)?)?;
+        self.access = Box::new(check);
+        Ok(self)
     }
 
     /// Wait for an in-flight operation and erase the lease permanently.
@@ -185,8 +215,8 @@ impl SodiumProtection {
         *slot = None;
     }
 
-    pub(crate) fn check_access(&self) -> Result<()> {
-        (self.access)().map_err(Into::into)
+    pub(crate) fn check_access(&self, keys: &Keys) -> Result<()> {
+        (self.access)(keys)
     }
 
     pub(crate) fn with_keys<T>(&self, use_keys: impl FnOnce(&Keys) -> Result<T>) -> Result<T> {
@@ -196,9 +226,9 @@ impl SodiumProtection {
         let mut slot = self.keys.lock().map_err(|_| ProtectionError::Locked)?;
         // On any error or unwind, drop the keys instead of reviving this lease.
         let keys = slot.take().ok_or(ProtectionError::Locked)?;
-        self.check_access()?;
+        self.check_access(&keys)?;
         let result = use_keys(&keys)?;
-        self.check_access()?;
+        self.check_access(&keys)?;
         *slot = Some(keys);
         Ok(result)
     }
@@ -207,6 +237,16 @@ impl SodiumProtection {
 pub(crate) struct Keys(Guarded<[[u8; 32]; 4]>);
 
 impl Keys {
+    fn load(
+        identity: StoreIdentity,
+        load: impl FnOnce(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>,
+    ) -> Result<Self> {
+        let mut master =
+            GuardedKey::allocate_transient().map_err(|_| ProtectionError::Unavailable)?;
+        master.with_key_bytes_mut(|bytes| load(identity, &mut GenerationKey(bytes)))?;
+        Self::derive(master)
+    }
+
     fn derive(master: GuardedKey<32>) -> Result<Self> {
         let mut source = Locked::empty(kdf::Key::new_empty())?;
         master.with_key_bytes(|bytes| source.key.copy_from_slice(bytes));

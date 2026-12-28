@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::keys::{OVERHEAD, corrupt};
+use crate::keys::{Keys, OVERHEAD, corrupt};
 use crate::record::{self, Opened};
 use crate::{Result, SodiumProtection};
 
@@ -26,14 +26,14 @@ impl SodiumProtection {
         Ok(ad)
     }
 
-    fn digest(&self, rows: &SealedInventory) -> Result<Zeroizing<[u8; 32]>> {
+    fn digest(&self, keys: &Keys, rows: &SealedInventory) -> Result<Zeroizing<[u8; 32]>> {
         let mut hash = Sha256::new();
         hash.update((rows.len() as u64).to_be_bytes());
         for (token, sealed) in rows {
             hash.update(token.0);
             hash.update((sealed.len() as u64).to_be_bytes());
             for chunk in sealed.chunks(1024 * 1024) {
-                self.check_access()?;
+                self.check_access(keys)?;
                 hash.update(chunk);
             }
         }
@@ -116,7 +116,7 @@ impl StoreProtection for SodiumProtection {
     fn seal_checkpoint(&self, id: CheckpointId, inventory: &SealedInventory) -> Result<Arc<[u8]>> {
         self.with_keys(|keys| {
             let ad = self.checkpoint_ad(id)?;
-            let digest = self.digest(inventory)?;
+            let digest = self.digest(keys, inventory)?;
             let mut proof = [0; OVERHEAD + 32];
             keys.encrypt(RecordPurpose::Control, &ad, &*digest, &mut proof)?;
             Ok(proof.into())
@@ -143,7 +143,7 @@ impl StoreProtection for SodiumProtection {
                         error
                     }
                 })?;
-            if !bool::from(committed.ct_eq(&*self.digest(inventory)?)) {
+            if !bool::from(committed.ct_eq(&*self.digest(keys, inventory)?)) {
                 return Err(LocalStoreError::CorruptLocalData(
                     "checkpoint inventory mismatch".into(),
                 ));
@@ -184,7 +184,7 @@ impl VerifiedInventory<'_> {
         let names = self.protection.with_keys(|keys| {
             let mut names = Vec::with_capacity(self.rows.len());
             for (&token, row) in self.rows {
-                self.protection.check_access()?;
+                self.protection.check_access(keys)?;
                 let context = record::locate(keys, self.id, token, row)?;
                 names.push(Opened::open(keys, context, row)?.name_only());
             }

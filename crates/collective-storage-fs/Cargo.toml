@@ -26,6 +26,10 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 calcifer-macos-acl.workspace = true
+swift-bridge.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

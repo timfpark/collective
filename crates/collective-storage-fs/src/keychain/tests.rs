@@ -1,0 +1,221 @@
+use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
+use std::sync::Mutex;
+
+use collective_storage::{CheckpointId, LookupToken, SealedInventory};
+use zeroize::Zeroizing;
+
+use super::*;
+
+#[derive(Default)]
+struct Items {
+    login: i32,
+    probe: i32,
+    add: i32,
+    reads: VecDeque<i32>,
+    entries: BTreeMap<String, Zeroizing<Vec<u8>>>,
+    substitute: bool,
+    keep_deleted: bool,
+}
+
+impl SecItem for Mutex<Items> {
+    fn check_login(&self) -> i32 {
+        self.lock().unwrap().login
+    }
+
+    fn probe(&self, account: Option<&str>) -> i32 {
+        let state = self.lock().unwrap();
+        if state.probe != 0 {
+            return state.probe;
+        }
+        if state
+            .entries
+            .keys()
+            .any(|id| account.is_none_or(|name| name == id))
+        {
+            0
+        } else {
+            NOT_FOUND
+        }
+    }
+
+    fn add(&self, account: &str, key: &GenerationKey<'_>) -> i32 {
+        let mut state = self.lock().unwrap();
+        if state.add != 0 {
+            return state.add;
+        }
+        let Entry::Vacant(slot) = state.entries.entry(account.to_owned()) else {
+            return -25299;
+        };
+        slot.insert(Zeroizing::new(key.as_bytes().to_vec()));
+        0
+    }
+
+    fn read(&self, account: &str, key: &mut GenerationKey<'_>) -> i32 {
+        let mut state = self.lock().unwrap();
+        let Some(value) = state.entries.get(account) else {
+            return NOT_FOUND;
+        };
+        key.as_bytes_mut().copy_from_slice(value);
+        if state.substitute {
+            key.as_bytes_mut()[0] ^= 1;
+        }
+        state.reads.pop_front().unwrap_or(0)
+    }
+
+    fn delete(&self, account: &str) -> i32 {
+        let mut state = self.lock().unwrap();
+        if !state.keep_deleted {
+            state.entries.remove(account);
+        }
+        0
+    }
+}
+
+#[test]
+fn setup_refuses_an_untrusted_process_or_inaccessible_keychain() {
+    for (login, probe, expected, guidance) in [
+        (-67062, 0, MacKeychainError::UntrustedBundle, "signed"),
+        (-60500, 0, MacKeychainError::LoginRequired, "login session"),
+        (
+            0,
+            -34018,
+            MacKeychainError::MissingEntitlement,
+            "private Keychain",
+        ),
+        (0, -128, MacKeychainError::Cancelled, "cancelled"),
+    ] {
+        let items = Items {
+            login,
+            probe,
+            ..Items::default()
+        };
+        let result = MacKeychain::connect(Arc::new(Mutex::new(items)));
+        assert_eq!(result.err(), Some(expected));
+        assert!(expected.to_string().contains(guidance));
+    }
+}
+
+#[test]
+fn creation_requires_absence_and_a_matching_persisted_readback() {
+    let items = Arc::new(Mutex::new(Items::default()));
+    let provider = MacKeychain::connect(items.clone()).unwrap();
+    items.lock().unwrap().probe = -25291;
+    assert_eq!(
+        provider.provision(None).err(),
+        Some(ProtectionError::Unavailable.into())
+    );
+    items.lock().unwrap().probe = 0;
+    items.lock().unwrap().add = -25299;
+    assert_eq!(
+        provider.provision(None).err(),
+        Some(ProtectionError::IncompleteCreation.into())
+    );
+    items.lock().unwrap().add = 0;
+    items.lock().unwrap().substitute = true;
+    assert_eq!(
+        provider.provision(None).err(),
+        Some(ProtectionError::CannotVerifyStore.into())
+    );
+    let orphan = LocalStoreError::Protection(ProtectionError::IncompleteCreation);
+    assert_eq!(provider.verify_uninitialized(), Err(orphan.clone()));
+    assert_eq!(provider.provision(None).err(), Some(orphan));
+    assert_eq!(items.lock().unwrap().entries.len(), 1);
+}
+
+#[test]
+fn reopens_the_checkpoint_and_retires_only_the_named_generation() {
+    let items = Arc::new(Mutex::new(Items::default()));
+    let provider = MacKeychain::connect(items.clone()).unwrap();
+    let first = provider.provision(None).unwrap();
+    let identity = first.identity();
+    let id = CheckpointId {
+        identity,
+        revision: 1,
+    };
+    let rows = SealedInventory::new();
+    let proof = first.seal_checkpoint(id, &rows).unwrap();
+    drop(first);
+    let mut wrong_store = identity;
+    wrong_store.store[0] ^= 1;
+    assert_eq!(
+        provider.unlock(wrong_store).err(),
+        Some(ProtectionError::MissingKey.into())
+    );
+    let reopened = provider.unlock(identity).unwrap();
+    reopened.verify_checkpoint(id, &rows, &proof).unwrap();
+    let next = provider.provision(Some(identity)).unwrap();
+    assert_eq!(identity.store, next.identity().store);
+    assert_ne!(identity.generation, next.identity().generation);
+    assert_eq!(items.lock().unwrap().entries.len(), 2);
+
+    items.lock().unwrap().reads.push_back(-25308);
+    assert_eq!(
+        provider.retire(identity),
+        Err(ProtectionError::Locked.into())
+    );
+    reopened.recheck().unwrap();
+    items.lock().unwrap().keep_deleted = true;
+    assert_eq!(
+        provider.retire(identity),
+        Err(LocalStoreError::OutcomeUnknown)
+    );
+    items.lock().unwrap().keep_deleted = false;
+    provider.retire(identity).unwrap();
+    provider.retire(identity).unwrap();
+    assert_eq!(reopened.recheck(), Err(ProtectionError::MissingKey.into()));
+    assert_eq!(
+        provider.unlock(identity).err(),
+        Some(ProtectionError::MissingKey.into())
+    );
+    assert_eq!(
+        provider.provision(Some(identity)).err(),
+        Some(ProtectionError::MissingKey.into())
+    );
+    assert_eq!(items.lock().unwrap().entries.len(), 1);
+    next.recheck().unwrap();
+}
+
+#[test]
+fn lost_access_during_a_checkpoint_or_a_replaced_item_kills_the_lease() {
+    let items = Arc::new(Mutex::new(Items::default()));
+    let provider = MacKeychain::connect(items.clone()).unwrap();
+    let identity = provider.provision(None).unwrap().identity();
+    let id = CheckpointId {
+        identity,
+        revision: 7,
+    };
+    let rows = SealedInventory::from([(LookupToken([0; 32]), Arc::from(vec![1; 1024 * 1024 + 1]))]);
+    for (status, error) in [
+        (-25308, ProtectionError::Locked),
+        (-25293, ProtectionError::Denied),
+        (-128, ProtectionError::Denied),
+        (-34018, ProtectionError::Denied),
+        (-26275, ProtectionError::CannotVerifyStore),
+        (-1, ProtectionError::Unavailable),
+    ] {
+        let lease = provider.unlock(identity).unwrap();
+        items.lock().unwrap().reads.extend([0, 0, status]);
+        assert_eq!(lease.seal_checkpoint(id, &rows), Err(error.into()));
+        assert_eq!(lease.recheck(), Err(ProtectionError::Locked.into()));
+    }
+    let lease = provider.unlock(identity).unwrap();
+    items.lock().unwrap().substitute = true;
+    let error = lease.recheck().unwrap_err();
+    assert_eq!(error, ProtectionError::CannotVerifyStore.into());
+    assert_eq!(
+        format!("{error:?}: {error}"),
+        "Protection(CannotVerifyStore): Cannot verify this store with this key."
+    );
+    items.lock().unwrap().substitute = false;
+    assert_eq!(lease.recheck(), Err(ProtectionError::Locked.into()));
+    provider.unlock(identity).unwrap().recheck().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bare_test_binary_cannot_reach_secitem() {
+    assert_eq!(
+        MacKeychain::new().err(),
+        Some(MacKeychainError::UntrustedBundle)
+    );
+}
