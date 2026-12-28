@@ -9,7 +9,7 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::cid::{Cid, HashAlgorithm};
-use crate::codec::{CompressionCodec, EncryptionCodec, SerializationCodec};
+use crate::codec::{CompressionCodec, EncryptionCodec};
 use crate::collection::error::{
     CollectionBoundKind, CollectionBounds, CollectionError, CollectionFormatField, ThresholdRole,
     UnsupportedFormatReason,
@@ -23,10 +23,9 @@ use crate::collection::policy::{
     GovernancePublicKey, PolicyEndorsement, PolicyRecord, PublisherPublicKey,
 };
 use crate::collection::wire::{
-    compute_signed_head_hash, decode_policy_payload, policy_endorsement_signing_transcript,
-    signed_head_signing_transcript,
+    compute_signed_head_hash, decode_policy_payload, decode_policy_record_payload,
+    policy_endorsement_signing_transcript, signed_head_signing_transcript,
 };
-use crate::entity::CoreFormat;
 use crate::envelope::EnvelopeVersion;
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
@@ -226,9 +225,8 @@ pub struct VerifiedSignedHead {
     pub verified_publisher_signers: BTreeSet<PublisherPublicKey>,
 }
 
-/// Pure, clock-free verifier for a legacy ADR 0013 policy chain from `GenesisPolicy`
+/// Pure, clock-free verifier for an ADR 0013 policy chain from `GenesisPolicy`
 /// (`policy_seq == 0`) through `successors` (`policy_seq == 1..=m`).
-/// Use [`CoreFormat::verify_policy_chain`] to opt into namespaced policies.
 ///
 /// Enforces:
 /// 1. Self-certifying `CollectionId` binding over exact raw `GenesisPolicy` bytes
@@ -255,123 +253,81 @@ pub fn verify_policy_chain<F>(
     object_bounds: &ObjectBounds,
     collection_bounds: &CollectionBounds,
     policy: FormatPolicy,
-    verify_governance: F,
+    mut verify_governance: F,
 ) -> Result<VerifiedPolicyChain, CollectionError>
 where
     F: FnMut(&GovernancePublicKey, &[u8], &[u8]) -> bool,
 {
-    CoreFormat::Legacy.verify_policy_chain(
+    collection_bounds.validate()?;
+
+    let chain_len =
+        1usize
+            .checked_add(input.successors.len())
+            .ok_or(CollectionError::BoundsExceeded {
+                kind: CollectionBoundKind::PolicyChainLength,
+                actual: usize::MAX,
+                limit: collection_bounds.max_policy_chain_len,
+            })?;
+    if chain_len > collection_bounds.max_policy_chain_len {
+        return Err(CollectionError::BoundsExceeded {
+            kind: CollectionBoundKind::PolicyChainLength,
+            actual: chain_len,
+            limit: collection_bounds.max_policy_chain_len,
+        });
+    }
+
+    let mut entries = Vec::with_capacity(chain_len);
+    let genesis_entry = verify_genesis_step(
         expected_collection_id,
-        input,
-        anchor,
+        input.genesis_raw_bytes,
         object_bounds,
         collection_bounds,
         policy,
-        verify_governance,
-    )
-}
+    )?;
+    entries.push(genesis_entry);
 
-impl CoreFormat {
-    /// Require a policy serialization enabled by this reader. Also use this
-    /// before fetching policies against a chain verified by another reader.
-    pub fn check_policy_serialization(
-        self,
-        serialization: SerializationCodec,
-        policy: FormatPolicy,
-    ) -> Result<(), CollectionError> {
-        check_serialization_codec_supported(serialization, self.supported(), policy)
-    }
-
-    /// As [`verify_policy_chain`], but allow namespaced genesis records when
-    /// opted in. The authenticated serialization fixes the chain layout. A
-    /// future pin is checked for support only on entry to the next epoch.
-    #[allow(clippy::too_many_arguments)]
-    pub fn verify_policy_chain<F>(
-        self,
-        expected_collection_id: &CollectionId,
-        input: PolicyChainInput<'_>,
-        anchor: Option<&PolicyAnchor>,
-        object_bounds: &ObjectBounds,
-        collection_bounds: &CollectionBounds,
-        policy: FormatPolicy,
-        mut verify_governance: F,
-    ) -> Result<VerifiedPolicyChain, CollectionError>
-    where
-        F: FnMut(&GovernancePublicKey, &[u8], &[u8]) -> bool,
-    {
-        collection_bounds.validate()?;
-
-        let chain_len =
-            1usize
-                .checked_add(input.successors.len())
-                .ok_or(CollectionError::BoundsExceeded {
-                    kind: CollectionBoundKind::PolicyChainLength,
-                    actual: usize::MAX,
-                    limit: collection_bounds.max_policy_chain_len,
-                })?;
-        if chain_len > collection_bounds.max_policy_chain_len {
-            return Err(CollectionError::BoundsExceeded {
-                kind: CollectionBoundKind::PolicyChainLength,
-                actual: chain_len,
-                limit: collection_bounds.max_policy_chain_len,
-            });
-        }
-
-        let mut entries = Vec::with_capacity(chain_len);
-        let genesis_entry = verify_genesis_step(
-            self,
-            expected_collection_id,
-            input.genesis_raw_bytes,
+    let mut chain = VerifiedPolicyChain {
+        collection_id: expected_collection_id.clone(),
+        entries,
+    };
+    for &step in input.successors {
+        chain.verify_and_append(
+            step,
             object_bounds,
             collection_bounds,
             policy,
+            &mut verify_governance,
         )?;
-        entries.push(genesis_entry);
-
-        let mut chain = VerifiedPolicyChain {
-            collection_id: expected_collection_id.clone(),
-            entries,
-        };
-        for &step in input.successors {
-            chain.verify_and_append(
-                step,
-                object_bounds,
-                collection_bounds,
-                policy,
-                &mut verify_governance,
-            )?;
-        }
-
-        if let Some(anchor) = anchor {
-            let tip_seq = chain.active_policy_seq();
-            if tip_seq < anchor.accepted_policy_seq {
-                return Err(CollectionError::PolicyRollback {
-                    incoming_policy_seq: tip_seq,
-                    accepted_policy_seq: anchor.accepted_policy_seq,
-                });
-            }
-            let anchor_idx = usize::try_from(anchor.accepted_policy_seq).map_err(|_| {
-                CollectionError::PolicyRollback {
-                    incoming_policy_seq: tip_seq,
-                    accepted_policy_seq: anchor.accepted_policy_seq,
-                }
-            })?;
-            let at_anchor = &chain.entries[anchor_idx];
-            if at_anchor.policy_cid != anchor.accepted_policy_cid {
-                return Err(CollectionError::PolicyAnchorMismatch {
-                    policy_seq: anchor.accepted_policy_seq,
-                    expected_policy_cid: anchor.accepted_policy_cid.clone(),
-                    actual_policy_cid: at_anchor.policy_cid.clone(),
-                });
-            }
-        }
-
-        Ok(chain)
     }
+
+    if let Some(anchor) = anchor {
+        let tip_seq = chain.active_policy_seq();
+        if tip_seq < anchor.accepted_policy_seq {
+            return Err(CollectionError::PolicyRollback {
+                incoming_policy_seq: tip_seq,
+                accepted_policy_seq: anchor.accepted_policy_seq,
+            });
+        }
+        let anchor_idx = usize::try_from(anchor.accepted_policy_seq).map_err(|_| {
+            CollectionError::PolicyRollback {
+                incoming_policy_seq: tip_seq,
+                accepted_policy_seq: anchor.accepted_policy_seq,
+            }
+        })?;
+        let at_anchor = &chain.entries[anchor_idx];
+        if at_anchor.policy_cid != anchor.accepted_policy_cid {
+            return Err(CollectionError::PolicyAnchorMismatch {
+                policy_seq: anchor.accepted_policy_seq,
+                expected_policy_cid: anchor.accepted_policy_cid.clone(),
+                actual_policy_cid: at_anchor.policy_cid.clone(),
+            });
+        }
+    }
+
+    Ok(chain)
 }
 
 fn verify_genesis_step(
-    reader: CoreFormat,
     expected_collection_id: &CollectionId,
     genesis_raw_bytes: &[u8],
     object_bounds: &ObjectBounds,
@@ -400,6 +356,8 @@ fn verify_genesis_step(
             detail: "GenesisPolicy payload_section shorter than 4-byte codec header",
         })?;
 
+    check_payload_codec_version_supported(codec_header.version(), policy)?;
+    check_serialization_codec_supported(codec_header.serialization(), policy)?;
     // Compression and encryption are unconditionally NONE on every PolicyRecord.
     if codec_header.compression() != CompressionCodec::NONE {
         return Err(CollectionError::NonCanonicalFormat {
@@ -415,19 +373,8 @@ fn verify_genesis_step(
             actual: codec_header.encryption().as_u8(),
         });
     }
-    check_payload_codec_version_supported(codec_header.version(), policy)?;
-    reader.check_policy_serialization(codec_header.serialization(), policy)?;
-    let format = match codec_header.serialization() {
-        SerializationCodec::DRAFT_CANONICAL_V1 => CoreFormat::Legacy,
-        SerializationCodec::DRAFT_NAMESPACED_V1 => CoreFormat::NamespacedV1,
-        _ => unreachable!("serialization checked against the enabled policy layouts"),
-    };
-    let record = format.decode_policy_record_payload(
-        payload_bytes,
-        object_bounds,
-        collection_bounds,
-        policy,
-    )?;
+    let record =
+        decode_policy_record_payload(payload_bytes, object_bounds, collection_bounds, policy)?;
 
     if record.policy_seq() != 0 {
         return Err(CollectionError::PolicySequenceMismatch {
@@ -561,6 +508,7 @@ where
             actual: codec_header.version().as_u8(),
         });
     }
+    check_serialization_codec_supported(codec_header.serialization(), policy)?;
     if codec_header.serialization() != mandated.serialization_codec {
         return Err(CollectionError::NonCanonicalFormat {
             field: CollectionFormatField::SerializationCodec,
@@ -584,9 +532,8 @@ where
     }
 
     let record = decode_policy_payload(
-        prev.record.format(),
         payload_bytes,
-        Some(&mandated.policy_version),
+        Some(&mandated.policy_schema),
         object_bounds,
         collection_bounds,
         policy,

@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use collective_host::{
-    Commit, CommitBounds, CommitParentRef, DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF,
-    DRAFT_DAG_NODE_ENTITY_TYPE, DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagMutation, DagNode,
-    DagNodeEditOp, DagPathEdit, EncodedNodeSpec, HostConfig, ObjectEncryption, ReadError,
-    decode_dag_node, decode_dag_node_object, encode_dag_node, encode_dag_node_object,
+    Commit, CommitBounds, CommitParentRef, DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DAG_NODE_V1,
+    DagMutation, DagNode, DagNodeEditOp, DagPathEdit, EncodedNodeSpec, HostConfig,
+    ObjectEncryption, ReadError, decode_dag_node, decode_dag_node_object, encode_dag_node,
+    encode_dag_node_object,
 };
 use collective_object::{
     BoundKind, Cid, CompressionCodec, FormatPolicy, ObjectBounds, ObjectError, ObjectKey,
@@ -40,7 +40,7 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
             .unwrap();
     assert!(leaf_decoded.links().is_empty());
     assert_eq!(
-        decode_dag_node_object(&leaf_decoded, &bounds, allow).unwrap(),
+        decode_dag_node_object(leaf_obj.cid(), &leaf_decoded, &bounds, allow).unwrap(),
         leaf
     );
 
@@ -73,7 +73,7 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
             &bounds,
             allow
         ),
-        Err(ObjectError::MalformedEncoding { .. })
+        Err(ObjectError::KeyInPlaintext)
     ));
 
     // Encrypted branch round-trips cleanly with sorted visible links.
@@ -93,7 +93,7 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
         decode_object_for_ref(&branch_ref, branch_obj.raw_bytes(), &bounds, allow).unwrap();
     assert_eq!(branch_decoded.links(), branch.required_links().as_slice());
     assert_eq!(
-        decode_dag_node_object(&branch_decoded, &bounds, allow).unwrap(),
+        decode_dag_node_object(branch_obj.cid(), &branch_decoded, &bounds, allow).unwrap(),
         branch
     );
 
@@ -106,20 +106,23 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
             &bounds,
             durable
         ),
-        Err(ObjectError::MalformedEncoding { .. })
+        Err(ObjectError::UnsupportedCidVersion { .. })
     ));
     assert!(matches!(
-        decode_dag_node(&encode_dag_node(&leaf), &bounds, durable),
+        decode_dag_node(leaf_obj.cid(), &encode_dag_node(&leaf), &bounds, durable),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
     // Malformed DagNode payloads: unsorted keys, duplicate keys, trailing bytes, huge count, bad tag.
-    let mut unsorted = vec![
-        DRAFT_DAG_NODE_ENTITY_TYPE,
-        DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-        DAG_NODE_TAG_BRANCH,
-        2,
-    ];
+    let payload = |fields: &[u8]| {
+        let mut bytes = Vec::new();
+        DAG_NODE_V1.encode_prefix(&mut bytes).unwrap();
+        bytes.extend_from_slice(fields);
+        bytes
+    };
+    let decode =
+        |bytes: &[u8]| decode_dag_node(&Cid::from_draft_sha256(bytes), bytes, &bounds, allow);
+    let mut unsorted = payload(&[DAG_NODE_TAG_BRANCH, 2]);
     encode_uvarint(1, &mut unsorted);
     unsorted.extend_from_slice(b"b");
     encode_object_ref_into(&leaf_obj.public_ref(), &mut unsorted);
@@ -127,51 +130,38 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
     unsorted.extend_from_slice(b"a");
     encode_object_ref_into(&leaf_obj.public_ref(), &mut unsorted);
     assert!(matches!(
-        decode_dag_node(&unsorted, &bounds, allow),
+        decode(&unsorted),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let mut duplicate = vec![
-        DRAFT_DAG_NODE_ENTITY_TYPE,
-        DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-        DAG_NODE_TAG_BRANCH,
-        2,
-    ];
+    let mut duplicate = payload(&[DAG_NODE_TAG_BRANCH, 2]);
     for _ in 0..2 {
         encode_uvarint(1, &mut duplicate);
         duplicate.extend_from_slice(b"a");
         encode_object_ref_into(&leaf_obj.public_ref(), &mut duplicate);
     }
     assert!(matches!(
-        decode_dag_node(&duplicate, &bounds, allow),
+        decode(&duplicate),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
     let mut trailing = encode_dag_node(&leaf);
     trailing.push(0x00);
     assert!(matches!(
-        decode_dag_node(&trailing, &bounds, allow),
+        decode(&trailing),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let mut huge_count = vec![
-        DRAFT_DAG_NODE_ENTITY_TYPE,
-        DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-        DAG_NODE_TAG_BRANCH,
-    ];
+    let mut huge_count = payload(&[DAG_NODE_TAG_BRANCH]);
     encode_uvarint(u64::MAX, &mut huge_count);
     assert!(matches!(
-        decode_dag_node(&huge_count, &bounds, allow),
+        decode(&huge_count),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let bad_tag = vec![
-        DRAFT_DAG_NODE_ENTITY_TYPE,
-        DRAFT_DAG_NODE_SCHEMA_VERSION_V1,
-        0x7F,
-    ];
+    let bad_tag = payload(&[0x7F]);
     assert!(matches!(
-        decode_dag_node(&bad_tag, &bounds, allow),
+        decode(&bad_tag),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
@@ -181,7 +171,12 @@ fn dag_node_and_commit_wire_codecs_enforce_canonicality_policy_and_key_safety() 
         ..bounds
     };
     assert!(matches!(
-        decode_dag_node(&encode_dag_node(&branch), &tiny_bounds, allow),
+        decode_dag_node(
+            branch_obj.cid(),
+            &encode_dag_node(&branch),
+            &tiny_bounds,
+            allow
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::LinkCount,
             ..
@@ -405,8 +400,8 @@ fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
     )
     .unwrap();
     assert!(matches!(
-        decode_dag_node_object(&bad_branch_dec, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
+        decode_dag_node_object(bad_branch_obj.cid(), &bad_branch_dec, &bounds, allow),
+        Err(ObjectError::KeyInPlaintext)
     ));
 
     // 2. Construct a plaintext Commit carrying a keyed root via the generic
@@ -450,7 +445,7 @@ fn reader_rejects_plaintext_keyed_dag_node_and_commit_without_caching() {
     assert!(matches!(
         branch_err,
         ReadError::Object {
-            source: ObjectError::MalformedEncoding { .. },
+            source: ObjectError::KeyInPlaintext,
             ..
         }
     ));

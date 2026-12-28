@@ -7,7 +7,7 @@ use std::sync::Arc;
 use collective_fs::EntityError;
 use collective_fs::draft::file::MAX_INLINE_BYTES;
 use collective_fs::draft::snapshot::Snapshot;
-use collective_host::{CommitOptions, HistoryFormat, Host, HostCapabilities, HostConfig};
+use collective_host::{CommitOptions, Host, HostCapabilities, HostConfig};
 use collective_object::{Cid, ObjectError, ObjectRef};
 use collective_runtime::{CancellationToken, ChaCha20RngSource, ManualClock, TaskGroup};
 use collective_storage::{LocalStore, MemoryLocalStore};
@@ -33,9 +33,7 @@ impl Editions {
         let transport = Arc::new(LoopbackPeerTransport::new(clock.clone()));
         let store = Arc::new(MemoryLocalStore::unlimited());
         let host = Host::new(
-            HostConfig::new(PeerId::new("writer"))
-                .with_history_format(HistoryFormat::NamespacedV1)
-                .with_known_peers([PeerId::new("other")]),
+            HostConfig::new(PeerId::new("writer")).with_known_peers([PeerId::new("other")]),
             HostCapabilities::new(
                 clock,
                 Arc::new(ChaCha20RngSource::new(1)),

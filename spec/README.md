@@ -55,7 +55,6 @@ Unstable Stage 1–2 simulation draft formats
 [`draft-directory-v0`](./formats/draft-directory-v0.md),
 [`draft-ordered-directory-v0`](./formats/draft-ordered-directory-v0.md),
 [`draft-prefix-directory-v0`](./formats/draft-prefix-directory-v0.md),
-[`draft-commit-v0`](./formats/draft-commit-v0.md),
 [`draft-namespaced-commit-v0`](./formats/draft-namespaced-commit-v0.md),
 [`draft-namespaced-history-index-v0`](./formats/draft-namespaced-history-index-v0.md),
 [`draft-namespaced-access-envelope-v0`](./formats/draft-namespaced-access-envelope-v0.md),
@@ -75,7 +74,6 @@ language-neutral test vectors
 [`vectors/draft-directory-v0/`](./vectors/draft-directory-v0/README.md),
 [`vectors/draft-ordered-directory-v0/`](./vectors/draft-ordered-directory-v0/README.md),
 [`vectors/draft-prefix-directory-v0/`](./vectors/draft-prefix-directory-v0/README.md),
-[`vectors/draft-commit-v0/`](./vectors/draft-commit-v0/README.md),
 [`vectors/draft-namespaced-commit-v0/`](./vectors/draft-namespaced-commit-v0/README.md),
 [`vectors/draft-namespaced-history-index-v0/`](./vectors/draft-namespaced-history-index-v0/README.md),
 [`vectors/draft-namespaced-access-envelope-v0/`](./vectors/draft-namespaced-access-envelope-v0/README.md),
@@ -90,6 +88,10 @@ stored-format specifications are published yet. Agreement on test bindings
 does not freeze identifiers or authorize durable retention
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+
+All draft entities use [namespaced serialization `0x82`](./formats/draft-entity-v0.md).
+The [retired one-byte assignments](./formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry)
+are not a compatibility mode. Test them only as rejection cases.
 
 ## Shard experiment boundary
 

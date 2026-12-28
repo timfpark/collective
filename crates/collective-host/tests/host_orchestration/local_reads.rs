@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Waker};
 
 use collective_host::{
-    CachePolicy, CommitOptions, CommitParentRef, HistoryFormat, HistoryWalkOptions, Host,
-    HostConfig, PublishedCommit, ReadError, ReadHintContext, ReadPeerHints, ReadTelemetry,
+    CachePolicy, CommitOptions, CommitParentRef, HistoryWalkOptions, Host, HostConfig,
+    PublishedCommit, ReadError, ReadHintContext, ReadPeerHints, ReadTelemetry,
 };
 use collective_object::{Cid, ObjectError, ObjectKey, ObjectRef};
 use collective_runtime::{BoxFuture, CancellationToken};
@@ -51,7 +51,6 @@ fn history() -> History {
     let host = net.host(
         HostConfig::new(PeerId::new("reader"))
             .with_known_peers([peer.peer_id().clone()])
-            .with_history_format(HistoryFormat::NamespacedV1)
             .with_cache_policy(CachePolicy::Disabled),
         2,
         store.clone(),

@@ -3,8 +3,7 @@
 //! (ADRs 0003, 0008, 0009, 0010, and 0016).
 //!
 //! `draft-namespaced-library-v0` uses serialization `0x82` and a library
-//! namespace distinct from core entities. Only the mixed citation replay
-//! supports the original tags. Every navigable child reference uses tagged
+//! namespace distinct from core entities. Every navigable child reference uses tagged
 //! [`ObjectRef`] (`Public` or `Keyed`) inside opaque entity payloads, while
 //! visible object `links` contain strictly the canonically sorted,
 //! duplicate-free bare [`Cid`] values extracted via `.cid()` — never
@@ -265,7 +264,7 @@ pub enum LibraryEntity {
 }
 
 impl LibraryEntity {
-    pub(crate) fn encode_fields(&self, out: &mut Vec<u8>) {
+    fn encode_fields(&self, out: &mut Vec<u8>) {
         match self {
             Self::Page(page) => encode_bytes_field(page.content(), out),
             Self::Book(book) => {
@@ -302,7 +301,7 @@ impl LibraryEntity {
         Ok(out)
     }
 
-    pub(crate) fn checked_refs(&self, encrypted: bool) -> Result<Vec<&ObjectRef>, ObjectError> {
+    fn checked_refs(&self, encrypted: bool) -> Result<Vec<&ObjectRef>, ObjectError> {
         let refs: Vec<_> = match self {
             Self::Page(_) => Vec::new(),
             Self::Book(book) => book.pages().values().collect(),
@@ -601,21 +600,13 @@ pub fn decode_collection_object(
 
 /// Execute all six ADR 0009 / ADR 0010 verification and decoding steps for any
 /// [`LibraryEntity`] object addressed by `reference`.
-#[cfg(test)]
 pub fn decode_library_entity_object(
     reference: &ObjectRef,
     raw_bytes: &[u8],
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, LibraryEntity), ObjectError> {
-    let decoded = collective_object::decode_object_with_serialization(
-        reference.cid(),
-        raw_bytes,
-        reference.key(),
-        SERIALIZATION,
-        bounds,
-        policy,
-    )?;
+    let decoded = collective_object::decode_object_for_ref(reference, raw_bytes, bounds, policy)?;
     let entity = decode_library_entity(reference.cid(), &decoded, bounds)?;
     Ok((decoded, entity))
 }

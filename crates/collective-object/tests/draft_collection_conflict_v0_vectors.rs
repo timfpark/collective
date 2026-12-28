@@ -420,7 +420,6 @@ fn parse_format_field(name: &str) -> CollectionFormatField {
         "SerializationCodec" => CollectionFormatField::SerializationCodec,
         "CompressionCodec" => CollectionFormatField::CompressionCodec,
         "EncryptionCodec" => CollectionFormatField::EncryptionCodec,
-        "PolicyVersion" => CollectionFormatField::PolicyVersion,
         "EndorsementVersion" => CollectionFormatField::EndorsementVersion,
         "HeadVersion" => CollectionFormatField::HeadVersion,
         "PrevHeadHashAlgorithm" => CollectionFormatField::PrevHeadHashAlgorithm,

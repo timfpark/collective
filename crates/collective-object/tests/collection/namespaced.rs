@@ -6,10 +6,10 @@ use std::path::Path;
 
 use collective_object::{
     Cid, CollectionBounds, CollectionError, CollectionFormatField, CollectionId,
-    CollectionIdVersion, ConflictBounds, CoreFormat, FormatPolicy, ObjectBounds, POLICY_RECORD_V1,
+    CollectionIdVersion, ConflictBounds, FormatPolicy, ObjectBounds, POLICY_RECORD_V1,
     PolicyAnchor, PolicyChainInput, PolicyChainStep, PolicyEndorsement, PolicyFormatSpec,
-    PolicyRecord, PolicySchema, PolicyVersion, Schema, VerifiedPolicyChain,
-    classify_policy_conflict, decode_object_with_serialization, decode_policy_endorsement,
+    PolicyRecord, PolicySchema, Schema, SerializationCodec, UnsupportedFormatReason,
+    VerifiedPolicyChain, classify_policy_conflict, decode_object, decode_policy_endorsement,
     decode_policy_format_spec, decode_policy_record_payload, decode_signed_head,
     encode_genesis_policy_object, encode_policy_endorsement, encode_policy_format_spec,
     encode_policy_record_payload, encode_signed_head, encode_successor_policy_object,
@@ -19,12 +19,11 @@ use collective_object::{
 
 use super::{
     Json, JsonParser, assert_expected_error, decode_hex, encode_hex, fixture_verify_governance,
-    fixture_verify_publisher, load_manifest, load_steps_owned, parse_fault, read_rel_fixture,
+    fixture_verify_publisher, parse_fault,
 };
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
-const NEW: CoreFormat = CoreFormat::NamespacedV1;
 const OBJECTS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const BOUNDS: CollectionBounds = CollectionBounds::DRAFT_DEFAULT;
 
@@ -107,7 +106,7 @@ fn vectors(group: &str) -> Vec<Vector> {
 
 impl Vector {
     fn genesis(&self) -> Result<VerifiedPolicyChain, CollectionError> {
-        NEW.verify_policy_chain(
+        verify_policy_chain(
             &self.collection,
             PolicyChainInput::genesis_only(&self.raw),
             None,
@@ -126,45 +125,28 @@ impl Vector {
     }
 
     fn check_record(&self, record: &PolicyRecord, parent: Option<&PolicyRecord>) {
-        let format = record.format();
-        let decoded = decode_object_with_serialization(
-            &self.cid,
-            &self.raw,
-            None,
-            format.serialization(),
-            &OBJECTS,
-            DRAFT,
-        )
-        .unwrap();
+        let decoded = decode_object(&self.cid, &self.raw, None, &OBJECTS, DRAFT).unwrap();
         assert_eq!(decoded.links(), record.required_links());
         let payload = decoded.entity_bytes();
         assert_eq!(encode_policy_record_payload(record), payload);
         assert_eq!(
-            &format
-                .decode_policy_record_payload(payload, &OBJECTS, &BOUNDS, DRAFT)
-                .unwrap(),
+            &decode_policy_record_payload(payload, &OBJECTS, &BOUNDS, DRAFT).unwrap(),
             record
         );
         assert!(
-            format
-                .decode_policy_record_payload(payload, &OBJECTS, &BOUNDS, DURABLE)
+            decode_policy_record_payload(payload, &OBJECTS, &BOUNDS, DURABLE)
                 .unwrap_err()
                 .is_policy_gap()
         );
         let pin = decode_hex(self.row.field("next_policy_format_hex").as_str());
-        let spec = format.decode_policy_format_spec(&pin, DRAFT).unwrap();
+        let spec = decode_policy_format_spec(&pin, DRAFT).unwrap();
         assert_eq!(&spec, record.next_policy_format());
         assert_eq!(encode_policy_format_spec(spec), pin);
         assert!(
-            format
-                .decode_policy_format_spec(&pin, DURABLE)
+            decode_policy_format_spec(&pin, DURABLE)
                 .unwrap_err()
                 .is_policy_gap()
         );
-        if format == NEW {
-            assert!(decode_policy_format_spec(&pin, DRAFT).is_err());
-            assert!(decode_policy_record_payload(payload, &OBJECTS, &BOUNDS, DRAFT).is_err());
-        }
         if let Some(parent) = parent {
             let write = |policy| {
                 encode_successor_policy_object(
@@ -261,66 +243,8 @@ fn check_error(id: &str, err: &CollectionError, expected: &Json) {
     }
 }
 
-fn legacy_chain() -> VerifiedPolicyChain {
-    let manifest = load_manifest();
-    let row = manifest
-        .field("valid")
-        .as_array()
-        .iter()
-        .find(|v| v.field("kind").as_str() == "policy_migration_chain")
-        .unwrap();
-    let genesis = read_rel_fixture(row.field("genesis_file").as_str());
-    let id = CollectionId::from_text(row.field("collection_id").as_str()).unwrap();
-    let owned = load_steps_owned(row.field("steps").as_array(), &BOUNDS);
-    let steps: Vec<_> = owned
-        .iter()
-        .map(|(raw, endorsement)| PolicyChainStep {
-            raw_policy_bytes: raw,
-            endorsement,
-        })
-        .collect();
-    let input = PolicyChainInput::new(&genesis, &steps);
-    let original = verify_policy_chain(
-        &id,
-        input,
-        None,
-        &OBJECTS,
-        &BOUNDS,
-        DRAFT,
-        fixture_verify_governance,
-    )
-    .unwrap();
-    assert_eq!(
-        NEW.verify_policy_chain(
-            &id,
-            input,
-            None,
-            &OBJECTS,
-            &BOUNDS,
-            DRAFT,
-            fixture_verify_governance
-        )
-        .unwrap(),
-        original
-    );
-    assert!(
-        NEW.verify_policy_chain(
-            &id,
-            input,
-            None,
-            &OBJECTS,
-            &BOUNDS,
-            DURABLE,
-            fixture_verify_governance
-        )
-        .unwrap_err()
-        .is_policy_gap()
-    );
-    original
-}
-
 #[test]
-fn rotation_and_hash_migration_preserve_authority_not_identifiers_or_signatures() {
+fn rotation_and_hash_migration_verify_each_epoch_and_the_signed_head() {
     let valid = vectors("valid");
     let [genesis, rotation, migration] = &valid[..] else {
         panic!("expected three epochs")
@@ -328,7 +252,7 @@ fn rotation_and_hash_migration_preserve_authority_not_identifiers_or_signatures(
     let steps = [rotation.step(), migration.step()];
     let input = PolicyChainInput::new(&genesis.raw, &steps);
     let verify = |anchor, policy| {
-        NEW.verify_policy_chain(
+        verify_policy_chain(
             &genesis.collection,
             input,
             anchor,
@@ -338,55 +262,16 @@ fn rotation_and_hash_migration_preserve_authority_not_identifiers_or_signatures(
             fixture_verify_governance,
         )
     };
-    assert!(matches!(
-        verify_policy_chain(
-            &genesis.collection,
-            input,
-            None,
-            &OBJECTS,
-            &BOUNDS,
-            DRAFT,
-            fixture_verify_governance
-        ),
-        Err(CollectionError::UnsupportedFormat {
-            field: CollectionFormatField::SerializationCodec,
-            id: 0x82,
-            ..
-        })
-    ));
     assert!(verify(None, DURABLE).unwrap_err().is_policy_gap());
     let anchor = PolicyAnchor::new(1, rotation.cid.clone());
     let chain = verify(Some(&anchor), DRAFT).unwrap();
-    let legacy = legacy_chain();
-    assert_ne!(chain.collection_id(), legacy.collection_id());
-    assert!(matches!(
-        verify(Some(&legacy.as_anchor()), DRAFT),
-        Err(CollectionError::PolicyAnchorMismatch { .. })
-    ));
     for (index, case) in valid.iter().enumerate() {
         let entry = &chain.entries()[index];
         assert_eq!(entry.policy_cid, case.cid);
-        assert_eq!(entry.record.policy_version(), &PolicyVersion::NAMESPACED_V1);
+        assert_eq!(entry.record.policy_schema(), &PolicySchema::V1);
         case.check_record(
             &entry.record,
             index.checked_sub(1).map(|i| &chain.entries()[i].record),
-        );
-        let old = &legacy.entries()[index];
-        assert_ne!(entry.policy_cid, old.policy_cid);
-        assert_eq!(entry.epoch_hash_algorithm, old.epoch_hash_algorithm);
-        assert_eq!(
-            entry.verified_governance_signers,
-            old.verified_governance_signers
-        );
-        assert_eq!(entry.record.governance_keys(), old.record.governance_keys());
-        assert_eq!(entry.record.publisher_keys(), old.record.publisher_keys());
-        assert_eq!(
-            entry.record.governance_threshold(),
-            old.record.governance_threshold()
-        );
-        assert_eq!(
-            entry.record.publisher_threshold(),
-            old.record.publisher_threshold()
         );
     }
     let signed = migration.row.field("signed_head");
@@ -410,17 +295,6 @@ fn rotation_and_hash_migration_preserve_authority_not_identifiers_or_signatures(
         encode_hex(verified.head_hash.as_canonical_bytes()),
         signed.field("expected_head_hash_hex").as_str()
     );
-    assert!(matches!(
-        verify_signed_head(
-            &head,
-            &legacy,
-            None,
-            &BOUNDS,
-            DRAFT,
-            fixture_verify_publisher
-        ),
-        Err(CollectionError::CollectionIdMismatch { .. })
-    ));
     assert!(
         matches!(chain.active_policy().next_policy_format().validate_supported(DRAFT),
         Err(CollectionError::UnsupportedSchema(s)) if s.as_schema().schema_version == 128)
@@ -508,7 +382,7 @@ fn invalid_prefixes_and_wrong_pins_fail_before_fork_classification() {
 }
 
 #[test]
-fn raw_binding_precedes_parsing_and_writers_cannot_switch_layouts() {
+fn raw_binding_precedes_parsing_and_writers_reject_retired_serialization() {
     let mut valid = vectors("valid");
     let mut chain = valid[0].genesis().unwrap();
     valid[0].raw.clear();
@@ -533,22 +407,18 @@ fn raw_binding_precedes_parsing_and_writers_cannot_switch_layouts() {
             fixture_verify_governance,
         )
         .unwrap();
-    let legacy = legacy_chain();
-    for (record, spec) in [
-        (chain.active_policy(), PolicyFormatSpec::DRAFT_V1_SHA256),
-        (
-            &legacy.entries()[1].record,
-            PolicyFormatSpec::NAMESPACED_V1_SHA256,
-        ),
-    ] {
-        assert!(matches!(
-            encode_successor_policy_object(record, spec, &OBJECTS, &BOUNDS, DRAFT),
-            Err(CollectionError::NonCanonicalFormat {
-                field: CollectionFormatField::SerializationCodec,
-                ..
-            })
-        ));
-    }
+    let retired = PolicyFormatSpec {
+        serialization_codec: SerializationCodec::from_u8(0x81),
+        ..PolicyFormatSpec::NAMESPACED_V1_SHA256
+    };
+    assert_eq!(
+        encode_successor_policy_object(chain.active_policy(), retired, &OBJECTS, &BOUNDS, DRAFT),
+        Err(CollectionError::UnsupportedFormat {
+            field: CollectionFormatField::SerializationCodec,
+            id: 0x81,
+            reason: UnsupportedFormatReason::Unknown,
+        })
+    );
     assert!(matches!(
         PolicySchema::new(Schema {
             schema_version: 0,

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    DraftAccessGrantResolver, Host, HostCapabilities, HostPeerHandler, PeerClient,
+    DraftAccessGrantResolver, Host, HostCapabilities, HostConfig, HostPeerHandler, PeerClient,
     PublishAccessEnvelope,
 };
 use collective_object::{
@@ -34,7 +34,6 @@ use crate::fixture::{
     decode_page_fields, decode_page_object, publish_collection, read_page_via_envelope_with_cancel,
     read_page_with_cancel,
 };
-use crate::runner::workload_host_config;
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
     let mut fut = pin!(fut);
@@ -798,7 +797,7 @@ fn fixture_publish_and_read_layer_cleanly_over_generic_host_dag_apis() {
             Arc::new(ChaCha20RngSource::for_host_bytes(seed, peer_id.as_bytes()));
         let tasks = TaskGroup::new(Arc::new(NoopSpawner));
         Host::new(
-            workload_host_config(peer_id).with_known_peers(peers),
+            HostConfig::new(peer_id).with_known_peers(peers),
             HostCapabilities::new(
                 Arc::clone(&clock) as Arc<dyn Clock>,
                 rng,

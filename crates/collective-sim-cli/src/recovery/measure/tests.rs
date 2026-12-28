@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use collective_host::{DagNode, Host, HostCapabilities, ShardIntakeCaps};
+use collective_host::{DagNode, Host, HostCapabilities, HostConfig, ShardIntakeCaps};
 use collective_object::{
     ObjectBounds, ObjectRef, SerializationCodec, WriteEncryption, decode_payload_codec_header,
     verify_and_decode_envelope,
@@ -14,7 +14,6 @@ use super::*;
 use crate::config::LoadedLinkProfile;
 use crate::dag_workload::encode_fixture_node;
 use crate::recovery::Boundary;
-use crate::runner::workload_host_config;
 use crate::stage2::ActiveEdition;
 
 fn nodes(sim: &mut Simulator, profile: &LoadedLinkProfile) -> Vec<Node> {
@@ -33,7 +32,7 @@ fn nodes(sim: &mut Simulator, profile: &LoadedLinkProfile) -> Vec<Node> {
                 )
                 .unwrap();
             let host = Host::new(
-                workload_host_config(ctx.peer_id().clone()),
+                HostConfig::new(ctx.peer_id().clone()),
                 HostCapabilities::new(
                     ctx.clock_arc(),
                     ctx.rng_source_arc(),

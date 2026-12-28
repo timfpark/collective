@@ -1,6 +1,3 @@
-#[path = "../../src/library_replay/format.rs"]
-mod format;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::process::Command;
@@ -8,7 +5,7 @@ use std::process::Command;
 use collective_object::{
     BoundKind, Cid, CidVersion, CodecStage, CompressionCodec, FormatPolicy, ObjectBounds,
     ObjectError, ObjectKey, ObjectRef, Schema, SerializationCodec, UnsupportedCodecReason,
-    WriteEncryption, decode_object_for_ref, decode_object_with_serialization,
+    WriteEncryption, decode_object_for_ref,
 };
 
 use crate::fixture::{Book, Collection, LibraryEntity, Page, decode_library_entity_object};
@@ -16,8 +13,6 @@ use crate::harness::{
     BIN_PATH, TempTestDir, TestJson, assert_compare_succeeded, repo_root, run_cli,
 };
 use crate::json::JsonValue as Json;
-use format::LibraryFormat;
-use format::LibraryFormat::{Legacy, NamespacedV1};
 
 const SUITE: &str = "draft-namespaced-library-v0";
 const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
@@ -101,6 +96,18 @@ fn check_failure(id: &str, cid: &Cid, error: ObjectError, expected: &Row) {
     match (expected["variant"].as_str().unwrap(), error) {
         ("MalformedEncoding", ObjectError::MalformedEncoding { .. })
         | ("KeyInPlaintext", ObjectError::KeyInPlaintext) => {}
+        (
+            "UnsupportedCodec",
+            ObjectError::UnsupportedCodec {
+                stage: CodecStage::Serialization,
+                id: 0x81,
+                reason: UnsupportedCodecReason::Unknown,
+            },
+        ) => {
+            assert_eq!(expected["stage"], Json::string("Serialization"));
+            assert_eq!(byte(&expected["id"]), 0x81);
+            assert_eq!(expected["reason"], Json::string("Unknown"));
+        }
         ("UnsupportedSchema", ObjectError::UnsupportedSchema(schema)) => {
             assert_eq!(&schema.cid, cid);
             assert_eq!(
@@ -128,46 +135,8 @@ fn check_failure(id: &str, cid: &Cid, error: ObjectError, expected: &Row) {
     }
 }
 
-fn check_single_layout_readers(
-    layout: SerializationCodec,
-    root: &ObjectRef,
-    raw: &[u8],
-    expanded: &LibraryEntity,
-) -> LibraryFormat {
-    let original = |reference| decode_object_for_ref(reference, raw, &BOUNDS, DRAFT);
-    let fixture = decode_library_entity_object(root, raw, &BOUNDS, DRAFT);
-    match layout {
-        SerializationCodec::DRAFT_CANONICAL_V1 => {
-            original(root).unwrap();
-            assert_eq!(
-                fixture,
-                Err(ObjectError::UnsupportedCodec {
-                    stage: CodecStage::Serialization,
-                    id: layout.as_u8(),
-                    reason: UnsupportedCodecReason::Unknown,
-                })
-            );
-            Legacy
-        }
-        SerializationCodec::DRAFT_NAMESPACED_V1 => {
-            assert_eq!(&fixture.unwrap().1, expanded);
-            assert_eq!(
-                original(&ObjectRef::public(root.cid().clone())),
-                Err(ObjectError::UnsupportedCodec {
-                    stage: CodecStage::Serialization,
-                    id: 0x82,
-                    reason: UnsupportedCodecReason::Unknown,
-                }),
-                "even encrypted objects must reject the layout before asking for a key"
-            );
-            NamespacedV1
-        }
-        _ => panic!("unexpected library serialization"),
-    }
-}
-
 #[test]
-fn exact_library_bytes_citations_and_step_six_failures() {
+fn exact_library_bytes_citations_and_reader_failures() {
     let dir = repo_root().join("spec/vectors").join(SUITE);
     let manifest = manifest();
     let suite = manifest.as_object().unwrap();
@@ -188,9 +157,17 @@ fn exact_library_bytes_citations_and_step_six_failures() {
             assert_eq!(raw, bytes(&row["raw_hex"]), "{id}");
             assert_eq!(&Cid::from_draft_sha256(&raw), cid, "{id}");
             let layout = SerializationCodec::from_u8(byte(&row["serialization"]));
-            let decoded =
-                decode_object_with_serialization(cid, &raw, root.key(), layout, &BOUNDS, DRAFT)
-                    .expect(id);
+            let result = decode_library_entity_object(&root, &raw, &BOUNDS, DRAFT);
+            let decoded = decode_object_for_ref(&root, &raw, &BOUNDS, DRAFT);
+            if layout == SerializationCodec::from_u8(0x81) {
+                assert_eq!(group, "malformed");
+                let error = result.expect_err(id);
+                assert_eq!(decoded.unwrap_err(), error);
+                check_failure(id, cid, error, row["expected_error"].as_object().unwrap());
+                continue;
+            }
+            let decoded = decoded.expect(id);
+            assert_eq!(decoded.codec_header().serialization(), layout);
             assert_eq!(decoded.links(), cids(&row["links"]), "{id}");
             assert_eq!(decoded.entity_bytes(), bytes(&row["entity_hex"]), "{id}");
             assert_eq!(
@@ -202,7 +179,6 @@ fn exact_library_bytes_citations_and_step_six_failures() {
                 byte(&row["encryption"])
             );
 
-            let result = LibraryEntity::decode_object(&root, &raw, &BOUNDS, DRAFT);
             if group == "malformed" {
                 check_failure(
                     id,
@@ -216,19 +192,16 @@ fn exact_library_bytes_citations_and_step_six_failures() {
             let (verified, entity) = result.expect(id);
             assert_eq!(verified, decoded);
             assert_eq!(entity, logical_value(row), "{id}");
-            let format = check_single_layout_readers(layout, &root, &raw, &entity);
-            if let NamespacedV1 = format {
-                let (schema, _) = Schema::decode_prefix(decoded.entity_bytes()).unwrap();
-                assert_eq!(
-                    schema.namespace_uuid.as_slice(),
-                    bytes(&suite["namespace_uuid"])
-                );
-                assert_eq!(schema.entity_type, row["entity_type"].as_str().unwrap());
-                assert_eq!(
-                    schema.schema_version,
-                    suite["schema_version"].as_u64().unwrap()
-                );
-            }
+            let (schema, _) = Schema::decode_prefix(decoded.entity_bytes()).unwrap();
+            assert_eq!(
+                schema.namespace_uuid.as_slice(),
+                bytes(&suite["namespace_uuid"])
+            );
+            assert_eq!(schema.entity_type, row["entity_type"].as_str().unwrap());
+            assert_eq!(
+                schema.schema_version,
+                suite["schema_version"].as_u64().unwrap()
+            );
             let encryption = match root.key() {
                 Some(key) => WriteEncryption::DraftAeadV1 {
                     key,
@@ -237,25 +210,19 @@ fn exact_library_bytes_citations_and_step_six_failures() {
                 None => WriteEncryption::None,
             };
             let write = |mode, policy| {
-                format.encode_object(
-                    &entity,
-                    decoded.codec_header().compression(),
-                    mode,
-                    &BOUNDS,
-                    policy,
-                )
+                entity.encode_object(decoded.codec_header().compression(), mode, &BOUNDS, policy)
             };
             let encoded = write(encryption, DRAFT).expect(id);
             assert_eq!(encoded.raw_bytes(), raw, "{id}");
             assert_eq!(encoded.cid(), cid, "{id}");
             assert_eq!(write(encryption, DURABLE), Err(REJECT_DRAFT));
             assert_eq!(
-                LibraryEntity::decode_object(&root, &raw, &BOUNDS, DURABLE),
+                decode_library_entity_object(&root, &raw, &BOUNDS, DURABLE),
                 Err(REJECT_DRAFT)
             );
             if root.is_keyed() {
                 assert_eq!(
-                    LibraryEntity::decode_object(&encoded.public_ref(), &raw, &BOUNDS, DRAFT),
+                    decode_library_entity_object(&encoded.public_ref(), &raw, &BOUNDS, DRAFT),
                     Err(ObjectError::MissingPermission)
                 );
                 if !matches!(entity, LibraryEntity::Page(_)) {
@@ -272,7 +239,7 @@ fn exact_library_bytes_citations_and_step_six_failures() {
                 ObjectError::ReferenceCodecMismatch
             };
             assert_eq!(
-                LibraryEntity::decode_object(&wrong, &raw, &BOUNDS, DRAFT),
+                decode_library_entity_object(&wrong, &raw, &BOUNDS, DRAFT),
                 Err(error),
                 "{id}"
             );
@@ -283,9 +250,8 @@ fn exact_library_bytes_citations_and_step_six_failures() {
 
 #[test]
 fn raw_identity_precedes_parsing_and_bounds_include_the_prefix() {
-    let object = NamespacedV1
+    let object = LibraryEntity::Page(Page::new([0xa5; 128]))
         .encode_object(
-            &LibraryEntity::Page(Page::new([0xa5; 128])),
             CompressionCodec::DRAFT_V1,
             WriteEncryption::None,
             &BOUNDS,
@@ -296,7 +262,7 @@ fn raw_identity_precedes_parsing_and_bounds_include_the_prefix() {
     let mut raw = object.raw_bytes().to_vec();
     raw[0] = 0;
     assert_eq!(
-        LibraryEntity::decode_object(&root, &raw, &BOUNDS, DRAFT),
+        decode_library_entity_object(&root, &raw, &BOUNDS, DRAFT),
         Err(ObjectError::CidMismatch {
             expected: root.cid().clone(),
             actual: Cid::from_draft_sha256(&raw)
@@ -307,7 +273,7 @@ fn raw_identity_precedes_parsing_and_bounds_include_the_prefix() {
         ..BOUNDS
     };
     assert_eq!(
-        LibraryEntity::decode_object(&root, object.raw_bytes(), &bounds, DRAFT),
+        decode_library_entity_object(&root, object.raw_bytes(), &bounds, DRAFT),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::DecompressedBytes,
             actual: 152,
@@ -346,10 +312,9 @@ fn replay_reopens_exact_vector_paths_across_processes() {
     for (run, profile) in runs.iter().zip(["direct", "tor"]) {
         assert_eq!(run.obj()["profile"].as_str(), profile);
         let paths = run.obj()["paths"].obj();
+        assert_eq!(paths.len(), 2);
         for (case, p, q) in [
-            ("legacy", "legacy-page-7", "legacy-page-8"),
             ("public", "public-page-7", "public-page-8"),
-            ("mixed", "legacy-page-7", "public-page-8"),
             ("keyed", "keyed-page-7", "public-page-8"),
         ] {
             let path: Vec<_> = paths[case].arr().iter().map(TestJson::as_str).collect();

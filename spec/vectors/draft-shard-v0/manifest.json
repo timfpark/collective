@@ -1862,7 +1862,7 @@
       "id": "descriptor-is-object-envelope",
       "kind": "descriptor_decode",
       "file": "malformed/descriptor-is-object-envelope.bin",
-      "raw_hex": "81008181000031383930",
+      "raw_hex": "81008182000031383930",
       "expected_error": {
         "variant": "MalformedEncoding",
         "fault_attribution": "Publisher"

@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use collective_object::{
-    Cid, CompressionCodec, CoreFormat, DecodedObject, EncodedObject, FormatPolicy, ObjectBounds,
-    ObjectError, ObjectRef,
+    Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
+    ObjectRef,
 };
 use collective_runtime::CancellationToken;
 
-use crate::dag::{DagNode, decode_dag_node_object_with_format, encode_dag_node_object_with_format};
+use crate::dag::{DagNode, decode_dag_node_object, encode_dag_node_object};
 use crate::host::{
     AccessGrantResolver, DagPathOutcome, DagPathStep, DagTraversalError, Host, ObjectEncryption,
     ReadCancel, ReadError, ReadState, ReadTelemetry, StepError,
@@ -56,7 +56,6 @@ impl std::error::Error for DagNodeNavError {}
 pub struct DagNodeCodec {
     bounds: ObjectBounds,
     policy: FormatPolicy,
-    format: CoreFormat,
     branch_compression: CompressionCodec,
     encryption: ObjectEncryption,
 }
@@ -74,18 +73,9 @@ impl DagNodeCodec {
         Self {
             bounds,
             policy,
-            format: CoreFormat::Legacy,
             branch_compression: CompressionCodec::NONE,
             encryption,
         }
-    }
-
-    /// Select the layout of rewritten nodes and the corresponding reader.
-    /// Use the same setting as [`crate::HostConfig::with_dag_node_format`].
-    #[must_use]
-    pub const fn with_format(mut self, format: CoreFormat) -> Self {
-        self.format = format;
-        self
     }
 
     /// Override the compression stage applied to rewritten interior branches.
@@ -100,13 +90,7 @@ impl DagNodeCodec {
         reference: &ObjectRef,
         decoded: &DecodedObject,
     ) -> Result<DagNode, ObjectError> {
-        decode_dag_node_object_with_format(
-            self.format,
-            reference.cid(),
-            decoded,
-            &self.bounds,
-            self.policy,
-        )
+        decode_dag_node_object(reference.cid(), decoded, &self.bounds, self.policy)
     }
 
     fn spec(
@@ -114,13 +98,9 @@ impl DagNodeCodec {
         node: &DagNode,
         compression: CompressionCodec,
     ) -> Result<EncodedNodeSpec, ObjectError> {
-        let payload = node.checked_payload(
-            self.format,
-            self.encryption == ObjectEncryption::Keyed,
-            self.policy,
-        )?;
+        let payload =
+            node.checked_payload(self.encryption == ObjectEncryption::Keyed, self.policy)?;
         Ok(EncodedNodeSpec::new(node.required_links(), payload)
-            .with_serialization(self.format.serialization())
             .with_compression(compression)
             .with_encryption(self.encryption))
     }
@@ -405,8 +385,7 @@ impl Host {
         encryption: ObjectEncryption,
     ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
         self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
-            encode_dag_node_object_with_format(
-                self.config.dag_node_format,
+            encode_dag_node_object(
                 node,
                 compression,
                 enc,
@@ -651,8 +630,7 @@ impl Host {
         reference: &ObjectRef,
         decoded: &DecodedObject,
     ) -> Result<DagNode, ObjectError> {
-        decode_dag_node_object_with_format(
-            self.config.dag_node_format,
+        decode_dag_node_object(
             reference.cid(),
             decoded,
             &self.config.bounds,
@@ -714,8 +692,7 @@ impl Host {
             ObjectEncryption::Public
         });
         let mut codec =
-            DagNodeCodec::new(self.config.bounds, self.config.policy, default_encryption)
-                .with_format(self.config.dag_node_format);
+            DagNodeCodec::new(self.config.bounds, self.config.policy, default_encryption);
 
         let mut path_edits = Vec::with_capacity(edits.len());
         for edit in edits {

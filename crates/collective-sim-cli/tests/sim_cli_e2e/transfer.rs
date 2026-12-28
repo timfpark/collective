@@ -4,11 +4,11 @@ use std::process::Command;
 
 use collective_host::{
     DagNode, GetManifestPageRequest, GetObjectRequest, GetShardDescriptorRequest,
-    GetShardObjectsRequest, encode_dag_node_object_with_format, encode_shard_object_stream_frame,
+    GetShardObjectsRequest, encode_dag_node_object, encode_shard_object_stream_frame,
 };
 use collective_object::{
-    BuiltShard, Cid, CompressionCodec, CoreFormat, FormatPolicy, ManifestEntry, ObjectBounds,
-    ObjectRef, ShardBounds, ShardFormat, WriteEncryption, build_shard,
+    BuiltShard, Cid, CompressionCodec, FormatPolicy, ManifestEntry, ObjectBounds, ObjectRef,
+    ShardBounds, ShardFormat, WriteEncryption, build_shard,
 };
 use collective_storage::pin_record_bytes;
 
@@ -33,8 +33,7 @@ impl Witness {
     fn rebuild(fixture: &Row) -> Self {
         assert_eq!(fixture["id"].as_str(), "public-shard-transfer-v2");
         let encode = |node: DagNode| {
-            encode_dag_node_object_with_format(
-                CoreFormat::NamespacedV1,
+            encode_dag_node_object(
                 &node,
                 CompressionCodec::NONE,
                 WriteEncryption::None,

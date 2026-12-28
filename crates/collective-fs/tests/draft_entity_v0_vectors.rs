@@ -6,8 +6,8 @@ use collective_fs::draft::{Decoder, EncodeEntity, decode_entity, encode_entity};
 use collective_fs::{EntityError, RequiredRefs, Schema};
 use collective_object::{
     Cid, CodecStage, CompressionCodec, EncodedObject, FaultAttribution, FormatPolicy, ObjectError,
-    ObjectKey, ObjectRef, SerializationCodec, WriteEncryption, decode_object_ref_prefix,
-    decode_uvarint, encode_envelope, encode_object, encode_object_ref_into,
+    ObjectKey, ObjectRef, SerializationCodec, UnsupportedCodecReason, WriteEncryption,
+    decode_object_ref_prefix, decode_uvarint, encode_envelope, encode_object_ref_into,
     encode_object_with_serialization, encode_uvarint, verify_and_decode_envelope,
 };
 use support::{BOUNDS, DRAFT, assert_step_six_error, hex, read_vector, vectors};
@@ -335,23 +335,16 @@ fn cid_policy_and_serialization_precede_permissions_and_schema_selection() {
         decode_entity(&keyed, raw, READERS, DRAFT),
         Err(EntityError::Object(ObjectError::ReferenceCodecMismatch))
     );
-    let legacy = encode_object(
-        &[],
-        &[V1.namespace_uuid.as_slice(), b"\x07address\x01\0"].concat(),
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &BOUNDS,
-        DRAFT,
-    )
-    .unwrap();
-    let keyed = ObjectRef::keyed(legacy.cid().clone(), key);
-    for reference in [legacy.public_ref(), keyed] {
+    let mut retired = raw.to_vec();
+    retired[3] = 0x81; // Serialization follows the empty envelope and codec version.
+    let cid = Cid::from_draft_sha256(&retired);
+    for reference in [ObjectRef::public(cid.clone()), ObjectRef::keyed(cid, key)] {
         assert!(matches!(
-            decode_entity(&reference, legacy.raw_bytes(), READERS, DRAFT),
+            decode_entity(&reference, &retired, READERS, DRAFT),
             Err(EntityError::Object(ObjectError::UnsupportedCodec {
                 stage: CodecStage::Serialization,
                 id: 0x81,
-                ..
+                reason: UnsupportedCodecReason::Unknown,
             }))
         ));
     }

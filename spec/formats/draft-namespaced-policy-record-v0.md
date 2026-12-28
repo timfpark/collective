@@ -1,11 +1,11 @@
 # Namespaced draft policies (`draft-namespaced-policy-record-v0`)
 
-**Opt-in simulation draft, not durable.** A policy lists the keys that
+**Simulation draft, not durable.** A policy lists the keys that
 can authorize its successor and those that can sign heads in this epoch.
 It also fixes the next policy's format. This is `policy-record` version 1
 in the [core draft namespace](./draft-entity-v0.md#entity-bytes), using
-serialization `0x82`. The [original policy](./draft-collection-v0.md)
-uses `0x81`. Neither draft is durable. See the
+serialization `0x82`. See the [collection rules](./draft-collection-v0.md)
+and the
 [vectors](../vectors/draft-namespaced-policy-record-v0/README.md).
 
 ## Stored bytes
@@ -47,7 +47,7 @@ publishers    = uvarint(threshold) || uvarint(count) || count * bytes(public_key
   links are exactly that bare CID. A keyed or untagged reference is
   malformed. No signing keys or schema fields enter the envelope.
 - `bytes(x)` is `uvarint(length) || x`. Keep the
-  [original key and threshold rules](./draft-collection-v0.md#51-entity-payload-binary-encoding):
+  [key and threshold rules](./draft-collection-v0.md#51-entity-payload-binary-encoding):
   each list has 1 to 64 distinct keys of 1 to 256 octets, strictly
   increasing in unsigned byte order, and `1 <= threshold <= count`.
   `min_head_seq` is positive. Reject trailing bytes. Keep the 4 MiB raw,
@@ -61,34 +61,33 @@ including its bounds and fault attribution, with these rules for identities:
 
 1. At genesis, check the expected `CollectionId` against the exact raw
    bytes **before parsing**. Its domain-separated digest commits to the
-   serialization and schema. Check the envelope and codec. Select the
-   enabled layout by the verified serialization only. A legacy reader
-   reports `UnsupportedFormat` for `0x82`. Never sniff a prefix, fall
+   serialization and schema. Check the envelope and codec. Reject
+   retired serialization `0x81` as `UnsupportedFormat` (`SerializationCodec`,
+   `Unknown`). Never sniff a prefix, fall
    back or rewrite. An unknown well-formed genesis triple is
    `UnsupportedSchema` (`PolicyGap`) without reading the body. Compute
    the genesis CID over the original bytes using `genesis_cid_format`;
    its hash algorithm must match the collection ID's.
 2. In every accepted policy check the syntax of `next_policy_format`.
    Reject identifier sentinels `00` and `ff` and enforce the active
-   draft policy. The **enclosing serialization** fixes the pin layout,
-   even for a future codec. A legacy pin is always six octets, including
-   one version byte. A namespaced pin always carries the full prefix.
+   draft policy. The pin always carries the full prefix, even when
+   scheduling a future codec.
    Unknown but well-formed pins do not prevent use of the current epoch.
 3. Before inspecting a successor, its certificate or competing candidates,
-   check support for its predecessor's entire pin. Only `81` on a legacy
-   chain and `82` on a namespaced chain are supported serializations.
-   A scheduled switch in either direction or an unsupported identifier
+   check support for its predecessor's entire pin. Only serialization
+   `82` is supported. An unsupported identifier
    is `UnsupportedFormat`; an unknown scheduled triple is `UnsupportedSchema`.
-   Both are `PolicyGap`, not a peer penalty or fork. Changing layouts
-   requires a new genesis and collection ID.
+   Both are `PolicyGap`, not a peer penalty or fork.
 4. Check the endorsement's collection, next consecutive sequence and
    pinned CID format. Verify the exact raw bytes against that CID before
    parsing. Require the pinned outer format and no compression or
-   encryption. A differing serialization or other single-octet identifier
-   is `NonCanonicalFormat`. Compare the actual triple with the supported
+   encryption. An unsupported serialization, including `81`, is
+   `UnsupportedFormat` (`Unknown`, `PolicyGap`). A violation of a
+   supported format pin is `NonCanonicalFormat`. Compare the actual
+   triple with the supported
    pin **before reading fields**. A well-formed mismatch is
    `NonCanonicalSchema` with both triples, even for an unknown version.
-   Both violations are `Protocol` errors, before fork classification.
+   Both pin violations are `Protocol` errors, before fork classification.
 5. Enforce sequence, collection ID, predecessor CID, exact visible links,
    previous governance quorum and local anchor continuity as in the
    original chain. Apply the same checks for paged chains and

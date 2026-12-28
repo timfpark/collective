@@ -7,7 +7,7 @@ const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
 fn objects(count: u8) -> BTreeMap<Cid, Vec<u8>> {
     (0..count)
         .map(|i| {
-            let mut raw = vec![0x81, 0, 0x81, 0x81, 0, 0];
+            let mut raw = vec![0x81, 0, 0x81, 0x82, 0, 0];
             raw.extend(core::iter::repeat_n(i, 117 + usize::from(i)));
             let cid = if i % 2 == 0 {
                 Cid::from_draft_sha256(&raw)

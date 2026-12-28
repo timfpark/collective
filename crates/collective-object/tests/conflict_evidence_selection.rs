@@ -21,7 +21,7 @@ use collective_object::{
     GenesisCidFormat, GovernancePublicKey, GovernanceSignature, HashAlgorithm,
     HeadConflictClassification, HeadVersion, ObjectBounds, PolicyChainInput, PolicyChainStep,
     PolicyConflictClassification, PolicyEndorsement, PolicyEquivocationProof, PolicyFormatSpec,
-    PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion, PublisherPublicKey,
+    PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicySchema, PublisherPublicKey,
     PublisherSignature, RetainedPolicyCandidate, SignatureBytes, SignedHead, SignedHeadParams,
     ThresholdRole, VerifiedPolicyChain, canonicalize_governance_keys,
     canonicalize_governance_signatures, canonicalize_publisher_keys,
@@ -105,13 +105,13 @@ fn make_genesis(
 ) -> (EncodedGenesisPolicy, VerifiedPolicyChain) {
     let record = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 0,
             linkage: PolicyLinkage::Genesis {
                 genesis_salt: [salt_byte; 32],
                 genesis_cid_format: GenesisCidFormat::DRAFT_V1_SHA256,
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: gov_threshold,
             governance_keys: canonicalize_governance_keys(gov_keys),
             publisher_threshold: pub_threshold,
@@ -153,13 +153,13 @@ fn make_successor(
 ) -> (EncodedPolicyRecord, PolicyEndorsement) {
     let record = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: genesis.collection_id.clone(),
                 prev_policy_cid: genesis.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: gov_threshold,
             governance_keys: canonicalize_governance_keys(gov_keys),
             publisher_threshold: 1,
@@ -172,7 +172,7 @@ fn make_successor(
     .expect("valid successor");
     let encoded = encode_successor_policy_object(
         &record,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         &ObjectBounds::DRAFT_DEFAULT,
         &CollectionBounds::DRAFT_DEFAULT,
         FormatPolicy::AllowDraft,

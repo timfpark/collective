@@ -7,13 +7,13 @@ rebuilds shared ancestors once, bottom up. The
 [`DagEditCodec`](../../src/edit/types.rs) for [`DagNode`](../../src/dag.rs);
 keep payload-specific navigation out of the engine.
 
-- **Select the layout per object:** `decode_dag_object` runs steps 1-5
-  with the configured serializations. The adapter selects the exact
+- **Check each object:** `decode_dag_object` runs steps 1-5
+  with the namespaced serialization. The adapter selects the exact
   [node schema](../../../../spec/formats/draft-namespaced-dag-node-v0.md)
   and checks references before caching or transforming. Carry the writer's
   serialization in `EncodedNodeSpec` for both targets and ancestors, including
   keyed no-op comparisons. See the [vectors](../../tests/dag_edits_commits_retire/vectors.rs)
-  and [mixed edits and blind relay](../../tests/dag_edits_commits_retire/namespaced.rs).
+  and [edits and blind relay](../../tests/dag_edits_commits_retire/namespaced.rs).
 - **Stage reads:** Offline edits hold the write gate from the first read.
   Remote-assisted edits keep fetched bytes in `StagedRemoteObjects` and take
   the gate for final verification and persistence. A no-op cannot populate

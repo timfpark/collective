@@ -280,20 +280,20 @@ PolicyEndorsement)]`, `VerifiedPolicyChain`, bounds, `FormatPolicy`, and
 1. Validate bounds, `expected_policy_seq >= 1`, and `candidates.len() >= 1`,
    and look up verified parent `P_{d-1}` (`policy_seq == expected_policy_seq -
    1`, else `UnknownPolicyEpoch`).
-2. **Validate `P_{d-1}.next_policy_format` support FIRST:** if any of its six
-   identifiers is unsupported or disallowed under `FormatPolicy`, stop
-   immediately with `UnsupportedFormat` (`PolicyGap`) **before** inspecting any
-   candidate bytes. Un-upgraded hosts never misclassify a scheduled migration
-   as `NonCanonicalFormat` or a governance fork.
+2. **Validate `P_{d-1}.next_policy_format` support FIRST:** require all
+   five identifiers and the [full schema pin](./draft-namespaced-policy-record-v0.md#verification-order)
+   **before** inspecting any candidate bytes. `UnsupportedFormat` and
+   `UnsupportedSchema` indicate `PolicyGap`, never a governance fork.
 3. For every candidate step, run full successor verification
    (`draft-collection-v0.md` Section 9.1 Step 3):
    - Enforce exact mandated `(cid_version, hash_algorithm)` on
      `endorsement.policy_cid` (`NonCanonicalFormat`),
    - Verify raw-byte CID over `raw_policy_bytes` before parsing
      (`RawRecordTooLarge` / `CidMismatch`, `Peer` fault),
-   - Enforce exact mandated `envelope_version`, `payload_codec_version`,
-     `serialization_codec`, `compression == none`, `encryption == none`, and
-     `policy_version` (`NonCanonicalFormat`),
+   - Reject an unsupported serialization, including retired `0x81`, as
+     `UnsupportedFormat` (`Unknown`). Enforce the pinned outer format,
+     no compression and no encryption (`NonCanonicalFormat`). Check the
+     complete schema before the fields (`NonCanonicalSchema` on mismatch),
    - Decode `PolicyRecord`, verify `policy_seq == d`, `collection_id`,
      `prev_policy_cid == Cid(P_{d-1})`, and `links == [Cid(P_{d-1})]`,
    - Verify every governance signature in `endorsement` against
@@ -424,9 +424,10 @@ machine](../../crates/collective-host/docs/internal/collection.md#conflict-evide
 retains complete signed candidates, not just the pair in a proof. Quarantine,
 operator branch pins, `Superseded` status and reader acknowledgment are local
 decisions, not additional wire fields. Resolution uses ordinary
-[`Commit` and `HistoryIndex` objects](./draft-commit-v0.md) and one successor
+[`Commit`](./draft-namespaced-commit-v0.md) and
+[`HistoryIndex`](./draft-namespaced-history-index-v0.md) objects and one successor
 `SignedHead`. Intermediate commits still link only their data roots. Reader
-rosters remain opaque inside [`AccessEnvelope`](./draft-object-v0.md);
+rosters remain opaque inside [`AccessEnvelope`](./draft-namespaced-access-envelope-v0.md);
 neither roster identities nor read keys enter conflict records.
 The [scoped peer exchange](../../crates/collective-host/src/collection/wire/mod.rs)
 serves publisher proofs by position. Governance replies carry the canonical
@@ -449,9 +450,10 @@ Fault attribution extends `draft-collection-v0.md` Section 10:
 
 - **`Peer`:** `RawRecordTooLarge`, `CidMismatch` (raw `PolicyRecord` bytes
   verified before parsing).
-- **`PolicyGap`:** `UnsupportedFormat` (unrecognized `conflict_version`,
-  unrecognized scheduled `next_policy_format`, or `FormatPolicy::DurableOnly`).
-- **`Protocol`:** `NonCanonicalFormat`, `MalformedEncoding`, `BoundsExceeded`,
+- **`PolicyGap`:** `UnsupportedFormat` or `UnsupportedSchema` (unrecognized
+  `conflict_version`, serialization or schedule, or `FormatPolicy::DurableOnly`).
+- **`Protocol`:** `NonCanonicalFormat`, `NonCanonicalSchema`,
+  `MalformedEncoding`, `BoundsExceeded`,
   `UnexpectedRecordKind`, `ConflictPositionMismatch`,
   `InsufficientConflictCandidates`, `UnsortedOrDuplicateCandidates`,
   `NoOverlappingSigners`, `OverlappingSigners`, and all signature, quorum,

@@ -4,7 +4,6 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 
-use crate::CoreFormat;
 use crate::cid::{Cid, CidVersion, HashAlgorithm, SHA256_DIGEST_LEN, SHA512_DIGEST_LEN};
 use crate::codec::{CompressionCodec, EncryptionCodec, PayloadCodecVersion, SerializationCodec};
 use crate::collection::{
@@ -13,7 +12,7 @@ use crate::collection::{
     CollectionKeyListField, CollectionRecordKind, EndorsementVersion, GenesisCidFormat,
     GovernancePublicKey, GovernanceSignature, HeadFreshness, HeadHash, HeadOrdering, HeadPosition,
     HeadVersion, PolicyAnchor, PolicyChainInput, PolicyChainStep, PolicyEndorsement,
-    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion,
+    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicySchema,
     PublisherPublicKey, PublisherSignature, STALE_HEAD_WARNING_BANNER, SignatureBytes, SignedHead,
     SignedHeadParams, ThresholdRole, UnsupportedFormatReason, canonicalize_governance_keys,
     canonicalize_governance_signatures, canonicalize_publisher_keys,
@@ -71,7 +70,7 @@ fn sample_genesis_policy(next_policy_format: PolicyFormatSpec) -> PolicyRecord {
     let bounds = CollectionBounds::DRAFT_DEFAULT;
     PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 0,
             linkage: PolicyLinkage::Genesis {
                 genesis_salt: [0x42; 32],
@@ -182,7 +181,7 @@ fn build_signed_head(
 fn collection_id_domain_separation_and_text_prefix_distinction() {
     let obj_bounds = ObjectBounds::DRAFT_DEFAULT;
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
-    let genesis = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let genesis = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let encoded = encode_genesis_policy_object(
         &genesis,
         CollectionIdVersion::DRAFT_V1,
@@ -226,7 +225,7 @@ fn collection_id_domain_separation_and_text_prefix_distinction() {
 fn policy_cid_independent_of_endorsement_subsets_and_host_writer_defaults() {
     let obj_bounds = ObjectBounds::DRAFT_DEFAULT;
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
-    let p0 = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let p0 = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let enc0 = encode_genesis_policy_object(
         &p0,
         CollectionIdVersion::DRAFT_V1,
@@ -238,13 +237,13 @@ fn policy_cid_independent_of_endorsement_subsets_and_host_writer_defaults() {
 
     let p1 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: enc0.collection_id.clone(),
                 prev_policy_cid: enc0.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA512,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA512,
             governance_threshold: 2,
             governance_keys: p0.governance_keys().to_vec(),
             publisher_threshold: 1,
@@ -337,7 +336,7 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
 
     // Epoch 0 (H1 = SHA-256)
-    let p0 = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let p0 = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let enc0 = encode_genesis_policy_object(
         &p0,
         CollectionIdVersion::DRAFT_V1,
@@ -350,13 +349,13 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     // Epoch 1 (H1 = SHA-256) schedules H2 = SHA-512 for epoch 2
     let p1 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: enc0.collection_id.clone(),
                 prev_policy_cid: enc0.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA512,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA512,
             governance_threshold: 2,
             governance_keys: p0.governance_keys().to_vec(),
             publisher_threshold: 1,
@@ -385,13 +384,13 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     // Epoch 2 (H2 = SHA-512) links H1 prev_policy_cid (mixed-hash ADR 0009!)
     let p2 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 2,
             linkage: PolicyLinkage::Successor {
                 collection_id: enc0.collection_id.clone(),
                 prev_policy_cid: enc1.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA512,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA512,
             governance_threshold: 2,
             governance_keys: p0.governance_keys().to_vec(),
             publisher_threshold: 1,
@@ -451,7 +450,7 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     // when P1 mandated H2 (SHA-512) is rejected before fork classification!
     let bad_enc2 = encode_successor_policy_object(
         &p2,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         &obj_bounds,
         &col_bounds,
         FormatPolicy::AllowDraft,
@@ -518,7 +517,7 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     // and verifying epoch 1 yields UnsupportedFormat (PolicyGap), never NonCanonicalFormat.
     let future_spec = PolicyFormatSpec {
         hash_algorithm: HashAlgorithm::from_u8(0x82),
-        ..PolicyFormatSpec::DRAFT_V1_SHA256
+        ..PolicyFormatSpec::NAMESPACED_V1_SHA256
     };
     let p0_future = sample_genesis_policy(future_spec);
     let enc0_future = encode_genesis_policy_object(
@@ -577,11 +576,14 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
 }
 
 #[test]
-fn namespaced_successor_cannot_replace_a_legacy_pin_even_with_valid_endorsements() {
+fn retired_serialization_pin_is_a_gap_before_consulting_the_successor() {
     let objects = ObjectBounds::DRAFT_DEFAULT;
     let bounds = CollectionBounds::DRAFT_DEFAULT;
     let draft = FormatPolicy::AllowDraft;
-    let parent = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let parent = sample_genesis_policy(PolicyFormatSpec {
+        serialization_codec: SerializationCodec::from_u8(0x81),
+        ..PolicyFormatSpec::NAMESPACED_V1_SHA256
+    });
     let genesis = encode_genesis_policy_object(
         &parent,
         CollectionIdVersion::DRAFT_V1,
@@ -590,46 +592,18 @@ fn namespaced_successor_cannot_replace_a_legacy_pin_even_with_valid_endorsements
         draft,
     )
     .unwrap();
-    let mut params = PolicyRecordParams {
-        policy_version: PolicyVersion::NAMESPACED_V1,
-        policy_seq: 1,
-        linkage: PolicyLinkage::Successor {
-            collection_id: genesis.collection_id.clone(),
-            prev_policy_cid: genesis.policy_cid,
-        },
-        next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
-        governance_threshold: parent.governance_threshold(),
-        governance_keys: parent.governance_keys().to_vec(),
-        publisher_threshold: parent.publisher_threshold(),
-        publisher_keys: parent.publisher_keys().to_vec(),
-        min_head_seq: 1,
-    };
-    assert!(matches!(
-        PolicyRecord::new(params.clone(), &bounds, draft),
-        Err(CollectionError::MalformedEncoding { .. })
-    ));
-    params.next_policy_format = PolicyFormatSpec::NAMESPACED_V1_SHA512;
-    let record = PolicyRecord::new(params, &bounds, draft).unwrap();
-    let encoded = encode_successor_policy_object(
-        &record,
-        PolicyFormatSpec::NAMESPACED_V1_SHA256,
-        &objects,
-        &bounds,
-        draft,
-    )
-    .unwrap();
     let cert = sign_endorsement(
         &genesis.collection_id,
         1,
-        &encoded.policy_cid,
+        &genesis.policy_cid,
         parent.governance_keys(),
     );
     let steps = [PolicyChainStep {
-        raw_policy_bytes: &encoded.raw_bytes,
+        raw_policy_bytes: &[],
         endorsement: &cert,
     }];
     assert_eq!(
-        CoreFormat::NamespacedV1.verify_policy_chain(
+        verify_policy_chain(
             &genesis.collection_id,
             PolicyChainInput::new(&genesis.raw_bytes, &steps),
             None,
@@ -638,10 +612,10 @@ fn namespaced_successor_cannot_replace_a_legacy_pin_even_with_valid_endorsements
             draft,
             |_, _, _| panic!("pin must precede signature checks"),
         ),
-        Err(CollectionError::NonCanonicalFormat {
+        Err(CollectionError::UnsupportedFormat {
             field: CollectionFormatField::SerializationCodec,
-            expected: 0x81,
-            actual: 0x82,
+            id: 0x81,
+            reason: UnsupportedFormatReason::Unknown,
         })
     );
 }
@@ -650,7 +624,7 @@ fn namespaced_successor_cannot_replace_a_legacy_pin_even_with_valid_endorsements
 fn signed_head_rollback_exhaustion_recovery_and_soft_freshness() {
     let obj_bounds = ObjectBounds::DRAFT_DEFAULT;
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
-    let p0 = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let p0 = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let enc0 = encode_genesis_policy_object(
         &p0,
         CollectionIdVersion::DRAFT_V1,
@@ -764,13 +738,13 @@ fn signed_head_rollback_exhaustion_recovery_and_soft_freshness() {
     // and installing pub_key(0xD0) with min_head_seq = 1.
     let p1 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: enc0.collection_id.clone(),
                 prev_policy_cid: enc0.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 2,
             governance_keys: p0.governance_keys().to_vec(),
             publisher_threshold: 1,
@@ -864,10 +838,10 @@ fn wire_round_trips_and_negative_invariants() {
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
 
     // PolicyFormatSpec encode/decode + DurableOnly rejection
-    let spec_bytes = encode_policy_format_spec(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let spec_bytes = encode_policy_format_spec(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     assert_eq!(
         decode_policy_format_spec(&spec_bytes, FormatPolicy::AllowDraft),
-        Ok(PolicyFormatSpec::DRAFT_V1_SHA256)
+        Ok(PolicyFormatSpec::NAMESPACED_V1_SHA256)
     );
     assert!(matches!(
         decode_policy_format_spec(&spec_bytes, FormatPolicy::DurableOnly),
@@ -877,15 +851,12 @@ fn wire_round_trips_and_negative_invariants() {
         })
     ));
     assert!(matches!(
-        decode_policy_format_spec(
-            &[0x00, 0x81, 0x81, 0x81, 0x81, 0x81],
-            FormatPolicy::AllowDraft
-        ),
+        decode_policy_format_spec(&[0x81; 6], FormatPolicy::AllowDraft),
         Err(CollectionError::MalformedEncoding { .. })
     ));
 
     // PolicyRecord payload round-trip + DurableOnly rejection
-    let p0 = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let p0 = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let payload = encode_policy_record_payload(&p0);
     assert_eq!(
         decode_policy_record_payload(&payload, &obj_bounds, &col_bounds, FormatPolicy::AllowDraft),
@@ -899,7 +870,7 @@ fn wire_round_trips_and_negative_invariants() {
             FormatPolicy::DurableOnly
         ),
         Err(CollectionError::UnsupportedFormat {
-            field: CollectionFormatField::PolicyVersion,
+            field: CollectionFormatField::SerializationCodec,
             reason: UnsupportedFormatReason::DraftNotAllowed,
             ..
         })
@@ -1001,13 +972,13 @@ fn wire_round_trips_and_negative_invariants() {
     assert_eq!(
         PolicyRecord::new(
             PolicyRecordParams {
-                policy_version: PolicyVersion::DRAFT_V1,
+                policy_schema: PolicySchema::V1,
                 policy_seq: 0,
                 linkage: PolicyLinkage::Genesis {
                     genesis_salt: [0u8; 32],
                     genesis_cid_format: GenesisCidFormat::DRAFT_V1_SHA256,
                 },
-                next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+                next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
                 governance_threshold: 1,
                 governance_keys: vec![gov_key(0x20), gov_key(0x10)],
                 publisher_threshold: 1,
@@ -1026,13 +997,13 @@ fn wire_round_trips_and_negative_invariants() {
     assert_eq!(
         PolicyRecord::new(
             PolicyRecordParams {
-                policy_version: PolicyVersion::DRAFT_V1,
+                policy_schema: PolicySchema::V1,
                 policy_seq: 0,
                 linkage: PolicyLinkage::Genesis {
                     genesis_salt: [0u8; 32],
                     genesis_cid_format: GenesisCidFormat::DRAFT_V1_SHA256,
                 },
-                next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+                next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
                 governance_threshold: 2,
                 governance_keys: vec![gov_key(0x10)],
                 publisher_threshold: 1,
@@ -1051,13 +1022,13 @@ fn wire_round_trips_and_negative_invariants() {
     assert!(matches!(
         PolicyRecord::new(
             PolicyRecordParams {
-                policy_version: PolicyVersion::DRAFT_V1,
+                policy_schema: PolicySchema::V1,
                 policy_seq: 0,
                 linkage: PolicyLinkage::Genesis {
                     genesis_salt: [0u8; 32],
                     genesis_cid_format: GenesisCidFormat::DRAFT_V1_SHA256,
                 },
-                next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+                next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
                 governance_threshold: 1,
                 governance_keys: vec![gov_key(0x10)],
                 publisher_threshold: 1,
@@ -1082,7 +1053,7 @@ fn wire_round_trips_and_negative_invariants() {
 fn policy_anchor_rollback_and_divergence_and_all_six_spec_fields() {
     let obj_bounds = ObjectBounds::DRAFT_DEFAULT;
     let col_bounds = CollectionBounds::DRAFT_DEFAULT;
-    let p0 = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let p0 = sample_genesis_policy(PolicyFormatSpec::NAMESPACED_V1_SHA256);
     let enc0 = encode_genesis_policy_object(
         &p0,
         CollectionIdVersion::DRAFT_V1,
@@ -1093,13 +1064,13 @@ fn policy_anchor_rollback_and_divergence_and_all_six_spec_fields() {
     .unwrap();
     let p1 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: enc0.collection_id.clone(),
                 prev_policy_cid: enc0.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 2,
             governance_keys: p0.governance_keys().to_vec(),
             publisher_threshold: 1,
@@ -1168,49 +1139,42 @@ fn policy_anchor_rollback_and_divergence_and_all_six_spec_fields() {
         })
     );
 
-    // All 6 PolicyFormatSpec fields report UnsupportedFormat individually when unknown (0x82)
+    // The five format identifiers are independent of the schema version.
     let cases = [
         (
             PolicyFormatSpec {
-                cid_version: CidVersion::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
+                cid_version: CidVersion::from_u8(0x83),
+                ..PolicyFormatSpec::NAMESPACED_V1_SHA256
             },
             CollectionFormatField::CidVersion,
         ),
         (
             PolicyFormatSpec {
-                hash_algorithm: HashAlgorithm::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
+                hash_algorithm: HashAlgorithm::from_u8(0x83),
+                ..PolicyFormatSpec::NAMESPACED_V1_SHA256
             },
             CollectionFormatField::HashAlgorithm,
         ),
         (
             PolicyFormatSpec {
-                envelope_version: EnvelopeVersion::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
+                envelope_version: EnvelopeVersion::from_u8(0x83),
+                ..PolicyFormatSpec::NAMESPACED_V1_SHA256
             },
             CollectionFormatField::EnvelopeVersion,
         ),
         (
             PolicyFormatSpec {
-                payload_codec_version: PayloadCodecVersion::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
+                payload_codec_version: PayloadCodecVersion::from_u8(0x83),
+                ..PolicyFormatSpec::NAMESPACED_V1_SHA256
             },
             CollectionFormatField::PayloadCodecVersion,
         ),
         (
             PolicyFormatSpec {
-                serialization_codec: SerializationCodec::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
+                serialization_codec: SerializationCodec::from_u8(0x83),
+                ..PolicyFormatSpec::NAMESPACED_V1_SHA256
             },
             CollectionFormatField::SerializationCodec,
-        ),
-        (
-            PolicyFormatSpec {
-                policy_version: PolicyVersion::from_u8(0x82),
-                ..PolicyFormatSpec::DRAFT_V1_SHA256
-            },
-            CollectionFormatField::PolicyVersion,
         ),
     ];
     for (spec, expected_field) in cases {
@@ -1218,7 +1182,7 @@ fn policy_anchor_rollback_and_divergence_and_all_six_spec_fields() {
             spec.validate_supported(FormatPolicy::AllowDraft),
             Err(CollectionError::UnsupportedFormat {
                 field: expected_field,
-                id: 0x82,
+                id: 0x83,
                 reason: UnsupportedFormatReason::Unknown,
             })
         );
@@ -1237,7 +1201,7 @@ fn policy_anchor_rollback_and_divergence_and_all_six_spec_fields() {
 
     // Uncompressed / unencrypted enforcement on genesis PolicyRecord
     let mut compressed_genesis = enc0.raw_bytes.clone();
-    // envelope: [0x81, 0x00] (2B), codec: [0x81, 0x81, comp, enc]
+    // envelope: [0x81, 0x00] (2B), codec: [0x81, 0x82, comp, enc]
     compressed_genesis[4] = CompressionCodec::DRAFT_V1.as_u8();
     let col_id_comp = CollectionId::from_genesis_policy_bytes(
         CollectionIdVersion::DRAFT_V1,

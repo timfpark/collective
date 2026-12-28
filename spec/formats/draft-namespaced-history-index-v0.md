@@ -2,9 +2,8 @@
 
 **Opt-in simulation draft, not durable.** This is `history-index` version
 1 in the [core draft namespace](./draft-entity-v0.md#entity-bytes).
-The assignment is immutable. Use serialization `0x82`. Keep the
-[original index](./draft-commit-v0.md#7-opt-in-blind-archival-history-index-historyindex)
-in serialization `0x81` unchanged. Durable readers reject both.
+Use serialization `0x82`. A [commit](./draft-namespaced-commit-v0.md)
+does not require an archive. Durable readers reject this draft.
 See the [vectors](../vectors/draft-namespaced-history-index-v0/README.md).
 
 ## Entity bytes
@@ -28,7 +27,9 @@ bare CIDs without keys: a public commit or a public access envelope for
 each edition and optionally a previous index page. No keys, parent lists
 or author data are needed to keep these objects.
 
-- Preserve the writer's order of 1 to 1,024 distinct entries. An absent
+- Preserve the writer's order of 1 to 1,024 distinct entries.
+  `max_history_index_entries` defaults to 1,024. A configured maximum
+  below one is invalid (`MalformedEncoding`). An absent
   previous page ends a chain or defines a rolling window. A present previous
   page must not also appear among the entries.
 - Project all entries and the optional previous page to their bare CIDs.
@@ -40,18 +41,22 @@ or author data are needed to keep these objects.
 
 Follow the [object pipeline](./draft-object-v0.md#11-six-step-verification-and-decoding-pipeline)
 with the usual 4 MiB raw, 4,096 link and 16 MiB decompressed limits.
-Verify the received bytes against the requested CID before parsing.
-Select the declared serialization for each page independently, including
-an older page. Never sniff the entity or retry another layout.
+An unsupported CID or hash is `Unverifiable`. Verify the received bytes
+against the requested CID before parsing; only oversize input or a
+digest mismatch is a `Peer` fault. Require `0x82` for each page. Never
+sniff the entity or retry another layout.
 
 1. Immediately after validating the codec header, reject outer encryption
    as `MalformedEncoding`, before requesting any key.
-2. After bounded decompression, check the [prefix](./draft-entity-v0.md#reading-one-object).
+2. Check the decompressed bound including the prefix, even for
+   uncompressed input (`BoundsExceeded(DecompressedBytes)`). Check
+   the [prefix](./draft-entity-v0.md#reading-one-object).
    Report `UnsupportedSchema` with the CID and complete triple on a
    well-formed nonmatch, before examining the body.
 3. Check the entry count and remaining bytes before allocation. Reject
-   counts above 1,024 as `BoundsExceeded(HistoryIndexEntries)` and total
-   required links above the link bound as `BoundsExceeded(LinkCount)`.
+   counts above the entry bound as `BoundsExceeded(HistoryIndexEntries)`
+   and `entry_count + (1 if prev_index present else 0)` above the link
+   bound as `BoundsExceeded(LinkCount)`.
    Reject keyed references as `KeyInPlaintext`. Reject a zero count,
    duplicates, overlap, invalid tags or flags, malformed prefixes,
    non-minimal integers, truncation and trailing bytes as `MalformedEncoding`.

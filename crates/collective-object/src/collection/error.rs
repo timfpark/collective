@@ -66,8 +66,6 @@ pub enum CollectionFormatField {
     CompressionCodec,
     /// Outer `PayloadCodecHeader` encryption stage byte (must be `0x00` on `PolicyRecord`).
     EncryptionCodec,
-    /// Legacy `PolicyRecord` entity `policy_version` byte.
-    PolicyVersion,
     /// `PolicyEndorsement` `endorsement_version` byte.
     EndorsementVersion,
     /// `SignedHead` `head_version` byte.
@@ -89,7 +87,6 @@ impl fmt::Display for CollectionFormatField {
             Self::SerializationCodec => f.write_str("serialization_codec"),
             Self::CompressionCodec => f.write_str("compression_codec"),
             Self::EncryptionCodec => f.write_str("encryption_codec"),
-            Self::PolicyVersion => f.write_str("policy_version"),
             Self::EndorsementVersion => f.write_str("endorsement_version"),
             Self::HeadVersion => f.write_str("head_version"),
             Self::PrevHeadHashAlgorithm => f.write_str("prev_head_hash.hash_algorithm"),

@@ -16,12 +16,9 @@ transport. `start` runs configured background work; `shutdown` cancels it.
   root, or use `publish_access_envelope` for the envelope alone. Automatic
   [tracking](./replication.md) makes only the outer root discoverable after
   flush. This does not confirm any remote copies.
-- For simulations, `HostConfig::with_access_envelope_format` with
-  `collective_object::CoreFormat::NamespacedV1` writes
-  [namespaced envelopes](../../../../spec/formats/draft-namespaced-access-envelope-v0.md)
-  and reads both drafts. `publish_access_envelope` preserves the supplied
-  layout. The default remains original-only, independently of
-  [commit history](./commit.md).
+- [Access envelopes](../../../../spec/formats/draft-namespaced-access-envelope-v0.md)
+  bind the target CID without exposing its key. Validate the envelope's
+  schema, nesting and links before consulting the grant resolver.
 
 ## Choose a read
 
@@ -42,10 +39,8 @@ transport. `start` runs configured background work; `shutdown` cancels it.
 - `read_object` also decodes the payload using a public or keyed `ObjectRef`.
   `read_object_via_envelope` first resolves the grant. In both cases the
   caller must [check the entity's required links](../../../collective-object/docs/external/README.md).
-  With the [namespaced DAG opt-in](./edit.md), these reads, traversals
-  and `publish_dag` root checks accept both draft serializations. Match
-  the checked header at each hop. `encode_object` still writes the
-  original serialization; use `encode_dag_node` for the selected layout.
+  `encode_object` labels the supplied bytes as namespaced (`0x82`).
+  Use [`encode_dag_node`](./edit.md) to build a complete node payload.
 - Use [`resolve_dag_path`](../../src/host/traversal.rs) or
   `traverse_dag_subtree` to validate the entity and select children in a
   callback before caching. `fetch_dag_subtree_bytes` follows visible links

@@ -254,7 +254,7 @@ pub fn usage_text() -> &'static str {
        --rustc <version>          Compiler version used for this build (benchmark only)\n  \
        --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
-       library-replay             Verify original, namespaced and mixed library citations\n  \
+       library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \

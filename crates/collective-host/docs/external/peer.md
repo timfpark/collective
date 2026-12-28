@@ -41,9 +41,7 @@ Choose a peer explicitly. The [client](../../src/collection/wire/client.rs)
 verifies replies before the caller decides whether to retain them:
 
 - `get_policy_chain` returns exact policy objects and detached endorsements.
-  A standalone client opts into [namespaced chains](./collection.md)
-  with `PeerClient::with_policy_record_format`. A host's client inherits
-  that setting from `HostConfig`.
+  Standalone clients and hosts verify the same [namespaced chains](./collection.md).
   Call `FetchedPolicyChain::accept` before using the accepted policy for
   `get_signed_head`. Pass the result to `Host::accept_head` for the
   [local rollback and conflict checks](./collection.md).

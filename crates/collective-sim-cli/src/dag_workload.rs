@@ -8,26 +8,23 @@ use std::fmt;
 use collective_host::{
     AccessGrantResolver, DagNode, DagNodeNavError, DagTraversalError, Host, ObjectEncryption,
     PublishAccessEnvelope, PublishError, PublishOptions, PublishedAccessEnvelope, ReadTelemetry,
-    encode_dag_node_object_with_format,
+    encode_dag_node_object,
 };
 use collective_object::{
-    Cid, CompressionCodec, CoreFormat, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
-    ObjectRef, WriteEncryption,
+    Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, ObjectError, ObjectRef,
+    WriteEncryption,
 };
 use collective_runtime::{CancellationToken, ChaCha20Rng, DeterministicRng};
 use sha2::{Digest, Sha256};
 
 use crate::config::{DagSpec, EditMutationSpec, FixturePublishMode};
 
-pub(crate) const DAG_FORMAT: CoreFormat = CoreFormat::NamespacedV1;
-
 /// Build uncompressed experiment inputs outside a running host.
 pub(crate) fn encode_fixture_node(
     node: &DagNode,
     encryption: WriteEncryption<'_>,
 ) -> Result<EncodedObject, ObjectError> {
-    encode_dag_node_object_with_format(
-        DAG_FORMAT,
+    encode_dag_node_object(
         node,
         CompressionCodec::NONE,
         encryption,

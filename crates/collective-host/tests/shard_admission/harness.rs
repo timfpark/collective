@@ -147,7 +147,7 @@ pub(crate) fn encode_malformed_envelope_object(link: &Cid) -> (Cid, Vec<u8>) {
     raw.extend_from_slice(link.as_canonical_bytes());
     let header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::NONE,
     )

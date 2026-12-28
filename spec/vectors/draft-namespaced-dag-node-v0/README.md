@@ -8,8 +8,8 @@ Bytes and binary CIDs use lowercase hex. `serialization` and `compression`
 are decimal octets. `max_links` is an optional tighter reader and writer
 limit, not part of the object.
 
-- `legacy-leaf` and `opaque-leaf` hold the same `leaf_hex` under different
-  serializations. `mixed-branch` references both. `entries` are in payload
+- `repeated-branch` references `empty-leaf` and `opaque-leaf`.
+  `entries` are in payload
   order: each has an opaque `key_hex`, a child `cid` and, only for a keyed
   child, `object_key_hex`. Top-level `key_hex` and `nonce_hex` are public
   test inputs for reproducing the encrypted examples.
@@ -17,9 +17,9 @@ limit, not part of the object.
   other boundaries cover empty nodes and a compressed 128-octet leaf.
 - Compare each `expected_error` including its step and fault attribution.
   Only `cid-mismatch` has damaged bytes: stop before parsing the envelope.
-  `tag-shaped-uuid` would be a valid original leaf if read under the wrong
-  serialization. The unknown identity, not that leaf, is the result.
+  `namespaced-in-legacy` rejects `0x81` at step 3. `tag-shaped-uuid`
+  rejects an unfamiliar schema at step 6, not a retired tag.
 
 Run the [Rust conformance tests](../../../crates/collective-host/tests/dag_edits_commits_retire/vectors.rs)
-and [mixed-tree tests](../../../crates/collective-host/tests/dag_edits_commits_retire/namespaced.rs)
+and [edit and relay tests](../../../crates/collective-host/tests/dag_edits_commits_retire/namespaced.rs)
 with `cargo test --locked -p collective-host --test dag_edits_commits_retire`.

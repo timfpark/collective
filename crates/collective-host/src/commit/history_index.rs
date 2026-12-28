@@ -11,7 +11,7 @@ use std::pin::pin;
 
 use collective_object::{
     BoundKind, Cid, CompressionCodec, EncodedObject, HistoryIndex, ObjectError,
-    encode_history_index_object,
+    decode_history_index_object, encode_history_index_object,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::LocalStoreError;
@@ -216,7 +216,6 @@ impl Host {
         index: &HistoryIndex,
         compression: CompressionCodec,
     ) -> Result<EncodedObject, ObjectError> {
-        self.config.history_format.check_supported(index.format())?;
         encode_history_index_object(
             index,
             compression,
@@ -335,12 +334,7 @@ impl Host {
             }
         }
         let truncated_entries: Vec<Cid> = entries.into_iter().take(window_size).collect();
-        let index = HistoryIndex::new_with_format(
-            self.config.history_format,
-            truncated_entries,
-            None,
-            &self.config.commit_bounds,
-        )?;
+        let index = HistoryIndex::new(truncated_entries, None, &self.config.commit_bounds)?;
         self.write_history_index(index, options).await
     }
 
@@ -460,12 +454,7 @@ impl Host {
         let mut objects = Vec::new();
         let mut pages = Vec::new();
         for chunk in entries.chunks(page_size).rev() {
-            let index = HistoryIndex::new_with_format(
-                self.config.history_format,
-                chunk.to_vec(),
-                prev,
-                &self.config.commit_bounds,
-            )?;
+            let index = HistoryIndex::new(chunk.to_vec(), prev, &self.config.commit_bounds)?;
             let encoded = self.encode_history_index(&index, compression)?;
             let cid = encoded.cid().clone();
             prev = Some(cid.clone());
@@ -586,7 +575,7 @@ impl Host {
     ) -> Result<HistoryIndex, ReadError> {
         let (_, index) = self
             .load_history_object(cid, cancel, state, |raw| {
-                self.config.history_format.decode_history_index_object(
+                decode_history_index_object(
                     cid,
                     raw,
                     &self.config.bounds,

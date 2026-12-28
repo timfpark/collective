@@ -1,39 +1,212 @@
-//! Separate ADR 0016 fixtures, sharing only the original suite's test helpers.
+//! ADR 0016 commit, archive and access envelope conformance fixtures.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use collective_object::{
-    ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, BoundKind, COMMIT_V1, Cid, CidVersion,
-    CodecStage, Commit, CommitAuthor, CommitBounds, CompressionCodec, CoreFormat, FaultAttribution,
-    FormatPolicy, HISTORY_INDEX_V1, HeadTarget, HistoryFormat, HistoryIndex, ObjectBounds,
-    ObjectError, ObjectKey, Schema, SerializationCodec, UnsupportedCodecReason, WriteEncryption,
+    ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, AuthorVerificationStatus, BoundKind, COMMIT_V1,
+    Cid, CidVersion, Commit, CommitAuthor, CommitBounds, CommitParentRef, CompressionCodec,
+    FaultAttribution, FormatPolicy, HISTORY_INDEX_V1, HeadTarget, HistoryIndex, ObjectBounds,
+    ObjectError, ObjectKey, ObjectRef, Schema, SerializationCodec, WriteEncryption,
     decode_access_envelope_object, decode_commit_object, decode_head_target_object,
-    decode_history_index_object, decode_object_with_serialization, encode_access_envelope,
+    decode_history_index_object, decode_object, encode_access_envelope,
     encode_access_envelope_object, encode_commit, encode_commit_object, encode_envelope,
     encode_history_index, encode_history_index_object, verify_and_decode_envelope,
+    verify_commit_author_signature,
 };
 use sha2::{Digest, Sha256};
 
-use super::{
-    Json, JsonParser, assert_expected_error, build_expected_commit, build_expected_history_index,
-    decode_hex, encode_hex, fixture_sha256_verify, verify_author_on_commit,
-};
+use super::{Json, JsonParser, assert_expected_error, decode_hex, encode_hex};
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
-const NEW: CoreFormat = CoreFormat::NamespacedV1;
 const OBJECTS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const HISTORY: CommitBounds = CommitBounds::DRAFT_DEFAULT;
 const REJECT_DRAFT: ObjectError = ObjectError::UnsupportedCidVersion {
     version: CidVersion::DRAFT_V1,
 };
-const REJECT_NEW: ObjectError = ObjectError::UnsupportedCodec {
-    stage: CodecStage::Serialization,
-    id: 0x82,
-    reason: UnsupportedCodecReason::Unknown,
-};
+
+fn fixture_sha256_verify(public_key: &[u8], transcript: &[u8], signature: &[u8]) -> bool {
+    let mut hasher = Sha256::new();
+    hasher.update(public_key);
+    hasher.update(transcript);
+    hasher.finalize().as_slice() == signature
+}
+
+fn parse_object_ref(obj: &Json) -> ObjectRef {
+    let cid = Cid::from_text(obj.field("cid").as_str()).expect("valid cid");
+    match obj.field("variant").as_str() {
+        "public" => ObjectRef::public(cid),
+        "keyed" => {
+            let key = ObjectKey::from_slice(&decode_hex(obj.field("key_hex").as_str()))
+                .expect("valid key");
+            ObjectRef::keyed(cid, key)
+        }
+        other => panic!("unknown ObjectRef variant `{other}`"),
+    }
+}
+
+fn parse_parent_ref(obj: &Json) -> CommitParentRef {
+    let cid = Cid::from_text(obj.field("cid").as_str()).expect("valid cid");
+    match obj.field("variant").as_str() {
+        "bare" => CommitParentRef::bare(cid),
+        "keyed" => {
+            let key = ObjectKey::from_slice(&decode_hex(obj.field("key_hex").as_str()))
+                .expect("valid key");
+            CommitParentRef::keyed(cid, key)
+        }
+        other => panic!("unknown CommitParentRef variant `{other}`"),
+    }
+}
+
+fn build_expected_commit(entry: &Json) -> Commit {
+    let data_root = parse_object_ref(entry.field("data_root"));
+    let parents: Vec<CommitParentRef> = entry
+        .field("parents")
+        .as_array()
+        .iter()
+        .map(parse_parent_ref)
+        .collect();
+    let committed_at = entry
+        .opt_field("committed_at")
+        .map(|v| v.as_str().parse::<u64>().expect("valid u64 committed_at"));
+    let message = entry.field("message").as_str().to_string();
+    let author = entry
+        .opt_field("author")
+        .map(|a| match a.field("variant").as_str() {
+            "advisory_label" => {
+                CommitAuthor::advisory_label(a.field("label").as_str()).expect("valid label")
+            }
+            "signed" => CommitAuthor::signed(
+                decode_hex(a.field("public_key_hex").as_str()),
+                decode_hex(a.field("signature_hex").as_str()),
+            )
+            .expect("valid signed author"),
+            other => panic!("unknown CommitAuthor variant `{other}`"),
+        });
+    Commit::new(
+        data_root,
+        parents,
+        committed_at,
+        message,
+        author,
+        &CommitBounds::DRAFT_DEFAULT,
+    )
+    .expect("valid Commit fixture")
+}
+
+fn build_expected_history_index(entry: &Json) -> HistoryIndex {
+    let entries: Vec<Cid> = entry
+        .field("entries")
+        .as_array()
+        .iter()
+        .map(|c| Cid::from_text(c.as_str()).expect("valid entry cid"))
+        .collect();
+    let prev_index = entry
+        .opt_field("prev_index")
+        .map(|c| Cid::from_text(c.as_str()).expect("valid prev_index cid"));
+    HistoryIndex::new(entries, prev_index, &CommitBounds::DRAFT_DEFAULT)
+        .expect("valid HistoryIndex fixture")
+}
+
+fn verify_author_on_commit(id: &str, commit: &Commit, entry: &Json) {
+    match entry.opt_field("author") {
+        None => {
+            assert_eq!(
+                commit.signed_author_transcript(),
+                None,
+                "`{id}` anonymous commit has no signed transcript"
+            );
+            assert_eq!(
+                verify_commit_author_signature(commit, |_, _, _| {
+                    panic!("verifier must not be called for anonymous commit `{id}`")
+                }),
+                Ok(AuthorVerificationStatus::Anonymous),
+                "`{id}`"
+            );
+        }
+        Some(a) => match a.field("variant").as_str() {
+            "advisory_label" => {
+                assert_eq!(
+                    commit.signed_author_transcript(),
+                    None,
+                    "`{id}` advisory commit has no signed transcript"
+                );
+                assert_eq!(
+                    verify_commit_author_signature(commit, |_, _, _| {
+                        panic!("verifier must not be called for advisory commit `{id}`")
+                    }),
+                    Ok(AuthorVerificationStatus::AdvisoryLabel),
+                    "`{id}`"
+                );
+            }
+            "signed" => {
+                let expected_transcript = decode_hex(a.field("expected_transcript_hex").as_str());
+                let actual_transcript = commit
+                    .signed_author_transcript()
+                    .expect("signed commit must produce transcript");
+                assert_eq!(
+                    encode_hex(&actual_transcript),
+                    encode_hex(&expected_transcript),
+                    "vector `{id}` canonical signing transcript drifted from spec"
+                );
+
+                match a.opt_field("fixture_sig_convention").map(Json::as_str) {
+                    Some("sha256_pk_transcript") => {
+                        assert_eq!(
+                            verify_commit_author_signature(commit, fixture_sha256_verify),
+                            Ok(AuthorVerificationStatus::SignedVerified),
+                            "`{id}` fixture signature verify"
+                        );
+                    }
+                    None => {
+                        // Boundary vector with opaque non-SHA256-length signature: verify callback receives exact bytes.
+                        let exp_pk = decode_hex(a.field("public_key_hex").as_str());
+                        let exp_sig = decode_hex(a.field("signature_hex").as_str());
+                        assert_eq!(
+                            verify_commit_author_signature(commit, |pk, tr, sig| {
+                                pk == exp_pk.as_slice()
+                                    && tr == expected_transcript.as_slice()
+                                    && sig == exp_sig.as_slice()
+                            }),
+                            Ok(AuthorVerificationStatus::SignedVerified),
+                            "`{id}` callback receives exact (pk, transcript, sig)"
+                        );
+                    }
+                    Some(other) => panic!("unknown fixture_sig_convention `{other}` in `{id}`"),
+                }
+
+                // Rejecting verifier callback always maps to InvalidSignature (PostCid).
+                let err = verify_commit_author_signature(commit, |_, _, _| false)
+                    .expect_err("rejecting callback must fail");
+                assert_eq!(err, ObjectError::InvalidSignature, "`{id}`");
+                assert_eq!(err.fault_attribution(), FaultAttribution::PostCid, "`{id}`");
+            }
+            other => panic!("unknown CommitAuthor variant `{other}`"),
+        },
+    }
+}
+
+fn build_expected_access_envelope(entry: &Json) -> AccessEnvelope {
+    let target_cid = Cid::from_text(entry.field("target_cid").as_str()).expect("valid target_cid");
+    let slots: Vec<AccessSlot> = entry
+        .field("slots_hex")
+        .as_array()
+        .iter()
+        .map(|s| AccessSlot::new(decode_hex(s.as_str())).expect("valid slot"))
+        .collect();
+    let subgroup_links: Vec<Cid> = entry
+        .field("subgroup_links")
+        .as_array()
+        .iter()
+        .map(|c| Cid::from_text(c.as_str()).expect("valid subgroup cid"))
+        .collect();
+    let roster = entry
+        .opt_field("roster_hex")
+        .map(|r| decode_hex(r.as_str()));
+    AccessEnvelope::new(target_cid, slots, subgroup_links, roster).expect("valid AccessEnvelope")
+}
 
 fn check_vectors(
     schema: Schema<'static>,
@@ -75,9 +248,17 @@ fn check_vectors(
                 .opt_field("key_hex")
                 .map(|k| ObjectKey::from_slice(&decode_hex(k.as_str())).unwrap());
             let layout = SerializationCodec::from_u8(row.field("serialization").as_u8());
-            let decoded =
-                decode_object_with_serialization(&cid, &raw, key.as_ref(), layout, &OBJECTS, DRAFT)
-                    .expect(id);
+            let result = check(row, &cid, &raw, key.as_ref());
+            let decoded = decode_object(&cid, &raw, key.as_ref(), &OBJECTS, DRAFT);
+            if layout == SerializationCodec::from_u8(0x81) {
+                assert_eq!(group, "malformed");
+                let err = result.expect_err(id);
+                assert_expected_error(id, &err, row.field("expected_error"));
+                assert_eq!(decoded.unwrap_err(), err);
+                continue;
+            }
+            let decoded = decoded.expect(id);
+            assert_eq!(decoded.codec_header().serialization(), layout);
             assert_eq!(
                 encode_hex(decoded.entity_bytes()),
                 row.field("entity_hex").as_str(),
@@ -95,7 +276,6 @@ fn check_vectors(
                 "{id}"
             );
 
-            let result = check(row, &cid, &raw, key.as_ref());
             if group != "malformed" {
                 result.expect(id);
                 assert_eq!(layout, SerializationCodec::DRAFT_NAMESPACED_V1);
@@ -133,25 +313,25 @@ fn check_vectors(
 #[test]
 fn commit_bytes_cids_transcripts_and_errors() {
     check_vectors(COMMIT_V1, |row, cid, raw, key| {
-        let (decoded, commit) =
-            NEW.decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DRAFT)?;
-        commit.verify_author_signature(fixture_sha256_verify)?;
+        let (decoded, commit) = decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DRAFT)?;
         if row.opt_field("expected_error").is_some() {
+            commit.verify_author_signature(fixture_sha256_verify)?;
             return Ok(());
         }
         let id = row.field("id").as_str();
-        let logical = build_expected_commit(row);
-        let (root, parents, time, message, author) = logical.into_parts();
-        let expected =
-            Commit::new_with_format(NEW, root, parents, time, message, author, &HISTORY)?;
+        let expected = build_expected_commit(row);
         assert_eq!(commit, expected, "{id}");
         assert_eq!(decoded.links(), commit.required_links());
         assert_eq!(decoded.entity_bytes(), encode_commit(&commit));
         verify_author_on_commit(id, &commit, row);
-        if let Some(CommitAuthor::Signed { public_key, .. }) = commit.author() {
+        if let Some(CommitAuthor::Signed { public_key, .. }) = commit.author()
+            && row
+                .field("author")
+                .opt_field("fixture_sig_convention")
+                .is_some()
+        {
             let (root, parents, time, message, _) = expected.into_parts();
-            let unsigned =
-                Commit::new_with_format(NEW, root, parents, time, message, None, &HISTORY)?;
+            let unsigned = Commit::new(root, parents, time, message, None, &HISTORY)?;
             let signed = unsigned.sign_author(
                 public_key.clone(),
                 |transcript| {
@@ -190,15 +370,11 @@ fn commit_bytes_cids_transcripts_and_errors() {
         assert_eq!(encoded.cid(), cid);
         assert_eq!(write(encryption, DURABLE), Err(REJECT_DRAFT));
         assert_eq!(
-            NEW.decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DURABLE),
+            decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DURABLE),
             Err(REJECT_DRAFT)
         );
-        assert_eq!(
-            decode_commit_object(cid, raw, None, &OBJECTS, &HISTORY, DRAFT),
-            Err(REJECT_NEW)
-        );
         let wrong = ObjectKey::from_array([0xff; 32]);
-        let read = |key| NEW.decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DRAFT);
+        let read = |key| decode_commit_object(cid, raw, key, &OBJECTS, &HISTORY, DRAFT);
         if commit.has_keyed_refs() {
             assert_eq!(
                 write(WriteEncryption::None, DRAFT),
@@ -216,16 +392,11 @@ fn commit_bytes_cids_transcripts_and_errors() {
 #[test]
 fn history_index_bytes_cids_and_errors() {
     check_vectors(HISTORY_INDEX_V1, |row, cid, raw, _| {
-        let (decoded, page) =
-            NEW.decode_history_index_object(cid, raw, &OBJECTS, &HISTORY, DRAFT)?;
+        let (decoded, page) = decode_history_index_object(cid, raw, &OBJECTS, &HISTORY, DRAFT)?;
         if row.opt_field("expected_error").is_some() {
             return Ok(());
         }
-        let (entries, previous) = build_expected_history_index(row).into_parts();
-        assert_eq!(
-            page,
-            HistoryIndex::new_with_format(NEW, entries, previous, &HISTORY)?
-        );
+        assert_eq!(page, build_expected_history_index(row));
         assert_eq!(decoded.links(), page.required_links());
         assert_eq!(decoded.entity_bytes(), encode_history_index(&page));
         let write = |policy| {
@@ -236,12 +407,8 @@ fn history_index_bytes_cids_and_errors() {
         assert_eq!(encoded.cid(), cid);
         assert_eq!(write(DURABLE), Err(REJECT_DRAFT));
         assert_eq!(
-            NEW.decode_history_index_object(cid, raw, &OBJECTS, &HISTORY, DURABLE),
+            decode_history_index_object(cid, raw, &OBJECTS, &HISTORY, DURABLE),
             Err(REJECT_DRAFT)
-        );
-        assert_eq!(
-            decode_history_index_object(cid, raw, &OBJECTS, &HISTORY, DRAFT),
-            Err(REJECT_NEW)
         );
         Ok(())
     });
@@ -252,31 +419,13 @@ fn access_envelope_bytes_cids_depth_and_errors() {
     check_vectors(ACCESS_ENVELOPE_V1, |row, cid, raw, _| {
         let depth = row.field("depth").as_usize();
         let read = |bounds: &ObjectBounds, policy| {
-            NEW.decode_access_envelope_object(cid, raw, depth, bounds, policy)
+            decode_access_envelope_object(cid, raw, depth, bounds, policy)
         };
         let (decoded, envelope) = read(&OBJECTS, DRAFT)?;
         if row.opt_field("expected_error").is_some() {
             return Ok(());
         }
-        let slots = row
-            .field("slots_hex")
-            .as_array()
-            .iter()
-            .map(|s| AccessSlot::new(decode_hex(s.as_str())).unwrap())
-            .collect();
-        let subgroups = row
-            .field("subgroup_links")
-            .as_array()
-            .iter()
-            .map(|c| Cid::from_text(c.as_str()).unwrap())
-            .collect();
-        let expected = AccessEnvelope::new_with_format(
-            NEW,
-            Cid::from_text(row.field("target_cid").as_str()).unwrap(),
-            slots,
-            subgroups,
-            row.opt_field("roster_hex").map(|r| decode_hex(r.as_str())),
-        )?;
+        let expected = build_expected_access_envelope(row);
         assert_eq!(envelope, expected);
         assert_eq!(decoded.links(), expected.required_links());
         assert_eq!(decoded.entity_bytes(), encode_access_envelope(&expected));
@@ -289,10 +438,6 @@ fn access_envelope_bytes_cids_depth_and_errors() {
         assert_eq!(stored.cid(), cid);
         assert_eq!(read(&OBJECTS, DURABLE), Err(REJECT_DRAFT));
         assert_eq!(write(&OBJECTS, DURABLE), Err(REJECT_DRAFT));
-        assert_eq!(
-            decode_access_envelope_object(cid, raw, depth, &OBJECTS, DRAFT),
-            Err(REJECT_NEW)
-        );
         let len = decoded.entity_bytes().len();
         let tight = ObjectBounds {
             max_decompressed_bytes: len - 1,
@@ -310,63 +455,23 @@ fn access_envelope_bytes_cids_depth_and_errors() {
 }
 
 #[test]
-fn mixed_envelope_citations_keep_their_layout_and_exact_target_links() {
-    let old =
-        include_bytes!("../../../../spec/vectors/draft-object-v0/valid/access-envelope-object.bin");
-    let new = include_bytes!(
-        "../../../../spec/vectors/draft-namespaced-access-envelope-v0/valid/edition-with-subgroup.bin"
-    );
-    let read = |raw: &[u8], format| {
-        let cid = Cid::from_draft_sha256(raw);
-        let (_, access) = NEW
-            .decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DRAFT)
-            .unwrap();
-        assert_eq!(access.format(), format);
-        assert!(matches!(
-            decode_head_target_object(&cid, raw, CoreFormat::Legacy, NEW, &OBJECTS, &HISTORY, DRAFT),
-            Ok(HeadTarget::AccessEnvelope(value)) if value == access
-        ));
-        let encoded =
-            encode_access_envelope_object(&access, CompressionCodec::NONE, &OBJECTS, DRAFT)
-                .unwrap();
-        assert_eq!(encoded.raw_bytes(), raw);
-        assert_eq!(encoded.cid(), &cid);
-        assert_eq!(
-            NEW.decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DURABLE),
-            Err(REJECT_DRAFT)
-        );
-        access.into_parts()
-    };
-    assert_eq!(read(old, CoreFormat::Legacy), read(new, NEW));
-    assert_ne!(Cid::from_draft_sha256(old), Cid::from_draft_sha256(new));
-}
-
-#[test]
-fn head_targets_require_the_enabled_schema_and_all_commit_checks() {
-    let read = |raw: &[u8], history, access| {
-        decode_head_target_object(
-            &Cid::from_draft_sha256(raw),
-            raw,
-            history,
-            access,
-            &OBJECTS,
-            &HISTORY,
-            DRAFT,
-        )
+fn head_targets_require_an_exact_schema_and_all_commit_checks() {
+    let read = |raw: &[u8]| {
+        decode_head_target_object(&Cid::from_draft_sha256(raw), raw, &OBJECTS, &HISTORY, DRAFT)
     };
     let public =
         include_bytes!("../../../../spec/vectors/draft-namespaced-commit-v0/valid/genesis.bin");
+    assert!(matches!(read(public), Ok(HeadTarget::Commit(_))));
+    let envelope = include_bytes!(
+        "../../../../spec/vectors/draft-namespaced-access-envelope-v0/valid/edition-with-subgroup.bin"
+    );
+    assert!(matches!(read(envelope), Ok(HeadTarget::AccessEnvelope(_))));
+    let page = include_bytes!(
+        "../../../../spec/vectors/draft-namespaced-history-index-v0/valid/rolling.bin"
+    );
     assert!(matches!(
-        read(public, NEW, CoreFormat::Legacy),
-        Ok(HeadTarget::Commit(commit)) if commit.format() == NEW
-    ));
-    assert!(matches!(
-        read(public, CoreFormat::Legacy, NEW),
-        Err(ObjectError::UnsupportedSchema(schema)) if schema.entity_type.as_ref() == "commit"
-    ));
-    assert!(matches!(
-        read(public, CoreFormat::Legacy, CoreFormat::Legacy),
-        Err(REJECT_NEW)
+        read(page),
+        Err(ObjectError::UnsupportedSchema(schema)) if schema.entity_type.as_ref() == "history-index"
     ));
     let invalid: &[&[u8]] = &[
         include_bytes!(
@@ -384,57 +489,10 @@ fn head_targets_require_the_enabled_schema_and_all_commit_checks() {
     ];
     for &raw in invalid {
         let cid = Cid::from_draft_sha256(raw);
-        let expected = NEW
-            .decode_commit_object(&cid, raw, None, &OBJECTS, &HISTORY, DRAFT)
-            .unwrap_err();
-        assert!(matches!(read(raw, NEW, NEW), Err(error) if error == expected));
+        let expected =
+            decode_commit_object(&cid, raw, None, &OBJECTS, &HISTORY, DRAFT).unwrap_err();
+        assert!(matches!(read(raw), Err(error) if error == expected));
     }
-}
-
-#[test]
-fn the_same_logical_merge_has_two_distinct_citations_and_signatures() {
-    let old = include_bytes!(
-        "../../../../spec/vectors/draft-commit-v0/valid/commit-multiparent-public-object.bin"
-    );
-    let new = include_bytes!(
-        "../../../../spec/vectors/draft-namespaced-commit-v0/valid/signed-merge.bin"
-    );
-    let read = |raw: &[u8]| {
-        let cid = Cid::from_draft_sha256(raw);
-        let (_, commit) = NEW
-            .decode_commit_object(&cid, raw, None, &OBJECTS, &HISTORY, DRAFT)
-            .unwrap();
-        commit
-            .verify_author_signature(fixture_sha256_verify)
-            .unwrap();
-        let encoded = encode_commit_object(
-            &commit,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &OBJECTS,
-            &HISTORY,
-            DRAFT,
-        )
-        .unwrap();
-        assert_eq!(encoded.raw_bytes(), raw);
-        (cid, commit)
-    };
-    let (old_id, legacy) = read(old);
-    let (new_id, current) = read(new);
-    assert_ne!(old_id, new_id);
-    assert_eq!(legacy.format(), HistoryFormat::Legacy);
-    assert_eq!(current.format(), NEW);
-    assert_eq!(legacy.data_root(), current.data_root());
-    assert_eq!(legacy.parents(), current.parents());
-    assert_eq!(legacy.committed_at(), current.committed_at());
-    assert_eq!(legacy.message(), current.message());
-    assert_ne!(legacy.author(), current.author());
-    let (root, parents, time, message, author) = current.into_parts();
-    let replay = Commit::new(root, parents, time, message, author, &HISTORY).unwrap();
-    assert_eq!(
-        replay.verify_author_signature(fixture_sha256_verify),
-        Err(ObjectError::InvalidSignature)
-    );
 }
 
 #[test]
@@ -460,22 +518,19 @@ fn blind_relay_preserves_unknown_schemas_and_corruption_precedes_parsing() {
             actual,
         };
         assert_eq!(
-            NEW.decode_commit_object(&cid, &damaged, None, &OBJECTS, &HISTORY, DRAFT)
-                .unwrap_err(),
+            decode_commit_object(&cid, &damaged, None, &OBJECTS, &HISTORY, DRAFT).unwrap_err(),
             expected
         );
         assert_eq!(
-            NEW.decode_history_index_object(&cid, &damaged, &OBJECTS, &HISTORY, DRAFT)
-                .unwrap_err(),
+            decode_history_index_object(&cid, &damaged, &OBJECTS, &HISTORY, DRAFT).unwrap_err(),
             expected
         );
         assert_eq!(
-            NEW.decode_access_envelope_object(&cid, &damaged, 1, &OBJECTS, DRAFT)
-                .unwrap_err(),
+            decode_access_envelope_object(&cid, &damaged, 1, &OBJECTS, DRAFT).unwrap_err(),
             expected
         );
         assert!(matches!(
-            decode_head_target_object(&cid, &damaged, NEW, NEW, &OBJECTS, &HISTORY, DRAFT),
+            decode_head_target_object(&cid, &damaged, &OBJECTS, &HISTORY, DRAFT),
             Err(err) if err == expected
         ));
         assert_eq!(expected.fault_attribution(), FaultAttribution::Peer);
@@ -487,13 +542,8 @@ fn a_full_compressed_page_counts_the_predecessor_and_entire_prefix() {
     let entries = (0..HISTORY.max_history_index_entries)
         .map(|n| Cid::from_draft_sha256(&(n as u64).to_be_bytes()))
         .collect();
-    let page = HistoryIndex::new_with_format(
-        NEW,
-        entries,
-        Some(Cid::from_draft_sha256(b"previous")),
-        &HISTORY,
-    )
-    .unwrap();
+    let page =
+        HistoryIndex::new(entries, Some(Cid::from_draft_sha256(b"previous")), &HISTORY).unwrap();
     let len = encode_history_index(&page).len();
     let exact = ObjectBounds {
         max_links: page.entries().len() + 1,
@@ -504,7 +554,7 @@ fn a_full_compressed_page_counts_the_predecessor_and_entire_prefix() {
         encode_history_index_object(&page, CompressionCodec::DRAFT_V1, &exact, &HISTORY, DRAFT)
             .unwrap();
     let read = |bounds: &ObjectBounds| {
-        NEW.decode_history_index_object(stored.cid(), stored.raw_bytes(), bounds, &HISTORY, DRAFT)
+        decode_history_index_object(stored.cid(), stored.raw_bytes(), bounds, &HISTORY, DRAFT)
     };
     assert_eq!(read(&exact).unwrap().1, page);
     assert_eq!(

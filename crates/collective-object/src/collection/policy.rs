@@ -12,10 +12,9 @@ use crate::collection::error::{
     CollectionKeyListField, ThresholdRole,
 };
 use crate::collection::id::{
-    CollectionId, GenesisCidFormat, PolicyFormatSpec, PolicyVersion, check_version_id,
+    CollectionId, GenesisCidFormat, PolicyFormatSpec, PolicySchema, check_version_id,
 };
 use crate::collection::wire::policy_endorsement_encoded_len;
-use crate::entity::CoreFormat;
 use crate::error::LinkOrderViolation;
 use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
 
@@ -188,8 +187,8 @@ pub enum PolicyLinkage {
 /// Parameters for constructing a [`PolicyRecord`].
 #[derive(Clone, Debug)]
 pub struct PolicyRecordParams {
-    /// Selects both the record prefix and the layout of `next_policy_format`.
-    pub policy_version: PolicyVersion,
+    /// Full schema identity of this record, independent of the next epoch's pin.
+    pub policy_schema: PolicySchema,
     pub policy_seq: u64,
     pub linkage: PolicyLinkage,
     pub next_policy_format: PolicyFormatSpec,
@@ -208,7 +207,7 @@ pub struct PolicyRecordParams {
 /// `policy_seq >= 1`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyRecord {
-    policy_version: PolicyVersion,
+    policy_schema: PolicySchema,
     policy_seq: u64,
     linkage: PolicyLinkage,
     next_policy_format: PolicyFormatSpec,
@@ -232,7 +231,7 @@ impl PolicyRecord {
         policy: FormatPolicy,
     ) -> Result<Self, CollectionError> {
         let record = Self {
-            policy_version: params.policy_version,
+            policy_schema: params.policy_schema,
             policy_seq: params.policy_seq,
             linkage: params.linkage,
             next_policy_format: params.next_policy_format,
@@ -257,7 +256,7 @@ impl PolicyRecord {
         policy: FormatPolicy,
     ) -> Result<(), CollectionError> {
         bounds.validate()?;
-        self.policy_version.validate_supported(policy)?;
+        self.policy_schema.validate_supported(policy)?;
 
         match (&self.linkage, self.policy_seq) {
             (
@@ -282,11 +281,6 @@ impl PolicyRecord {
             (PolicyLinkage::Successor { .. }, _) => unreachable!(),
         }
 
-        if self.format() != self.next_policy_format.policy_version.format() {
-            return Err(CollectionError::MalformedEncoding {
-                detail: "next_policy_format must use the enclosing policy's identity layout",
-            });
-        }
         self.next_policy_format.validate_scheduled(policy)?;
 
         validate_key_list(
@@ -318,16 +312,10 @@ impl PolicyRecord {
         Ok(())
     }
 
-    /// Returns the identity layout of this policy chain.
+    /// Returns the complete namespaced identity.
     #[must_use]
-    pub const fn format(&self) -> CoreFormat {
-        self.policy_version.format()
-    }
-
-    /// Returns the legacy version or the complete namespaced identity.
-    #[must_use]
-    pub const fn policy_version(&self) -> &PolicyVersion {
-        &self.policy_version
+    pub const fn policy_schema(&self) -> &PolicySchema {
+        &self.policy_schema
     }
 
     /// Returns the strictly monotonic `+1` epoch sequence (`0` for genesis).

@@ -50,14 +50,14 @@ impl fmt::Debug for EncodedNodeSpec {
 }
 
 impl EncodedNodeSpec {
-    /// Use the original draft serialization, [`CompressionCodec::NONE`]
+    /// Use the namespaced draft serialization, [`CompressionCodec::NONE`]
     /// and inherited encryption mode.
     #[must_use]
     pub fn new(links: Vec<Cid>, payload: Vec<u8>) -> Self {
         Self {
             links,
             payload,
-            serialization: SerializationCodec::DRAFT_CANONICAL_V1,
+            serialization: SerializationCodec::DRAFT_NAMESPACED_V1,
             compression: CompressionCodec::NONE,
             encryption: None,
         }

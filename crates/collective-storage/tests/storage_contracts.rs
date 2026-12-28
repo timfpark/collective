@@ -878,7 +878,7 @@ fn link_graph_completeness_classifies_all_four_adr0003_outcomes_without_keys() {
     //   A  -> [M1 (map)]
     let encrypted_header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::DRAFT_V1,
         EncryptionCodec::DRAFT_AEAD_V1,
     )

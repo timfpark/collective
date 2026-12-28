@@ -26,8 +26,7 @@
 //!   editions, generic DAG path and subtree traversal helpers,
 //!   Stage 2 root tracking/announcement/reconciliation/diagnostics,
 //!   [`Host::peer_handler`], and structured task startup/shutdown.
-//! - [`dag`]: generic draft [`DagNode`] tree container, with an opt-in
-//!   namespaced layout ([`DAG_NODE_V1`]) and mixed-citation reader.
+//! - [`dag`]: generic draft [`DagNode`] tree container using [`DAG_NODE_V1`].
 //! - [`edit`]: generic bottom-up Merkle DAG path-rewrite engine
 //!   ([`Host::edit_dag`], [`DagEditCodec`]) and built-in [`DagNode`]
 //!   read/edit helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
@@ -127,18 +126,16 @@ pub use commit::{
     AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitHistoryEntry,
     CommitHistoryWalk, CommitLoader, CommitOptions, CommitParentRef, CommitReadOutcome,
     DEFAULT_MAX_HISTORY_INDEX_WALK_PAGES, DEFAULT_MAX_HISTORY_WALK_COMMITS, EnrollmentError,
-    EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome, FnCommitLoader, HistoryFormat,
-    HistoryIndex, HistoryIndexOptions, HistoryIndexPageEntry, HistoryIndexReadOutcome,
-    HistoryIndexWalk, HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions,
-    LOCAL_COMMITS_NAMESPACE, LoadedCommit, PendingLocalCommitTip, PublishedCommit,
-    PublishedHistoryIndex, PublishedHistoryIndexChain, StoppedParentCommit,
-    UnauthorizedHistoryAction, walk_commit_history_with_loader,
+    EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome, FnCommitLoader, HistoryIndex,
+    HistoryIndexOptions, HistoryIndexPageEntry, HistoryIndexReadOutcome, HistoryIndexWalk,
+    HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions, LOCAL_COMMITS_NAMESPACE,
+    LoadedCommit, PendingLocalCommitTip, PublishedCommit, PublishedHistoryIndex,
+    PublishedHistoryIndexChain, StoppedParentCommit, UnauthorizedHistoryAction,
+    walk_commit_history_with_loader,
 };
 pub use dag::{
-    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DAG_NODE_V1, DRAFT_DAG_NODE_ENTITY_TYPE,
-    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_dag_node, decode_dag_node_for_ref,
-    decode_dag_node_object, decode_dag_node_object_with_format, encode_dag_node,
-    encode_dag_node_object, encode_dag_node_object_with_format,
+    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DAG_NODE_V1, DagNode, decode_dag_node,
+    decode_dag_node_for_ref, decode_dag_node_object, encode_dag_node, encode_dag_node_object,
 };
 pub use edit::{
     DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec, DagNodeEdit, DagNodeEditOp,

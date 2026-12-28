@@ -13,6 +13,11 @@
 
 ## Layout
 
+All supported policies use [namespaced `policy-record` v1](../../formats/draft-namespaced-policy-record-v0.md).
+`governance-fork-retired-serialization` supplies a CID-valid competitor
+with serialization `0x81`. Both verification and classification must
+report `UnsupportedFormat` (`Unknown`), not a fork or peer fault.
+
 - `manifest.json` — structured language-neutral metadata pairing every binary
   fixture with its lowercase hexadecimal bytes, logical context, expected
   `CollectionId` / `Cid` / `HeadHash`, offending key counts, and exact error

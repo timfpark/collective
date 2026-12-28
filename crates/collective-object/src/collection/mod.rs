@@ -22,14 +22,13 @@
 //! - [`SignedHead`]: bounded mutable record carrying strictly bare [`crate::Cid`]
 //!   values (zero `ObjectKey` bytes), epoch-pinned `prev_head_hash`, and
 //!   lexicographic `(policy_seq, seq)` ordering.
-//! - [`verify_policy_chain`] (legacy), [`crate::CoreFormat::verify_policy_chain`]
-//!   (opt-in namespaced policies), [`verify_signed_head`], and
+//! - [`verify_policy_chain`], [`verify_signed_head`], and
 //!   [`evaluate_head_freshness`]: pure clock-free verifiers with explicit
 //!   role-separated verifier callbacks plus separate injected-timestamp soft
 //!   staleness reporting.
 //!
-//! **Non-durable warning:** All assigned draft identifiers (`0x81`, `0x82`,
-//! `0x84`, `0x89`) live strictly in the unstable draft namespace (`0x80..=0xFE`)
+//! **Non-durable warning:** All assigned draft identifiers live strictly
+//! in the unstable draft namespace (`0x80..=0xFE`)
 //! and are rejected under [`crate::FormatPolicy::DurableOnly`].
 
 pub mod conflict;
@@ -67,7 +66,7 @@ pub use head::{
 pub use id::{
     COLLECTION_ID_HASH_DOMAIN, COLLECTION_ID_HEADER_LEN, COLLECTION_ID_TEXT_PREFIX, CollectionId,
     CollectionIdVersion, GENESIS_CID_FORMAT_WIRE_LEN, GenesisCidFormat, MIN_COLLECTION_ID_WIRE_LEN,
-    POLICY_FORMAT_SPEC_WIRE_LEN, POLICY_RECORD_V1, PolicyFormatSpec, PolicySchema, PolicyVersion,
+    POLICY_RECORD_V1, PolicyFormatSpec, PolicySchema,
 };
 pub use policy::{
     EndorsementVersion, GENESIS_SALT_LEN, GovernancePublicKey, GovernanceSignature,
@@ -81,15 +80,14 @@ pub use verify::{
     VerifiedPolicyEntry, VerifiedSignedHead, verify_policy_chain, verify_signed_head,
 };
 pub use wire::{
-    COLLECTION_RECORD_DOMAIN_MAGIC, DRAFT_POLICY_RECORD_ENTITY_TYPE, EncodedGenesisPolicy,
-    EncodedPolicyRecord, OPTIONAL_FIELD_ABSENT, OPTIONAL_FIELD_PRESENT,
-    POLICY_ENDORSEMENT_SIGNING_DOMAIN, SIGNED_HEAD_HASH_DOMAIN, SIGNED_HEAD_SIGNING_DOMAIN,
-    compute_signed_head_hash, decode_policy_endorsement, decode_policy_format_spec,
-    decode_policy_record_payload, decode_signed_head, encode_genesis_policy_object,
-    encode_policy_endorsement, encode_policy_format_spec, encode_policy_record_payload,
-    encode_signed_head, encode_signed_head_body, encode_signed_head_body_into,
-    encode_successor_policy_object, policy_endorsement_signing_transcript,
-    signed_head_signing_transcript,
+    COLLECTION_RECORD_DOMAIN_MAGIC, EncodedGenesisPolicy, EncodedPolicyRecord,
+    OPTIONAL_FIELD_ABSENT, OPTIONAL_FIELD_PRESENT, POLICY_ENDORSEMENT_SIGNING_DOMAIN,
+    SIGNED_HEAD_HASH_DOMAIN, SIGNED_HEAD_SIGNING_DOMAIN, compute_signed_head_hash,
+    decode_policy_endorsement, decode_policy_format_spec, decode_policy_record_payload,
+    decode_signed_head, encode_genesis_policy_object, encode_policy_endorsement,
+    encode_policy_format_spec, encode_policy_record_payload, encode_signed_head,
+    encode_signed_head_body, encode_signed_head_body_into, encode_successor_policy_object,
+    policy_endorsement_signing_transcript, signed_head_signing_transcript,
 };
 
 #[cfg(test)]

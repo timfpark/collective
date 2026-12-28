@@ -123,8 +123,6 @@ impl Host {
         let verified = decode_head_target_object(
             target,
             &raw,
-            self.config.history_format,
-            self.config.access_envelope_format,
             &self.config.bounds,
             &self.config.commit_bounds,
             self.config.policy,

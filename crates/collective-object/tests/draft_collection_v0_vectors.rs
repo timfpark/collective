@@ -15,14 +15,13 @@ use collective_object::{
     CollectionKeyListField, CollectionRecordKind, EnvelopeVersion, FormatPolicy,
     GovernancePublicKey, HashAlgorithm, HeadFreshness, HeadOrdering, HeadPosition,
     LinkOrderViolation, ObjectBounds, PayloadCodecVersion, PolicyAnchor, PolicyChainInput,
-    PolicyChainStep, PolicyFormatSpec, PolicyVersion, PublisherPublicKey,
-    STALE_HEAD_WARNING_BANNER, SerializationCodec, ThresholdRole, UnsupportedFormatReason,
-    compute_signed_head_hash, decode_policy_endorsement, decode_policy_format_spec,
-    decode_policy_record_payload, decode_signed_head, encode_genesis_policy_object,
-    encode_policy_endorsement, encode_policy_format_spec, encode_policy_record_payload,
-    encode_signed_head, encode_successor_policy_object, evaluate_head_freshness,
-    policy_endorsement_signing_transcript, signed_head_signing_transcript, verify_policy_chain,
-    verify_signed_head,
+    PolicyChainStep, PolicyFormatSpec, PolicySchema, PublisherPublicKey, STALE_HEAD_WARNING_BANNER,
+    Schema, SerializationCodec, ThresholdRole, UnsupportedFormatReason, compute_signed_head_hash,
+    decode_policy_endorsement, decode_policy_format_spec, decode_policy_record_payload,
+    decode_signed_head, encode_genesis_policy_object, encode_policy_endorsement,
+    encode_policy_format_spec, encode_policy_record_payload, encode_signed_head,
+    encode_successor_policy_object, evaluate_head_freshness, policy_endorsement_signing_transcript,
+    signed_head_signing_transcript, verify_policy_chain, verify_signed_head,
 };
 use sha2::{Digest, Sha256};
 
@@ -362,7 +361,6 @@ fn parse_format_field(name: &str) -> CollectionFormatField {
         "SerializationCodec" => CollectionFormatField::SerializationCodec,
         "CompressionCodec" => CollectionFormatField::CompressionCodec,
         "EncryptionCodec" => CollectionFormatField::EncryptionCodec,
-        "PolicyVersion" => CollectionFormatField::PolicyVersion,
         "EndorsementVersion" => CollectionFormatField::EndorsementVersion,
         "HeadVersion" => CollectionFormatField::HeadVersion,
         "PrevHeadHashAlgorithm" => CollectionFormatField::PrevHeadHashAlgorithm,
@@ -502,7 +500,14 @@ fn verify_positive_vector(entry: &Json) {
                 serialization_codec: SerializationCodec::from_u8(
                     entry.field("serialization_codec").as_u8(),
                 ),
-                policy_version: PolicyVersion::from_u8(entry.field("policy_version").as_u8()),
+                policy_schema: PolicySchema::new(Schema {
+                    namespace_uuid: decode_hex(entry.field("namespace_uuid").as_str())
+                        .try_into()
+                        .unwrap(),
+                    entity_type: entry.field("entity_type").as_str(),
+                    schema_version: entry.field("schema_version").as_u64(),
+                })
+                .unwrap(),
             };
             assert_eq!(spec, expected, "`{id}`");
             assert_eq!(
@@ -896,6 +901,17 @@ fn assert_expected_error(
             },
             "`{id}`"
         ),
+        "NonCanonicalSchema" => {
+            let CollectionError::NonCanonicalSchema(pair) = actual else {
+                panic!("{id}: expected a schema pin mismatch, got {actual}");
+            };
+            let schema = |field| Schema {
+                schema_version: expected.field(field).as_u64(),
+                ..collective_object::POLICY_RECORD_V1
+            };
+            assert_eq!(pair.expected.as_schema(), schema("expected_version"));
+            assert_eq!(pair.actual.as_schema(), schema("actual_version"));
+        }
         "LinkMismatch" => assert!(
             matches!(actual, CollectionError::LinkMismatch { .. }),
             "`{id}` expected LinkMismatch, got {actual:?}"

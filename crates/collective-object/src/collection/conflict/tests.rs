@@ -20,7 +20,7 @@ use crate::collection::{
     GovernancePublicKey, GovernanceSignature, HeadConflictClassification, HeadHash, HeadPosition,
     HeadVersion, PolicyChainInput, PolicyChainStep, PolicyConflictClassification,
     PolicyEndorsement, PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams,
-    PolicyVersion, PublisherPublicKey, PublisherSignature, SignatureBytes, SignedHead,
+    PolicySchema, PublisherPublicKey, PublisherSignature, SignatureBytes, SignedHead,
     SignedHeadParams, ThresholdRole, UnsupportedFormatReason, VerifiedPolicyChain,
     canonicalize_governance_keys, canonicalize_governance_signatures, canonicalize_publisher_keys,
     canonicalize_publisher_signatures, classify_head_conflict, classify_policy_conflict,
@@ -118,7 +118,7 @@ fn make_genesis(
 ) -> (PolicyRecord, EncodedGenesisPolicy, VerifiedPolicyChain) {
     let record = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 0,
             linkage: PolicyLinkage::Genesis {
                 genesis_salt: [salt_byte; 32],
@@ -172,7 +172,7 @@ fn make_successor(
 ) -> (EncodedPolicyRecord, PolicyEndorsement) {
     let record = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: mandated.policy_version.clone(),
+            policy_schema: mandated.policy_schema.clone(),
             policy_seq,
             linkage: PolicyLinkage::Successor {
                 collection_id: collection_id.clone(),
@@ -292,7 +292,7 @@ fn equivalent_head_and_policy_endorsement_subsets_merge_without_false_forks() {
 
     let (_, gen_enc, chain) = make_genesis(
         0x11,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         2,
@@ -304,8 +304,8 @@ fn equivalent_head_and_policy_endorsement_subsets_merge_without_false_forks() {
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         2,
@@ -416,7 +416,7 @@ fn head_conflict_2of4_escalates_order_independently_across_all_6_permutations() 
 
     let (_, _, chain) = make_genesis(
         0x22,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1],
         2,
@@ -581,7 +581,7 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
     // 1) Default 1-of-2 governance -> GovernanceForkConflict.
     let (_, gen12, chain12) = make_genesis(
         0x31,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone(), g2.clone()],
         1,
@@ -591,8 +591,8 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
         &gen12.collection_id,
         1,
         &gen12.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone()],
         1,
@@ -604,8 +604,8 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
         &gen12.collection_id,
         1,
         &gen12.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g2.clone()],
         1,
@@ -665,7 +665,7 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
     //    then duplicate P1a endorsed by {G1, G3} -> order-independent escalation to PolicyEquivocationProof!
     let (_, gen24, chain24) = make_genesis(
         0x32,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2.clone(), g3.clone(), g4.clone()],
         1,
@@ -675,8 +675,8 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
         &gen24.collection_id,
         1,
         &gen24.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         1,
@@ -689,8 +689,8 @@ fn policy_conflict_2of4_escalates_order_independently_and_1of2_forks_cleanly() {
         &gen24.collection_id,
         1,
         &gen24.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g2.clone(), g3.clone(), g4.clone()],
         1,
@@ -793,7 +793,7 @@ fn three_way_1of3_head_conflict_preserves_full_canonical_bodies_and_round_trips(
     let p3 = test_pub_key(0xC0);
     let (_, _, chain) = make_genesis(
         0x44,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1],
         1,
@@ -896,7 +896,7 @@ fn pre_classification_policy_format_spec_separates_noncanonical_from_unsupported
     // 1) Mandated SHA-256, but candidate B is hashed under SHA-512 -> NonCanonicalFormat (NEVER fork!).
     let (_, gen_enc, chain) = make_genesis(
         0x51,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone(), g2.clone()],
         1,
@@ -906,8 +906,8 @@ fn pre_classification_policy_format_spec_separates_noncanonical_from_unsupported
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone(), g2.clone()],
         1,
@@ -960,13 +960,13 @@ fn pre_classification_policy_format_spec_separates_noncanonical_from_unsupported
     // 2) Candidate B has compressed PolicyRecord object -> NonCanonicalFormat (CompressionCodec).
     let rec_b = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: gen_enc.collection_id.clone(),
                 prev_policy_cid: gen_enc.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 1,
             governance_keys: canonicalize_governance_keys(vec![g1.clone(), g2.clone()]),
             publisher_threshold: 1,
@@ -985,7 +985,7 @@ fn pre_classification_policy_format_spec_separates_noncanonical_from_unsupported
     );
     let comp_hdr = PayloadCodecHeader::new_with_policy(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::DRAFT_V1,
         EncryptionCodec::NONE,
         FormatPolicy::AllowDraft,
@@ -1033,7 +1033,7 @@ fn pre_classification_policy_format_spec_separates_noncanonical_from_unsupported
     // 3) Unrecognized scheduled next_policy_format (hash 0x82) -> UnsupportedFormat (PolicyGap), NEVER fork!
     let future_spec = PolicyFormatSpec {
         hash_algorithm: HashAlgorithm::from_u8(0x82),
-        ..PolicyFormatSpec::DRAFT_V1_SHA256
+        ..PolicyFormatSpec::NAMESPACED_V1_SHA256
     };
     let (_, _, future_chain) = make_genesis(0x52, future_spec, 1, vec![g1, g2], 1, vec![p1]);
     let err = classify_policy_conflict(
@@ -1073,7 +1073,7 @@ fn durable_policy_rejects_all_four_draft_conflict_records_and_debug_redacts_keys
 
     let (_, gen_enc, chain) = make_genesis(
         0x66,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone(), g2.clone()],
         1,
@@ -1148,8 +1148,8 @@ fn durable_policy_rejects_all_four_draft_conflict_records_and_debug_redacts_keys
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1.clone()],
         1,
@@ -1161,8 +1161,8 @@ fn durable_policy_rejects_all_four_draft_conflict_records_and_debug_redacts_keys
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g2.clone()],
         1,
@@ -1332,7 +1332,7 @@ fn tight_proof_byte_bounds_fallback_selects_canonical_minimal_overlap_subset() {
 
     let (_, _, chain) = make_genesis(
         0x77,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         1,
         vec![g1],
         2,
@@ -1430,7 +1430,7 @@ fn late_arriving_proofs_verify_against_historical_policy_epoch_and_bounds_reject
 
     let (_, gen_enc, _) = make_genesis(
         0x88,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         1,
@@ -1440,8 +1440,8 @@ fn late_arriving_proofs_verify_against_historical_policy_epoch_and_bounds_reject
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA512,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA512,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         1,
@@ -1453,8 +1453,8 @@ fn late_arriving_proofs_verify_against_historical_policy_epoch_and_bounds_reject
         &gen_enc.collection_id,
         2,
         &p1_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA512,
-        PolicyFormatSpec::DRAFT_V1_SHA512,
+        PolicyFormatSpec::NAMESPACED_V1_SHA512,
+        PolicyFormatSpec::NAMESPACED_V1_SHA512,
         2,
         vec![g1.clone(), g2.clone(), g3.clone()],
         1,
@@ -1541,8 +1541,8 @@ fn late_arriving_proofs_verify_against_historical_policy_epoch_and_bounds_reject
         &gen_enc.collection_id,
         1,
         &gen_enc.policy_cid,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         2,
         vec![g1.clone(), g2, g3],
         1,

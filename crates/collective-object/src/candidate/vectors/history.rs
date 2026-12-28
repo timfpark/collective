@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 
 use super::*;
 use crate::candidate::history::{COMMIT, History, INDEX, LIMITS};
-use crate::{CommitParentRef, HistoryFormat};
+use crate::{CommitParentRef, decode_commit_object, decode_history_index_object};
 
 const HISTORY: &str = "candidate-public-history-v1";
 const OUTPUT: usize = BOUNDS.max_decompressed_bytes;
@@ -230,30 +230,24 @@ fn blind_retention_and_bounded_parent_walks_are_independent() {
 
 #[test]
 fn draft_histories_and_candidates_require_separate_readers() {
-    for (role, candidate, old, new) in [
+    for (role, candidate, path) in [
         (
             COMMIT,
             "valid/correction.bin",
-            "draft-commit-v0/valid/commit-genesis-public-object.bin",
             "draft-namespaced-commit-v0/valid/genesis.bin",
         ),
         (
             INDEX,
             "valid/page.bin",
-            "draft-commit-v0/valid/history-index-rolling-window-object.bin",
-            "draft-namespaced-history-index-v0/valid/rolling-mixed.bin",
+            "draft-namespaced-history-index-v0/valid/rolling.bin",
         ),
     ] {
-        let read_draft = |reader: HistoryFormat, cid: &Cid, raw: &[u8], policy| {
+        let read_draft = |cid: &Cid, raw: &[u8], policy| {
             let bounds = &ObjectBounds::DRAFT_DEFAULT;
             if role == COMMIT {
-                reader
-                    .decode_commit_object(cid, raw, None, bounds, &LIMITS, policy)
-                    .map(|(_, value)| value.format())
+                decode_commit_object(cid, raw, None, bounds, &LIMITS, policy).map(|_| ())
             } else {
-                reader
-                    .decode_history_index_object(cid, raw, bounds, &LIMITS, policy)
-                    .map(|(_, value)| value.format())
+                decode_history_index_object(cid, raw, bounds, &LIMITS, policy).map(|_| ())
             }
         };
         let raw = file(candidate);
@@ -262,32 +256,19 @@ fn draft_histories_and_candidates_require_separate_readers() {
             Example::read(&ObjectRef::public(cid.clone()), &raw, OUTPUT)
                 == Err(Failure(6, role.unsupported(&cid).into()))
         );
-        for (layout, path) in [
-            (HistoryFormat::Legacy, old),
-            (HistoryFormat::NamespacedV1, new),
-        ] {
-            for policy in [FormatPolicy::AllowDraft, FormatPolicy::DurableOnly] {
-                assert_eq!(
-                    read_draft(layout, &cid, &raw, policy),
-                    Err(ObjectError::UnsupportedCidVersion { version: CID })
-                );
-            }
-            let draft = fs::read(vector_path(path)).unwrap();
-            let old_cid = Cid::from_draft_sha256(&draft);
+        for policy in [FormatPolicy::AllowDraft, FormatPolicy::DurableOnly] {
             assert_eq!(
-                read_draft(
-                    HistoryFormat::NamespacedV1,
-                    &old_cid,
-                    &draft,
-                    FormatPolicy::AllowDraft
-                ),
-                Ok(layout)
+                read_draft(&cid, &raw, policy),
+                Err(ObjectError::UnsupportedCidVersion { version: CID })
             );
-            assert!(matches!(
-                History::read(&ObjectRef::public(old_cid), &draft, OUTPUT, role),
-                Err(Failure(1, Error::DraftNotAllowed(0x81)))
-            ));
         }
+        let draft = fs::read(vector_path(path)).unwrap();
+        let draft_cid = Cid::from_draft_sha256(&draft);
+        read_draft(&draft_cid, &draft, FormatPolicy::AllowDraft).unwrap();
+        assert!(matches!(
+            History::read(&ObjectRef::public(draft_cid), &draft, OUTPUT, role),
+            Err(Failure(1, Error::DraftNotAllowed(0x81)))
+        ));
     }
 }
 

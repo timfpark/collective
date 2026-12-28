@@ -28,9 +28,7 @@ a candidate for [`compare`](./reports.md).
 
 The library and synthetic DAG workloads use
 [namespaced draft entities](../../../../spec/formats/draft-entity-v0.md)
-(`0x82`). Compare against the [matching baselines](../../../../scorecard/baselines/README.md):
-the same logical pages and edits have different stored bytes and CIDs
-from the original one-byte fixtures.
+(`0x82`). Compare against the [matching baselines](../../../../scorecard/baselines/README.md).
 
 | Command | Default scenario directory | Profiles | Fallback seeds |
 | --- | --- | --- | --- |
@@ -56,7 +54,7 @@ ledger, see [`record` and `history`](./milestones.md).
 These commands produce separate reports, never inputs to `compare`:
 
 - [`library-replay`](#replay-the-library-fixtures) reopens the same book
-  across original, namespaced and mixed draft layouts.
+  through public and keyed references.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
@@ -109,12 +107,11 @@ cargo run --locked -q -p collective-sim-cli -- library-replay \
   --seeds 1000 --output "$TMPDIR/library.json"
 ```
 
-The reader verifies pages 7, 8 and 9 of *Town History* from four
+The reader verifies pages 7, 8 and 9 of *Town History* from two
 [fixed citations](../../../../spec/vectors/draft-namespaced-library-v0/README.md).
-`legacy` uses the original one-byte tags. `public` and `keyed` use the
+`public` and `keyed` use the
 [library namespace](../../../../spec/formats/draft-namespaced-library-v0.md).
-`mixed` opens an original catalog, a namespaced book and pages in both
-layouts. The keys are public test inputs, not protection for real data.
+The keys are public test inputs, not protection for real data.
 
 Omit `--seeds` for all five seeds (`1000..=1004`). Each runs twice on
 both direct and simulated Tor broadband links. A content, path or trace
@@ -122,7 +119,7 @@ disagreement fails the command. Stdout shows the root content identifiers
 (CIDs). The optional `library_replay` JSON lists each run's profile,
 profile hash, seed, trace fingerprint and `paths` by case. Each path gives
 the verified catalog, book and three page CIDs in reading order, including
-the repeat. Only this command writes the original and mixed citations.
+the repeat.
 
 ## Exit codes
 

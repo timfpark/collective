@@ -268,7 +268,7 @@ impl Host {
         let raw = self
             .local_collection_bytes(reference.cid(), telemetry)
             .await?;
-        self.decode_commit_data_root(reference, &raw)
+        self.decode_dag_object(reference, &raw)
             .map_err(|err| map_local_decode_error(reference.cid(), err, telemetry))
     }
 

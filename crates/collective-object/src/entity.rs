@@ -4,57 +4,10 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::{
-    Cid, CodecStage, ObjectError, SerializationCodec, UnsupportedCodecReason, UnsupportedSchema,
-    decode_uvarint, encode_uvarint,
-};
+use crate::{Cid, ObjectError, UnsupportedSchema, decode_uvarint, encode_uvarint};
 
 /// Collective's core draft namespace, in network byte order. Not a codec ID.
 pub const CORE_NAMESPACE_UUID: [u8; 16] = 0xd767acf7_bf5c_45e5_885c_6dc4fd70e5d7_u128.to_be_bytes();
-
-/// Draft layout for one family of core entities. The newer reader also
-/// understands original citations. A child never inherits its parent's layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CoreFormat {
-    /// Original one-byte entity and version tags.
-    #[default]
-    Legacy,
-    /// Exact core namespace, type name and schema version.
-    NamespacedV1,
-}
-
-impl CoreFormat {
-    #[must_use]
-    pub const fn serialization(self) -> SerializationCodec {
-        match self {
-            Self::Legacy => SerializationCodec::DRAFT_CANONICAL_V1,
-            Self::NamespacedV1 => SerializationCodec::DRAFT_NAMESPACED_V1,
-        }
-    }
-
-    pub(crate) const fn supported(self) -> &'static [SerializationCodec] {
-        match self {
-            Self::Legacy => &[SerializationCodec::DRAFT_CANONICAL_V1],
-            Self::NamespacedV1 => &[
-                SerializationCodec::DRAFT_CANONICAL_V1,
-                SerializationCodec::DRAFT_NAMESPACED_V1,
-            ],
-        }
-    }
-
-    /// Check an explicitly constructed value before saving it. Never change
-    /// its format under an existing citation or author assertion.
-    pub fn check_supported(self, format: Self) -> Result<(), ObjectError> {
-        if !self.supported().contains(&format.serialization()) {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Serialization,
-                id: format.serialization().as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        Ok(())
-    }
-}
 
 /// An application's exact decoder identity, independent of storage codecs.
 /// Generate one UUIDv4 per namespace, not per object or application release.

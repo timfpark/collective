@@ -47,7 +47,7 @@
 //!   (`Collection` -> `Book` -> `Page`) in the namespaced draft
 //!   (`0x82`) layered over `collective-host`'s schema-agnostic Merkle
 //!   DAG APIs.
-//! - `library_replay`: opt-in reads across original and namespaced fixture layouts.
+//! - `library_replay`: opt-in reads of public and keyed library citations.
 //! - `read_sim`: host and profile setup shared by supplemental read fixtures.
 //! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
 //!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit

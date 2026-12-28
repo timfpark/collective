@@ -12,20 +12,15 @@ edition without changing its identity
 - See [`Commit` and `HistoryIndex`](../../src/commit/mod.rs) for separate
   author signature verification and opt-in archival links for blind hosts.
 
-The original constructors and free-standing readers keep the one-byte
-draft. For the [namespaced draft](../../src/commit/format.rs), pass
-`HistoryFormat::NamespacedV1` to `Commit::new_with_format` **before**
-`sign_author`, or to `HistoryIndex::new_with_format`. The object writers
-use the selected format. Call `decode_commit_object` or
-`decode_history_index_object` **on that format** to read both layouts.
-Each decoded value retains its own format. `verify_author_signature` uses
-only that commit's transcript. Do not reuse an assertion across layouts.
-
-A well-formed but unrecognized triple yields `ObjectError::UnsupportedSchema`
-with the CID and full identity. Neither draft is durable.
+Use `Commit::new` or `HistoryIndex::new` for the
+[namespaced drafts](../../src/commit/format.rs). The author transcript
+binds the full commit prefix. Check `verify_author_signature` after
+object verification. When decoding an already verified entity, supply
+that object's CID: `ObjectError::UnsupportedSchema` reports the CID and
+the full unrecognized identity.
 
 The separate [public history examples](../../../../spec/vectors/candidate-public-history-v1/README.md)
-are offline tests, not a `HistoryFormat` option. They have no timestamp,
+are offline tests, not a runtime format option. They have no timestamp,
 author or signing transcript. The commit links just the data root;
 only an optional archive page requires its listed commits.
 
@@ -41,12 +36,10 @@ only an optional archive page requires its listed commits.
   `evaluate_head_freshness`. A stale head warrants a warning, not rejection.
 
 For [namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md),
-set `PolicyRecordParams.policy_version` to `PolicyVersion::NAMESPACED_V1`
+set `PolicyRecordParams.policy_schema` to `PolicySchema::V1`
 and start with `PolicyFormatSpec::NAMESPACED_V1_SHA256` or
-`NAMESPACED_V1_SHA512` for the next epoch. Use
-`CoreFormat::NamespacedV1.verify_policy_chain` to read either chain.
-The free function remains legacy-only. Never switch layouts within a
-chain. A valid future [schema pin](../../src/collection/id.rs) affects
+`NAMESPACED_V1_SHA512` for the next epoch.
+A valid future [schema pin](../../src/collection/id.rs) affects
 only the next epoch: `UnsupportedSchema` means the reader needs a decoder;
 `NonCanonicalSchema` means the successor violated a supported pin.
 Endorsements and heads remain separate messages.
@@ -54,9 +47,8 @@ Endorsements and heads remain separate messages.
 ## Conflicts
 
 - [`decode_head_target_object`](../../src/commit/format.rs) verifies a
-  public commit or access envelope without a key. Select supported
-  layouts independently for history and access. `HistoryFormat` is
-  the history API's name for `CoreFormat`. An envelope proves a binding,
+  public commit or access envelope without a key. Match the exact core
+  identity before reading either body. An envelope proves a binding,
   not permission or availability of the wrapped commit.
 - [Format errors](../../src/collection/error.rs) distinguish unsupported
   formats from encodings that violate the policy. Neither proves a fork.

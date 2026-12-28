@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use collective_object::{
     Cid, DecodedObject, ObjectEnvelope, ObjectError, ObjectRef, decode_envelope,
-    verify_and_decode_envelope,
+    decode_object_for_ref, verify_and_decode_envelope,
 };
 use collective_runtime::{
     BoxFuture, CancellationToken, DeterministicRng, DeterministicRngExt, DurationNs, Either,
@@ -287,10 +287,8 @@ impl Host {
     /// payload codec validation, `ObjectRef`/codec agreement, key-committing
     /// AEAD decryption, and bounded decompression).
     ///
-    /// The default requires the original draft serialization. With
-    /// [`crate::HostConfig::with_dag_node_format`] set to namespaced, select
-    /// the layout at each hop using [`DecodedObject::codec_header`].
-    /// Callers perform Step 6 entity deserialization and
+    /// Callers match the namespaced schema at each hop, perform Step 6
+    /// entity deserialization and
     /// [`DecodedObject::verify_required_links`] /
     /// [`DecodedObject::verify_required_refs`] on the returned
     /// [`ObjectReadOutcome::object`], or use [`Self::resolve_dag_path`] /
@@ -464,7 +462,7 @@ impl Host {
         reference: &ObjectRef,
         raw_bytes: &[u8],
     ) -> Result<DecodedObject, ObjectError> {
-        self.config.dag_node_format.decode_data_root(
+        decode_object_for_ref(
             reference,
             raw_bytes,
             &self.config.bounds,
