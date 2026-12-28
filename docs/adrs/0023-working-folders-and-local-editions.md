@@ -412,7 +412,7 @@ folder metadata.
 | Interrupted save or uncertain flush | On restart verify the recorded outcome: old edition with edits pending, or the complete new save with later edits pending. Check `status` and `history` before retrying. If indeterminate, block writes for recovery; never replay blindly. |
 
 This requires a
-[crash-tested persistent store](./0024-local-storage-and-crash-consistency.md)
+[crash-tested persistent store](./0025-local-storage-and-crash-consistency.md)
 with [at-rest protection](./0012-threat-model-and-privacy-goals.md) and
 approved durable object, filesystem and commit formats. An in-memory
 flush cannot make data survive a process exit. Apply

@@ -657,6 +657,7 @@ impl Future for ManualGateFuture {
 #[derive(Default)]
 struct ControllableStoreHooks {
     get_gates: BTreeMap<Cid, ManualGate>,
+    get_overrides: BTreeMap<Cid, Arc<[u8]>>,
     put_gates: BTreeMap<Cid, ManualGate>,
     flush_gates: VecDeque<ManualGate>,
     put_errors: BTreeMap<Cid, LocalStoreError>,
@@ -686,6 +687,11 @@ impl ControllableStore {
             .get_gates
             .insert(cid, gate.clone());
         gate
+    }
+
+    /// Bypass the memory store's own CID check for the next lookup.
+    pub(crate) fn override_get(&self, cid: Cid, bytes: Arc<[u8]>) {
+        self.hooks.lock().unwrap().get_overrides.insert(cid, bytes);
     }
 
     pub(crate) fn gate_put(&self, cid: Cid) -> ManualGate {
@@ -731,6 +737,9 @@ impl LocalStore for ControllableStore {
             let gate = self.hooks.lock().unwrap().get_gates.remove(cid);
             if let Some(gate) = gate {
                 gate.wait().await?;
+            }
+            if let Some(bytes) = self.hooks.lock().unwrap().get_overrides.remove(cid) {
+                return Ok(bytes);
             }
             self.inner.get_object(cid).await
         })

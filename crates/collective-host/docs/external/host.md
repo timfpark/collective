@@ -19,7 +19,12 @@ transport. `start` runs configured background work; `shutdown` cancels it.
 
 ## Choose a read
 
-- [`fetch_object_bytes`](../../src/host/read.rs) checks local storage first,
+- For **local-only** access, use [`Host::local_reader`](./commit.md#local-only-reads).
+  Its `fetch_object_bytes` and `read_object` perform the same checks as
+  below, but a miss returns `ReadError::UnavailableLocally` without any
+  peer lookup. Corrupt local data and unsupported formats remain errors
+  distinct from a miss.
+- [`Host::fetch_object_bytes`](../../src/host/read.rs) checks local storage first,
   then tries known peers. It verifies the bytes against the CID before
   parsing the envelope. `ReadError::UnavailableLocally` does not mean the
   object is missing from the DAG.

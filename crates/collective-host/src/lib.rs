@@ -22,7 +22,8 @@
 //!   local-first object writing and DAG root publishing (with optional
 //!   recipient-anonymous `AccessEnvelope` wrapping), local-first verified
 //!   object fetch/decode with deterministic peer failover and opportunistic
-//!   budget-aware caching, generic DAG path and subtree traversal helpers,
+//!   budget-aware caching, a strictly local [`Host::local_reader`] for saved
+//!   editions, generic DAG path and subtree traversal helpers,
 //!   Stage 2 root tracking/announcement/reconciliation/diagnostics,
 //!   [`Host::peer_handler`], and structured task startup/shutdown.
 //! - [`dag`]: schema-agnostic canonical draft [`DagNode`] tree container
@@ -147,7 +148,7 @@ pub use host::{
     AccessGrantBuilder, AccessGrantResolver, CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER,
     DEFAULT_RETRY_BACKOFF_BASE, DEFAULT_RETRY_BACKOFF_MAX, DagPathOutcome, DagPathStep,
     DagSubtreeBytesOutcome, DagSubtreeOutcome, DagTraversalError, DraftAccessGrantBuilder,
-    DraftAccessGrantResolver, FetchedObjectBytes, Host, HostCapabilities, HostConfig,
+    DraftAccessGrantResolver, FetchedObjectBytes, Host, HostCapabilities, HostConfig, LocalReader,
     ObjectEncryption, ObjectReadOutcome, PeerOrder, PublishAccessEnvelope, PublishError,
     PublishOptions, PublishedAccessEnvelope, PublishedBatch, PublishedDag, PublishedObject,
     ReadError, ReadHintContext, ReadPeerHints, ReadTelemetry, ResolvedAccessEnvelope,

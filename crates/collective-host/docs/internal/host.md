@@ -23,8 +23,14 @@ publish durable.
 ## Read session
 
 [`ReadState`](../../src/host/read.rs) shares telemetry, peer exclusions, and
-cache guards across a [traversal](../../src/host/traversal.rs). Run the
-reader callback before caching: `StepError::InvalidObject` blocks insertion.
+cache guards across a [traversal](../../src/host/traversal.rs). `LocalReader`
+starts each operation with local-only state. In `resolve_raw_object`, stop
+on a local miss **before** recovery, peer selection or hints. Never change
+the host's peer list to enforce this. The [local read tests](../../tests/host_orchestration/local_reads.rs)
+keep a complete peer available and count both hints and transport calls.
+
+Run the reader callback before caching: `StepError::InvalidObject` blocks
+insertion.
 Cache writes and the final durable flush take the gate separately. Respect
 outstanding shard reservations when checking available space.
 

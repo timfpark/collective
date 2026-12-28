@@ -497,8 +497,7 @@ impl Host {
         cid: &Cid,
     ) -> Result<HistoryIndexReadOutcome, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.read_history_index_inner(cid, true, &cancel, &mut ReadState::default())
-            .await
+        self.read_history_index_inner(cid, &cancel).await
     }
 
     /// Local-first verified [`HistoryIndex`] read bound to both
@@ -515,8 +514,7 @@ impl Host {
     ) -> Result<HistoryIndexReadOutcome, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.read_history_index_inner(cid, true, &cancel, &mut ReadState::default())
-            .await
+        self.read_history_index_inner(cid, &cancel).await
     }
 
     /// Deterministic, bounded, cycle-safe (`BTreeSet<Cid>`) traversal of a
@@ -561,14 +559,13 @@ impl Host {
     async fn read_history_index_inner(
         &self,
         cid: &Cid,
-        allow_remote_fetch: bool,
         cancel: &ReadCancel,
-        state: &mut ReadState,
     ) -> Result<HistoryIndexReadOutcome, ReadError> {
+        let mut state = ReadState::default();
         let index = self
-            .load_history_index_page(cid, allow_remote_fetch, cancel, state)
+            .load_history_index_page(cid, cancel, &mut state)
             .await?;
-        self.flush_cached_reads(cid, cancel, state).await?;
+        self.flush_cached_reads(cid, cancel, &state).await?;
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
@@ -584,12 +581,11 @@ impl Host {
     async fn load_history_index_page(
         &self,
         cid: &Cid,
-        allow_remote_fetch: bool,
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<HistoryIndex, ReadError> {
         let (_, index) = self
-            .load_history_object(cid, allow_remote_fetch, cancel, state, |raw| {
+            .load_history_object(cid, cancel, state, |raw| {
                 self.config.history_format.decode_history_index_object(
                     cid,
                     raw,
@@ -608,7 +604,7 @@ impl Host {
         options: &HistoryIndexWalkOptions,
         cancel: &ReadCancel,
     ) -> Result<HistoryIndexWalk, ReadError> {
-        let mut state = ReadState::default();
+        let mut state = ReadState::for_history_walk(options.allow_remote_fetch);
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
@@ -637,10 +633,7 @@ impl Host {
                 break;
             }
             let is_head = pages.is_empty();
-            let index = match self
-                .load_history_index_page(&cid, options.allow_remote_fetch, cancel, &mut state)
-                .await
-            {
+            let index = match self.load_history_index_page(&cid, cancel, &mut state).await {
                 Ok(index) => index,
                 Err(err) if !is_head => match err {
                     ReadError::UnavailableLocally { .. } => {
