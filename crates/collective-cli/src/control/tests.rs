@@ -62,7 +62,7 @@ const PROBE: u8 = 7;
 
 async fn with_server(clients: impl AsyncFnOnce(&Path)) {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0, false).await.unwrap();
+    let server = Server::bind(&dir.0).unwrap();
     let calls = Cell::new(0);
     let probe = async |request: Request<'_>| {
         let body = match request {
@@ -116,9 +116,7 @@ async fn independent_connections_reach_one_private_owner_until_shutdown() {
             request(dir, PROBE, &[0, 255]).await.unwrap(),
             Ok(vec![1, 0, 255])
         );
-        assert!(
-            matches!(Server::bind(dir, false).await, Err(e) if e.kind() == ErrorKind::AddrInUse)
-        );
+        assert!(matches!(Server::bind(dir), Err(e) if e.kind() == ErrorKind::AddrInUse));
         assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![2]));
     })
     .await;
@@ -180,7 +178,7 @@ async fn disconnect_and_incomplete_request_do_not_strand_the_listener() {
 #[tokio::test]
 async fn missing_or_invalid_reply_is_not_success() {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0, false).await.unwrap();
+    let server = Server::bind(&dir.0).unwrap();
     let bad_reply = async {
         let (mut stream, _) = server.listener.accept().await.unwrap();
         read_frame(&mut stream).await.unwrap();
@@ -237,7 +235,7 @@ async fn file_bytes_require_a_bounded_length_and_a_complete_success_receipt() {
 #[tokio::test]
 async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
     let dir = PrivateDir::new();
-    let server = Server::bind(&dir.0, false).await.unwrap();
+    let server = Server::bind(&dir.0).unwrap();
     let (stop, stopped) = oneshot::channel();
     let stop = Cell::new(Some(stop));
     let handler = async |request: Request<'_>| {
@@ -266,7 +264,7 @@ async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
     assert_eq!(stopped.unwrap(), Ok(vec![]));
     assert!(reply.is_err());
     assert!(!dir.0.join(NAME).exists());
-    drop(Server::bind(&dir.0, false).await.unwrap());
+    drop(Server::bind(&dir.0).unwrap());
     assert!(!dir.0.join(NAME).exists());
 }
 
@@ -300,36 +298,76 @@ async fn dropping_the_account_gate_releases_its_lock() {
 }
 
 #[tokio::test]
-async fn only_an_exclusive_binder_can_recover_a_refused_private_socket() {
+async fn recovery_requires_exclusive_access_and_a_refusal_but_never_binds() {
     let dir = PrivateDir::new();
-    let path = dir.0.join(NAME);
+    let gate = crate::session::account_lock(&dir.0, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = dir.0.join("host");
+    let mut contender = directory(&owner, true).unwrap().unwrap();
+    let path = owner.join(NAME);
     let other = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    assert_unlocked_after(&dir.0, async {
-        assert!(
-            matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse)
+    assert_unlocked_after(&owner, async {
+        let Endpoint::Unleased(socket) = probe(&owner).unwrap() else {
+            panic!("expected unleased socket");
+        };
+        assert!(!contender.try_lock().unwrap());
+        assert_eq!(
+            socket.recover_stale(&gate).await.unwrap_err().kind(),
+            ErrorKind::AddrInUse
         );
     })
     .await;
     drop(other);
-    assert!(request(&dir.0, PROBE, &[]).await.is_err());
-    let mut lease = directory(&dir.0, false).unwrap().unwrap();
-    assert!(lease.try_lock().unwrap());
-    assert!(matches!(Server::bind(&dir.0, true).await, Err(e) if e.kind() == ErrorKind::AddrInUse));
+    assert!(Server::bind(&owner).is_err());
     assert!(path.exists());
-    drop(lease);
-    assert!(Server::bind(&dir.0, false).await.is_err());
-    assert!(path.exists());
-    drop(Server::bind(&dir.0, true).await.unwrap());
+    let Endpoint::Unleased(socket) = probe(&owner).unwrap() else {
+        panic!("expected unleased socket");
+    };
+    socket.recover_stale(&gate).await.unwrap();
     assert!(!path.exists());
+    assert!(contender.try_lock().unwrap());
+}
+
+#[tokio::test]
+async fn refusal_does_not_authorize_removing_a_replacement() {
+    for replace_dir in [false, true] {
+        let dir = PrivateDir::new();
+        let gate = crate::session::account_lock(&dir.0, false)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = dir.0.join("host");
+        directory(&owner, true).unwrap().unwrap();
+        let path = owner.join(NAME);
+        let stale = || {
+            drop(UnixListener::bind(&path).unwrap());
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        };
+        stale();
+        let Endpoint::Unleased(socket) = probe(&owner).unwrap() else {
+            panic!("expected unleased socket");
+        };
+        let saved = dir.0.join("saved");
+        if replace_dir {
+            fs::rename(&owner, &saved).unwrap();
+            directory(&owner, true).unwrap().unwrap();
+            fs::rename(saved.join(NAME), &path).unwrap();
+        } else {
+            fs::rename(&path, &saved).unwrap();
+            stale();
+        }
+        assert!(socket.recover_stale(&gate).await.is_err());
+        assert!(path.exists());
+    }
 }
 
 #[tokio::test]
 async fn both_sides_refuse_unsafe_locations_without_repairing_or_removing_them() {
     async fn denied(dir: &Path) {
-        assert!(
-            matches!(Server::bind(dir, false).await, Err(e) if e.kind() == ErrorKind::PermissionDenied)
-        );
+        assert!(matches!(Server::bind(dir), Err(e) if e.kind() == ErrorKind::PermissionDenied));
         assert_eq!(
             request(dir, PROBE, &[]).await.unwrap_err().kind(),
             ErrorKind::PermissionDenied
@@ -364,7 +402,7 @@ async fn shutdown_never_unlinks_a_replacement_socket() {
     let dir = PrivateDir::new();
     let path = dir.0.join(NAME);
     assert_unlocked_after(&dir.0, async {
-        let server = Server::bind(&dir.0, false).await.unwrap();
+        let server = Server::bind(&dir.0).unwrap();
         fs::rename(&path, dir.0.join("original")).unwrap();
         let _other = UnixListener::bind(&path).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();

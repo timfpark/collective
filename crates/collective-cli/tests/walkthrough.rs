@@ -128,6 +128,43 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
 }
 
 #[test]
+fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
+    let (mut publisher, mut serve) = publish("c");
+    let (root, address) = published_link(&publisher.copy_link(&mut serve));
+    drop(serve); // Kill the owner without running its cleanup.
+    peer::assert_closed(address);
+    for args in [&["status"][..], &["stop"], &["host"], &["serve", "town"]] {
+        publisher
+            .run(args)
+            .fails(1, "UNKNOWN: check the owning terminal");
+        publisher.private_socket("share");
+    }
+    for args in [
+        &["status", "--recover-stale"][..],
+        &["stop", "--recover-stale", "--recover-stale"],
+        &["stop", "--recover-stale", "extra"],
+    ] {
+        publisher.run(args).fails(2, "additional arguments");
+        publisher.private_socket("share");
+    }
+    for _ in 0..2 {
+        let (out, err) = publisher.run(&["stop", "--recover-stale"]).finish();
+        assert_eq!(out, "Stopped. No peer listener. No automatic start.\n");
+        assert!(err.is_empty());
+        publisher.released("share");
+    }
+    let mut restart = publisher.run(&["serve", "town"]);
+    read_through(&mut restart.stderr, "[y/N] ");
+    assert_eq!(peer::network_sockets(restart.child.id()), 0);
+    publisher.enter(&mut restart, "y");
+    let (fresh, address) = published_link(&publisher.copy_link(&mut restart));
+    assert_eq!(fresh, root);
+    publisher.stop("share", restart);
+    peer::assert_closed(address);
+    publisher.uninstall("share");
+}
+
+#[test]
 fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_share() {
     let (mut publisher, mut source) = publish("d");
     let (root, upstream) = published_link(&publisher.copy_link(&mut source));

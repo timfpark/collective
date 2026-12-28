@@ -10,7 +10,7 @@ use std::fs::{self, Permissions};
 use std::future::pending;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{self, Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use super::*;
 use crate::control::PrivateDir;
 
 const WAIT: Duration = Duration::from_secs(6);
+const RECOVER: &str = "stop --recover-stale";
 const PRIVATE: &[u8] = b"not-for-display/path collective://public/cid?peer=127.0.0.1:1234";
 const REJECT: &[u8] = b"not-for-display: unconfirmed";
 
@@ -313,7 +314,7 @@ fn unknown(client: Running) {
 #[test]
 fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     let dir = PrivateDir::new();
-    for command in ["status", "stop"] {
+    for command in ["status", "stop", RECOVER] {
         assert!(dir.ok(command).starts_with("Stopped."));
         assert!(!dir.0.join("a").exists());
     }
@@ -530,26 +531,28 @@ fn racing_a_host_and_reader_never_splits_ownership() {
     }
 }
 
+async fn receive_stop(server: &crate::control::Server) -> crate::control::StopReply {
+    tokio::time::timeout(
+        WAIT,
+        server.serve(async |request| {
+            assert!(matches!(request, Request::Command(STOP, [0])));
+            Ok(Response::Stop)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
 #[tokio::test]
 async fn stop_requires_both_an_acknowledgement_and_endpoint_release() {
     for reply_only in [false, true] {
         let dir = PrivateDir::new();
         let root = dir.0.join("a");
         crate::control::directory(&root, true).unwrap().unwrap();
-        let server = crate::control::Server::bind(&root.join("host"), false)
-            .await
-            .unwrap();
+        let server = crate::control::Server::bind(&root.join("host")).unwrap();
         let client = dir.spawn("stop");
-        let reply = tokio::time::timeout(
-            WAIT,
-            server.serve(async |request| {
-                assert!(matches!(request, Request::Command(STOP, [0])));
-                Ok(Response::Stop)
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let reply = receive_stop(&server).await;
         if reply_only {
             reply.acknowledge().await.unwrap();
             unknown(client);
@@ -559,6 +562,29 @@ async fn stop_requires_both_an_acknowledgement_and_endpoint_release() {
             drop(reply);
             unknown(client);
         }
+    }
+}
+
+#[tokio::test]
+async fn recovery_never_retries_a_live_stop_against_a_replacement_even_on_timeout() {
+    for acknowledge in [true, false] {
+        let dir = PrivateDir::new();
+        let root = dir.0.join("a");
+        let mut gate = crate::control::directory(&root, true).unwrap().unwrap();
+        let server = crate::control::Server::bind(&root.join("host")).unwrap();
+        let client = dir.spawn(RECOVER);
+        let reply = receive_stop(&server).await;
+        assert!(!gate.try_lock().unwrap());
+        server.close().unwrap();
+
+        let path = root.join("host/control.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        if acknowledge {
+            reply.acknowledge().await.unwrap();
+        }
+        unknown(client);
+        assert!(path.exists());
     }
 }
 
@@ -573,9 +599,7 @@ async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
         } else {
             (Owner::Standalone(Role::Reader), "reader")
         };
-        let server = crate::control::Server::bind(&root.join(name), false)
-            .await
-            .unwrap();
+        let server = crate::control::Server::bind(&root.join(name)).unwrap();
         let sessions = Sessions::new(owner, Fixtures).unwrap();
         sessions
             .activate(Role::Reader, PRIVATE, None)
@@ -619,15 +643,37 @@ fn a_role_flag_without_checked_details_is_not_a_status_report() {
 }
 
 #[test]
-fn a_stale_reader_cannot_prevent_stopping_a_reachable_share() {
-    let dir = PrivateDir::new();
-    let reader = dir.spawn("reader");
-    dir.wait_status("Reader: joined");
-    let share = dir.spawn("share");
-    dir.wait_status("Serving: 1 snapshot");
-    drop(reader);
-    unknown(dir.spawn("stop"));
-    share.finish(0);
+fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
+    for (command, unsafe_host) in [("stop", false), (RECOVER, false), (RECOVER, true)] {
+        let dir = PrivateDir::new();
+        let reader = dir.spawn("reader");
+        dir.wait_status("Reader: joined");
+        let share = dir.spawn("share");
+        dir.wait_status("Serving: 1 snapshot");
+        drop(reader);
+        let host = dir.0.join("a/host");
+        if unsafe_host {
+            crate::control::directory(&host, true).unwrap().unwrap();
+            fs::write(host.join("control.sock"), b"keep").unwrap();
+        }
+        if command == "stop" || unsafe_host {
+            unknown(dir.spawn(command));
+        } else {
+            assert_eq!(
+                dir.ok(command),
+                "Stopped. No peer listener. No automatic start.\n"
+            );
+        }
+        assert_eq!(
+            dir.0.join("a/reader/control.sock").exists(),
+            command == "stop"
+        );
+        assert!(!dir.0.join("a/share/control.sock").exists());
+        share.finish(0);
+        if unsafe_host {
+            assert_eq!(fs::read(host.join("control.sock")).unwrap(), b"keep");
+        }
+    }
 }
 
 #[test]
@@ -643,13 +689,49 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
         }
     };
     uncertain();
+    unknown(dir.spawn(RECOVER));
     fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     fs::rename(&path, dir.0.join("saved")).unwrap();
     uncertain();
+    unknown(dir.spawn(RECOVER));
     fs::rename(dir.0.join("saved"), &path).unwrap();
     drop(host); // abrupt exit, leaving a refused socket but no lease
     uncertain();
     assert!(path.exists());
     assert!(!dir.0.join("a/reader").exists());
     assert!(!dir.0.join("a/share").exists());
+}
+
+#[test]
+fn recovery_does_not_remove_leased_linked_or_non_private_crash_leftovers() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    drop(host);
+    let owner = dir.0.join("a/host");
+    let path = owner.join("control.sock");
+    let mut lease = crate::control::directory(&owner, false).unwrap().unwrap();
+    assert!(lease.try_lock().unwrap());
+    unknown(dir.spawn(RECOVER));
+    drop(lease);
+
+    let alias = dir.0.join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    unknown(dir.spawn(RECOVER));
+    fs::remove_file(&alias).unwrap();
+    fs::rename(&path, &alias).unwrap();
+    symlink(&alias, &path).unwrap();
+    unknown(dir.spawn(RECOVER));
+    assert!(path.is_symlink());
+    fs::rename(&alias, &path).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
+    unknown(dir.spawn(RECOVER));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o660
+    );
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&owner, Permissions::from_mode(0o750)).unwrap();
+    unknown(dir.spawn(RECOVER));
+    assert!(path.exists());
 }

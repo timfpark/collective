@@ -69,7 +69,7 @@ pub(super) enum Operation<'a> {
     Serve(PathBuf),
     Unserve,
     Status,
-    Stop,
+    Stop { recover_stale: bool },
 }
 
 #[derive(Debug)]
