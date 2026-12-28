@@ -171,6 +171,9 @@ objects (9,644 bytes) respectively.
 
 ## Process memory
 
+Use the [local benchmark](./filesystem-benchmark.md) for CPU, process memory
+and temporary I/O on these same catalogs without running a network trial.
+
 Measure maximum resident set size (RSS) separately from replayable JSON.
 For example, in zsh on macOS after the release build:
 

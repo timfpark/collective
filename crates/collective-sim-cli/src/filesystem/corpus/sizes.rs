@@ -141,7 +141,7 @@ pub(super) fn new_inline_bytes(prior: Option<&Graph>, graph: &Graph) -> Result<u
     Ok(bytes)
 }
 
-fn profiles() -> Result<Vec<Profile>, Error> {
+pub(super) fn profiles() -> Result<Vec<Profile>, Error> {
     let mut profiles = Vec::new();
     for base in chunks::policies()? {
         for target in [WINDOW, MIB / 4, MIB / 2, MIB] {

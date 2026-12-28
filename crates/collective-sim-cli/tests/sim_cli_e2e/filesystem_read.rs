@@ -60,6 +60,151 @@ fn run_report(command: &str, args: &[&str]) -> String {
     fs::read_to_string(&output).unwrap()
 }
 
+fn benchmark(case: &str, layout: &str) -> TestJson {
+    let report = run_report(
+        "filesystem-benchmark",
+        &[
+            "--case",
+            case,
+            "--layout",
+            layout,
+            "--hardware=test host",
+            "--rustc=test",
+            "--repeats=3",
+        ],
+    );
+    TestJson::parse_and_assert_canonical_key_order(&report)
+}
+
+#[test]
+#[ignore = "opt-in FSX-12 real CPU and temporary I/O; no timing thresholds"]
+fn filesystem_benchmark_replays_the_file_controls_and_verified_access_sizes() {
+    for (case, layout) in [("sizes", "fixed-64"), ("trees", "anchored")] {
+        let local = benchmark(case, layout);
+        let run = local.obj();
+        let reference = run_report("filesystem-experiment", &["--case", case, "--seeds=1000"]);
+        let simulation = TestJson::parse_and_assert_canonical_key_order(&reference);
+        assert_eq!(run["fixture_sha256"], simulation.obj()["fixture_sha256"]);
+        let arm = simulation.obj()["layouts"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .find(|arm| {
+                let control = arm["control"].obj();
+                control[if case == "sizes" { "profile" } else { "policy" }] == run["policy"]
+            })
+            .unwrap();
+        let results = run["results"].obj();
+        let checkpoints = results["checkpoints"].arr();
+        let control = arm["control"].obj()["checkpoints"].arr();
+        assert_eq!(checkpoints.len(), control.len());
+        for (row, original) in checkpoints.iter().zip(control) {
+            let row = row.obj();
+            assert_eq!(row["status"], original.obj()["status"]);
+            if row["status"].as_str() == "unsupported" {
+                assert!(!row.contains_key("fresh_build"));
+                continue;
+            }
+            for key in ["root_cid", "reachable_sha256"] {
+                assert_eq!(row[key], original.obj()[key]);
+            }
+            if row["id"].as_str() == "insert" {
+                let edit = row["incremental_edit"].obj();
+                assert_eq!(edit["measurement"].obj()["samples"].arr().len(), 3);
+            }
+        }
+        let direct = arm["profiles"].obj()["direct"].obj();
+        let simulated = direct["runs"].arr()[0].obj()["operations"].arr();
+        let proxies = run["disk_proxies"].arr();
+        let requests = results["requests"].arr();
+        assert_eq!(requests.len() * 4, simulated.len());
+        for (i, request) in requests.iter().map(TestJson::obj).enumerate() {
+            let cold = simulated[i * 4].obj();
+            assert_eq!(request["verified"], cold["verified"]);
+            if request["verified"].as_bool() {
+                let index = request["costs"].obj()["lookup_proxy"].as_u64();
+                let costs = cold["observation"].obj()["costs"].obj();
+                assert_eq!(proxies[index as usize].obj()["bytes"], costs["reply_bytes"]);
+            } else {
+                assert!(request["costs"].is_null());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-12 real CPU and temporary I/O; no timing thresholds"]
+fn filesystem_benchmark_matches_directory_probes_and_leaves_no_scratch_files() {
+    let temp = TempTestDir::new("local-benchmark");
+    let path = temp.path("report.json");
+    let run = || {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .env("TMPDIR", temp.path(""))
+            .args([
+                "filesystem-benchmark",
+                "--case=quick",
+                "--layout=prefix",
+                "--repeats=3",
+                "--hardware=test host",
+                "--rustc=test",
+                "--output",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert_compare_succeeded("filesystem-benchmark", &run());
+    let text = fs::read_to_string(&path).unwrap();
+    let local = TestJson::parse_and_assert_canonical_key_order(&text);
+    let reference = run_report("directory-experiment", &["--layout=prefix", "--seeds=1000"]);
+    let simulation = TestJson::parse_and_assert_canonical_key_order(&reference);
+    let report = local.obj();
+    assert_eq!(report["fixture_sha256"], simulation.obj()["fixture_sha256"]);
+    let rows = report["results"].obj()["catalogs"].arr();
+    assert_eq!(rows.len(), simulation.obj()["catalogs"].arr().len());
+    for (local, catalog) in rows.iter().zip(simulation.obj()["catalogs"].arr()) {
+        let local = local.obj();
+        let layout = catalog.obj()["layouts"].obj()["prefix"].obj();
+        assert_eq!(
+            local["reachable_sha256"],
+            layout["history"].obj()["reachable_sha256"]
+        );
+        for network in ["direct", "tor"] {
+            let profile = layout["profiles"].obj()[network].obj();
+            assert_eq!(
+                profile["link_profile_sha256"],
+                report["simulation_profiles"].obj()[network].obj()["link_profile_sha256"]
+            );
+            let simulated = profile["runs"].arr()[0].obj()["operations"].arr();
+            assert_eq!(local["operations"].arr().len() * 2, simulated.len());
+            for (i, op) in local["operations"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .enumerate()
+            {
+                assert_eq!(
+                    op["lookup_cids_sha256"],
+                    simulated[i * 2].obj()["lookup_cids_sha256"]
+                );
+            }
+        }
+    }
+    for proxy in report["disk_proxies"].arr().iter().map(TestJson::obj) {
+        for operation in ["read", "write", "sync_all"] {
+            assert_eq!(proxy[operation].obj()["samples"].arr().len(), 3);
+        }
+    }
+    assert_eq!(
+        run().status.code(),
+        Some(1),
+        "must not overwrite an existing file"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    assert_eq!(fs::read_dir(temp.path("")).unwrap().count(), 1);
+}
+
 #[test]
 fn filesystem_read_replays_and_reports_only_the_verified_path() {
     let text = run_report("filesystem-read", &[]);

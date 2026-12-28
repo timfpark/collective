@@ -37,7 +37,9 @@ keeps the data leaves fixed across layouts. The
 [directory experiment](./docs/external/directory-experiment.md) compares
 flat, ordered and hash-prefix catalogs without opening any files. The
 [filesystem shard experiment](./docs/external/filesystem-shards.md) measures
-how many bytes and how much time it takes to preserve those edits.
+how many bytes and how much time it takes to preserve those edits. A
+separate [local benchmark](./docs/external/filesystem-benchmark.md) checks
+CPU, memory and temporary I/O costs that virtual time cannot measure.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

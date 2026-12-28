@@ -58,7 +58,8 @@ Per-seed and profile summaries group attempts by phase and operation.
 Nearest-rank p50 and p95 latency use verified successes only. They are
 censored below 50% and 95% success respectively, and `null` without
 completions. Local verification can take zero virtual time: the simulator
-does not model CPU or disk costs.
+does not model CPU or disk costs. Use the [local benchmark](./filesystem-benchmark.md)
+to cross-check the sizing and file index layouts on real hardware.
 
 - `lookup_cids` includes local hits. `requested_cids` includes every
   `GetObject` attempt, including retries. `round_trips` counts completed

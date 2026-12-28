@@ -194,6 +194,27 @@ name sort to the first window, including when all pages are cached.
 The [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) compare
 the paired controls against the unchanged default run.
 
+## Check costs outside the virtual clock
+
+The opt-in [local benchmark](../external/filesystem-benchmark.md) runs
+[one policy per process](../../src/filesystem/corpus/benchmark.rs).
+Keep the [process counters](../../src/filesystem/corpus/benchmark/measure.rs)
+out of all fixture, control and replay hashes. The [file replay](../../src/filesystem/corpus/benchmark/files.rs)
+branches from the last checked edit, not the fresh comparison. The
+[catalog replay](../../src/filesystem/corpus/directories/benchmark.rs)
+shares `Probe::run` and `Probe::verify` with the simulator. Check the warmup
+and every sample before reporting. Only logical source data and independent
+buffers sized by access lengths reach [temporary files](../../src/filesystem/corpus/benchmark/disk.rs).
+
+Run the [cross-checks](../../tests/sim_cli_e2e/filesystem_read.rs) explicitly
+without hardware thresholds:
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --bin collective-sim-cli --test sim_cli_e2e benchmark \
+  -- --include-ignored --test-threads=1
+```
+
 ## Follow a shard experiment
 
 - [`experiment`](../../src/experiment/mod.rs) uses the suite loader and

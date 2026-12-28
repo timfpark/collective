@@ -1,6 +1,7 @@
 //! FSX-09/10. Freeze directory-only questions and their answers before choosing
 //! a layout. A hit asks for a named reference, not the file's length or body.
 
+pub(super) mod benchmark;
 pub(super) mod history;
 mod network;
 
@@ -10,10 +11,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use collective_fs::draft::catalog::{Edit, FANOUT, Layout, MAX_HEIGHT, PAGE_SIZE, Work};
-use collective_fs::draft::directory::DirectoryEntry;
-use collective_object::{Cid, ObjectRef};
+use collective_fs::draft::catalog::{Edit, FANOUT, Layout, MAX_HEIGHT, PAGE_SIZE, Reader, Work};
+use collective_fs::draft::directory::{DirectoryEntry, EntryKind};
+use collective_object::{Cid, EncodedObject, ObjectRef};
 use collective_transport::DEFAULT_CALL_TIMEOUT;
+use sha2::{Digest, Sha256};
 
 use super::graph::{Graph, Objects, Profile};
 use super::logical::{hash_name, split};
@@ -71,7 +73,65 @@ struct Probe {
     goal: Goal,
 }
 
+enum Reply {
+    Lookup(Option<DirectoryEntry>),
+    List(Answer),
+    Edit(Vec<EncodedObject>),
+}
+
 impl Probe {
+    fn root(&self, data: &Publication) -> ObjectRef {
+        match &self.goal {
+            Goal::Edit(update) => update.before.clone(),
+            _ => data.root.clone(),
+        }
+    }
+
+    async fn run<F, E>(&self, reader: &mut Reader<F>) -> Result<Reply, Error>
+    where
+        F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        Ok(match &self.goal {
+            Goal::Lookup(_) => Reply::Lookup(reader.lookup(&self.path).await?),
+            Goal::List { first, .. } => {
+                let mut cursor = reader.list(&self.path).await?;
+                let mut count = 0;
+                let mut hash = Sha256::new();
+                while let Some(window) = cursor.next().await? {
+                    for entry in window {
+                        hash_name(&mut hash, &entry.name, entry.kind == EntryKind::Directory);
+                        count += 1;
+                    }
+                    if *first {
+                        break;
+                    }
+                }
+                Reply::List(Answer::Listing(count, format!("{:x}", hash.finalize())))
+            }
+            Goal::Edit(update) => Reply::Edit(reader.edit(&self.path, update.edit.clone()).await?),
+        })
+    }
+
+    fn verify(&self, data: &Publication, reply: &Reply) -> Result<(), Error> {
+        let verified = match (&self.goal, reply) {
+            (Goal::Lookup(expected), Reply::Lookup(actual)) => expected == actual,
+            (Goal::List { expected, .. }, Reply::List(actual)) => expected == actual,
+            (Goal::Edit(update), Reply::Edit(batch)) => {
+                batch.len() == update.encoded.len()
+                    && batch.iter().zip(&update.encoded).all(|(page, cid)| {
+                        page.cid() == cid
+                            && data.pages.get(cid).map(AsRef::as_ref) == Some(page.raw_bytes())
+                    })
+            }
+            _ => false,
+        };
+        if !verified {
+            return Err(format!("incorrect {} at '{}'", self.operation(), self.path).into());
+        }
+        Ok(())
+    }
+
     fn operation(&self) -> &'static str {
         match &self.goal {
             Goal::Lookup(Some(_)) => "hit",
@@ -182,7 +242,7 @@ impl<'a> Catalog<'a> {
                 layouts.insert(name.into(), limit.report(self.id, text)?);
                 continue;
             }
-            let (publication, gate) = ready(history::check(self, layout))
+            let (publication, gate, _) = ready(history::check(self, layout))
                 .map_err(|e| format!("{} {name}: {e}; comparison-only, ineligible", self.id))?;
             let profiles = network::measure(Arc::new(publication), seeds, text)?;
             layouts.insert(
@@ -242,6 +302,47 @@ fn work_json(layout: Layout, w: Work) -> Json {
     )
 }
 
+fn catalogs(
+    case: Case,
+    workload: &Workload,
+    mut visit: impl FnMut(Catalog<'_>) -> Result<Json, Error>,
+) -> Result<Vec<Json>, Error> {
+    let mut catalogs = Vec::new();
+    for (i, checkpoint) in workload.checkpoints.iter().enumerate() {
+        let image = &checkpoint.image;
+        if matches!(image, Image::Catalog(_)) {
+            let hit = workload
+                .requests
+                .iter()
+                .find(|r| r.target == i && matches!(r.expected, Answer::File(_)))
+                .ok_or("catalog lacks a seeded hit")?;
+            catalogs.push(visit(Catalog::new(
+                checkpoint.id,
+                "",
+                image,
+                Some(&hit.path),
+                "item-missing",
+            )?)?);
+        } else if checkpoint.id == "pages" {
+            for (id, path, hit) in [("empty", "empty", None), ("deep", DEEP, Some("leaf.txt"))] {
+                catalogs.push(visit(Catalog::new(id, path, image, hit, "missing")?)?);
+            }
+        }
+    }
+    if case == Case::Quick {
+        let image = skewed()?;
+        let last = format!("{}063", "s".repeat(252));
+        catalogs.push(visit(Catalog::new(
+            "skewed",
+            SKEWED,
+            &image,
+            Some(&last),
+            "a",
+        )?)?);
+    }
+    Ok(catalogs)
+}
+
 pub(crate) fn execute(
     case: Case,
     layouts: &[Layout],
@@ -256,36 +357,7 @@ pub(crate) fn execute(
         profile operation phase p50_ms p95_ms round_trips wire_bytes metadata_bytes rewritten_objects rewritten_bytes\n",
         case.name()
     );
-    let mut catalogs = Vec::new();
-    for (i, checkpoint) in workload.checkpoints.iter().enumerate() {
-        let image = &checkpoint.image;
-        if matches!(image, Image::Catalog(_)) {
-            let hit = workload
-                .requests
-                .iter()
-                .find(|r| r.target == i && matches!(r.expected, Answer::File(_)))
-                .ok_or("catalog lacks a seeded hit")?;
-            catalogs.push(
-                Catalog::new(checkpoint.id, "", image, Some(&hit.path), "item-missing")?
-                    .report(layouts, seeds, &mut text)?,
-            );
-        } else if checkpoint.id == "pages" {
-            for (id, path, hit) in [("empty", "empty", None), ("deep", DEEP, Some("leaf.txt"))] {
-                catalogs.push(
-                    Catalog::new(id, path, image, hit, "missing")?
-                        .report(layouts, seeds, &mut text)?,
-                );
-            }
-        }
-    }
-    if case == Case::Quick {
-        let image = skewed()?;
-        let last = format!("{}063", "s".repeat(252));
-        catalogs.push(
-            Catalog::new("skewed", SKEWED, &image, Some(&last), "a")?
-                .report(layouts, seeds, &mut text)?,
-        );
-    }
+    let catalogs = catalogs(case, &workload, |c| c.report(layouts, seeds, &mut text))?;
     if let Some(path) = output {
         let report = object([
             ("schema_version", Json::uint(1)),

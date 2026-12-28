@@ -24,6 +24,10 @@ collective-sim = { path = "../collective-sim" }
 collective-storage = { path = "../collective-storage" }
 collective-transport = { path = "../collective-transport" }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nix = { workspace = true, features = ["resource"] }
 
 [lints]
 workspace = true

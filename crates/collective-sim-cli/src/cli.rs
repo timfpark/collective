@@ -14,6 +14,7 @@ use collective_fs::draft::catalog::Layout;
 use crate::bootstrap::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::Case;
+use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
@@ -40,6 +41,7 @@ pub enum CliCommand {
         case: Case,
         output: Option<PathBuf>,
     },
+    FilesystemBenchmark(Benchmark),
     FilesystemExperiment {
         case: Case,
         seeds: Vec<u64>,
@@ -205,6 +207,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees>] [--output <json>]\n  \
+     collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered|prefix|all>] [--seeds <list>] [--output <json>]\n  \
@@ -236,6 +239,11 @@ pub fn usage_text() -> &'static str {
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
+       filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
+       --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix\n  \
+                                  sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \
+       --hardware <description>   Public CPU, RAM and temporary storage description (benchmark only)\n  \
+       --rustc <version>          Compiler version used for this build (benchmark only)\n  \
        --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
@@ -312,6 +320,7 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
+        "filesystem-benchmark" => Benchmark::parse(&items[1..]),
         "bootstrap-experiment"
             if matches!(items.get(1).map(String::as_str), Some("full" | "holdout")) =>
         {
@@ -330,7 +339,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
