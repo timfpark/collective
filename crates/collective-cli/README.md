@@ -24,8 +24,9 @@ coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
 
 The [working-folder model](./docs/internal/README.md#working-folders)
-checks local bindings and exclusions in memory. No preview command uses
-it or saves editions.
+checks local bindings, compares a whole folder with a verified local
+edition and rechecks the reviewed snapshot. It's read-only and in memory.
+No preview command uses it or saves editions.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

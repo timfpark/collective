@@ -23,7 +23,8 @@ when adding commands.
 The [working-folder registry](../../src/working_folder.rs) models
 [ADR 0023](../../../../docs/adrs/0023-working-folders-and-local-editions.md#which-folder-and-which-changes)
 on Linux and macOS. It's an injected, in-memory registry, not the session
-registry. No command, folder scan or saved history yet.
+registry. The [review](../../src/working_folder/review.rs) is read-only.
+No working-folder commands or persistent history yet.
 
 - Capture `Directory::current()` in the caller. Keep a directory handle
   and recheck the device and inode at the resolved location without following
@@ -38,11 +39,33 @@ registry. No command, folder scan or saved history yet.
   names and directory handles. The [fixtures](../../src/working_folder/tests.rs)
   exercise moves, replacements, link swaps and fixed boundaries.
 
-For future saved editions, pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
-(`let local = host.local_reader_with_cancel(token)`) instead of the
-network-capable host. The [in-memory example](../../tests/local_editions.rs)
-uses `HistoryFormat::NamespacedV1` for draft filesystem roots. It adds
-no commands or disk storage.
+### Reviewing the whole folder
+
+1. Load the [base](../../src/working_folder/review/base.rs) with
+   `Base::read` and `host.local_reader_with_cancel(token.clone())`.
+   Verify the saved commit and every directory, file and data part locally,
+   even for a proposed deletion. Only use `Base::empty()` when there has
+   never been an edition, not after a failed read.
+2. `Registry::review` resolves the caller and runs the bounded
+   [importer](#local-directory-import) from the registered root. Check
+   names, collisions and links **before** skipping excluded subtrees.
+   A saved entry at an exclusion boundary means the base and binding
+   disagree: stop rather than silently dropping or including it.
+   Only a complete scan can propose removals. The report lists changes
+   by root-relative path, with short text comparisons, file sizes and a
+   separate list of fixed exclusions.
+3. Drop the review to decline. At confirmation, supply a freshly verified
+   base to `Review::revalidate` under the future owner's save gate. Check
+   the exact commit, folder identities, names and bytes again. Only the
+   original snapshot comes back. A cancellation, failure or change means
+   no batch. Later edits stay in the folder. See the
+   [review tests](../../src/working_folder/tests/review.rs).
+
+### Other local edition reads
+
+Pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
+instead of the network-capable host. The [in-memory example](../../tests/local_editions.rs)
+uses `HistoryFormat::NamespacedV1` for draft filesystem roots.
 
 - `history`: call `local.walk_commit_history` from the folder's tip
   with explicit commit and depth limits. Report gaps and
@@ -65,7 +88,8 @@ names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft
 Include hidden entries and empty directories. Leave out the source
 directory's own name, timestamps, permissions and other OS metadata.
 The caller uses the verified input names and lengths for the consent
-prompt, never a separate listing of the live tree.
+prompt, never a separate listing of the live tree. `serve <directory>`
+still captures all entries, without working-folder exclusions.
 
 - Open the caller's directory without following links. Open children
   by one checked name relative to the parent handle, never by rebuilding

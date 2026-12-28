@@ -7,9 +7,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use collective_fs::draft::path_components;
-use rustix::fs::{AtFlags, FileType, fstat, statat};
+use rustix::fs::{AtFlags, FileType, Stat, fstat, statat};
 
 use crate::import::{open_child, open_root};
+
+pub mod review;
 
 #[derive(Debug)]
 pub enum Error {
@@ -24,6 +26,10 @@ pub enum Error {
         second: PathBuf,
     },
     Changed(PathBuf),
+    Outside(PathBuf),
+    BaseChanged(PathBuf),
+    ExcludedInBase(PathBuf),
+    Cancelled,
     Inaccessible {
         path: PathBuf,
         source: io::Error,
@@ -122,12 +128,8 @@ fn inspect_descendant<'a>(
         if entry.st_dev != device {
             return Err(io::ErrorKind::CrossesDevices.into());
         }
-        // The account directory could have moved since the location checks.
-        if entry.st_dev == protected.st_dev && entry.st_ino == protected.st_ino {
-            return Err(io::Error::other("path enters account storage"));
-        }
-        let kind = FileType::from_raw_mode(entry.st_mode);
-        if kind == FileType::RegularFile && names.peek().is_none() && entry.st_nlink == 1 {
+        let kind = working_kind(&entry, &protected)?;
+        if kind == FileType::RegularFile && names.peek().is_none() {
             return Ok(None);
         }
         if !kind.is_dir() {
@@ -141,6 +143,21 @@ fn inspect_descendant<'a>(
         parent = child;
     }
     identity(&parent).map(Some)
+}
+
+fn working_kind(entry: &Stat, protected: &Stat) -> io::Result<FileType> {
+    // The account directory could have moved since the location checks.
+    if entry.st_dev == protected.st_dev && entry.st_ino == protected.st_ino {
+        return Err(io::Error::other("path enters account storage"));
+    }
+    match FileType::from_raw_mode(entry.st_mode) {
+        FileType::Directory => Ok(FileType::Directory),
+        FileType::RegularFile if entry.st_nlink == 1 => Ok(FileType::RegularFile),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "links and special files cannot be saved",
+        )),
+    }
 }
 
 #[derive(Debug)]
@@ -271,16 +288,20 @@ impl WorkingFolder<'_> {
     /// This checks scope, not existence or permission to open a file later.
     pub fn is_excluded(&self, path: &str) -> Result<bool, Error> {
         let _ = path_components(path).map_err(|_| Error::UnsafePath)?;
-        let excluded = self
-            .exclusions()
-            .iter()
-            .find(|p| Path::new(path).starts_with(p));
+        let excluded = self.exclusion(path);
         self.account.verify()?;
         self.binding.root.verify()?;
         self.binding
             .root
-            .inspect(excluded.map_or(path, String::as_str), self.account)?;
+            .inspect(excluded.unwrap_or(path), self.account)?;
         Ok(excluded.is_some())
+    }
+
+    fn exclusion(&self, path: &str) -> Option<&str> {
+        self.exclusions()
+            .iter()
+            .find(|p| Path::new(path).starts_with(p))
+            .map(String::as_str)
     }
 }
 
