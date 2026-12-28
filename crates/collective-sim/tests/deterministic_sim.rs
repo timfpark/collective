@@ -1788,6 +1788,127 @@ fn plan_eviction_allows_reentrant_lazy_candidate_iterator_over_same_store() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn protected_memory_and_sim_reopen_the_same_canonical_snapshot_at_capacity() {
+    use collective_object::{
+        CompressionCodec, FormatPolicy, ObjectBounds, WriteEncryption, encode_object,
+    };
+    use collective_storage::protection::scripted::{ScriptedEntropy, ScriptedKeyProvider};
+    use collective_storage::{MemoryLocalStore, ProtectedMemoryStore};
+
+    let encode = |links: &[Cid], payload: &[u8]| {
+        encode_object(
+            links,
+            payload,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap()
+    };
+    let leaf = encode(&[], b"\0opaque\xff");
+    let root = encode(std::slice::from_ref(leaf.cid()), b"root");
+    let ns = MetadataNamespace::from_static("editions");
+    let budget = (leaf.raw_bytes().len() + root.raw_bytes().len()) as u64
+        + pin_record_bytes(root.cid())
+        + metadata_entry_bytes(&ns, b"\xff", b"last").unwrap()
+        + metadata_entry_bytes(&ns, b"\0", b"first").unwrap();
+    let mut sim = Simulator::with_seed(91);
+    let host = sim.add_host(HostConfig::new(budget)).unwrap();
+    let plain = Arc::new(MemoryLocalStore::new(budget));
+    let provider = Arc::new(ScriptedKeyProvider::new(ScriptedEntropy::new(91)));
+    let protected = ProtectedMemoryStore::new(budget, provider);
+    protected.create().unwrap();
+    let stores = [host.store_arc(), plain.clone(), protected.store()];
+
+    let (stores, root, leaf, ns, usage) = sim
+        .block_on(async move {
+            for store in &stores {
+                store.pin_object(root.cid()).await.unwrap();
+                for object in [&leaf, &root] {
+                    store
+                        .put_object(object.cid(), Arc::from(object.raw_bytes()))
+                        .await
+                        .unwrap();
+                }
+                store
+                    .put_metadata(&ns, b"\xff", Arc::from(b"last".as_slice()))
+                    .await
+                    .unwrap();
+                store
+                    .put_metadata(&ns, b"\0", Arc::from(b"first".as_slice()))
+                    .await
+                    .unwrap();
+                store.pin_object(root.cid()).await.unwrap();
+                store
+                    .put_object(root.cid(), Arc::from(root.raw_bytes()))
+                    .await
+                    .unwrap();
+                assert!(
+                    store
+                        .put_metadata(&ns, b"\xff", Arc::from(b"extra".as_slice()))
+                        .await
+                        .unwrap_err()
+                        .is_capacity_exceeded()
+                );
+                assert_eq!(
+                    store.delete_object(root.cid()).await,
+                    Err(LocalStoreError::Pinned(root.cid().clone()))
+                );
+                store.flush().await.unwrap();
+            }
+            let usage = stores[0].storage_usage().await.unwrap();
+            assert_eq!(usage.durable_bytes(), budget);
+            for store in &stores {
+                assert_eq!(store.storage_usage().await.unwrap(), usage);
+                store.unpin_object(root.cid()).await.unwrap();
+                store.delete_object(root.cid()).await.unwrap();
+                store.delete_metadata(&ns, b"\0").await.unwrap();
+            }
+            (stores, root, leaf, ns, usage)
+        })
+        .unwrap();
+
+    sim.crash_and_restart_host(host.host_id()).unwrap();
+    plain.simulate_crash();
+    protected.simulate_crash();
+    protected.recover().unwrap();
+    protected.rotate().unwrap();
+    sim.block_on(async move {
+        let mut ordered = vec![root.cid().clone(), leaf.cid().clone()];
+        ordered.sort();
+        for store in stores {
+            assert_eq!(store.storage_usage().await.unwrap(), usage);
+            assert_eq!(store.list_object_cids().await.unwrap(), ordered);
+            assert_eq!(
+                store.pinned_cids().await.unwrap(),
+                [root.cid().clone()].into()
+            );
+            for object in [&root, &leaf] {
+                assert!(store.is_object_durable(object.cid()).await.unwrap());
+                assert_eq!(
+                    store.get_object(object.cid()).await.unwrap().as_ref(),
+                    object.raw_bytes()
+                );
+            }
+            assert_eq!(
+                store.list_metadata_keys(&ns).await.unwrap(),
+                vec![Arc::from(b"\0".as_slice()), Arc::from(b"\xff".as_slice())]
+            );
+            assert_eq!(
+                store.get_metadata(&ns, b"\xff").await.unwrap(),
+                Some(Arc::from(b"last".as_slice()))
+            );
+            assert_eq!(
+                store.get_metadata(&ns, b"\0").await.unwrap(),
+                Some(Arc::from(b"first".as_slice()))
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn sim_local_store_list_object_cids_is_deterministic_crash_consistent_and_matches_memory_store() {
     use collective_storage::MemoryLocalStore;
 

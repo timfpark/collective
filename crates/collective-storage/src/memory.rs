@@ -6,7 +6,12 @@
 //! eviction protection, raw-byte CID verification, and an explicit volatile
 //! vs. flushed durable state split so downstream crates (such as
 //! `collective-host`) can unit-test against [`LocalStore`] without depending
-//! on `collective-sim`.
+//! on `collective-sim`. [`ProtectedMemoryStore`] pairs the same operations
+//! with an injected protection provider and explicit recovery.
+
+mod protected;
+
+pub use protected::{ProtectedMemoryStore, ProtectionCut};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -22,6 +27,7 @@ use crate::budget::{
 use crate::contract::LocalStore;
 use crate::error::LocalStoreError;
 use crate::metadata::MetadataNamespace;
+use crate::protection::RecordKey;
 
 type NamespaceEntries = BTreeMap<Box<[u8]>, Arc<[u8]>>;
 
@@ -88,15 +94,37 @@ struct MemoryStoreState {
     durable: StoreSnapshot,
     live: StoreSnapshot,
     injected_io_errors: VecDeque<String>,
+    protection: Option<Box<protected::ProtectionState>>,
 }
 
 impl MemoryStoreState {
-    fn take_injected_io_error(&mut self) -> Result<(), LocalStoreError> {
+    fn begin_operation(&mut self) -> Result<(), LocalStoreError> {
+        if let Some(protection) = &mut self.protection {
+            protection.verify(&self.durable)?;
+        }
         if let Some(msg) = self.injected_io_errors.pop_front() {
             Err(LocalStoreError::Io(msg))
         } else {
             Ok(())
         }
+    }
+
+    fn begin_lookup(&mut self, key: impl FnOnce() -> RecordKey) -> Result<(), LocalStoreError> {
+        self.begin_operation()?;
+        if let Some(protection) = &mut self.protection {
+            protection.check_lookup(&key(), &self.live, &self.durable)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), LocalStoreError> {
+        self.begin_operation()?;
+        self.budget.check_total(self.live.total_bytes()?)?;
+        if let Some(protection) = &mut self.protection {
+            return protection.flush(&self.live, &mut self.durable);
+        }
+        self.durable = self.live.clone();
+        Ok(())
     }
 
     fn usage(&self) -> StorageUsage {
@@ -198,12 +226,17 @@ impl MemoryLocalStore {
     /// `budget_bytes` storage ceiling.
     #[must_use]
     pub fn new(budget_bytes: u64) -> Self {
+        Self::with_state(budget_bytes, None)
+    }
+
+    fn with_state(budget_bytes: u64, protection: Option<Box<protected::ProtectionState>>) -> Self {
         Self {
             state: Mutex::new(MemoryStoreState {
                 budget: CapacityBudget::new(budget_bytes),
                 durable: StoreSnapshot::default(),
                 live: StoreSnapshot::default(),
                 injected_io_errors: VecDeque::new(),
+                protection,
             }),
         }
     }
@@ -387,7 +420,7 @@ impl LocalStore for MemoryLocalStore {
     fn get_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<Arc<[u8]>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
 
             let Some(bytes) = state.live.objects.get(cid) else {
                 return Err(LocalStoreError::UnavailableLocally);
@@ -409,7 +442,7 @@ impl LocalStore for MemoryLocalStore {
     fn contains_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
             Ok(state.live.objects.contains_key(cid))
         })
     }
@@ -420,7 +453,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
 
             let (Some(live_bytes), Some(durable_bytes)) =
                 (state.live.objects.get(cid), state.durable.objects.get(cid))
@@ -446,7 +479,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
 
             cid.verify_raw_bytes(&bytes).map_err(|err| {
                 LocalStoreError::CorruptLocalData(format!(
@@ -494,7 +527,7 @@ impl LocalStore for MemoryLocalStore {
     fn delete_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
             validate_delete_allowed(cid, &state.live.pins)?;
 
             if let Some(removed) = state.live.objects.remove(cid) {
@@ -519,7 +552,7 @@ impl LocalStore for MemoryLocalStore {
     fn object_size<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<u64, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
             let Some(bytes) = state.live.objects.get(cid) else {
                 return Err(LocalStoreError::UnavailableLocally);
             };
@@ -530,7 +563,7 @@ impl LocalStore for MemoryLocalStore {
     fn list_object_cids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<Cid>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_operation()?;
             Ok(state.live.objects.keys().cloned().collect())
         })
     }
@@ -542,7 +575,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<Option<Arc<[u8]>>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Metadata(namespace.clone(), key.into()))?;
 
             let corrupt_key = (namespace.clone(), Box::<[u8]>::from(key));
             if state.live.corrupt_metadata.contains(&corrupt_key) {
@@ -567,7 +600,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Metadata(namespace.clone(), key.into()))?;
 
             let (Some(live_val), Some(durable_val)) = (
                 state
@@ -600,7 +633,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<Option<u64>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Metadata(namespace.clone(), key.into()))?;
 
             let Some(val) = state
                 .live
@@ -622,7 +655,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Metadata(namespace.clone(), key.into()))?;
 
             let new_entry_bytes = metadata_entry_bytes(namespace, key, &value)?;
             let old_entry_bytes = match state
@@ -675,7 +708,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Metadata(namespace.clone(), key.into()))?;
 
             let (removed, remove_namespace) =
                 if let Some(entries) = state.live.metadata.get_mut(namespace) {
@@ -715,7 +748,7 @@ impl LocalStore for MemoryLocalStore {
     ) -> BoxFuture<'a, Result<Vec<Arc<[u8]>>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_operation()?;
             let keys = state
                 .live
                 .metadata
@@ -729,7 +762,7 @@ impl LocalStore for MemoryLocalStore {
     fn pin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Pin(cid.clone()))?;
             if state.live.pins.contains(cid) {
                 return Ok(());
             }
@@ -757,7 +790,7 @@ impl LocalStore for MemoryLocalStore {
     fn unpin_object<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Pin(cid.clone()))?;
             if state.live.pins.remove(cid) {
                 let pin_bytes = pin_record_bytes(cid);
                 state.live.metadata_bytes = state
@@ -779,7 +812,7 @@ impl LocalStore for MemoryLocalStore {
     fn is_pinned<'a>(&'a self, cid: &'a Cid) -> BoxFuture<'a, Result<bool, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_lookup(|| RecordKey::Pin(cid.clone()))?;
             Ok(state.live.pins.contains(cid))
         })
     }
@@ -787,7 +820,7 @@ impl LocalStore for MemoryLocalStore {
     fn pinned_cids<'a>(&'a self) -> BoxFuture<'a, Result<BTreeSet<Cid>, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_operation()?;
             Ok(state.live.pins.clone())
         })
     }
@@ -795,7 +828,7 @@ impl LocalStore for MemoryLocalStore {
     fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
+            state.begin_operation()?;
             Ok(state.usage())
         })
     }
@@ -803,11 +836,7 @@ impl LocalStore for MemoryLocalStore {
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
-            state.take_injected_io_error()?;
-            let live_total = state.live.total_bytes()?;
-            state.budget.check_total(live_total)?;
-            state.durable = state.live.clone();
-            Ok(())
+            state.flush()
         })
     }
 }
