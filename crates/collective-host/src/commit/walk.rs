@@ -2,19 +2,12 @@
 //! traversal on [`Host`] (ADR 0003, ADR 0010, ADR 0013).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::pin::pin;
 
-use collective_object::{
-    Cid, Commit, CommitParentRef, ObjectError, ObjectKey, ObjectRef, decode_access_envelope_object,
-};
-use collective_runtime::{BoxFuture, CancellationToken, Either, select_biased};
-use collective_storage::LocalStoreError;
+use collective_object::{Cid, Commit, CommitParentRef, ObjectError, ObjectKey, ObjectRef};
+use collective_runtime::{BoxFuture, CancellationToken};
 
-use crate::host::{
-    AccessGrantResolver, Host, ReadCancel, ReadError, ReadState, ReadTelemetry,
-    map_local_decode_error,
-};
-use crate::peer::{PeerClientError, validate_cid_verifiable};
+use crate::host::{AccessGrantResolver, Host, ReadCancel, ReadError, ReadState, ReadTelemetry};
+use crate::peer::PeerClientError;
 
 /// Default hard upper bound on verified commits visited by
 /// [`Host::walk_commit_history`].
@@ -657,7 +650,8 @@ impl Host {
         options: &HistoryWalkOptions,
     ) -> Result<CommitHistoryWalk, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.walk_commit_history_inner(start, None, options, &cancel, &mut ReadState::default())
+        let mut state = ReadState::for_history_walk(options.allow_remote_fetch);
+        self.walk_commit_history_inner(start, None, options, &cancel, &mut state)
             .await
     }
 
@@ -676,7 +670,8 @@ impl Host {
     ) -> Result<CommitHistoryWalk, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.walk_commit_history_inner(start, None, options, &cancel, &mut ReadState::default())
+        let mut state = ReadState::for_history_walk(options.allow_remote_fetch);
+        self.walk_commit_history_inner(start, None, options, &cancel, &mut state)
             .await
     }
 
@@ -729,16 +724,10 @@ impl Host {
         options: &HistoryWalkOptions,
         cancel: &ReadCancel,
     ) -> Result<CommitHistoryWalk, ReadError> {
-        let mut state = ReadState::default();
-        let commit_ref = if options.allow_remote_fetch {
-            let (commit_ref, _env) = self
-                .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
-                .await?;
-            commit_ref
-        } else {
-            self.unwrap_envelope_local_only(envelope_cid, resolver, cancel, &mut state)
-                .await?
-        };
+        let mut state = ReadState::for_history_walk(options.allow_remote_fetch);
+        let (commit_ref, _env) = self
+            .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
+            .await?;
         self.walk_commit_history_inner(
             &commit_ref,
             Some(envelope_cid.clone()),
@@ -749,104 +738,7 @@ impl Host {
         .await
     }
 
-    async fn unwrap_envelope_local_only(
-        &self,
-        envelope_cid: &Cid,
-        resolver: &dyn AccessGrantResolver,
-        cancel: &ReadCancel,
-        state: &mut ReadState,
-    ) -> Result<ObjectRef, ReadError> {
-        if cancel.is_cancelled() {
-            return Err(ReadError::Cancelled {
-                telemetry: state.telemetry,
-            });
-        }
-        if let Err(source) = validate_cid_verifiable(envelope_cid, self.config.policy) {
-            return Err(ReadError::Object {
-                cid: envelope_cid.clone(),
-                source,
-                telemetry: state.telemetry,
-            });
-        }
-        let raw_bytes = match select_biased(
-            pin!(cancel.cancelled()),
-            pin!(self.store.get_object(envelope_cid)),
-        )
-        .await
-        {
-            Either::First(()) => {
-                return Err(ReadError::Cancelled {
-                    telemetry: state.telemetry,
-                });
-            }
-            Either::Second(Ok(bytes)) => {
-                state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                bytes
-            }
-            Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                return Err(ReadError::UnavailableLocally {
-                    cid: envelope_cid.clone(),
-                    telemetry: state.telemetry,
-                });
-            }
-            Either::Second(Err(source)) => {
-                return Err(ReadError::LocalStore {
-                    cid: envelope_cid.clone(),
-                    source,
-                    telemetry: state.telemetry,
-                });
-            }
-        };
-
-        let (_, envelope) = decode_access_envelope_object(
-            envelope_cid,
-            &raw_bytes,
-            1,
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(|source| map_local_decode_error(envelope_cid, source, state.telemetry))?;
-
-        let resolved =
-            resolver
-                .resolve_envelope(&envelope)
-                .map_err(|source| ReadError::Object {
-                    cid: envelope_cid.clone(),
-                    source,
-                    telemetry: state.telemetry,
-                })?;
-
-        match resolved {
-            Some(root_ref) => {
-                if !root_ref.is_keyed() {
-                    return Err(ReadError::Object {
-                        cid: envelope_cid.clone(),
-                        source: ObjectError::MalformedEncoding {
-                            detail: "access envelope resolver returned non-keyed ObjectRef",
-                        },
-                        telemetry: state.telemetry,
-                    });
-                }
-                if root_ref.cid() != envelope.target_cid() {
-                    return Err(ReadError::Object {
-                        cid: envelope_cid.clone(),
-                        source: ObjectError::MalformedEncoding {
-                            detail: "access envelope resolver returned ObjectRef for wrong target CID",
-                        },
-                        telemetry: state.telemetry,
-                    });
-                }
-                Ok(root_ref)
-            }
-            None => Err(ReadError::Object {
-                cid: envelope_cid.clone(),
-                source: ObjectError::MissingPermission,
-                telemetry: state.telemetry,
-            }),
-        }
-    }
-
-    async fn walk_commit_history_inner(
+    pub(crate) async fn walk_commit_history_inner(
         &self,
         start: &ObjectRef,
         envelope_cid: Option<Cid>,
@@ -869,7 +761,6 @@ impl Host {
 
         let mut loader = HostCommitLoader {
             host: self,
-            allow_remote_fetch: options.allow_remote_fetch,
             cancel,
             state,
         };
@@ -897,7 +788,6 @@ impl Host {
 
 struct HostCommitLoader<'a> {
     host: &'a Host,
-    allow_remote_fetch: bool,
     cancel: &'a ReadCancel,
     state: &'a mut ReadState,
 }
@@ -908,10 +798,7 @@ impl CommitLoader for HostCommitLoader<'_> {
         _depth: usize,
         reference: &'a ObjectRef,
     ) -> BoxFuture<'a, Result<LoadedCommit, ReadError>> {
-        Box::pin(
-            self.host
-                .load_commit(reference, self.allow_remote_fetch, self.cancel, self.state),
-        )
+        Box::pin(self.host.load_commit(reference, self.cancel, self.state))
     }
 }
 

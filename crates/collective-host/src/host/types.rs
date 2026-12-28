@@ -510,7 +510,7 @@ impl std::error::Error for PublishError {
     }
 }
 
-/// Telemetry recorded over a local-first object fetch, read, or Merkle DAG
+/// Telemetry recorded over a local-only or local-first fetch, read, or Merkle DAG
 /// traversal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadTelemetry {
@@ -608,9 +608,9 @@ pub struct ResolvedAccessEnvelope {
 /// (ADR 0008) — while still preserving [`ReadTelemetry`] for accounting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// Required object is not held in [`LocalStore`] and no remote peers are
-    /// configured or reachable (never proof that the object is missing from
-    /// the DAG; ADR 0001).
+    /// Required object is not held in [`LocalStore`]. Remote fallback was
+    /// disabled or no peers were configured or reachable. This never proves
+    /// the object is missing from the DAG (ADR 0001).
     UnavailableLocally {
         /// Bare [`Cid`] of the locally unavailable object.
         cid: Cid,
@@ -704,10 +704,9 @@ impl ReadError {
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnavailableLocally { cid, .. } => write!(
-                f,
-                "object {cid} is unavailable locally and no peers are reachable"
-            ),
+            Self::UnavailableLocally { cid, .. } => {
+                write!(f, "object {cid} is unavailable locally")
+            }
             Self::FetchFailed {
                 cid, last_error, ..
             } => write!(
