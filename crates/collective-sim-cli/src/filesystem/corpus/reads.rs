@@ -20,6 +20,7 @@ use super::{Answer, Error, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
 pub(crate) use report::execute;
+pub(super) use report::measure;
 
 const RETRIES: u32 = 1;
 const CACHE: CachePolicy = CachePolicy::OpportunisticDurable;

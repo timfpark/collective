@@ -17,7 +17,7 @@ use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
 use super::flat::{Control, Limit};
 use super::graph::{Graph, Objects, Profile, part, write};
-use super::identity::compare;
+use super::identity::compare_with_seed;
 use super::{
     Case, Edit, Error, Image, Json, MIB, Node, Op, Origin, Report, Source, WINDOW, Workload, object,
 };
@@ -301,7 +301,12 @@ impl Arm {
             references.push((workload.checkpoints[i].id.into(), &other.graph));
         }
         for (name, graph) in references {
-            let comparison = compare(Case::Trees, (&name, graph), (id, &edition.graph))?;
+            let comparison = compare_with_seed(
+                Case::Trees,
+                workload.draw.data,
+                (&name, graph),
+                (id, &edition.graph),
+            )?;
             if let Some((_, reason)) = comparison.failure {
                 self.failures.push(reason);
             }
@@ -385,7 +390,10 @@ pub(super) async fn evaluate<const N: usize>(
     let mut histories = Vec::<Leaves>::new();
     for c in &workload.checkpoints {
         let (actual, edit) = match &c.origin {
-            Origin::Import(rows) => (Leaves::import(&Image::import(rows)?)?, None),
+            Origin::Import(rows) => (
+                Leaves::import(&Image::import_with_seed(rows, workload.draw.data)?)?,
+                None,
+            ),
             Origin::Change(i, op) => {
                 let (leaves, splice) = histories[*i].apply(*op)?;
                 (leaves, Some(splice))

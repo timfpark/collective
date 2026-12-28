@@ -11,6 +11,8 @@ cargo run --locked --release -q -p collective-sim-cli -- filesystem-experiment \
 
 These are opt-in [public archive](./filesystem-corpus.md) trials, not a
 scorecard, preview feature or recommendation. Keep the reports temporary.
+For [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
+use the combined gate, not a larger `--seeds` range.
 The two comparisons share one control: fixed 1 MiB parts and files inline
 through 4,096 bytes.
 

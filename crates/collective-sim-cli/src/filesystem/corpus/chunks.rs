@@ -128,9 +128,10 @@ async fn run(profile: Profile, workload: &Workload) -> Result<Vec<Edition>, Erro
             Err(Limit::parts(SCAN, cuts.lengths.len()))
         } else {
             Ok(match &c.origin {
-                Origin::Import(rows) => {
-                    profile.import(rows.iter().map(|(p, s)| (p.to_string(), s.node())))?
-                }
+                Origin::Import(rows) => profile.import(
+                    rows.iter()
+                        .map(|(p, s)| (p.to_string(), s.node_with_seed(workload.draw.data))),
+                )?,
                 Origin::Change(parent, edit) if matches!(profile, Profile::Sizes(..)) => {
                     let (graph, scanned) = sizes::publish(get(&trial, *parent)?, *edit).await?;
                     publication_scan = Some(scanned);
@@ -212,7 +213,7 @@ async fn judge(profile: Profile, workload: &Workload, trial: &[Edition]) -> Resu
             references.push((workload.checkpoints[prior].id.into(), get(trial, prior)?));
         }
         for (name, other) in references {
-            gate.check(case, (&name, other), (id, graph))?;
+            gate.check_with_seed(case, workload.draw.data, (&name, other), (id, graph))?;
         }
         let parent = match c.origin {
             Origin::Change(parent, edit) => Some((get(trial, parent)?, edit)),

@@ -7,7 +7,6 @@ mod network;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,15 +19,15 @@ use sha2::{Digest, Sha256};
 use super::graph::{Graph, Objects, Profile};
 use super::logical::{hash_name, split};
 use super::{
-    Answer, Case, Error, Image, Json, Node, Op, PUBLISHER_BUDGET, READER_BUDGET, Source, Workload,
-    flat, identity, object, ready,
+    Answer, Case, Error, Image, Json, Node, Op, PUBLISHER_BUDGET, READER_BUDGET, Report, Source,
+    Workload, flat, hash, identity, object, ready,
 };
-use crate::config::sha256_hex;
-use crate::filesystem::{COHORT, DRAFT};
+use crate::filesystem::{COHORT, DRAFT, Links};
 use crate::scorecard::SIMULATOR_VERSION;
 
 const DEEP: &str = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p";
 const SKEWED: &str = "library/county/titles";
+pub(crate) const ALL_LAYOUTS: &[Layout] = &[Layout::Flat, Layout::Ordered, Layout::Prefix];
 
 fn skewed() -> Result<Image, Error> {
     let mut rows = vec![(format!("{SKEWED}/A"), Source::Directory)];
@@ -226,7 +225,13 @@ impl<'a> Catalog<'a> {
         })
     }
 
-    fn report(&self, selected: &[Layout], seeds: &[u64], text: &mut String) -> Result<Json, Error> {
+    fn report(
+        &self,
+        selected: &[Layout],
+        seeds: &[u64],
+        links: &Links,
+        text: &mut String,
+    ) -> Result<Json, Error> {
         let inventory = self.image.inventory();
         let mut layouts = BTreeMap::new();
         for &layout in selected {
@@ -244,7 +249,7 @@ impl<'a> Catalog<'a> {
             }
             let (publication, gate, _) = ready(history::check(self, layout))
                 .map_err(|e| format!("{} {name}: {e}; comparison-only, ineligible", self.id))?;
-            let profiles = network::measure(Arc::new(publication), seeds, text)?;
+            let profiles = network::measure(Arc::new(publication), seeds, links, text)?;
             layouts.insert(
                 name.into(),
                 object([
@@ -350,16 +355,30 @@ pub(crate) fn execute(
     output: Option<&Path>,
 ) -> Result<(), Error> {
     let workload = Workload::generate(case)?;
+    measure(case, layouts, seeds, &workload, &Links::load()?)?.finish(output)
+}
+
+pub(super) fn measure(
+    case: Case,
+    layouts: &[Layout],
+    seeds: &[u64],
+    workload: &Workload,
+    links: &Links,
+) -> Result<Report, Error> {
     let inputs = workload.json(case);
-    let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+    let fingerprint = hash(&inputs)?;
     let mut text = format!(
         "Directory comparison {} {fingerprint} (replay checked, not scored)\n\
         profile operation phase p50_ms p95_ms round_trips wire_bytes metadata_bytes rewritten_objects rewritten_bytes\n",
         case.name()
     );
-    let catalogs = catalogs(case, &workload, |c| c.report(layouts, seeds, &mut text))?;
-    if let Some(path) = output {
-        let report = object([
+    let catalogs = catalogs(case, workload, |c| {
+        c.report(layouts, seeds, links, &mut text)
+    })?;
+    Ok(Report {
+        summary: text,
+        passed: true,
+        json: object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("directory_experiment")),
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
@@ -379,10 +398,6 @@ pub(crate) fn execute(
             ("ordered_fanout", Json::uint(FANOUT as u64)),
             ("ordered_max_height", Json::uint(MAX_HEIGHT as u64)),
             ("catalogs", Json::Array(catalogs)),
-        ]);
-        fs::write(path, report.to_canonical_pretty()?)
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-    print!("{text}");
-    Ok(())
+        ]),
+    })
 }

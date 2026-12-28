@@ -6,17 +6,14 @@ mod reads;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 use collective_sim::HostConfig;
 
-use super::{Error, Json, object, ready};
-use crate::config::sha256_hex;
+use super::{Error, Json, Report, hash, object, ready};
 use crate::experiment::copies::{self, Cluster};
-use crate::filesystem::{COHORT, PROFILES, broadband};
+use crate::filesystem::{COHORT, Links, PROFILES};
 use crate::scorecard::{SIMULATOR_VERSION, nearest_rank_u64};
 use inputs::{Publication, Step};
 
@@ -30,7 +27,15 @@ pub(crate) enum Factor {
 }
 
 impl Factor {
-    fn name(self) -> &'static str {
+    pub(super) const ALL: [Self; 5] = [
+        Self::ChunkTarget,
+        Self::Chunker,
+        Self::InlineCutoff,
+        Self::FileIndex,
+        Self::Directory,
+    ];
+
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::ChunkTarget => "chunk-target",
             Self::Chunker => "chunker",
@@ -41,15 +46,7 @@ impl Factor {
     }
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        [
-            Self::ChunkTarget,
-            Self::Chunker,
-            Self::InlineCutoff,
-            Self::FileIndex,
-            Self::Directory,
-        ]
-        .into_iter()
-        .find(|factor| factor.name() == name)
+        Self::ALL.into_iter().find(|factor| factor.name() == name)
     }
 }
 
@@ -175,25 +172,40 @@ fn run(
 }
 
 pub(crate) fn execute(factor: Factor, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+    measure(&prepare(factor)?, seeds, &Links::load()?)?.finish(output)
+}
+
+pub(super) struct Prepared {
+    factor: Factor,
+    fixture: inputs::Fixture,
+}
+
+pub(super) fn prepare(factor: Factor) -> Result<Prepared, Error> {
     let fixture = ready(inputs::build(factor))
         .map_err(|e| format!("{}: {e}; comparison-only, ineligible", factor.name()))?;
+    Ok(Prepared { factor, fixture })
+}
+
+pub(super) fn measure(
+    Prepared { factor, fixture }: &Prepared,
+    seeds: &[u64],
+    links: &Links,
+) -> Result<Report, Error> {
     let [control, candidate] = &fixture.arms;
     let workload = object([
         ("filesystem", fixture.workload()),
         ("cohort", Json::string(COHORT)),
         ("network", copies::parameters(fixture.steps.len() - 1)),
     ]);
-    let hash = sha256_hex(workload.to_canonical_compact()?.as_bytes());
+    let hash = hash(&workload)?;
     let mut text = format!(
         "Filesystem shard pairs: {} {hash} (replay checked, not scored)\n\
          Per edit: new shards / honest TX bytes / time to target\n",
         factor.name()
     );
-    let mut profiles = BTreeMap::new();
     let mut pairs = Vec::new();
     for (name, _) in PROFILES {
-        let (digest, config) = broadband(name, copies::BUDGET)?;
-        profiles.insert(name.to_owned(), Json::string(digest));
+        let (_, config) = links.broadband(name, copies::BUDGET)?;
         for &seed in seeds {
             let mut replay = |label, publication: &Publication| -> Result<Run, Error> {
                 let one = || {
@@ -223,8 +235,10 @@ pub(crate) fn execute(factor: Factor, seeds: &[u64], output: Option<&Path>) -> R
             ]));
         }
     }
-    if let Some(path) = output {
-        let report = object([
+    Ok(Report {
+        summary: text,
+        passed: true,
+        json: object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("filesystem_shard_experiment")),
             ("simulator_version", Json::string(SIMULATOR_VERSION)),
@@ -233,7 +247,7 @@ pub(crate) fn execute(factor: Factor, seeds: &[u64], output: Option<&Path>) -> R
             ("shards_changed_unit", Json::string("shards")),
             ("fixture_sha256", Json::string(hash)),
             ("workload", workload),
-            ("link_profiles_sha256", Json::Object(profiles)),
+            ("link_profiles_sha256", links.hashes()),
             (
                 "seeds",
                 Json::Array(seeds.iter().copied().map(Json::uint).collect()),
@@ -242,10 +256,6 @@ pub(crate) fn execute(factor: Factor, seeds: &[u64], output: Option<&Path>) -> R
             ("control", control.json()),
             ("candidate", candidate.json()),
             ("pairs", Json::Array(pairs)),
-        ]);
-        fs::write(path, report.to_canonical_pretty()?)
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-    print!("{text}");
-    Ok(())
+        ]),
+    })
 }
