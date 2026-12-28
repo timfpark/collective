@@ -28,8 +28,10 @@ records one edition of the whole folder on this computer. Use
 version without replacing today's work.
 
 **Saving is not sharing.** No peer requests, serving, donations or
-publication. Joining someone else's collection gives you a reader, not
-their working folder. An editable copy starts a history of your own.
+publication. To share one saved version without publishing a collection,
+confirm `collective serve --edition <n>`. Joining someone else's
+collection gives you a reader, not their working folder. An editable
+copy starts a history of your own.
 
 **Scope.** [Topic 022](https://github.com/timfpark/collective/issues/305)
 decides the future command-line interface (CLI). Start with one author,
@@ -60,6 +62,7 @@ motivates this design, not a claim that anyone has tried it.
 | Save an edition | `collective commit "Correct the year on page 7"` | Keep the reviewed version here with a short note. |
 | Find an edition | `collective history` | Show the saved numbers and notes, newest first. |
 | Read an old page | `collective open --edition 1 page-07.txt` | Print that page. Do not change the folder. |
+| Share a saved edition | `collective serve --edition 2` | Offer that edition's files only, after confirmation. |
 
 Keep Git's distinction between working files, review, local history and
 publication. Drop the separate list of staged changes: no `add`, branch,
@@ -317,22 +320,46 @@ a service. Keep account status, including owner, audience, listener,
 donation and any separate share. Add folder information in the shell,
 not at `reader>`. `status` never polls peers. Report `UNKNOWN` when
 ownership is uncertain, not `Stopped` or `Serving: nothing`.
-Keep `open <link> <path>` and `open <alias>/<path>` as snapshot reads;
-only the explicit `--edition` form selects local history.
+Keep `open <link> <path>`, `open <alias>/<path>` and `serve <directory>`
+as snapshot commands; only the explicit `--edition <n>` form selects
+local history.
 
 | Action | Example status | What changed |
 | --- | --- | --- |
 | Save in the editor | `Changes not in edition 1` | Working files only. |
 | Commit locally | `Edition 2 saved here. Not published.` | No listener, announcement, donation, peer traffic or change to any existing share or published edition. |
-| Confirm standalone `serve <directory>` | `Serving town to anyone on this machine until the serve terminal closes` | Only the confirmed snapshot, not later edits or history. `unserve` stops delivery, not copies already made. |
+| Confirm standalone `serve <directory>` | `Serving town to anyone on this machine until the serve terminal closes` | Only the confirmed directory snapshot, not later edits or history. `unserve` stops delivery, not copies already made. |
+| Confirm standalone `serve --edition 2` | `Serving edition 2 of town to anyone on this machine until the serve terminal closes` | Only edition 2's verified file tree (`R2`), not uncommitted edits, exclusions, commit notes or earlier editions. |
 | Authorized `publish` later | `Edition 2 announced. 0 other copies confirmed.` | Followers can learn which edition to request. An announcement does not prove anyone holds the files. |
 | Receive confirmations | `2 other libraries confirmed the update. 1 confirmed the entire edition.` | Count only the exact data each peer verified and flushed to durable storage. |
 
-`serve` reviews the actual directory, **not** the last commit. The
-preview includes hidden files. Do not rely on edition exclusions to
-protect a separate directory share. Review every name, audience and
-owner lifetime before confirming. A host keeps the share after the
-calling shell exits. Neither serving nor stopping rewrites history.
+`serve <directory>` reviews the actual directory on disk, **not** the
+last commit. Its preview includes hidden files; do not rely on edition
+exclusions to protect a directory share. Inside a working folder,
+`collective serve --edition <n>` reviews saved edition `<n>` from local
+history instead. `<directory>` and `--edition <n>` are mutually
+exclusive, and bare `collective serve` fails with a hint showing both
+forms rather than guessing between working files and the latest commit.
+
+`serve --edition <n>` serves only that edition's immutable directory
+root (`R_n`) and its reachable file objects, using the same snapshot
+link and single-share consent rules as `serve <directory>`
+([ADR 0019](./0019-cli-sessions-and-hosting-consent.md)). It never
+serves the `Commit` object (`C_n`), commit notes, parent references or
+earlier editions, even if a peer knows their CIDs. Serving a `Commit`
+object (`C_n`) for history-bearing citations is deferred to a separate
+decision so sharing one edition cannot accidentally expose earlier
+drafts or notes.
+
+Resolve `--edition <n>` locally without peer fetches and verify every
+reachable directory and file object before offering confirmation. If any
+entry in the edition is missing locally (such as an unfetched sibling in
+a future partial folder), fail closed without opening a listener, name
+the unavailable paths and tell the caller to obtain them when online and
+retry. Review the edition number or folder, every included name, size,
+audience and owner lifetime before confirming. A host keeps the share
+after the calling shell exits. Neither serving nor stopping rewrites
+history.
 
 A [living collection](../../crates/collective-host/docs/external/collection.md)
 has a separate `CollectionId`, policy and signed pointer to the latest
@@ -402,13 +429,14 @@ After merge, consider these separately. This decision does not queue work.
 | --- | --- | --- |
 | A. Folder discovery and review | This decision | Nested paths, exclusions, link swaps, failed scans and deliberate removals in disposable fixtures. |
 | B. Recoverable local save | Durable formats including #218 and a persistent store | Interrupt each write and flush; reopen both versions and preserve later edits. |
-| C. Single-author commands and help | A and B | Repeat the ordinary transcript across processes offline. Check exact output bytes, unchanged shares and zero peer requests. |
+| C. Single-author commands and help | A and B | Repeat the ordinary transcript across processes offline. Check exact output bytes, `serve --edition` snapshot isolation, unchanged shares and zero peer requests. |
 | D. Independent copy | C and a durable joined reader | Refuse incomplete imports and occupied destinations. Prove the source and its permissions never change. |
-| E. Partial-folder comparison | C and a topic 024 adapter | Repeat the correction offline. Keep the unfetched sibling; drop only a deliberately removed entry. |
+| E. Partial-folder comparison | C and a topic 024 adapter | Repeat the correction offline. Keep the unfetched sibling, refuse incomplete `serve --edition` shares and drop only a deliberately removed entry. |
 
-Defer multi-writer merges, private authoring, network rollout, new codecs
-and mounts. The decision needs neither layout experiment results nor a
-completed trial. It does not activate Stage 4.
+Defer multi-writer merges, private authoring, commit-object serving,
+network rollout, new codecs and mounts. The decision needs neither
+layout experiment results nor a completed trial. It does not activate
+Stage 4.
 
 Give first-time volunteers the two pages and a stray note, **not** these
 commands. Ask them to save the pages without the note, correct the year
