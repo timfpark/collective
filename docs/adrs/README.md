@@ -2,7 +2,7 @@
 title: Architecture Decision Records
 description: Index of architectural decisions
 author: Tim Park
-ms.date: 2026-12-26
+ms.date: 2026-12-27
 ms.topic: reference
 keywords:
   - adr
@@ -58,3 +58,4 @@ each amended ADR's `Status` line.
 | [0020](./0020-joining-bootstrap-and-network-membership.md)            | Joining, bootstrap and network membership                       | Networking, Simulation                                  | Start with independent contacts, then ask for a few more within the same pool. Private pools require an invitation, not a read key. Joining never implies serving.                         | Accepted |
 | [0021](./0021-scoped-peer-identities.md)                              | Scoped peer identities and authenticated endpoint changes       | Networking, Simulation                                  | Recognize servers by key within one pool. Signed updates change where to dial, not whom to trust. Verify each connection and keep readers and publishers separate from servers.            | Accepted |
 | [0022](./0022-peer-session-authentication.md)                         | Peer session authentication and per-operation authorization     | Networking                                              | Verify the server and any named caller on the same connection. Recheck membership, consent and access to the requested data for each call or stream, even on a reused connection.          | Accepted |
+| [0023](./0023-engineering-health.md)                                  | Engineering health: developer feedback and test effectiveness   | Tooling, CI, Docs                                       | Time existing checks. Measure clean builds, warm edits and coverage outside review. Confirm slowdowns on comparable runs. Collective owns the policy; Fabrica is optional.                 | Accepted |
