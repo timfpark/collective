@@ -10,6 +10,7 @@ Start at the [crate root](../../src/lib.rs) for re-exports. The linked Rust
 | [Remember a serving key across restarts (experiment)](./host.md#remember-a-serving-key) | `Host::contact_history` |
 | [Rewrite paths in a new edition](./edit.md) | `Host::edit_dag` or the draft `DagNode` helpers |
 | [Save commits, walk history, or enroll readers](./commit.md) | `Host::commit_edition` |
+| [Inspect a saved edition without contacting peers](./commit.md#local-only-reads) | `Host::local_reader` |
 | [Follow or publish a living collection](./collection.md) | `Host::accept_policy_chain`, `Host::accept_head`, `Host::publish_head` |
 | [Exchange policies, heads and proofs](./peer.md#living-collections) | `Host::new_for_collection` and `PeerClient` |
 | [Resolve competing heads or review a supersession](./collection.md#resolving-competing-heads) | `Host::prepare_head_resolution`, `Host::audit_conflict_resolution` |

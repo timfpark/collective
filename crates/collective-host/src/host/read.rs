@@ -1,4 +1,4 @@
-//! Local-first verified reads, deterministic peer failover, and opportunistic caching.
+//! Local-only and local-first verified reads, peer failover, and opportunistic caching.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
@@ -15,6 +15,7 @@ use collective_runtime::{
 use collective_storage::LocalStoreError;
 use collective_transport::{Bytes, CallOptions, PeerId, TransportError};
 
+use crate::commit::{CommitHistoryWalk, CommitReadOutcome, HistoryWalkOptions};
 use crate::peer::{PeerClientError, validate_cid_verifiable};
 use crate::recovery::RecoverySources;
 
@@ -61,6 +62,7 @@ pub struct ReadHintContext<'a> {
 
 #[derive(Default)]
 pub(crate) struct ReadState {
+    local_only: bool,
     hint_root: Option<Cid>,
     hint_blocks: BTreeSet<Cid>,
     recovered: BTreeMap<Cid, Vec<u8>>,
@@ -70,6 +72,23 @@ pub(crate) struct ReadState {
     pub(crate) telemetry: ReadTelemetry,
     pub(crate) cached_any: bool,
     pub(crate) cache_reservations: Vec<crate::retire::CacheReservation>,
+}
+
+impl ReadState {
+    fn local_only() -> Self {
+        Self {
+            local_only: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn for_history_walk(allow_remote_fetch: bool) -> Self {
+        if allow_remote_fetch {
+            Self::default()
+        } else {
+            Self::local_only()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -120,7 +139,94 @@ pub(crate) enum RawSource {
     Remote(Bytes),
 }
 
+/// A view of one [`Host`] that never asks peers, routing advisors or recovery
+/// providers for missing objects. Pass this view rather than the host to
+/// readers inspecting a saved edition (ADR 0023).
+///
+/// Each operation reports its own [`ReadTelemetry`]. A miss returns
+/// [`ReadError::UnavailableLocally`] for the requested CID, not a claim
+/// about its availability elsewhere. A CID mismatch is local corruption
+/// ([`ReadError::LocalStore`]); unsupported formats and writer errors remain
+/// [`ReadError::Object`]. Shutdown or caller cancellation interrupts pending
+/// store lookups and returns [`ReadError::Cancelled`].
+pub struct LocalReader<'a> {
+    host: &'a Host,
+    cancel: ReadCancel,
+}
+
+impl LocalReader<'_> {
+    /// Verify the exact commit, including its reference, codec and sole
+    /// required link to the data root. Do not fetch the root or parents.
+    pub async fn read_commit(&self, reference: &ObjectRef) -> Result<CommitReadOutcome, ReadError> {
+        self.host
+            .read_commit_inner(reference, None, &self.cancel, &mut ReadState::local_only())
+            .await
+    }
+
+    /// Run the bounded [`Host::walk_commit_history`] walker locally. The
+    /// bounds and extra keys apply, but [`HistoryWalkOptions::allow_remote_fetch`]
+    /// cannot enable peer access here. An unavailable parent is a gap in
+    /// [`CommitHistoryWalk::stopped_parents`]; an unavailable start is an error.
+    pub async fn walk_commit_history(
+        &self,
+        start: &ObjectRef,
+        options: &HistoryWalkOptions,
+    ) -> Result<CommitHistoryWalk, ReadError> {
+        self.host
+            .walk_commit_history_inner(
+                start,
+                None,
+                options,
+                &self.cancel,
+                &mut ReadState::local_only(),
+            )
+            .await
+    }
+
+    /// Verify the CID over the exact stored bytes, then check the envelope
+    /// as in [`Host::fetch_object_bytes`]. Supply `raw_bytes` to the application
+    /// reader for every hop; it checks the reference, codec and required links.
+    pub async fn fetch_object_bytes(&self, cid: &Cid) -> Result<FetchedObjectBytes, ReadError> {
+        self.host
+            .fetch_object_bytes_inner(cid, &self.cancel, &mut ReadState::local_only())
+            .await
+    }
+
+    /// Decode the original draft layout as in [`Host::read_object`] (steps
+    /// 1-5). After deserialization call [`DecodedObject::verify_required_refs`].
+    /// For namespaced entities use [`Self::fetch_object_bytes`] with the
+    /// application's decoder instead.
+    pub async fn read_object(&self, reference: &ObjectRef) -> Result<ObjectReadOutcome, ReadError> {
+        self.host
+            .read_object_inner(reference, &self.cancel, &mut ReadState::local_only())
+            .await
+    }
+}
+
 impl Host {
+    /// Restrict reads to local storage without changing this host's peers
+    /// or the behavior of concurrent local-first reads.
+    #[must_use]
+    pub fn local_reader(&self) -> LocalReader<'_> {
+        LocalReader {
+            host: self,
+            cancel: ReadCancel::host_only(self.tasks.cancellation_token().child_token()),
+        }
+    }
+
+    /// Like [`Self::local_reader`], also binding every operation to the
+    /// caller's cancellation token.
+    #[must_use]
+    pub fn local_reader_with_cancel(&self, caller_cancel: CancellationToken) -> LocalReader<'_> {
+        LocalReader {
+            host: self,
+            cancel: ReadCancel::combined(
+                self.tasks.cancellation_token().child_token(),
+                caller_cancel,
+            ),
+        }
+    }
+
     /// Prefer hinted peers within the existing configured or seeded order.
     /// Advice is optional and bounded by the request timeout and read lifetime.
     #[must_use]
@@ -151,7 +257,8 @@ impl Host {
     /// or cancellation.
     pub async fn fetch_object_bytes(&self, cid: &Cid) -> Result<FetchedObjectBytes, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.fetch_object_bytes_inner(cid, &cancel).await
+        self.fetch_object_bytes_inner(cid, &cancel, &mut ReadState::default())
+            .await
     }
 
     /// Host-level local-first verified raw object fetch bound to both
@@ -171,7 +278,8 @@ impl Host {
     ) -> Result<FetchedObjectBytes, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.fetch_object_bytes_inner(cid, &cancel).await
+        self.fetch_object_bytes_inner(cid, &cancel, &mut ReadState::default())
+            .await
     }
 
     /// Reader-level local-first verified object fetch and decode for
@@ -194,7 +302,8 @@ impl Host {
     /// cancellation.
     pub async fn read_object(&self, reference: &ObjectRef) -> Result<ObjectReadOutcome, ReadError> {
         let cancel = ReadCancel::host_only(self.tasks.cancellation_token().child_token());
-        self.read_object_inner(reference, &cancel).await
+        self.read_object_inner(reference, &cancel, &mut ReadState::default())
+            .await
     }
 
     /// Reader-level local-first verified object fetch and decode bound to both
@@ -210,7 +319,8 @@ impl Host {
     ) -> Result<ObjectReadOutcome, ReadError> {
         let cancel =
             ReadCancel::combined(self.tasks.cancellation_token().child_token(), caller_cancel);
-        self.read_object_inner(reference, &cancel).await
+        self.read_object_inner(reference, &cancel, &mut ReadState::default())
+            .await
     }
 
     /// Local-first verified object read starting from an [`collective_object::AccessEnvelope`]
@@ -256,12 +366,12 @@ impl Host {
         &self,
         cid: &Cid,
         cancel: &ReadCancel,
+        state: &mut ReadState,
     ) -> Result<FetchedObjectBytes, ReadError> {
-        let mut state = ReadState::default();
         let (raw_bytes, envelope) = self
-            .resolve_verified_envelope_bytes(cid, cancel, &mut state)
+            .resolve_verified_envelope_bytes(cid, cancel, state)
             .await?;
-        self.flush_cached_reads(cid, cancel, &state).await?;
+        self.flush_cached_reads(cid, cancel, state).await?;
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
                 telemetry: state.telemetry,
@@ -279,12 +389,12 @@ impl Host {
         &self,
         reference: &ObjectRef,
         cancel: &ReadCancel,
+        state: &mut ReadState,
     ) -> Result<ObjectReadOutcome, ReadError> {
-        let mut state = ReadState::default();
         let object = self
-            .resolve_decoded_object(reference, cancel, &mut state)
+            .resolve_decoded_object(reference, cancel, state)
             .await?;
-        self.flush_cached_reads(reference.cid(), cancel, &state)
+        self.flush_cached_reads(reference.cid(), cancel, state)
             .await?;
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
@@ -308,21 +418,7 @@ impl Host {
         let (root_ref, _envelope) = self
             .fetch_and_unwrap_envelope(envelope_cid, resolver, cancel, &mut state)
             .await?;
-        let object = self
-            .resolve_decoded_object(&root_ref, cancel, &mut state)
-            .await?;
-        self.flush_cached_reads(root_ref.cid(), cancel, &state)
-            .await?;
-        if cancel.is_cancelled() {
-            return Err(ReadError::Cancelled {
-                telemetry: state.telemetry,
-            });
-        }
-        Ok(ObjectReadOutcome {
-            cid: root_ref.cid().clone(),
-            object,
-            telemetry: state.telemetry,
-        })
+        self.read_object_inner(&root_ref, cancel, &mut state).await
     }
 
     pub(super) async fn resolve_verified_envelope_bytes(
@@ -678,7 +774,7 @@ impl Host {
 
         // 1. Always check LocalStore first (ADR 0001), awaiting cancellation
         // alongside the asynchronous storage lookup.
-        if self.read_hints.is_some() && state.hint_root.is_none() {
+        if !state.local_only && self.read_hints.is_some() && state.hint_root.is_none() {
             state.hint_root = Some(cid.clone());
         }
         let local_lookup =
@@ -707,6 +803,14 @@ impl Host {
 
         if cancel.is_cancelled() {
             return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+
+        // A miss must not disclose the requested CID, even to a routing advisor.
+        if state.local_only {
+            return Err(ReadError::UnavailableLocally {
+                cid: cid.clone(),
                 telemetry: state.telemetry,
             });
         }

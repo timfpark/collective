@@ -15,6 +15,9 @@ a re-encrypted data root and carries no parent keys into the new commit.
 - [`walk.rs`](../../src/commit/walk.rs) follows payload parents breadth-first
   through `CommitLoader`. Bound the walk and deduplicate by CID. A missing
   ancestor is a stop reason; a wrong key or link mismatch is a hard error.
+  Choose the [read scope](./host.md#read-session) once, before loading
+  even the outer envelope. Commit and index loaders inherit that scope;
+  no hop can enable peer fallback on a local reader.
 - [`history_index.rs`](../../src/commit/history_index.rs) builds separate,
   unencrypted archival pages. Only paged chains link a previous index;
   rolling windows must not retain earlier windows.

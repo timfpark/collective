@@ -38,6 +38,26 @@ registry. No command, folder scan or saved history yet.
   names and directory handles. The [fixtures](../../src/working_folder/tests.rs)
   exercise moves, replacements, link swaps and fixed boundaries.
 
+For future saved editions, pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
+(`let local = host.local_reader_with_cancel(token)`) instead of the
+network-capable host. The [in-memory example](../../tests/local_editions.rs)
+uses `HistoryFormat::NamespacedV1` for draft filesystem roots. It adds
+no commands or disk storage.
+
+- `history`: call `local.walk_commit_history` from the folder's tip
+  with explicit commit and depth limits. Report gaps and
+  truncation separately. Never infer edition numbers from walk positions.
+- `open --edition <n>`: resolve the saved number to its exact commit CID.
+  Call `local.read_commit` and pass its `commit.data_root().clone()` to
+  the [filesystem reader](../../../collective-fs/src/draft/reader.rs).
+  For every bare CID return `local.fetch_object_bytes(cid).await?.raw_bytes`.
+  The filesystem checks each reference, codec, schema and required link.
+  A fetch failure is not an absent name or a reason to try a newer edition.
+- `serve --edition <n>`: use the same source to verify **every** reachable
+  directory, file and data part before offering confirmation. Stop on any
+  error without opening a listener. Share only the verified data tree,
+  never the commit, notes, parents or working files.
+
 ## Local directory import
 
 On Linux and macOS the [importer](../../src/import.rs) passes relative

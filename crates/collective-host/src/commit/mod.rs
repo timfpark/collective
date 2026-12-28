@@ -341,8 +341,8 @@ impl PublishedCommit {
     }
 }
 
-/// Verified and decoded [`Commit`] outcome returned by [`Host::read_commit`]
-/// and [`Host::read_commit_via_envelope`].
+/// Verified and decoded [`Commit`] outcome returned by [`Host::read_commit`],
+/// [`Host::read_commit_via_envelope`] and [`crate::LocalReader::read_commit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitReadOutcome {
     /// Verified bare [`Cid`] of the `Commit` object.
@@ -721,6 +721,7 @@ impl Host {
     /// Local-first verified ADR 0013 [`Commit`] read executing Steps 1–6
     /// (verifying hard key-in-plaintext rejection and exact visible
     /// `links == [commit.data_root().cid()]` before opportunistic caching).
+    /// Use [`Self::local_reader`] instead when a miss must not contact peers.
     ///
     /// # Errors
     ///
@@ -920,8 +921,7 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<CommitReadOutcome, ReadError> {
-        let LoadedCommit { encrypted, commit } =
-            self.load_commit(reference, true, cancel, state).await?;
+        let LoadedCommit { encrypted, commit } = self.load_commit(reference, cancel, state).await?;
         self.flush_cached_reads(reference.cid(), cancel, state)
             .await?;
         if cancel.is_cancelled() {
@@ -957,13 +957,12 @@ impl Host {
     async fn load_commit(
         &self,
         reference: &ObjectRef,
-        allow_remote_fetch: bool,
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<LoadedCommit, ReadError> {
         let cid = reference.cid();
         let (decoded, commit) = self
-            .load_history_object(cid, allow_remote_fetch, cancel, state, |raw| {
+            .load_history_object(cid, cancel, state, |raw| {
                 self.decode_commit_bytes(cid, raw, reference.key())
             })
             .await?;
@@ -978,7 +977,6 @@ impl Host {
     async fn load_history_object<T>(
         &self,
         cid: &Cid,
-        allow_remote_fetch: bool,
         cancel: &ReadCancel,
         state: &mut ReadState,
         decode: impl FnOnce(&[u8]) -> Result<(DecodedObject, T), ObjectError>,
@@ -996,36 +994,7 @@ impl Host {
                 source,
                 telemetry: state.telemetry,
             })?;
-        let raw = if allow_remote_fetch {
-            self.resolve_raw_object(cid, cancel, state).await?
-        } else {
-            validate_cid_verifiable(cid, self.config.policy)
-                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
-            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
-                Either::First(()) => {
-                    return Err(ReadError::Cancelled {
-                        telemetry: state.telemetry,
-                    });
-                }
-                Either::Second(Ok(bytes)) => {
-                    state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                    RawSource::Local(bytes)
-                }
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                    return Err(ReadError::UnavailableLocally {
-                        cid: cid.clone(),
-                        telemetry: state.telemetry,
-                    });
-                }
-                Either::Second(Err(source)) => {
-                    return Err(ReadError::LocalStore {
-                        cid: cid.clone(),
-                        source,
-                        telemetry: state.telemetry,
-                    });
-                }
-            }
-        };
+        let raw = self.resolve_raw_object(cid, cancel, state).await?;
         let (decoded, entity) = match &raw {
             RawSource::Local(bytes) => decode(bytes)
                 .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?,

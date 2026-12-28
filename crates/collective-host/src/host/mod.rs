@@ -40,7 +40,7 @@ pub use self::access::{
     AccessGrantBuilder, AccessGrantResolver, DraftAccessGrantBuilder, DraftAccessGrantResolver,
     PublishAccessEnvelope,
 };
-pub use self::read::{ReadHintContext, ReadPeerHints};
+pub use self::read::{LocalReader, ReadHintContext, ReadPeerHints};
 pub use self::types::{
     CachePolicy, DEFAULT_MAX_RETRIES_PER_PEER, DEFAULT_RETRY_BACKOFF_BASE,
     DEFAULT_RETRY_BACKOFF_MAX, DagPathOutcome, DagPathStep, DagSubtreeBytesOutcome,
