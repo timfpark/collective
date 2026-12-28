@@ -322,6 +322,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "collective-storage-trial"
+version = "0.1.0"
+dependencies = [
+ "collective-runtime",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "collective-tokio"
 version = "0.1.0"
 dependencies = [
