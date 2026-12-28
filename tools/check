@@ -24,6 +24,7 @@ require_tool cargo clippy --version
 
 if [ -d tools/tests ]; then
     node --test tools/tests/*.test.js
+    ./tools/check-spec-conformance
 fi
 
 check_plan="$(./tools/check-workspace-deps --print-check-plan)"

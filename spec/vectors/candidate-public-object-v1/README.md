@@ -5,8 +5,7 @@ and explicitly select version 1 of [bindings.json](./bindings.json).
 The five hex octets in `identifiers` are stand-ins in their respective
 fields, not assignments. No fixture is a citation or preview snapshot.
 The [publication gates](../../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
-still require independent verification and review of different release
-bytes.
+require both suites to run again on different, reviewed release bytes.
 
 ## Reading the manifest
 
@@ -39,7 +38,8 @@ an array means concatenate its parts in order:
 `valid` and `boundary` must decode, encode from the logical fields and
 re-encode identically. For `malformed`, compare the first `expected_error`
 including `step`, `fault`, `code` and any details. An error's `id` is
-the offending octet in hex. All object failures after step 1 have
+the offending octet in hex. For `UnsupportedSchema`, use the row's `cid`
+with the triple in `expected_error`. All object failures after step 1 have
 **matching CIDs**. `computed_cid` gives the actual CID after a bit flip.
 `malformed` includes unsupported formats and caller errors, not just
 damaged bytes.
@@ -69,5 +69,7 @@ CIDs before the verifiable `label-b` in the envelope. `max-links` uses
 4,096 distinct synthetic digest inputs to test framing, not possession
 of the child objects. `max-raw` fills exactly 4 MiB including the headers.
 
-Run the [Rust conformance suite](../../../crates/collective-object/src/candidate/vectors.rs)
-with `cargo test --locked -p collective-object --lib candidate::`.
+From the repository root, run `./tools/check-spec-conformance` for the
+[independent Node.js verifier](../../verifiers/public.test.mjs) and
+`cargo test --locked -p collective-object --lib candidate::` for the
+[Rust conformance suite](../../../crates/collective-object/src/candidate/vectors.rs).
