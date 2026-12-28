@@ -25,8 +25,9 @@ namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
   Collective's **core draft namespace** is
   `d767acf7-bf5c-45e5-885c-6dc4fd70e5d7`. Its assignments include
   [`commit` v1](./draft-namespaced-commit-v0.md),
-  [`history-index` v1](./draft-namespaced-history-index-v0.md) and
-  [`access-envelope` v1](./draft-namespaced-access-envelope-v0.md).
+  [`history-index` v1](./draft-namespaced-history-index-v0.md),
+  [`access-envelope` v1](./draft-namespaced-access-envelope-v0.md) and
+  [`dag-node` v1](./draft-namespaced-dag-node-v0.md).
   The opt-in [library fixtures](./draft-namespaced-library-v0.md) use a
   separate application namespace, `ed9d3adb-e0e5-496f-a443-bbbeb834887c`.
 - `entity_type` is 1 to 64 ASCII bytes matching `[a-z][a-z0-9-]*` in

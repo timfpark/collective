@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use collective_object::{
     Cid, DecodedObject, ObjectEnvelope, ObjectError, ObjectRef, decode_envelope,
-    decode_object_for_ref, verify_and_decode_envelope,
+    verify_and_decode_envelope,
 };
 use collective_runtime::{
     BoxFuture, CancellationToken, DeterministicRng, DeterministicRngExt, DurationNs, Either,
@@ -192,10 +192,9 @@ impl LocalReader<'_> {
             .await
     }
 
-    /// Decode the original draft layout as in [`Host::read_object`] (steps
+    /// Decode the configured DAG layouts as in [`Host::read_object`] (steps
     /// 1-5). After deserialization call [`DecodedObject::verify_required_refs`].
-    /// For namespaced entities use [`Self::fetch_object_bytes`] with the
-    /// application's decoder instead.
+    /// For application-specific readers use [`Self::fetch_object_bytes`].
     pub async fn read_object(&self, reference: &ObjectRef) -> Result<ObjectReadOutcome, ReadError> {
         self.host
             .read_object_inner(reference, &self.cancel, &mut ReadState::local_only())
@@ -288,6 +287,9 @@ impl Host {
     /// payload codec validation, `ObjectRef`/codec agreement, key-committing
     /// AEAD decryption, and bounded decompression).
     ///
+    /// The default requires the original draft serialization. With
+    /// [`crate::HostConfig::with_dag_node_format`] set to namespaced, select
+    /// the layout at each hop using [`DecodedObject::codec_header`].
     /// Callers perform Step 6 entity deserialization and
     /// [`DecodedObject::verify_required_links`] /
     /// [`DecodedObject::verify_required_refs`] on the returned
@@ -457,6 +459,19 @@ impl Host {
         }
     }
 
+    pub(crate) fn decode_dag_object(
+        &self,
+        reference: &ObjectRef,
+        raw_bytes: &[u8],
+    ) -> Result<DecodedObject, ObjectError> {
+        self.config.dag_node_format.decode_data_root(
+            reference,
+            raw_bytes,
+            &self.config.bounds,
+            self.config.policy,
+        )
+    }
+
     async fn resolve_decoded_object(
         &self,
         reference: &ObjectRef,
@@ -466,28 +481,20 @@ impl Host {
         let cid = reference.cid();
         match self.resolve_raw_object(cid, cancel, state).await? {
             RawSource::Local(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+                let decoded = self
+                    .decode_dag_object(reference, &raw_bytes)
+                    .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
                 self.record_verified_links(cid.clone(), decoded.links());
                 Ok(decoded)
             }
             RawSource::Remote(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| ReadError::Object {
-                    cid: cid.clone(),
-                    source,
-                    telemetry: state.telemetry,
-                })?;
+                let decoded = self
+                    .decode_dag_object(reference, &raw_bytes)
+                    .map_err(|source| ReadError::Object {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    })?;
                 self.record_verified_links(cid.clone(), decoded.links());
                 let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
                 self.cache_remote_arc(cid, raw_arc, cancel, state).await?;
@@ -515,33 +522,25 @@ impl Host {
 
         let (decoded, remote_bytes) = match raw {
             RawSource::Local(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| DagTraversalError::Read {
-                    depth,
-                    source: map_local_decode_error(cid, source, state.telemetry),
-                })?;
+                let decoded = self
+                    .decode_dag_object(reference, &raw_bytes)
+                    .map_err(|source| DagTraversalError::Read {
+                        depth,
+                        source: map_local_decode_error(cid, source, state.telemetry),
+                    })?;
                 (decoded, None)
             }
             RawSource::Remote(raw_bytes) => {
-                let decoded = decode_object_for_ref(
-                    reference,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| DagTraversalError::Read {
-                    depth,
-                    source: ReadError::Object {
-                        cid: cid.clone(),
-                        source,
-                        telemetry: state.telemetry,
-                    },
-                })?;
+                let decoded = self
+                    .decode_dag_object(reference, &raw_bytes)
+                    .map_err(|source| DagTraversalError::Read {
+                        depth,
+                        source: ReadError::Object {
+                            cid: cid.clone(),
+                            source,
+                            telemetry: state.telemetry,
+                        },
+                    })?;
                 (decoded, Some(raw_bytes))
             }
         };

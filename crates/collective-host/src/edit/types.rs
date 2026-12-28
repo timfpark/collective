@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CompressionCodec, DecodedObject, EncodedObject, ObjectError, ObjectRef,
+    Cid, CompressionCodec, DecodedObject, EncodedObject, ObjectError, ObjectRef, SerializationCodec,
 };
 use collective_storage::LocalStoreError;
 
@@ -28,6 +28,8 @@ pub struct EncodedNodeSpec {
     pub links: Vec<Cid>,
     /// Opaque serialized entity payload bytes.
     pub payload: Vec<u8>,
+    /// Layout of `payload`, independent of compression and encryption.
+    pub serialization: SerializationCodec,
     /// Payload compression stage to apply.
     pub compression: CompressionCodec,
     /// Optional per-node encryption override (`None` inherits the edit's
@@ -40,6 +42,7 @@ impl fmt::Debug for EncodedNodeSpec {
         f.debug_struct("EncodedNodeSpec")
             .field("links", &self.links)
             .field("payload_len", &self.payload.len())
+            .field("serialization", &self.serialization)
             .field("compression", &self.compression)
             .field("encryption", &self.encryption)
             .finish()
@@ -47,16 +50,31 @@ impl fmt::Debug for EncodedNodeSpec {
 }
 
 impl EncodedNodeSpec {
-    /// Construct an [`EncodedNodeSpec`] with [`CompressionCodec::NONE`] and
-    /// inherited encryption mode.
+    /// Use the original draft serialization, [`CompressionCodec::NONE`]
+    /// and inherited encryption mode.
     #[must_use]
     pub fn new(links: Vec<Cid>, payload: Vec<u8>) -> Self {
         Self {
             links,
             payload,
+            serialization: SerializationCodec::DRAFT_CANONICAL_V1,
             compression: CompressionCodec::NONE,
             encryption: None,
         }
+    }
+
+    /// Declare the serialization used to produce the payload bytes.
+    #[must_use]
+    pub const fn with_serialization(mut self, serialization: SerializationCodec) -> Self {
+        self.serialization = serialization;
+        self
+    }
+
+    pub(super) fn matches(&self, decoded: &DecodedObject) -> bool {
+        decoded.codec_header().serialization() == self.serialization
+            && decoded.codec_header().compression() == self.compression
+            && decoded.links() == self.links
+            && decoded.entity_bytes() == self.payload
     }
 
     /// Override the payload [`CompressionCodec`].
@@ -121,7 +139,7 @@ pub trait DagEditCodec<K> {
     ) -> Result<(), Self::Error>;
 
     /// Serialize an updated interior `node` at `depth` into its canonical
-    /// visible `links`, opaque entity `payload`, and [`CompressionCodec`].
+    /// visible `links`, opaque entity `payload`, serialization and compression.
     ///
     /// # Errors
     ///
@@ -265,8 +283,8 @@ pub struct EditOptions {
     /// [`crate::HostConfig::pin_published_roots`].
     pub pin_roots: Option<bool>,
     /// When `false` (default), target mutations producing identical links,
-    /// entity bytes, compression, and encryption mode reuse the existing
-    /// [`ObjectRef`] so logical no-op edits fail cleanly with
+    /// entity bytes, serialization, compression, and encryption mode reuse
+    /// the existing [`ObjectRef`] so logical no-op edits fail cleanly with
     /// [`EditError::NoOpEdit`] even in [`ObjectEncryption::Keyed`] mode.
     ///
     /// Set to `true` to intentionally mint fresh random keys for an unchanged

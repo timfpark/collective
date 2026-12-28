@@ -672,14 +672,7 @@ impl Host {
             Either::First(()) => return Err(EnrollmentError::ShutDown),
             Either::Second(res) => res.map_err(EnrollmentError::LocalStore)?,
         };
-        self.config
-            .history_format
-            .decode_data_root(
-                commit.data_root(),
-                &raw_data_root,
-                &self.config.bounds,
-                self.config.policy,
-            )
+        self.decode_commit_data_root(commit.data_root(), &raw_data_root)
             .map_err(|source| map_local_enrollment_decode(commit.data_root().cid(), source))?;
 
         // 2. Validate locally retained keyed ancestors (including

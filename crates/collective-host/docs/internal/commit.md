@@ -12,7 +12,9 @@ a re-encrypted data root and carries no parent keys into the new commit.
   caching peer bytes. Use `decode_commit_bytes` for retained keyed parents
   too. [Envelope reads](../../src/host/access.rs), including offline
   enrollment, use `decode_access_envelope_bytes` with their own layout
-  setting. Keep the generic DAG reader pinned to its original layout.
+  setting. `decode_commit_data_root` accepts the layouts enabled by history
+  or [DAG nodes](./edit.md) without selecting an entity decoder. Enabling
+  history alone does not switch the DAG reader or writer.
   See the [mixed-history tests](../../tests/commit_history/namespaced.rs).
 - [`walk.rs`](../../src/commit/walk.rs) follows payload parents breadth-first
   through `CommitLoader`. Bound the walk and deduplicate by CID. A missing

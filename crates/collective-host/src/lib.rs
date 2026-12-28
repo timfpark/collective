@@ -26,8 +26,8 @@
 //!   editions, generic DAG path and subtree traversal helpers,
 //!   Stage 2 root tracking/announcement/reconciliation/diagnostics,
 //!   [`Host::peer_handler`], and structured task startup/shutdown.
-//! - [`dag`]: schema-agnostic canonical draft [`DagNode`] tree container
-//!   (`0x80..=0xFE` draft namespace, explicit canonical binary wire codec).
+//! - [`dag`]: generic draft [`DagNode`] tree container, with an opt-in
+//!   namespaced layout ([`DAG_NODE_V1`]) and mixed-citation reader.
 //! - [`edit`]: generic bottom-up Merkle DAG path-rewrite engine
 //!   ([`Host::edit_dag`], [`DagEditCodec`]) and built-in [`DagNode`]
 //!   read/edit helpers ([`Host::edit_dag_node`], [`Host::edit_dag_nodes`],
@@ -135,9 +135,10 @@ pub use commit::{
     UnauthorizedHistoryAction, walk_commit_history_with_loader,
 };
 pub use dag::{
-    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DRAFT_DAG_NODE_ENTITY_TYPE,
-    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_dag_node, decode_dag_node_object,
-    encode_dag_node, encode_dag_node_object,
+    DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DAG_NODE_V1, DRAFT_DAG_NODE_ENTITY_TYPE,
+    DRAFT_DAG_NODE_SCHEMA_VERSION_V1, DagNode, decode_dag_node, decode_dag_node_for_ref,
+    decode_dag_node_object, decode_dag_node_object_with_format, encode_dag_node,
+    encode_dag_node_object, encode_dag_node_object_with_format,
 };
 pub use edit::{
     DagEditCodec, DagEditOutcome, DagMutation, DagNodeCodec, DagNodeEdit, DagNodeEditOp,

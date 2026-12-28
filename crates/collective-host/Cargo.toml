@@ -17,5 +17,8 @@ collective-runtime = { path = "../collective-runtime" }
 collective-storage = { path = "../collective-storage" }
 collective-transport = { path = "../collective-transport" }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

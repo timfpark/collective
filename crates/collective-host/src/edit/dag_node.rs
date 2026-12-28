@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use collective_object::{
-    Cid, CompressionCodec, DecodedObject, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
-    ObjectRef,
+    Cid, CompressionCodec, CoreFormat, DecodedObject, EncodedObject, FormatPolicy, ObjectBounds,
+    ObjectError, ObjectRef,
 };
 use collective_runtime::CancellationToken;
 
-use crate::dag::{DagNode, decode_dag_node_object, encode_dag_node, encode_dag_node_object};
+use crate::dag::{DagNode, decode_dag_node_object_with_format, encode_dag_node_object_with_format};
 use crate::host::{
     AccessGrantResolver, DagPathOutcome, DagPathStep, DagTraversalError, Host, ObjectEncryption,
     ReadCancel, ReadError, ReadState, ReadTelemetry, StepError,
@@ -52,10 +52,11 @@ impl fmt::Display for DagNodeNavError {
 impl std::error::Error for DagNodeNavError {}
 
 /// Built-in [`DagEditCodec`] for canonical draft [`DagNode`] trees.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct DagNodeCodec {
     bounds: ObjectBounds,
     policy: FormatPolicy,
+    format: CoreFormat,
     branch_compression: CompressionCodec,
     encryption: ObjectEncryption,
 }
@@ -73,9 +74,18 @@ impl DagNodeCodec {
         Self {
             bounds,
             policy,
+            format: CoreFormat::Legacy,
             branch_compression: CompressionCodec::NONE,
             encryption,
         }
+    }
+
+    /// Select the layout of rewritten nodes and the corresponding reader.
+    /// Use the same setting as [`crate::HostConfig::with_dag_node_format`].
+    #[must_use]
+    pub const fn with_format(mut self, format: CoreFormat) -> Self {
+        self.format = format;
+        self
     }
 
     /// Override the compression stage applied to rewritten interior branches.
@@ -83,6 +93,36 @@ impl DagNodeCodec {
     pub const fn with_branch_compression(mut self, compression: CompressionCodec) -> Self {
         self.branch_compression = compression;
         self
+    }
+
+    fn decode(
+        &self,
+        reference: &ObjectRef,
+        decoded: &DecodedObject,
+    ) -> Result<DagNode, ObjectError> {
+        decode_dag_node_object_with_format(
+            self.format,
+            reference.cid(),
+            decoded,
+            &self.bounds,
+            self.policy,
+        )
+    }
+
+    fn spec(
+        &self,
+        node: &DagNode,
+        compression: CompressionCodec,
+    ) -> Result<EncodedNodeSpec, ObjectError> {
+        let payload = node.checked_payload(
+            self.format,
+            self.encryption == ObjectEncryption::Keyed,
+            self.policy,
+        )?;
+        Ok(EncodedNodeSpec::new(node.required_links(), payload)
+            .with_serialization(self.format.serialization())
+            .with_compression(compression)
+            .with_encryption(self.encryption))
     }
 }
 
@@ -93,10 +133,11 @@ impl DagEditCodec<Vec<u8>> for DagNodeCodec {
     fn decode_node(
         &mut self,
         _depth: usize,
-        _node_ref: &ObjectRef,
+        node_ref: &ObjectRef,
         decoded: DecodedObject,
     ) -> Result<Self::Node, StepError<Self::Error>> {
-        let node = decode_dag_node_object(&decoded, &self.bounds, self.policy)
+        let node = self
+            .decode(node_ref, &decoded)
             .map_err(StepError::InvalidObject)?;
         match node {
             DagNode::Branch(children) => Ok(children),
@@ -131,22 +172,8 @@ impl DagEditCodec<Vec<u8>> for DagNodeCodec {
         _depth: usize,
         node: &Self::Node,
     ) -> Result<EncodedNodeSpec, StepError<Self::Error>> {
-        if !self.policy.allows_draft() {
-            return Err(StepError::InvalidObject(ObjectError::MalformedEncoding {
-                detail: "draft DagNode entity rejected under durable format policy",
-            }));
-        }
-        let dag_node = DagNode::Branch(node.clone());
-        if self.encryption == ObjectEncryption::Public && dag_node.has_keyed_children() {
-            return Err(StepError::InvalidObject(ObjectError::MalformedEncoding {
-                detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
-            }));
-        }
-        let links = dag_node.required_links();
-        let payload = encode_dag_node(&dag_node);
-        Ok(EncodedNodeSpec::new(links, payload)
-            .with_compression(self.branch_compression)
-            .with_encryption(self.encryption))
+        self.spec(&DagNode::Branch(node.clone()), self.branch_compression)
+            .map_err(StepError::InvalidObject)
     }
 }
 
@@ -378,7 +405,8 @@ impl Host {
         encryption: ObjectEncryption,
     ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
         self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
-            encode_dag_node_object(
+            encode_dag_node_object_with_format(
+                self.config.dag_node_format,
                 node,
                 compression,
                 enc,
@@ -479,9 +507,7 @@ impl Host {
         root: &ObjectRef,
         path: &[K],
     ) -> Result<DagPathOutcome<DagNode>, DagTraversalError<DagNodeNavError>> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
-        self.resolve_dag_path(root, dag_node_path_step(path, bounds, policy))
+        self.resolve_dag_path(root, self.dag_node_path_step(path))
             .await
     }
 
@@ -498,14 +524,8 @@ impl Host {
         path: &[K],
         caller_cancel: CancellationToken,
     ) -> Result<DagPathOutcome<DagNode>, DagTraversalError<DagNodeNavError>> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
-        self.resolve_dag_path_with_cancel(
-            root,
-            caller_cancel,
-            dag_node_path_step(path, bounds, policy),
-        )
-        .await
+        self.resolve_dag_path_with_cancel(root, caller_cancel, self.dag_node_path_step(path))
+            .await
     }
 
     /// Resolve a [`DagNode`] path starting from an [`collective_object::AccessEnvelope`] CID
@@ -521,14 +541,8 @@ impl Host {
         resolver: &dyn AccessGrantResolver,
         path: &[K],
     ) -> Result<DagPathOutcome<DagNode>, DagTraversalError<DagNodeNavError>> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
-        self.resolve_dag_path_via_envelope(
-            envelope_cid,
-            resolver,
-            dag_node_path_step(path, bounds, policy),
-        )
-        .await
+        self.resolve_dag_path_via_envelope(envelope_cid, resolver, self.dag_node_path_step(path))
+            .await
     }
 
     /// Resolve a [`DagNode`] path via an [`collective_object::AccessEnvelope`] CID bound to both
@@ -545,13 +559,11 @@ impl Host {
         path: &[K],
         caller_cancel: CancellationToken,
     ) -> Result<DagPathOutcome<DagNode>, DagTraversalError<DagNodeNavError>> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
         self.resolve_dag_path_via_envelope_with_cancel(
             envelope_cid,
             resolver,
             caller_cancel,
-            dag_node_path_step(path, bounds, policy),
+            self.dag_node_path_step(path),
         )
         .await
     }
@@ -634,6 +646,20 @@ impl Host {
     // Internal edit and DagNode read helpers
     // -----------------------------------------------------------------------
 
+    fn decode_dag_node_step(
+        &self,
+        reference: &ObjectRef,
+        decoded: &DecodedObject,
+    ) -> Result<DagNode, ObjectError> {
+        decode_dag_node_object_with_format(
+            self.config.dag_node_format,
+            reference.cid(),
+            decoded,
+            &self.config.bounds,
+            self.config.policy,
+        )
+    }
+
     async fn read_dag_node_inner(
         &self,
         reference: &ObjectRef,
@@ -641,10 +667,8 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<DagNodeReadOutcome, ReadError> {
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
-        let mut step = |_depth: usize, _ref: &ObjectRef, decoded: DecodedObject| {
-            decode_dag_node_object(&decoded, &bounds, policy)
+        let mut step = |_depth: usize, reference: &ObjectRef, decoded: DecodedObject| {
+            self.decode_dag_node_step(reference, &decoded)
                 .map_err(StepError::<std::convert::Infallible>::InvalidObject)
         };
         let node = match self
@@ -689,38 +713,19 @@ impl Host {
         } else {
             ObjectEncryption::Public
         });
-        let bounds = self.config.bounds;
-        let policy = self.config.policy;
+        let mut codec =
+            DagNodeCodec::new(self.config.bounds, self.config.policy, default_encryption)
+                .with_format(self.config.dag_node_format);
 
         let mut path_edits = Vec::with_capacity(edits.len());
         for edit in edits {
             let path = edit.path;
             let mutation = match edit.op {
                 DagNodeEditOp::SetLeaf { data, compression } => {
-                    if !policy.allows_draft() {
-                        return Err(EditError::Object(ObjectError::MalformedEncoding {
-                            detail: "draft DagNode entity rejected under durable format policy",
-                        }));
-                    }
-                    let node = DagNode::Leaf(data);
-                    let spec = EncodedNodeSpec::new(Vec::new(), encode_dag_node(&node))
-                        .with_compression(compression);
-                    DagMutation::PutSpec(spec)
+                    DagMutation::PutSpec(codec.spec(&DagNode::Leaf(data), compression)?)
                 }
                 DagNodeEditOp::SetNode { node, compression } => {
-                    if !policy.allows_draft() {
-                        return Err(EditError::Object(ObjectError::MalformedEncoding {
-                            detail: "draft DagNode entity rejected under durable format policy",
-                        }));
-                    }
-                    if default_encryption == ObjectEncryption::Public && node.has_keyed_children() {
-                        return Err(EditError::Object(ObjectError::MalformedEncoding {
-                            detail: "unencrypted DagNode cannot carry keyed child ObjectRef capabilities",
-                        }));
-                    }
-                    let spec = EncodedNodeSpec::new(node.required_links(), encode_dag_node(&node))
-                        .with_compression(compression);
-                    DagMutation::PutSpec(spec)
+                    DagMutation::PutSpec(codec.spec(&node, compression)?)
                 }
                 DagNodeEditOp::ReplaceRef {
                     new_ref,
@@ -735,21 +740,22 @@ impl Host {
                 } => {
                     let missing_key = path.last().cloned().unwrap_or_default();
                     DagMutation::Transform(Box::new(move |existing| {
-                        let Some((_old_ref, decoded)) = existing else {
+                        let Some((old_ref, decoded)) = existing else {
                             return Err(StepError::Application(DagNodeNavError::MissingChild(
                                 missing_key,
                             )));
                         };
-                        let node = decode_dag_node_object(decoded, &bounds, policy)
+                        let node = codec
+                            .decode(old_ref, decoded)
                             .map_err(StepError::InvalidObject)?;
                         let DagNode::Leaf(old_bytes) = node else {
                             return Err(StepError::Application(DagNodeNavError::UnexpectedBranch));
                         };
                         let updated = DagNode::Leaf(transform(&old_bytes));
-                        Ok(Some(
-                            EncodedNodeSpec::new(Vec::new(), encode_dag_node(&updated))
-                                .with_compression(compression),
-                        ))
+                        codec
+                            .spec(&updated, compression)
+                            .map(Some)
+                            .map_err(StepError::InvalidObject)
                     }))
                 }
                 DagNodeEditOp::Remove => DagMutation::Remove,
@@ -757,41 +763,44 @@ impl Host {
             path_edits.push(DagPathEdit { path, mutation });
         }
 
-        let mut codec = DagNodeCodec::new(bounds, policy, default_encryption);
         self.edit_dag_inner(root_ref, path_edits, &mut codec, options, cancel)
             .await
     }
-}
 
-fn dag_node_path_step<'a, K: AsRef<[u8]>>(
-    path: &'a [K],
-    bounds: ObjectBounds,
-    policy: FormatPolicy,
-) -> impl FnMut(
-    usize,
-    &ObjectRef,
-    DecodedObject,
-) -> Result<DagPathStep<DagNode>, StepError<DagNodeNavError>>
-+ 'a {
-    move |depth, _obj_ref, decoded| {
-        let node =
-            decode_dag_node_object(&decoded, &bounds, policy).map_err(StepError::InvalidObject)?;
-        if depth < path.len() {
-            let wanted = path[depth].as_ref();
-            match node {
-                DagNode::Branch(children) => {
-                    let child = children
-                        .get(wanted)
-                        .ok_or_else(|| {
-                            StepError::Application(DagNodeNavError::MissingChild(wanted.to_vec()))
-                        })?
-                        .clone();
-                    Ok(DagPathStep::Next(child))
+    fn dag_node_path_step<'a, K: AsRef<[u8]>>(
+        &'a self,
+        path: &'a [K],
+    ) -> impl FnMut(
+        usize,
+        &ObjectRef,
+        DecodedObject,
+    ) -> Result<DagPathStep<DagNode>, StepError<DagNodeNavError>>
+    + 'a {
+        move |depth, reference, decoded| {
+            let node = self
+                .decode_dag_node_step(reference, &decoded)
+                .map_err(StepError::InvalidObject)?;
+            if depth < path.len() {
+                let wanted = path[depth].as_ref();
+                match node {
+                    DagNode::Branch(children) => {
+                        let child = children
+                            .get(wanted)
+                            .ok_or_else(|| {
+                                StepError::Application(DagNodeNavError::MissingChild(
+                                    wanted.to_vec(),
+                                ))
+                            })?
+                            .clone();
+                        Ok(DagPathStep::Next(child))
+                    }
+                    DagNode::Leaf(_) => {
+                        Err(StepError::Application(DagNodeNavError::UnexpectedLeaf))
+                    }
                 }
-                DagNode::Leaf(_) => Err(StepError::Application(DagNodeNavError::UnexpectedLeaf)),
+            } else {
+                Ok(DagPathStep::Done(node))
             }
-        } else {
-            Ok(DagPathStep::Done(node))
         }
     }
 }
