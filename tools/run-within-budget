@@ -181,6 +181,13 @@ function main(argv = process.argv.slice(2)) {
   }
 
   const outcome = runWithinBudget(parsed);
+  if (process.env.COLLECTIVE_DX_BUDGET === "1") {
+    try {
+      require("node:fs").writeSync(3, `budget ${outcome.elapsedNs}\n`);
+    } catch {
+      process.stderr.write("collective.dx: smoke timing unavailable\n");
+    }
+  }
   return outcome.exitCode;
 }
 
