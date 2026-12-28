@@ -166,7 +166,18 @@ fn account_state_must_stay_separate_even_with_exclusions_or_links() {
     for path in ["alias", "alias/state", "linked", "notes", "notes/state"] {
         assert!(folder.is_excluded(path).is_err(), "{path}");
     }
+    let empty = Registry::new(&account).unwrap();
     fs::rename(&account, town.join("moved")).unwrap();
+    assert!(matches!(
+        registry.resolve(&at(&dir.0)),
+        Err(Error::Inaccessible { path, source })
+            if path == account && source.kind() == io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        empty.resolve(&at(&dir.0)),
+        Err(Error::Inaccessible { path, source })
+            if path == account && source.kind() == io::ErrorKind::NotFound
+    ));
     // Also catch a move after the account location check but before descent.
     assert!(
         folder
@@ -176,8 +187,20 @@ fn account_state_must_stay_separate_even_with_exclusions_or_links() {
             .is_err()
     );
     fs::create_dir(&account).unwrap();
+    assert!(matches!(
+        registry.resolve(&at(&dir.0)),
+        Err(Error::Changed(path)) if path == account
+    ));
+    assert!(matches!(
+        empty.resolve(&at(&dir.0)),
+        Err(Error::Changed(path)) if path == account
+    ));
     assert!(registry.resolve(&at(&town)).is_err());
     assert!(folder.is_excluded("moved/state").is_err());
+    fs::remove_dir(&account).unwrap();
+    symlink(town.join("moved"), &account).unwrap();
+    assert!(registry.resolve(&at(&dir.0)).is_err());
+    assert!(empty.resolve(&at(&dir.0)).is_err());
     assert_eq!(fs::read(town.join("moved/state")).unwrap(), b"private");
 }
 
@@ -224,15 +247,37 @@ fn invalid_or_ambiguous_inputs_never_install_a_partial_binding() {
     let (dir, mut registry) = fixture();
     let town = dir.0.join("town");
     let invalid = [
-        "", ".", "..", "/page", "C:/page", "a\\b", "a//b", "a/", "./a", "a/./b", "a/../b", "a/%2E",
-        "a/\0", "*.txt", "NUL.txt", "a b", "a.",
+        "",
+        ".",
+        "..",
+        "/page",
+        "C:/page",
+        "a\\b",
+        "a//b",
+        "a/",
+        "./a",
+        "a/./b",
+        "a/../b",
+        "a/%2E",
+        "a/\0",
+        "A/bad name",
+        "*.txt",
+        "NUL.txt",
+        "a b",
+        "a.",
     ];
     for path in invalid {
-        assert!(matches!(
-            registry.bind(at(&town), &["first", path]),
-            Err(Error::UnsafePath)
-        ));
+        for prior in ["first", "a"] {
+            assert!(
+                matches!(
+                    registry.bind(at(&town), &[prior, path]),
+                    Err(Error::UnsafePath)
+                ),
+                "{prior}, {path}"
+            );
+        }
     }
+    assert!(registry.resolve(&at(&town)).unwrap().is_none());
     for pair in [
         ["a", "a"],
         ["a", "a/b"],

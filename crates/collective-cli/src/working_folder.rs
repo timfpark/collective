@@ -178,6 +178,7 @@ impl Registry {
             }
         }
         for (i, &path) in exclusions.iter().enumerate() {
+            let _ = path_components(path).map_err(|_| Error::UnsafePath)?;
             if exclusions[..i].iter().any(|prior| conflict(prior, path)) {
                 return Err(Error::ConflictingExclusions);
             }
@@ -197,6 +198,7 @@ impl Registry {
     /// under an entirely different name. An inconsistent registry is an error.
     pub fn resolve(&self, caller: &Directory) -> Result<Option<WorkingFolder<'_>>, Error> {
         caller.verify()?;
+        self.account.verify()?;
         let mut candidate = None;
         for binding in &self.bindings {
             binding.root.verify()?;
@@ -213,7 +215,6 @@ impl Registry {
             return Ok(None);
         };
         let root = &binding.root;
-        self.account.verify()?;
         let relative = caller
             .path
             .strip_prefix(&root.path)
