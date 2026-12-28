@@ -1,0 +1,1452 @@
+{
+  "format": "candidate-public-history-v1",
+  "status": "candidate-only",
+  "bindings": "bindings.json",
+  "table_version": 1,
+  "bounds": {
+    "max_parents": 16,
+    "max_message_bytes": 4096,
+    "max_entries": 1024
+  },
+  "valid": [
+    {
+      "id": "name",
+      "kind": "object",
+      "file": "valid/name.bin",
+      "raw_hex": "f300f4f5000081df50e3dc284ad980d29836cdb86a6a01787f08796561722e747874",
+      "cid": "f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a",
+      "links": [],
+      "schema": "text",
+      "text": "year.txt"
+    },
+    {
+      "id": "file-1890",
+      "kind": "object",
+      "file": "valid/file-1890.bin",
+      "raw_hex": "f300f4f5000081df50e3dc284ad980d29836cdb86a6a01787f0431383930",
+      "cid": "f1f220b312c64d5c3b4d16d7921efe88833ef524e3ec3d631f181103a2c7a4acc05c55",
+      "links": [],
+      "schema": "text",
+      "text": "1890"
+    },
+    {
+      "id": "directory-1890",
+      "kind": "object",
+      "file": "valid/directory-1890.bin",
+      "raw_hex": "f302f1f220b312c64d5c3b4d16d7921efe88833ef524e3ec3d631f181103a2c7a4acc05c55f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1af4f5000081df50e3dc284ad980d29836cdb86a6a01788001f1f22003206869dab1a704cf7cf1cf935083f4f48d21f19cddd9538fd50bda1a5111e10200f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a00f1f220b312c64d5c3b4d16d7921efe88833ef524e3ec3d631f181103a2c7a4acc05c55",
+      "cid": "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff",
+      "links": [
+        "f1f220b312c64d5c3b4d16d7921efe88833ef524e3ec3d631f181103a2c7a4acc05c55",
+        "f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a"
+      ],
+      "schema": "branch",
+      "mention": "f1f22003206869dab1a704cf7cf1cf935083f4f48d21f19cddd9538fd50bda1a5111e1",
+      "required_refs": [
+        "f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a",
+        "f1f220b312c64d5c3b4d16d7921efe88833ef524e3ec3d631f181103a2c7a4acc05c55"
+      ]
+    },
+    {
+      "id": "file-1891",
+      "kind": "object",
+      "file": "valid/file-1891.bin",
+      "raw_hex": "f300f4f5000081df50e3dc284ad980d29836cdb86a6a01787f0431383931",
+      "cid": "f1f220eac7af2090afd70508a9b9b06e7350351a22fda5de2a7657e17e6efecb09869d",
+      "links": [],
+      "schema": "text",
+      "text": "1891"
+    },
+    {
+      "id": "directory-1891",
+      "kind": "object",
+      "file": "valid/directory-1891.bin",
+      "raw_hex": "f302f1f220eac7af2090afd70508a9b9b06e7350351a22fda5de2a7657e17e6efecb09869df1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1af4f5000081df50e3dc284ad980d29836cdb86a6a01788001f1f22003206869dab1a704cf7cf1cf935083f4f48d21f19cddd9538fd50bda1a5111e10200f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a00f1f220eac7af2090afd70508a9b9b06e7350351a22fda5de2a7657e17e6efecb09869d",
+      "cid": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "links": [
+        "f1f220eac7af2090afd70508a9b9b06e7350351a22fda5de2a7657e17e6efecb09869d",
+        "f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a"
+      ],
+      "schema": "branch",
+      "mention": "f1f22003206869dab1a704cf7cf1cf935083f4f48d21f19cddd9538fd50bda1a5111e1",
+      "required_refs": [
+        "f1f220fb5f439d18140ee2acc8e41a92622e2b765bf3a4ff7f781ce2fa9772663e8b1a",
+        "f1f220eac7af2090afd70508a9b9b06e7350351a22fda5de2a7657e17e6efecb09869d"
+      ]
+    },
+    {
+      "id": "first",
+      "kind": "commit",
+      "file": "valid/first.bin",
+      "raw_hex": "f301f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eefff4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff0000134669727374207472616e736372697074696f6e00",
+      "cid": "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+      "links": [
+        "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff"
+      ],
+      "fields_hex": "00f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff0000134669727374207472616e736372697074696f6e00",
+      "data_root": "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff",
+      "parents": [],
+      "committed_at": null,
+      "message": "First transcription",
+      "author": null
+    },
+    {
+      "id": "correction",
+      "kind": "commit",
+      "file": "valid/correction.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000c5061676520373a203138393100",
+      "cid": "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000c5061676520373a203138393100",
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "committed_at": null,
+      "message": "Page 7: 1891",
+      "author": null
+    },
+    {
+      "id": "import",
+      "kind": "commit",
+      "file": "valid/import.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000c5061676520373a203138393100",
+      "cid": "f1f220277d534e83a3a08611c3523152e169da60cb4f4e3d97e64834bac42e304ebcf2",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000c5061676520373a203138393100",
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [],
+      "committed_at": null,
+      "message": "Page 7: 1891",
+      "author": null
+    },
+    {
+      "id": "different-note",
+      "kind": "commit",
+      "file": "valid/different-note.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0009436f72726967c3a90a00",
+      "cid": "f1f220dfedb387d9ad173330adc2fe5dfe9cb9d19079cf211e7ef6a749a39e64de2bb1",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0009436f72726967c3a90a00",
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "committed_at": null,
+      "message": "Corrigé\n",
+      "author": null
+    },
+    {
+      "id": "mixed-parents",
+      "kind": "commit",
+      "file": "valid/mixed-parents.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200010201ab00f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000d507265736572766520626f746800",
+      "cid": "f1f220bc525dcff95321158903c87650c28d1b5ac3b5fb5d6007ee35ff760972fedab3",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200010201ab00f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000d507265736572766520626f746800",
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [
+        "010201ab",
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "committed_at": null,
+      "message": "Preserve both",
+      "author": null
+    },
+    {
+      "id": "window",
+      "kind": "history-index",
+      "file": "valid/window.bin",
+      "raw_hex": "f302f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498af1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010200f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "cid": "f1f22092d803ad81a8d70931cb84c9c9885407816d594e8dcf1830243be9767487563c",
+      "links": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0200f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "entries": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "prev_index": null
+    },
+    {
+      "id": "page",
+      "kind": "history-index",
+      "file": "valid/page.bin",
+      "raw_hex": "f302f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220ed5e5b401bbc00481ed1b2210fb5f736f1d39d9835e1464c9ae13730a43b7895",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "entries": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "prev_index": "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+    }
+  ],
+  "boundary": [
+    {
+      "id": "empty",
+      "kind": "commit",
+      "file": "boundary/empty.bin",
+      "raw_hex": "f301f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eefff4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff00000000",
+      "cid": "f1f2201516d50019002c847a0fa41cd3ce024f56c895af6f4c8aa47fa50c6682f14cae",
+      "links": [
+        "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff"
+      ],
+      "fields_hex": "00f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff00000000",
+      "data_root": "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff",
+      "parents": [],
+      "committed_at": null,
+      "message": "",
+      "author": null
+    },
+    {
+      "id": "max-parents",
+      "kind": "commit",
+      "file": "boundary/max-parents.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2421000f1f220000000000000000000000000000000000000000000000000000000000000000f00f1f220000000000000000000000000000000000000000000000000000000000000000e00f1f220000000000000000000000000000000000000000000000000000000000000000d00f1f220000000000000000000000000000000000000000000000000000000000000000c00f1f220000000000000000000000000000000000000000000000000000000000000000b00f1f220000000000000000000000000000000000000000000000000000000000000000a00f1f220000000000000000000000000000000000000000000000000000000000000000900f1f220000000000000000000000000000000000000000000000000000000000000000800f1f220000000000000000000000000000000000000000000000000000000000000000700f1f220000000000000000000000000000000000000000000000000000000000000000600f1f220000000000000000000000000000000000000000000000000000000000000000500f1f220000000000000000000000000000000000000000000000000000000000000000400f1f220000000000000000000000000000000000000000000000000000000000000000300f1f220000000000000000000000000000000000000000000000000000000000000000200f1f220000000000000000000000000000000000000000000000000000000000000000100f1f2200000000000000000000000000000000000000000000000000000000000000000000f4f72646572656420706172656e747300",
+      "cid": "f1f220b8d5ca2661fba130e1cc277f189d55d63baaa3b03be8501684f901679f88969a",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2421000f1f220000000000000000000000000000000000000000000000000000000000000000f00f1f220000000000000000000000000000000000000000000000000000000000000000e00f1f220000000000000000000000000000000000000000000000000000000000000000d00f1f220000000000000000000000000000000000000000000000000000000000000000c00f1f220000000000000000000000000000000000000000000000000000000000000000b00f1f220000000000000000000000000000000000000000000000000000000000000000a00f1f220000000000000000000000000000000000000000000000000000000000000000900f1f220000000000000000000000000000000000000000000000000000000000000000800f1f220000000000000000000000000000000000000000000000000000000000000000700f1f220000000000000000000000000000000000000000000000000000000000000000600f1f220000000000000000000000000000000000000000000000000000000000000000500f1f220000000000000000000000000000000000000000000000000000000000000000400f1f220000000000000000000000000000000000000000000000000000000000000000300f1f220000000000000000000000000000000000000000000000000000000000000000200f1f220000000000000000000000000000000000000000000000000000000000000000100f1f2200000000000000000000000000000000000000000000000000000000000000000000f4f72646572656420706172656e747300",
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [
+        "f1f220000000000000000000000000000000000000000000000000000000000000000f",
+        "f1f220000000000000000000000000000000000000000000000000000000000000000e",
+        "f1f220000000000000000000000000000000000000000000000000000000000000000d",
+        "f1f220000000000000000000000000000000000000000000000000000000000000000c",
+        "f1f220000000000000000000000000000000000000000000000000000000000000000b",
+        "f1f220000000000000000000000000000000000000000000000000000000000000000a",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000009",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000008",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000007",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000006",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000005",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000004",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000003",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000002",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000001",
+        "f1f2200000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "committed_at": null,
+      "message": "Ordered parents",
+      "author": null
+    },
+    {
+      "id": "max-message",
+      "kind": "commit",
+      "file": "boundary/max-message.bin",
+      "raw_hex": [
+        "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d697401",
+        "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a008020",
+        {
+          "repeat": "c3a9",
+          "count": 2048
+        },
+        "00"
+      ],
+      "cid": "f1f220cb52814ab553a4d658639832a3bc67bea773f9856cd915585bb0728523ea0610",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": [
+        "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a008020",
+        {
+          "repeat": "c3a9",
+          "count": 2048
+        },
+        "00"
+      ],
+      "data_root": "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "parents": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "committed_at": null,
+      "message": "é",
+      "author": null,
+      "repeat": 2048
+    },
+    {
+      "id": "first-page",
+      "kind": "history-index",
+      "file": "boundary/first-page.bin",
+      "raw_hex": "f301f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498af4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "cid": "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "links": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "fields_hex": "0100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "entries": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "prev_index": null
+    },
+    {
+      "id": "max-page",
+      "kind": "history-index",
+      "file": "boundary/max-page.bin",
+      "raw_hex": [
+        "f38108",
+        {
+          "prefix": "f1f220000000000000000000000000000000000000000000000000000000000000",
+          "count": 1024
+        },
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e64657801",
+        "8008",
+        {
+          "prefix": "00f1f220000000000000000000000000000000000000000000000000000000000000",
+          "count": 1024
+        },
+        "0100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+      ],
+      "cid": "f1f220bfa3eb65f7165ca5bfda249a03d55e867e651ff2370cceeee74ab9cf14626acd",
+      "links": [
+        {
+          "prefix": "f1f220000000000000000000000000000000000000000000000000000000000000",
+          "count": 1024
+        },
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+      ],
+      "fields_hex": [
+        "8008",
+        {
+          "prefix": "00f1f220000000000000000000000000000000000000000000000000000000000000",
+          "count": 1024
+        },
+        "0100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+      ],
+      "entries": [
+        {
+          "prefix": "f1f220000000000000000000000000000000000000000000000000000000000000",
+          "count": 1024
+        }
+      ],
+      "prev_index": "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+    }
+  ],
+  "malformed": [
+    {
+      "id": "bit-flip",
+      "kind": "commit",
+      "file": "malformed/bit-flip.bin",
+      "raw_hex": "f201f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000c5061676520373a203138393100",
+      "cid": "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "expected_error": {
+        "code": "CidMismatch",
+        "computed_cid": "f1f2201fce25842ce878064b4a9d1afee7c0b50255b90cf34c7538d20b35ad4dd89ee3",
+        "step": 1,
+        "fault": "Peer"
+      }
+    },
+    {
+      "id": "unsorted-page-links",
+      "kind": "history-index",
+      "file": "malformed/unsorted-page-links.bin",
+      "raw_hex": "f302f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220a71b6ea6e709e60e8729f5acc3d72ed4a2f17f96c6874aae6ded1e7f7524c82b",
+      "expected_error": {
+        "code": "UnsortedOrDuplicateLinks",
+        "step": 2,
+        "fault": "PostCid",
+        "index": 1,
+        "kind": "Unsorted"
+      }
+    },
+    {
+      "id": "duplicate-commit-links",
+      "kind": "commit",
+      "file": "malformed/duplicate-commit-links.bin",
+      "raw_hex": "f302f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "cid": "f1f22094242fb3be655006eb2ec38a596589c3188e366c767b9307f63720e1688c066f",
+      "expected_error": {
+        "code": "UnsortedOrDuplicateLinks",
+        "step": 2,
+        "fault": "PostCid",
+        "index": 1,
+        "kind": "Duplicate"
+      }
+    },
+    {
+      "id": "draft-serialization",
+      "kind": "commit",
+      "file": "malformed/draft-serialization.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4820000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "cid": "f1f220de17e22f7c14ed090e5ffecdf50e04a31b7fa101071b77d006d58e1f8ee1abc8",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "expected_error": {
+        "code": "DraftNotAllowed",
+        "step": 3,
+        "fault": "PostCid",
+        "id": "82"
+      }
+    },
+    {
+      "id": "encrypted-page",
+      "kind": "history-index",
+      "file": "malformed/encrypted-page.bin",
+      "raw_hex": "f302f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50001ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220d0bc80f20d7b5d7ef44c7de58ed6fc1f487b90e9e5b7ddb057050b7d6b2e1a3e",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "keyed": true,
+      "expected_error": {
+        "code": "UnsupportedCodec",
+        "step": 3,
+        "fault": "PostCid",
+        "stage": "Encryption",
+        "id": "01"
+      }
+    },
+    {
+      "id": "keyed-caller",
+      "kind": "commit",
+      "file": "malformed/keyed-caller.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "cid": "f1f220587f90930a2cdf2c0cc651790e2c66be54eeb25535fcc71b5ad10ebcd9203244",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "keyed": true,
+      "expected_error": {
+        "code": "ReferenceCodecMismatch",
+        "step": 4,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "future-commit",
+      "kind": "commit",
+      "file": "malformed/future-commit.bin",
+      "raw_hex": "f300f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d697402ff",
+      "cid": "f1f220f029bb4cbd15a11d88a1733f4bde64ce92305b3e0cac3a9b2ef4413942deed99",
+      "links": [],
+      "expected_error": {
+        "code": "UnsupportedSchema",
+        "step": 6,
+        "fault": "PostCid",
+        "namespace_uuid": "ddc03f6c4575411ba99f9e0804c2d27d",
+        "type": "commit",
+        "version": "2"
+      }
+    },
+    {
+      "id": "future-index",
+      "kind": "history-index",
+      "file": "malformed/future-index.bin",
+      "raw_hex": "f300f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e64657802ff",
+      "cid": "f1f2203cd65b5c3a30c0b2b37b54822d753d1dc8b6966fa225dd1130aaf9ffed841e97",
+      "links": [],
+      "expected_error": {
+        "code": "UnsupportedSchema",
+        "step": 6,
+        "fault": "PostCid",
+        "namespace_uuid": "ddc03f6c4575411ba99f9e0804c2d27d",
+        "type": "history-index",
+        "version": "2"
+      }
+    },
+    {
+      "id": "draft-namespace",
+      "kind": "commit",
+      "file": "malformed/draft-namespace.bin",
+      "raw_hex": "f300f4f50000d767acf7bf5c45e5885c6dc4fd70e5d706636f6d6d697401ff",
+      "cid": "f1f220654cbe6a822830284aaad8f12bfb20635487312453bc5b96da5afe701b0b706a",
+      "links": [],
+      "expected_error": {
+        "code": "UnsupportedSchema",
+        "step": 6,
+        "fault": "PostCid",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "type": "commit",
+        "version": "1"
+      }
+    },
+    {
+      "id": "unknown-type",
+      "kind": "history-index",
+      "file": "malformed/unknown-type.bin",
+      "raw_hex": "f300f4f50000ddc03f6c4575411ba99f9e0804c2d27d056f7468657201ff",
+      "cid": "f1f220002b3d9924705c22a8cff386c704beaa1c4aa8389bcf70ad1244f2611158dcc8",
+      "links": [],
+      "expected_error": {
+        "code": "UnsupportedSchema",
+        "step": 6,
+        "fault": "PostCid",
+        "namespace_uuid": "ddc03f6c4575411ba99f9e0804c2d27d",
+        "type": "other",
+        "version": "1"
+      }
+    },
+    {
+      "id": "zero-version",
+      "kind": "commit",
+      "file": "malformed/zero-version.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740000f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "cid": "f1f220e8a2fb35229e28433b362076b884ea581811df7331a12d3d3d6b3ead09562e80",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "page-as-commit",
+      "kind": "commit",
+      "file": "malformed/page-as-commit.bin",
+      "raw_hex": "f302f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220ed5e5b401bbc00481ed1b2210fb5f736f1d39d9835e1464c9ae13730a43b7895",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "WrongEntityType",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "commit-as-page",
+      "kind": "history-index",
+      "file": "malformed/commit-as-page.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f220b9ddab034fb27c66ef154cd97898c76e00c252b254fd61c3e484cb9abfc930ad",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "WrongEntityType",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "bad-root-tag",
+      "kind": "commit",
+      "file": "malformed/bad-root-tag.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740102f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "cid": "f1f2203a5bc1648555dd67fb2c44bcfb60288ebaaf1edccb80092b898989c1be7b9f5e",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "02f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24200000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-parent-count",
+      "kind": "commit",
+      "file": "malformed/overlong-parent-count.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2428000000000",
+      "cid": "f1f2201a68d7b44eb58fdd5e94fbbbd5a42098ff1542237e06dd71231c7e39ad3a011e",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2428000000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-parents",
+      "kind": "commit",
+      "file": "malformed/truncated-parents.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200f1f2200340cd",
+      "cid": "f1f22033abee85e419c35943b91fb75ca500e464466c563f84e5030bebcadcd5c00315",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200f1f2200340cd",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "short-parent-digest",
+      "kind": "commit",
+      "file": "malformed/short-parent-digest.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0a",
+      "cid": "f1f22027e4818cf97f0f1cce6f0759f421962deee129f7cddedcae24069e95c6f05ead",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0a",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "bad-parent-tag",
+      "kind": "commit",
+      "file": "malformed/bad-parent-tag.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420102f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f220592252401ce70e8baa90ac065472b425aa40fbc6d621db45b32732aadf4c25bc",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420102f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "duplicate-parents",
+      "kind": "commit",
+      "file": "malformed/duplicate-parents.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f2206598c0d425d7eba846ddb01b859cd77a41ff748219fc7d2ce2cffe9576766d33",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420200f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "parent-is-root",
+      "kind": "commit",
+      "file": "malformed/parent-is-root.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242000000",
+      "cid": "f1f2206d792721ed9493113743fc0d107802b785065de9060f43e4de2085284444cb5d",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "timestamp-present",
+      "kind": "commit",
+      "file": "malformed/timestamp-present.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0100000000000000000000",
+      "cid": "f1f220ed6951f2157feb9ed3b408e08a70e0156316d996090ae48afca52fdd937c54cb",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0100000000000000000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "bad-time-flag",
+      "kind": "commit",
+      "file": "malformed/bad-time-flag.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498aff0000",
+      "cid": "f1f22094bf7f8be6675f8313f2f4f75c486af1d2792835b0bbdb244ac2d1fe4f468f2a",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498aff0000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-message-length",
+      "kind": "commit",
+      "file": "malformed/overlong-message-length.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0081007800",
+      "cid": "f1f220584bbe3bdfc7bd45bf951daca2dcdb3c7178c093e796ee135edc05d3c3581a00",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0081007800",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-message",
+      "kind": "commit",
+      "file": "malformed/truncated-message.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00036869",
+      "cid": "f1f2201c6a4f737d7b81b065de2fadd80f005d2c39356b713585d21ffa02c62bbaf00a",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00036869",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "bad-utf8",
+      "kind": "commit",
+      "file": "malformed/bad-utf8.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0002c08000",
+      "cid": "f1f22089a884c576c4d8b16efb72e90452e644815f42d61302f056fcd90ba5bf66d8ae",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0002c08000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "missing-author-tag",
+      "kind": "commit",
+      "file": "malformed/missing-author-tag.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0000",
+      "cid": "f1f2205e56e977fd32df17cc6b98d06fc81c67b6528ea61b6c2c2af0d5d4d1803e7be3",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "advisory-author",
+      "kind": "commit",
+      "file": "malformed/advisory-author.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0000010353616d",
+      "cid": "f1f220e73ce7558aec28bda8ecdd992ce5787397ccec1542ca4d8c67a5289c0d51806e",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a0000010353616d",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "signed-author",
+      "kind": "commit",
+      "file": "malformed/signed-author.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000201780179",
+      "cid": "f1f2201cdcae886feceed97436f9eea6bb576ef9e74792fd7337b30ccd47577710baf7",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000201780179",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "trailing-commit",
+      "kind": "commit",
+      "file": "malformed/trailing-commit.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000000",
+      "cid": "f1f22022b9c164ab54a30aca9946766c7536930e9d1aaf869359e151e1a7bf110514b1",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "too-many-parents",
+      "kind": "commit",
+      "file": "malformed/too-many-parents.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24211",
+      "cid": "f1f22039b5c5fbe408f63ca57216a6137b8bb2673aa40fcbe7c1aae33e49577a977017",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a24211",
+      "expected_error": {
+        "code": "BoundsExceeded",
+        "step": 6,
+        "fault": "PostCid",
+        "field": "CommitParents",
+        "actual": 17,
+        "limit": 16
+      }
+    },
+    {
+      "id": "message-too-long",
+      "kind": "commit",
+      "file": "malformed/message-too-long.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a008120",
+      "cid": "f1f2204a8a99f673c82a149f82d89e9ab0691e70717e78926f547803329f46c48b79e5",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a008120",
+      "expected_error": {
+        "code": "BoundsExceeded",
+        "step": 6,
+        "fault": "PostCid",
+        "field": "CommitMessageBytes",
+        "actual": 4097,
+        "limit": 4096
+      }
+    },
+    {
+      "id": "keyed-root",
+      "kind": "commit",
+      "file": "malformed/keyed-root.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740101f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "cid": "f1f22064b55fb63c1498b66f9efe22a6e561b44a3153e37f53dd8165b4ad172ef3c8a3",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "01f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+      "expected_error": {
+        "code": "KeyInPlaintext",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "keyed-parent",
+      "kind": "commit",
+      "file": "malformed/keyed-parent.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420101f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+      "cid": "f1f2206d5b6e010291ff8c03a23e8fae861a719f666ebe5db97c9ed6928b0ba7c0442d",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420101f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+      "expected_error": {
+        "code": "KeyInPlaintext",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "draft-root",
+      "kind": "commit",
+      "file": "malformed/draft-root.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d697401008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000000",
+      "cid": "f1f2200a0cc733aa8e0ee982bfadba9627e295d78b720c3aad6e53212c225d4eee7a63",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00000000",
+      "expected_error": {
+        "code": "DraftNotAllowed",
+        "step": 6,
+        "fault": "PostCid",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-parent-hash",
+      "kind": "commit",
+      "file": "malformed/draft-parent-hash.bin",
+      "raw_hex": "f301f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f22092e8615eedd079d6868e4967a7d807ad0b03767911de4c8a2fc04ec6a31da987",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "DraftNotAllowed",
+        "step": 6,
+        "fault": "PostCid",
+        "id": "81"
+      }
+    },
+    {
+      "id": "missing-root",
+      "kind": "commit",
+      "file": "malformed/missing-root.bin",
+      "raw_hex": "f300f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f22046d728f81a7d11664ef36764ebecf4b102483490bfc60390ae8c01b194efb609",
+      "links": [],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [
+          "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "visible-parent",
+      "kind": "commit",
+      "file": "malformed/visible-parent.bin",
+      "raw_hex": "f302f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498af1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f2203a0b1bc986b3c52ba4791c02358df71fc20a0cf8633fc861e1126a227e0b6b4d",
+      "links": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [],
+        "extra": [
+          "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+        ]
+      }
+    },
+    {
+      "id": "parent-instead-of-root",
+      "kind": "commit",
+      "file": "malformed/parent-instead-of-root.bin",
+      "raw_hex": "f301f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498af4f50000ddc03f6c4575411ba99f9e0804c2d27d06636f6d6d69740100f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "cid": "f1f220339ec80e9a2135810a3559d15d3629b054e2b0d97926465bc349e872065cfd6a",
+      "links": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+      ],
+      "fields_hex": "00f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a2420100f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a000000",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [
+          "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+        ],
+        "extra": [
+          "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+        ]
+      }
+    },
+    {
+      "id": "zero-entries",
+      "kind": "history-index",
+      "file": "malformed/zero-entries.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010000",
+      "cid": "f1f220ab313051ef3b3f2135e0dd308e0008cd8cb39749b9b415c1f72753dad23ee599",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-entry-count",
+      "kind": "history-index",
+      "file": "malformed/overlong-entry-count.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e64657801810000f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "cid": "f1f220b150766c284bc9cfc6eb5c25455504d84d89d9c5d8a926e1ede18cce0e594b8c",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "810000f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-entries",
+      "kind": "history-index",
+      "file": "malformed/truncated-entries.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e64657801800800f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "cid": "f1f220c08c9a5ca02e8de2eef6cd69fd481554312a2fe9956abc55ff0ad5cd887e35e6",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "800800f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "untagged-entry",
+      "kind": "history-index",
+      "file": "malformed/untagged-entry.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e6465780101f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "cid": "f1f220218fcbaddb45fa66aa58833d842f9feea1786a48a3b33f660fb66f0c1f0cc814",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "01f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "duplicate-entries",
+      "kind": "history-index",
+      "file": "malformed/duplicate-entries.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010200f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "cid": "f1f2208c549e88624db70e0ffb4e93d3bf137a1a23fbe8fba95afed8af72aa26ee0abd",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0200f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0600",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "previous-is-entry",
+      "kind": "history-index",
+      "file": "malformed/previous-is-entry.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "cid": "f1f220e800f28cd51a98eb401aafa8af26319a2eb9ee552300ca681fd63ea272862e85",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "missing-previous-flag",
+      "kind": "history-index",
+      "file": "malformed/missing-previous-flag.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "cid": "f1f2207900124c304c62f9a053b8f115645f028a28cf0c4552a0e1a2af787015ee12c6",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "invalid-previous-flag",
+      "kind": "history-index",
+      "file": "malformed/invalid-previous-flag.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0602",
+      "cid": "f1f2200fe68dc30994dbc90f24f07f824f006fe9f6524430a6de825ce4c1ea10f6a7f6",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0602",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "untagged-previous",
+      "kind": "history-index",
+      "file": "malformed/untagged-previous.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0601f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f2201e6915daba5b7875ad793b268e7f4b7cad5d0542cab7fe50c536c269823a591b",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0601f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-previous",
+      "kind": "history-index",
+      "file": "malformed/truncated-previous.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff",
+      "cid": "f1f220cb2fb272700d1e372e29c2563e5140b25b34904a221fa910c4a56ec0be7c9a2d",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "trailing-page",
+      "kind": "history-index",
+      "file": "malformed/trailing-page.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060000",
+      "cid": "f1f2201ba242d209aaa946e7d4281744de1258e44dd573181d6f42bdb76f4dc0951746",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060000",
+      "expected_error": {
+        "code": "MalformedEncoding",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "too-many-entries",
+      "kind": "history-index",
+      "file": "malformed/too-many-entries.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578018108",
+      "cid": "f1f22005f96990d36e57e830b4d2df4c9dc03fd8d8dd1632165bd10785393688dd1d6c",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "8108",
+      "expected_error": {
+        "code": "BoundsExceeded",
+        "step": 6,
+        "fault": "PostCid",
+        "field": "HistoryIndexEntries",
+        "actual": 1025,
+        "limit": 1024
+      }
+    },
+    {
+      "id": "keyed-entry",
+      "kind": "history-index",
+      "file": "malformed/keyed-entry.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010101f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "cid": "f1f220249143e47beb4836eafb258342d4cce6a707959bf167b3213a4ca686a71ace25",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0101f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06",
+      "expected_error": {
+        "code": "KeyInPlaintext",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "keyed-previous",
+      "kind": "history-index",
+      "file": "malformed/keyed-previous.bin",
+      "raw_hex": "f302f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060101f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220b3675260356adcaee761411662f58c31a4dd845f43c4e0b4c49998244321990f",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060101f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "KeyInPlaintext",
+        "step": 6,
+        "fault": "PostCid"
+      }
+    },
+    {
+      "id": "draft-entry",
+      "kind": "history-index",
+      "file": "malformed/draft-entry.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e6465780101008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "cid": "f1f2208e5fa1a8bc3d841c7eef8a841e5311fab4e1f7d165b432a5bf04ef71de66fcfb",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "01008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a00",
+      "expected_error": {
+        "code": "DraftNotAllowed",
+        "step": 6,
+        "fault": "PostCid",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-previous",
+      "kind": "history-index",
+      "file": "malformed/draft-previous.bin",
+      "raw_hex": "f302f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0601008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+      "cid": "f1f2202d5efbcac183cc9f75f0d82a2443c242c97ce546926b36144306d33a4272d755",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb0601008181200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+      "expected_error": {
+        "code": "DraftNotAllowed",
+        "step": 6,
+        "fault": "PostCid",
+        "id": "81"
+      }
+    },
+    {
+      "id": "missing-previous-link",
+      "kind": "history-index",
+      "file": "malformed/missing-previous-link.bin",
+      "raw_hex": "f301f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220f14976e06a1c82f5dfc9b70fcc39b9086c65c475f01ccb4879b5714b3242d79a",
+      "links": [
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [
+          "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "missing-entry-link",
+      "kind": "history-index",
+      "file": "malformed/missing-entry-link.bin",
+      "raw_hex": "f301f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f22017bc7f812aa8f8733aa6c7e3e8ddfee1d1c3df1411f59179dccc4a104e926d5b",
+      "links": [
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [
+          "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "extra-data-root",
+      "kind": "history-index",
+      "file": "malformed/extra-data-root.bin",
+      "raw_hex": "f303f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06f4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220b0f15cfb1eccde3acfede810e7943bcbd4797d0a5238fdf0757785cb4bf113a0",
+      "links": [
+        "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242",
+        "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+        "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [],
+        "extra": [
+          "f1f220a6d600a5db1d98b655f484fd740de72afbed65b9d744c13d2b973d06b852a242"
+        ]
+      }
+    },
+    {
+      "id": "page-link-differences",
+      "kind": "history-index",
+      "file": "malformed/page-link-differences.bin",
+      "raw_hex": "f302f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498af1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eefff4f50000ddc03f6c4575411ba99f9e0804c2d27d0d686973746f72792d696e646578010100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "cid": "f1f220b05cd7149912641d5f2061dc6c374133ca1fa7ae194d34e5277e263bf065a78b",
+      "links": [
+        "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+        "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff"
+      ],
+      "fields_hex": "0100f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb060100f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+      "expected_error": {
+        "code": "LinkMismatch",
+        "step": 6,
+        "fault": "PostCid",
+        "missing": [
+          "f1f220a8d59e6340bcc2e56dc8b5387fd7011d0ec4170d5e0c14d56194579951f0ff65",
+          "f1f220fafb367b2f6457a0805838dd3c424b27d0c661c75021b013c4c925f5dd3bcb06"
+        ],
+        "extra": [
+          "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a",
+          "f1f220ec1de025ba83c81d98a32fc2480c748fc9f815084550e4fca23591a855d0eeff"
+        ]
+      }
+    }
+  ],
+  "walks": [
+    {
+      "id": "gap",
+      "roots": [
+        "correction"
+      ],
+      "retained": [
+        "correction",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "correction",
+      "max_objects": 2,
+      "max_bytes": 512,
+      "visited": [
+        "correction"
+      ],
+      "end": "gap",
+      "missing": "f1f2200340cdefd7714dee0aca745d6bfd41ba641b86043e128507dd19c5ba4760498a"
+    },
+    {
+      "id": "independent-pins",
+      "roots": [
+        "correction",
+        "first"
+      ],
+      "retained": [
+        "correction",
+        "first",
+        "directory-1890",
+        "file-1890",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "correction",
+      "max_objects": 2,
+      "max_bytes": 512,
+      "visited": [
+        "correction",
+        "first"
+      ],
+      "end": "first"
+    },
+    {
+      "id": "archive",
+      "roots": [
+        "page"
+      ],
+      "retained": [
+        "page",
+        "first-page",
+        "correction",
+        "first",
+        "directory-1890",
+        "file-1890",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "correction",
+      "max_objects": 2,
+      "max_bytes": 512,
+      "visited": [
+        "correction",
+        "first"
+      ],
+      "end": "first"
+    },
+    {
+      "id": "import",
+      "roots": [
+        "import"
+      ],
+      "retained": [
+        "import",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "import",
+      "max_objects": 2,
+      "max_bytes": 512,
+      "visited": [
+        "import"
+      ],
+      "end": "first"
+    },
+    {
+      "id": "object-budget",
+      "roots": [
+        "correction",
+        "first"
+      ],
+      "retained": [
+        "correction",
+        "first",
+        "directory-1890",
+        "file-1890",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "correction",
+      "max_objects": 1,
+      "max_bytes": 512,
+      "visited": [
+        "correction"
+      ],
+      "end": "incomplete"
+    },
+    {
+      "id": "byte-budget",
+      "roots": [
+        "correction",
+        "first"
+      ],
+      "retained": [
+        "correction",
+        "first",
+        "directory-1890",
+        "file-1890",
+        "directory-1891",
+        "name",
+        "file-1891"
+      ],
+      "tip": "correction",
+      "max_objects": 2,
+      "max_bytes": 200,
+      "visited": [
+        "correction"
+      ],
+      "end": "incomplete"
+    }
+  ]
+}

@@ -24,6 +24,11 @@ only that commit's transcript. Do not reuse an assertion across layouts.
 A well-formed but unrecognized triple yields `ObjectError::UnsupportedSchema`
 with the CID and full identity. Neither draft is durable.
 
+The separate [public history examples](../../../../spec/vectors/candidate-public-history-v1/README.md)
+are offline tests, not a `HistoryFormat` option. They have no timestamp,
+author or signing transcript. The commit links just the data root;
+only an optional archive page requires its listed commits.
+
 ## Signed heads
 
 - Start with the [`CollectionId`](../../src/collection/id.rs) derived from
