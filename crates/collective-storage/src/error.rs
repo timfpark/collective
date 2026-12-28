@@ -1,14 +1,50 @@
-//! Typed local storage error model (ADRs 0001, 0006, 0008, and 0011).
+//! Typed local storage error model (ADRs 0001, 0006, 0008, 0011, 0025 and 0026).
 //!
 //! [`LocalStoreError`] distinguishes locally unretained objects
 //! ([`LocalStoreError::UnavailableLocally`], never proof that an object is
 //! missing from a collection) from capacity-budget limits, local data
-//! corruption, pin-eviction protection, and underlying filesystem or database
-//! I/O failures.
+//! corruption, pin-eviction protection, ownership, key access, uncertain
+//! durability and underlying filesystem or database I/O failures.
 
 use std::fmt;
 
 use collective_object::Cid;
+
+/// Failures of the local protection service, never a reason to initialize a
+/// replacement store. Do not include provider diagnostics or key material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectionError {
+    Locked,
+    Denied,
+    Unavailable,
+    MissingKey,
+    /// An interrupted creation left a provider item without a verified store.
+    IncompleteCreation,
+    /// A wrong key and an unauthenticated store header are indistinguishable.
+    CannotVerifyStore,
+    EntropyUnavailable,
+    /// A blinded name is already bound to a different logical record.
+    LookupCollision,
+}
+
+impl fmt::Display for ProtectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Locked => "local store locked; unlock the key service and reopen",
+            Self::Denied => "local key access denied; restore access and reopen",
+            Self::Unavailable => "local protection service unavailable; restore access and reopen",
+            Self::MissingKey => "local store key missing; recover the original store and key",
+            Self::IncompleteCreation => {
+                "incomplete store creation; preserve the store and key for recovery"
+            }
+            Self::CannotVerifyStore => "Cannot verify this store with this key.",
+            Self::EntropyUnavailable => "local protection randomness unavailable",
+            Self::LookupCollision => "blinded lookup collision; refusing to substitute a record",
+        })
+    }
+}
+
+impl std::error::Error for ProtectionError {}
 
 /// Failure returned by [`crate::LocalStore`] operations and pure capacity
 /// budget checks (ADRs 0001, 0006, 0008, and 0011).
@@ -40,8 +76,15 @@ pub enum LocalStoreError {
         budget_bytes: u64,
     },
     /// Local stored object bytes failed CID integrity verification or local
-    /// mutable metadata state is damaged (ADR 0006, ADR 0011).
+    /// records failed authentication or inventory verification.
     CorruptLocalData(String),
+    /// The account store cannot be safely accessed with this capability.
+    Protection(ProtectionError),
+    /// Another owner holds the account lock. Do not take over.
+    Busy,
+    /// The commit decision is uncertain. Block mutations (including flush)
+    /// and garbage collection until explicit, authenticated recovery.
+    OutcomeUnknown,
     /// Caller attempted to delete or evict a locally pinned object without
     /// unpinning it first (enforces ADR 0008's `pinned_eviction_count == 0`
     /// invariant).
@@ -98,6 +141,11 @@ impl fmt::Display for LocalStoreError {
                 "local storage capacity exceeded: need {requested_bytes} bytes, only {available_bytes} bytes available (budget: {budget_bytes} bytes)"
             ),
             Self::CorruptLocalData(detail) => write!(f, "corrupt local storage data: {detail}"),
+            Self::Protection(error) => error.fmt(f),
+            Self::Busy => f.write_str("local store busy; another owner holds the lock"),
+            Self::OutcomeUnknown => f.write_str(
+                "Outcome unknown. Reopen and verify the recorded outcome before retrying.",
+            ),
             Self::Pinned(cid) => {
                 write!(f, "cannot delete or evict pinned object {cid}")
             }
@@ -106,4 +154,17 @@ impl fmt::Display for LocalStoreError {
     }
 }
 
-impl std::error::Error for LocalStoreError {}
+impl From<ProtectionError> for LocalStoreError {
+    fn from(error: ProtectionError) -> Self {
+        Self::Protection(error)
+    }
+}
+
+impl std::error::Error for LocalStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Protection(error) => Some(error),
+            _ => None,
+        }
+    }
+}

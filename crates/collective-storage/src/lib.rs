@@ -1,8 +1,8 @@
-//! Runtime-neutral [`LocalStore`] contract and deterministic
-//! [`MemoryLocalStore`] test double for Collective. Helpers cover capacity
-//! budgets, link-graph completeness, local partition experiments, blind shard verification, and
-//! mark-and-sweep garbage collection planning (ADRs 0001, 0003, 0005, 0006,
-//! 0007, 0008, 0010, 0013, and 0014).
+//! Runtime-neutral [`LocalStore`] and [`StoreProtection`] contracts and
+//! deterministic memory doubles for Collective. Helpers cover capacity
+//! budgets, link-graph completeness, local partition experiments, blind shard
+//! verification and mark-and-sweep garbage collection planning (ADRs 0001,
+//! 0003, 0005, 0006, 0007, 0008, 0010, 0013, 0014, 0025 and 0026).
 //!
 //! `collective-storage` (`kind = "contract"`, `runtime = "deterministic"`)
 //! depends strictly on `collective-object` and `collective-runtime` — never on
@@ -18,6 +18,7 @@ pub mod gc;
 pub mod memory;
 pub mod metadata;
 pub mod partition;
+pub mod protection;
 pub mod shard;
 pub mod shard_index;
 
@@ -31,17 +32,21 @@ pub use completeness::{
     inspect_link_graph_with_policy,
 };
 pub use contract::LocalStore;
-pub use error::LocalStoreError;
+pub use error::{LocalStoreError, ProtectionError};
 pub use gc::{
     GcPlanError, GcReachabilityBlocker, GcRetention, GcStorePlanError, GcSweepPlan, GcSweepPlanner,
     plan_gc_sweep, plan_gc_sweep_in_store, plan_gc_sweep_in_store_with_policy,
     plan_gc_sweep_with_policy,
 };
-pub use memory::MemoryLocalStore;
+pub use memory::{MemoryLocalStore, ProtectedMemoryStore, ProtectionCut};
 pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, MetadataNamespace};
 pub use partition::{
     CutHeuristic, ImplicitCut, Partition, PartitionConfig, PartitionCut, PartitionError,
     RootPolicy, partition_dag, verify_implicit_coverage,
+};
+pub use protection::{
+    CheckpointId, LookupToken, RecordContext, RecordKey, RecordPurpose, RecoveryOutcome,
+    SealedInventory, StoreIdentity, StoreKeyProvider, StoreProtection, StoreRecord,
 };
 pub use shard::{
     EditionCoverageError, EditionCoverageFault, EditionCoverageReport, FnRawObjectLookup,

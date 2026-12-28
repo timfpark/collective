@@ -25,6 +25,25 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
 - [`memory`](../../src/memory.rs): Use `MemoryLocalStore` in tests to simulate
   crashes, corrupt entries, or inject I/O errors without `collective-sim`.
 
+## Protect and recover a store
+
+- [`protection`](../../src/protection/mod.rs): Under exclusive ownership,
+  obtain a `StoreProtection` capability from `StoreKeyProvider`, never key
+  bytes. Authenticate the selected checkpoint before trusting a record or
+  a miss. Check the opened name, then verify object bytes against the CID.
+  Neither a sealed record nor a blinded lookup token belongs in `LocalStore`.
+- [`LocalStoreError`](../../src/error.rs): `Busy` means another owner.
+  `Protection` distinguishes access loss, missing keys and a store that
+  cannot be authenticated. A failed record check is `CorruptLocalData`.
+  On `OutcomeUnknown`, stop writes, flushes and garbage collection until
+  recovery verifies the decision. Do not retry the batch on a guess.
+- [Testing](../../tests/protection.rs): Give `ProtectedMemoryStore` a
+  [scripted provider](../../src/protection/scripted.rs). Explicitly `create`
+  once, use `store()` for ordinary calls and `recover` after interruption
+  or a fresh unlock. The doubles test [ADR 0025](../../../../docs/adrs/0025-local-storage-and-crash-consistency.md)
+  and [ADR 0026](../../../../docs/adrs/0026-local-store-protection.md)
+  behavior, not real disk durability or confidentiality.
+
 ## Inspect retention and plan garbage collection
 
 - [`completeness`](../../src/completeness.rs): Give `evaluate_completeness`

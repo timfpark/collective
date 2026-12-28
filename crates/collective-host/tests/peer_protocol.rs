@@ -731,6 +731,42 @@ fn inbound_handler_rejects_bad_requests_mutations_streams_and_maps_local_faults(
 }
 
 #[test]
+fn peer_reads_do_not_disclose_protection_or_recovery_failures_as_missing_objects() {
+    use collective_storage::protection::scripted::{
+        KeyAccess, ScriptedEntropy, ScriptedKeyProvider,
+    };
+    use collective_storage::{ProtectedMemoryStore, ProtectionCut};
+
+    let keys = Arc::new(ScriptedKeyProvider::new(ScriptedEntropy::new(7)));
+    let owner = ProtectedMemoryStore::new(512, keys.clone());
+    owner.create().unwrap();
+    let store = owner.store();
+    let handler = HostPeerHandler::new(store.clone());
+    let ctx = PeerContext::new(TransportKind::Sim, CancellationToken::new());
+    let cid = Cid::from_draft_sha256(b"absent");
+    for access in [KeyAccess::Busy, KeyAccess::Locked] {
+        keys.set_access(access);
+        let request = GetObjectRequest::new(cid.clone()).encode();
+        assert_eq!(
+            block_on_ready(handler.handle_request(&ctx, OP_GET_OBJECT, request)),
+            Err(TransportError::Overloaded)
+        );
+        keys.set_access(KeyAccess::Unlocked);
+        owner.recover().unwrap();
+    }
+    owner.inject_cut(ProtectionCut::AfterFlush);
+    assert_eq!(
+        block_on_ready(store.flush()),
+        Err(LocalStoreError::OutcomeUnknown)
+    );
+    let request = encode_has_object_request(&HasObjectRequest::new(cid));
+    assert_eq!(
+        block_on_ready(handler.handle_request(&ctx, OP_HAS_OBJECT, request)),
+        Err(TransportError::Overloaded)
+    );
+}
+
+#[test]
 fn sub_normative_response_cap_never_penalizes_honest_peer() {
     let clock = Arc::new(ManualClock::new());
     let transport = Arc::new(LoopbackPeerTransport::new(clock));

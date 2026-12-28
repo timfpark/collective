@@ -56,6 +56,20 @@ deterministic enumeration.
   `inject_next_io_error` queues a one-shot failure. The next polled operation
   takes the oldest failure before mutating the store.
 
+The [protected test owner](../../src/memory/protected.rs) uses the same mutex
+and logical accounting. It checks the sealed inventory against `durable`
+before each operation and checks for name collisions in both snapshots.
+Only this opt-in path scans the full inventory. The
+[scripted provider](../../src/protection/scripted.rs) matches opaque tickets
+against an in-memory table, not a cipher. Losing access invalidates issued
+capabilities even if the provider unlocks again.
+
+An interrupted flush leaves one whole snapshot selected. Rotation first
+flushes a replacement, then switches the selected generation. Reopen that
+generation before retiring the other one. A crash or failed verification
+must not clear `OutcomeUnknown`. See the [fault cuts](../../tests/protection.rs)
+and [simulator parity trace](../../../collective-sim/tests/deterministic_sim.rs).
+
 See the [storage](../../tests/storage_contracts.rs),
 [shard](../../tests/shard_contracts.rs), and [GC](../../tests/gc_contracts.rs)
 contract tests for edge cases.

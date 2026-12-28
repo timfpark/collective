@@ -12,7 +12,8 @@
 - `HostPeerHandler` serves `GetObject` from `LocalStore` but delegates
   `HasObject` to [durability checks](../../src/replication/completeness.rs).
   An unflushed object is absent for this probe. An unfamiliar envelope cannot
-  prove a complete copy.
+  prove a complete copy. Map ownership, protection and uncertain recovery
+  errors to `Overloaded`, not absence or a disclosure of local account state.
 - A standalone handler lists no roots and rejects announcements. When
   enabled, announcements update bounded in-memory tracking only. Keep
   [local controls](../../src/host/control.rs) off the wire.

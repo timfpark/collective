@@ -843,8 +843,8 @@ impl<T: PeerTransport> PeerClient<T> {
 ///   [`LocalStoreError::CorruptLocalData`], never serving corrupt bytes or
 ///   claiming corrupt copies are present) to [`TransportError::NotFound`] on
 ///   `OP_GET_OBJECT` and `absent` on `OP_HAS_OBJECT`.
-/// - Maps transient local [`LocalStoreError::Io`] failures to
-///   [`TransportError::Overloaded`].
+/// - Maps local I/O, ownership, protection and recovery failures to
+///   [`TransportError::Overloaded`] without exposing account state.
 /// - Returns raw stored object bytes directly in `OP_GET_OBJECT` responses
 ///   without redundant outer framing.
 /// - `OP_HAS_OBJECT` checks per-CID durability, not just presence. A flushed
@@ -975,6 +975,9 @@ pub(crate) fn map_local_store_read_error(err: LocalStoreError) -> TransportError
             TransportError::NotFound
         }
         LocalStoreError::Io(_)
+        | LocalStoreError::Busy
+        | LocalStoreError::Protection(_)
+        | LocalStoreError::OutcomeUnknown
         | LocalStoreError::CapacityExceeded { .. }
         | LocalStoreError::Pinned(_) => TransportError::Overloaded,
     }

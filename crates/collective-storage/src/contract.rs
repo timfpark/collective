@@ -29,6 +29,11 @@ use crate::metadata::MetadataNamespace;
 /// Stores are `Send + Sync`. Methods return boxed `Send` futures
 /// ([`BoxFuture`]) so callers can use `dyn LocalStore` without depending on
 /// a particular async runtime.
+///
+/// Durable adapters require an injected [`crate::StoreProtection`]. Authenticate
+/// the selected checkpoint before trusting presence, absence or retention, and
+/// verify opened object bytes against their CID before returning them. Never
+/// replace protection failures with an empty view or a cache miss.
 pub trait LocalStore: Send + Sync {
     /// Retrieve the raw stored bytes for bare `cid`.
     ///
@@ -197,10 +202,12 @@ pub trait LocalStore: Send + Sync {
     fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>>;
 
     /// Explicitly flush all volatile object, metadata, and pin mutations to
-    /// crash-durable storage (ADR 0005).
+    /// crash-durable storage together, including deletions (ADRs 0005, 0025).
     ///
     /// A copy is reported as durably held only after `flush` succeeds
-    /// (ADR 0003, ADR 0008).
+    /// (ADR 0003, ADR 0008). On [`LocalStoreError::OutcomeUnknown`], isolate
+    /// the batch and refuse further mutations, flushes and garbage collection
+    /// until recovery verifies the durable decision. Never replay on a guess.
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>>;
 }
 
