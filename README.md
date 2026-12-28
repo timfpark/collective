@@ -115,6 +115,9 @@ in simulation with separate `collective` processes on one machine.
 Separate tests use temporary identities to check TLS authentication in
 memory and verify that a peer move ends HTTP connection reuse over
 loopback TCP. The `collective` preview remains plaintext.
+The [account protection library](./crates/collective-storage-fs/README.md)
+encrypts local records and checks private file access, but no storage
+engine or operating system key service is connected to it yet.
 Non-loopback TCP, Tor, disk storage,
 frozen durable stored formats, and filesystem mounts are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we

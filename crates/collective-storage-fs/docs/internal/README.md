@@ -1,0 +1,23 @@
+# Account protection internals
+
+- [Keys](../../src/keys.rs): Generate selectors, keys and nonces with the
+  OS random source. Derive four role keys using libsodium via `alkali`.
+  Provider and resident secrets use locked, non-inherited mappings. Check
+  the lock on short-lived sodium buffers too. Wipe before unlocking.
+  The lease mutex serializes access with close; an error during key use
+  drops the keys. Callers own returned logical records, not scratch space.
+- [Records](../../src/record.rs): Blind the exact framed name with
+  HMAC-SHA-256. An encrypted locator hides kind and sealing revision.
+  Bind it and the expected location to the XChaCha20-Poly1305 body.
+  Verify raw object bytes before sealing and after opening, without parsing.
+- [Checkpoints](../../src/protection.rs): Seal a digest of count, tokens,
+  lengths and exact sealed bytes in token order. Only the authenticated
+  view uses locators to find rows reused from older revisions. Sort opened
+  names in memory. A whole consistent rollback needs separate evidence.
+- [Paths](../../src/private.rs): Check owner, exact modes, link count,
+  mounts and access control lists on open descriptors. Reject inherited
+  permissions before creating children. Never reopen via a resolved alias.
+
+The [record tests](../../tests/protection.rs) use in-memory provider items.
+The [path tests](../../tests/private.rs) use disposable directories. Neither
+replaces [ADR 0026's release evidence](../../../../docs/adrs/0026-local-store-protection.md#evidence-required-before-release).
