@@ -4,6 +4,8 @@ use std::os::unix::fs::symlink;
 use super::*;
 use crate::control::PrivateDir;
 
+mod review;
+
 fn fixture() -> (PrivateDir, Registry) {
     let dir = PrivateDir::new();
     let account = dir.0.join("account");

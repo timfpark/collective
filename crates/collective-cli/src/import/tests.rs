@@ -136,6 +136,13 @@ fn refuses_fifos_non_utf8_and_case_collisions() {
         import_directory(&dir.0).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
+    let root = open_root(&dir.0).unwrap();
+    assert!(matches!(
+        Scan::read(&root, &|path, _| Ok(path != "notes")),
+        Err(ScanError { path, source })
+            if (path == Path::new("notes") || path == Path::new("Notes"))
+                && source.kind() == ErrorKind::InvalidData
+    ));
 }
 
 #[test]
@@ -157,19 +164,42 @@ fn an_unreadable_entry_fails_the_whole_import() {
 }
 
 #[test]
+fn denial_on_the_second_pass_is_not_an_absent_name_even_for_privileged_runners() {
+    let dir = PrivateDir::new();
+    fs::create_dir(dir.0.join("pages")).unwrap();
+    fs::write(dir.0.join("pages/map"), b"map").unwrap();
+    let root = open_root(&dir.0).unwrap();
+    let seen = std::cell::Cell::new(false);
+    let scan = Scan::read(&root, &|path, _| {
+        if path == "pages/map" && seen.replace(true) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(true)
+    });
+    assert!(matches!(scan, Err(ScanError { path, source })
+        if path == Path::new("pages/map") && source.kind() == ErrorKind::PermissionDenied));
+}
+
+#[test]
 fn rejects_growth_short_reads_and_changes_between_passes() {
     let dir = PrivateDir::new();
     let page = dir.0.join("page");
     fs::write(&page, b"1890").unwrap();
     let root = open_root(&dir.0).unwrap();
-    let inputs = collect(&root, LIMITS).unwrap();
+    let mut scan = Scan::collect(&root, LIMITS, &include_all).unwrap();
     fs::write(&page, b"1891").unwrap();
-    assert!(verify(&root, inputs).is_err());
+    // Model a filesystem on which both writes have the same timestamps.
+    scan.inputs.get_mut("page").unwrap().stat =
+        statat(&root, "page", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    assert_eq!(
+        scan.verify(&root, &include_all).unwrap_err().path,
+        Path::new("page")
+    );
 
-    let inputs = collect(&root, LIMITS).unwrap();
+    let inputs = Scan::collect(&root, LIMITS, &include_all).unwrap();
     fs::write(dir.0.join("replacement"), b"1891").unwrap();
     fs::rename(dir.0.join("replacement"), &page).unwrap();
-    assert!(verify(&root, inputs).is_err());
+    assert!(inputs.verify(&root, &include_all).is_err());
 
     for new_bytes in [b"longer".as_slice(), b"x"] {
         let opened = File::open(&page).unwrap();
@@ -181,9 +211,12 @@ fn rejects_growth_short_reads_and_changes_between_passes() {
             ErrorKind::InvalidData
         );
     }
-    let inputs = collect(&root, LIMITS).unwrap();
+    let inputs = Scan::collect(&root, LIMITS, &include_all).unwrap();
     fs::remove_file(&page).unwrap();
-    assert!(verify(&root, inputs).is_err());
+    assert_eq!(
+        inputs.verify(&root, &include_all).unwrap_err().path,
+        Path::new("page")
+    );
 }
 
 #[test]
@@ -197,12 +230,14 @@ fn bounds_files_and_total_input_before_deduplication() {
         max_entries: 3,
         max_content_bytes: 4,
     };
-    assert!(collect(&root, limits).is_ok());
+    assert!(Scan::collect(&root, limits, &include_all).is_ok());
     limits.max_entries = 2;
-    assert!(collect(&root, limits).is_err());
+    assert!(Scan::collect(&root, limits, &include_all).is_err());
     limits.max_entries = 3;
     limits.max_content_bytes = 3;
-    assert!(matches!(collect(&root, limits), Err(e) if e.kind() == ErrorKind::FileTooLarge));
+    assert!(
+        matches!(Scan::collect(&root, limits, &include_all), Err(e) if e.source.kind() == ErrorKind::FileTooLarge)
+    );
     File::create(dir.0.join("large"))
         .unwrap()
         .set_len(STORE_BYTES + 1)
@@ -253,7 +288,7 @@ fn bounds_width_and_depth_during_traversal() {
         .unwrap()
     );
     fs::write(deep.join("page"), b"").unwrap();
-    assert!(collect(&open_root(&dir.0).unwrap(), LIMITS).is_err());
+    assert!(Scan::collect(&open_root(&dir.0).unwrap(), LIMITS, &include_all).is_err());
     // Remove the deep chain bottom-up so `PrivateDir::drop` does not open
     // O(depth) descriptors via `fs::remove_dir_all` under tight FD limits.
     fs::remove_file(deep.join("page")).unwrap();
@@ -266,5 +301,5 @@ fn bounds_width_and_depth_during_traversal() {
     for i in 0..=MAX_ENTRIES {
         fs::write(wide.0.join(i.to_string()), b"").unwrap();
     }
-    assert!(collect(&open_root(&wide.0).unwrap(), LIMITS).is_err());
+    assert!(Scan::collect(&open_root(&wide.0).unwrap(), LIMITS, &include_all).is_err());
 }
