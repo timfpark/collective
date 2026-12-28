@@ -127,7 +127,7 @@ prompts:
 
 timeouts:
   readiness_seconds: 900
-  implementation_seconds: 3600
+  implementation_seconds: 9600
   review_seconds: 1800
   feedback_seconds: 1800
   ci_fix_seconds: 1800
