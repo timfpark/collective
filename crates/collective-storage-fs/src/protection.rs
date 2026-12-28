@@ -33,7 +33,7 @@ impl SodiumProtection {
             hash.update(token.0);
             hash.update((sealed.len() as u64).to_be_bytes());
             for chunk in sealed.chunks(1024 * 1024) {
-                self.check_access(keys)?;
+                keys.check_access()?;
                 hash.update(chunk);
             }
         }
@@ -184,7 +184,7 @@ impl VerifiedInventory<'_> {
         let names = self.protection.with_keys(|keys| {
             let mut names = Vec::with_capacity(self.rows.len());
             for (&token, row) in self.rows {
-                self.protection.check_access(keys)?;
+                keys.check_access()?;
                 let context = record::locate(keys, self.id, token, row)?;
                 names.push(Opened::open(keys, context, row)?.name_only());
             }

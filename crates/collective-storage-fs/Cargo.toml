@@ -24,6 +24,19 @@ sha2.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+aes.workspace = true
+async-io.workspace = true
+cbc.workspace = true
+crypto-bigint.workspace = true
+futures-lite.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
+sha2-11.workspace = true
+zbus.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 calcifer-macos-acl.workspace = true
 swift-bridge.workspace = true
@@ -33,6 +46,20 @@ swift-bridge-build.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+aes.workspace = true
+async-io.workspace = true
+cbc.workspace = true
+crypto-bigint.workspace = true
+futures-lite.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+serde.workspace = true
+sha2-11.workspace = true
 
 [lints]
 workspace = true

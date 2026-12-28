@@ -132,7 +132,7 @@ fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn open_anchor(path: &Path) -> io::Result<File> {
+pub(crate) fn open_anchor(path: &Path) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     #[cfg(target_os = "linux")]
     let fd = fs::openat2(

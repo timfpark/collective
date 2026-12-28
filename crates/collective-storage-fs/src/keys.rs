@@ -17,10 +17,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::Result;
 
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 pub(crate) const OVERHEAD: usize = aead::NONCE_LENGTH + aead::MAC_LENGTH;
 
-fn disable_dumps() -> Result<()> {
+pub(crate) fn disable_dumps() -> Result<(), ProtectionError> {
     setrlimit(
         Resource::Core,
         Rlimit {
@@ -36,7 +36,7 @@ fn disable_dumps() -> Result<()> {
     Ok(())
 }
 
-fn random(bytes: &mut [u8]) -> Result<(), ProtectionError> {
+pub(crate) fn random(bytes: &mut [u8]) -> Result<(), ProtectionError> {
     getrandom::fill(bytes).map_err(|_| ProtectionError::EntropyUnavailable)
 }
 
@@ -101,11 +101,11 @@ impl fmt::Display for GenerationKey<'_> {
 pub struct SodiumProtection {
     pub(crate) identity: StoreIdentity,
     owner: u32,
-    access: Box<AccessCheck>,
     keys: Mutex<Option<Keys>>,
 }
 
-type AccessCheck = dyn Fn(&Keys) -> Result<()> + Send + Sync;
+type Material = Guarded<[[u8; 32]; 4]>;
+type AccessCheck = dyn Fn(&Material) -> Result<()> + Send + Sync;
 
 impl fmt::Debug for SodiumProtection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -165,19 +165,20 @@ impl SodiumProtection {
         }
         disable_dumps()?;
         access()?;
-        let keys = Keys::load(identity, load)?;
+        let material = Keys::load(identity, load)?;
         access()?;
         Ok(Self {
             identity,
             owner: std::process::id(),
-            access: Box::new(move |_| access().map_err(Into::into)),
-            keys: Mutex::new(Some(keys)),
+            keys: Mutex::new(Some(Keys {
+                material,
+                access: Box::new(move |_| access().map_err(Into::into)),
+            })),
         })
     }
 
     // Bind a live item to this lease without caching the master or a separate
     // verifier. The first comparison also checks the persisted result of add.
-    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn require_reopen(
         mut self,
         load: impl Fn(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>
@@ -186,23 +187,24 @@ impl SodiumProtection {
         + 'static,
     ) -> Result<Self> {
         let identity = self.identity;
-        let session = self.access;
-        let check = move |keys: &Keys| {
-            session(keys)?;
+        let slot = self.keys.get_mut().map_err(|_| ProtectionError::Locked)?;
+        let Keys { material, access } = slot.take().ok_or(ProtectionError::Locked)?;
+        let check = move |keys: &Material| {
+            access(keys)?;
             let fresh = Keys::load(identity, &load)?;
-            let same = keys.0.with(|resident| {
-                fresh
-                    .0
-                    .with(|current| resident.as_flattened().ct_eq(current.as_flattened()))
+            let same = keys.with(|resident| {
+                fresh.with(|current| resident.as_flattened().ct_eq(current.as_flattened()))
             });
             if !bool::from(same) {
                 return Err(ProtectionError::CannotVerifyStore.into());
             }
             Ok(())
         };
-        let keys = self.keys.get_mut().map_err(|_| ProtectionError::Locked)?;
-        check(keys.as_ref().ok_or(ProtectionError::Locked)?)?;
-        self.access = Box::new(check);
+        check(&material)?;
+        *slot = Some(Keys {
+            material,
+            access: Box::new(check),
+        });
         Ok(self)
     }
 
@@ -215,65 +217,67 @@ impl SodiumProtection {
         *slot = None;
     }
 
-    pub(crate) fn check_access(&self, keys: &Keys) -> Result<()> {
-        (self.access)(keys)
-    }
-
     pub(crate) fn with_keys<T>(&self, use_keys: impl FnOnce(&Keys) -> Result<T>) -> Result<T> {
         if self.owner != std::process::id() {
             return Err(ProtectionError::Locked.into());
         }
         let mut slot = self.keys.lock().map_err(|_| ProtectionError::Locked)?;
-        // On any error or unwind, drop the keys instead of reviving this lease.
+        // On any error or unwind, drop both keys and provider authorization.
         let keys = slot.take().ok_or(ProtectionError::Locked)?;
-        self.check_access(&keys)?;
+        keys.check_access()?;
         let result = use_keys(&keys)?;
-        self.check_access(&keys)?;
+        keys.check_access()?;
         *slot = Some(keys);
         Ok(result)
     }
 }
 
-pub(crate) struct Keys(Guarded<[[u8; 32]; 4]>);
+pub(crate) struct Keys {
+    material: Material,
+    access: Box<AccessCheck>,
+}
 
 impl Keys {
+    pub(crate) fn check_access(&self) -> Result<()> {
+        (self.access)(&self.material)
+    }
+
     fn load(
         identity: StoreIdentity,
         load: impl FnOnce(StoreIdentity, &mut GenerationKey<'_>) -> Result<(), ProtectionError>,
-    ) -> Result<Self> {
+    ) -> Result<Material> {
         let mut master =
             GuardedKey::allocate_transient().map_err(|_| ProtectionError::Unavailable)?;
         master.with_key_bytes_mut(|bytes| load(identity, &mut GenerationKey(bytes)))?;
         Self::derive(master)
     }
 
-    fn derive(master: GuardedKey<32>) -> Result<Self> {
+    fn derive(master: GuardedKey<32>) -> Result<Material> {
         let mut source = Locked::empty(kdf::Key::new_empty())?;
         master.with_key_bytes(|bytes| source.key.copy_from_slice(bytes));
         drop(master);
         if bool::from(source.key.as_ref().ct_eq(&[0; 32])) {
             return Err(ProtectionError::MissingKey.into());
         }
-        let mut keys = Self(Guarded::allocate().map_err(|_| ProtectionError::Unavailable)?);
-        keys.0
-            .with_mut(|[object, metadata, control, lookup]| {
-                for (context, output) in [
-                    (b"ClObj001", object),
-                    (b"ClMet001", metadata),
-                    (b"ClCtr001", control),
-                    (b"ClLkp001", lookup),
-                ] {
-                    kdf::derive_subkey(&source.key, context, 1, output)?;
-                }
-                Ok::<_, alkali::AlkaliError>(())
-            })
-            .map_err(|_| ProtectionError::Unavailable)?;
+        let mut keys = Material::allocate().map_err(|_| ProtectionError::Unavailable)?;
+        keys.with_mut(|[object, metadata, control, lookup]| {
+            for (context, output) in [
+                (b"ClObj001", object),
+                (b"ClMet001", metadata),
+                (b"ClCtr001", control),
+                (b"ClLkp001", lookup),
+            ] {
+                kdf::derive_subkey(&source.key, context, 1, output)?;
+            }
+            Ok::<_, alkali::AlkaliError>(())
+        })
+        .map_err(|_| ProtectionError::Unavailable)?;
         Ok(keys)
     }
 
     pub(crate) fn token(&self, name: &[u8]) -> Result<LookupToken> {
         let mut key = Locked::empty(hmac::Key::new_empty())?;
-        self.0
+        self.material
             .with(|[_, _, _, lookup]| key.key.copy_from_slice(lookup));
         let tag = hmac::authenticate(name, &key.key).map_err(|_| ProtectionError::Unavailable)?;
         Ok(LookupToken(tag.0))
@@ -281,7 +285,7 @@ impl Keys {
 
     fn cipher(&self, purpose: RecordPurpose) -> Result<Locked<aead::Key<FullAccess>>> {
         let mut key = Locked::empty(aead::Key::new_empty())?;
-        self.0.with(|[object, metadata, control, _]| {
+        self.material.with(|[object, metadata, control, _]| {
             key.key.copy_from_slice(match purpose {
                 RecordPurpose::Object => object,
                 RecordPurpose::Metadata | RecordPurpose::Pin => metadata,

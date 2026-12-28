@@ -16,7 +16,10 @@ use collective_object::Cid;
 pub enum ProtectionError {
     Locked,
     Denied,
+    Cancelled,
     Unavailable,
+    /// The service or its configuration cannot provide the required protection.
+    Unsupported,
     MissingKey,
     /// An interrupted creation left a provider item without a verified store.
     IncompleteCreation,
@@ -32,7 +35,9 @@ impl fmt::Display for ProtectionError {
         f.write_str(match self {
             Self::Locked => "local store locked; unlock the key service and reopen",
             Self::Denied => "local key access denied; restore access and reopen",
+            Self::Cancelled => "local key access cancelled; unlock the key service and reopen",
             Self::Unavailable => "local protection service unavailable; restore access and reopen",
+            Self::Unsupported => "unsupported local key service or protection settings",
             Self::MissingKey => "local store key missing; recover the original store and key",
             Self::IncompleteCreation => {
                 "incomplete store creation; preserve the store and key for recovery"
