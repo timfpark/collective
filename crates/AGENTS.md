@@ -86,6 +86,16 @@ target-specific dependencies with zero allowlists:
 - **Module-first splitting:** Add new functionality as an internal module in
   the owning crate first; extract a new crate only when crossing a hard
   dependency, `no_std`, or binary boundary.
+- **Prefer pure-Rust implementations:** Default to pure-Rust crates and
+  protocol implementations over C FFI or system-library dependencies —
+  preserving workspace `unsafe_code = "forbid"`, keeping
+  [`.devcontainer/Dockerfile`](../.devcontainer/Dockerfile) minimal, and
+  enabling isolated in-process test doubles — unless an accepted ADR explicitly
+  mandates a specific C library or OS-native API (for example, `libsodium` via
+  `alkali` or macOS `SecItem` under
+  [ADR 0026](../docs/adrs/0026-local-store-protection.md), or an explicitly
+  evaluated storage engine under
+  [ADR 0025](../docs/adrs/0025-local-storage-and-crash-consistency.md)).
 
 ## Module size and splitting
 
