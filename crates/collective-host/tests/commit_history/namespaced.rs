@@ -181,6 +181,10 @@ fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes
         &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history()),
     ))
     .unwrap();
+    assert_eq!(
+        grant.access_envelope().envelope.format(),
+        HistoryFormat::Legacy
+    );
     let walk = block_on_ready(host.walk_commit_history_via_envelope(
         grant.target_cid(),
         &DraftAccessGrantResolver::new(reader),
@@ -193,4 +197,59 @@ fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes
     );
     assert!(walk.entries.iter().all(|entry| entry.encrypted));
     assert_eq!(net.total_peer_calls(), 0);
+}
+
+#[test]
+fn envelope_opt_in_preserves_legacy_commits_through_enrollment_and_peer_reads() {
+    let net = TestNet::new();
+    let writer_id = PeerId::new("writer");
+    let writer = net.register_host(
+        HostConfig::new(writer_id.clone()).with_access_envelope_format(NEW),
+        1,
+        Arc::new(MemoryLocalStore::unlimited()),
+    );
+    let root = write_sample_tree(&writer, ObjectEncryption::Keyed, b"private").root_ref;
+    let saved = block_on_ready(writer.commit_edition(
+        vec![],
+        root,
+        "first",
+        &CommitOptions::new().with_access_envelope(PublishAccessEnvelope::for_draft_recipients([
+            key_from_byte(1),
+        ])),
+    ))
+    .unwrap();
+    assert_eq!(saved.commit.format(), HistoryFormat::Legacy);
+    let rewrapped = block_on_ready(writer.enroll_commit_readers_via_envelope(
+        saved.target_cid(),
+        &DraftAccessGrantResolver::new(key_from_byte(1)),
+        PublishAccessEnvelope::for_draft_recipients([key_from_byte(2)]),
+        &EnrollmentOptions::new(EnrollmentHistoryPolicy::withhold_all_reject()),
+    ))
+    .unwrap();
+    assert_eq!(rewrapped.commit_ref(), &saved.commit_ref);
+    assert_eq!(rewrapped.access_envelope().envelope.format(), NEW);
+    assert_eq!(net.total_peer_calls(), 0);
+
+    let cid = rewrapped.target_cid();
+    let grants = DraftAccessGrantResolver::new(key_from_byte(2));
+    let cache = Arc::new(MemoryLocalStore::unlimited());
+    let config = HostConfig::new(PeerId::new("reader")).with_known_peers([writer_id]);
+    let old = net.host(config.clone().with_history_format(NEW), 2, cache.clone());
+    assert!(matches!(
+        block_on_ready(old.read_commit_via_envelope(cid, &grants)),
+        Err(ReadError::Object {
+            source: ObjectError::UnsupportedCodec {
+                stage: CodecStage::Serialization,
+                id: 0x82,
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(!block_on_ready(cache.contains_object(cid)).unwrap());
+    let reader = net.host(config.with_access_envelope_format(NEW), 3, cache.clone());
+    let opened = block_on_ready(reader.read_commit_via_envelope(cid, &grants)).unwrap();
+    assert_eq!(opened.commit, saved.commit);
+    assert!(opened.encrypted);
+    assert!(block_on_ready(cache.contains_object(cid)).unwrap());
 }

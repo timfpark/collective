@@ -1,10 +1,19 @@
-//! Draft history identities and reader compatibility (ADR 0016).
+//! Draft history identities and head target dispatch (ADRs 0013 and 0016).
 
+use super::wire::{DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1, decode_commit_fields};
+use super::{Commit, CommitBounds, verify_commit_codec, verify_commit_links};
 use crate::pipeline::decode_object_with_serializations;
-use crate::{
-    CORE_NAMESPACE_UUID, CodecStage, DecodedObject, FormatPolicy, ObjectBounds, ObjectError,
-    ObjectRef, Schema, SerializationCodec, UnsupportedCodecReason,
+use crate::wire::{
+    DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION,
+    decode_access_envelope_fields,
 };
+use crate::{
+    ACCESS_ENVELOPE_V1, AccessEnvelope, CORE_NAMESPACE_UUID, Cid, CoreFormat, DecodedObject,
+    FormatPolicy, ObjectBounds, ObjectError, ObjectRef, Schema, SerializationCodec,
+};
+
+/// Layout selection for commits and history indexes.
+pub use crate::entity::CoreFormat as HistoryFormat;
 
 pub const COMMIT_V1: Schema<'static> = Schema {
     namespace_uuid: CORE_NAMESPACE_UUID,
@@ -18,50 +27,7 @@ pub const HISTORY_INDEX_V1: Schema<'static> = Schema {
     schema_version: 1,
 };
 
-/// One draft layout for new commits and index pages. As a reader, the newer
-/// format also understands original citations. Each object selects its own
-/// layout from its verified codec header, not the format of the referring object.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HistoryFormat {
-    /// Original one-byte entity tags and signing transcript.
-    #[default]
-    Legacy,
-    /// Core namespace, `commit` v1 and `history-index` v1.
-    NamespacedV1,
-}
-
 impl HistoryFormat {
-    #[must_use]
-    pub const fn serialization(self) -> SerializationCodec {
-        match self {
-            Self::Legacy => SerializationCodec::DRAFT_CANONICAL_V1,
-            Self::NamespacedV1 => SerializationCodec::DRAFT_NAMESPACED_V1,
-        }
-    }
-
-    pub(super) const fn supported(self) -> &'static [SerializationCodec] {
-        match self {
-            Self::Legacy => &[SerializationCodec::DRAFT_CANONICAL_V1],
-            Self::NamespacedV1 => &[
-                SerializationCodec::DRAFT_CANONICAL_V1,
-                SerializationCodec::DRAFT_NAMESPACED_V1,
-            ],
-        }
-    }
-
-    /// Check an explicitly constructed value before saving it. Never change
-    /// its format under an existing author assertion.
-    pub fn check_supported(self, format: Self) -> Result<(), ObjectError> {
-        if !self.supported().contains(&format.serialization()) {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Serialization,
-                id: format.serialization().as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        Ok(())
-    }
-
     /// Check steps 1-5 for the referenced data root, including key agreement.
     /// Only the application can check the root's schema and required links.
     pub fn decode_data_root(
@@ -79,5 +45,83 @@ impl HistoryFormat {
             bounds,
             policy,
         )
+    }
+}
+
+/// A verified, keyless head target. A wrapped commit still requires a grant
+/// for the exact target CID and independent verification of the commit.
+pub enum HeadTarget {
+    Commit(Commit),
+    AccessEnvelope(AccessEnvelope),
+}
+
+/// Verify a head target without knowing its kind or holding a reader key.
+/// `history` and `access` enable their respective schemas independently.
+/// Check their supported serializations before permissions, then select one
+/// field decoder. An encrypted outer object yields [`ObjectError::MissingPermission`];
+/// a well-formed but disabled or unknown triple yields [`ObjectError::UnsupportedSchema`].
+/// As with [`super::decode_commit_object`], verify author assertions separately.
+pub fn decode_head_target_object(
+    expected_cid: &Cid,
+    raw_bytes: &[u8],
+    history: HistoryFormat,
+    access: CoreFormat,
+    object_bounds: &ObjectBounds,
+    commit_bounds: &CommitBounds,
+    policy: FormatPolicy,
+) -> Result<HeadTarget, ObjectError> {
+    let reader = match (history, access) {
+        (CoreFormat::Legacy, CoreFormat::Legacy) => CoreFormat::Legacy,
+        _ => CoreFormat::NamespacedV1,
+    };
+    let decoded = decode_object_with_serializations(
+        expected_cid,
+        raw_bytes,
+        None,
+        reader.supported(),
+        object_bounds,
+        policy,
+    )?;
+    let commit = |format, fields: &[u8]| {
+        commit_bounds.validate()?;
+        let value = decode_commit_fields(format, fields, commit_bounds)?;
+        verify_commit_codec(&decoded.codec_header(), &value)?;
+        verify_commit_links(decoded.envelope(), &value)?;
+        Ok(HeadTarget::Commit(value))
+    };
+    let envelope = |format, fields: &[u8]| {
+        let value = decode_access_envelope_fields(format, fields, object_bounds)?;
+        value.validate_at_depth(1)?;
+        decoded.verify_required_links(value.required_links().iter())?;
+        Ok(HeadTarget::AccessEnvelope(value))
+    };
+    let bytes = decoded.entity_bytes();
+    match decoded.codec_header().serialization() {
+        SerializationCodec::DRAFT_CANONICAL_V1 => match bytes {
+            [
+                DRAFT_COMMIT_ENTITY_TYPE,
+                DRAFT_COMMIT_SCHEMA_VERSION_V1,
+                fields @ ..,
+            ] => commit(CoreFormat::Legacy, fields),
+            [
+                DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE,
+                DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION,
+                fields @ ..,
+            ] => envelope(CoreFormat::Legacy, fields),
+            _ => Err(ObjectError::MalformedEncoding {
+                detail: "expected a legacy Commit or AccessEnvelope header",
+            }),
+        },
+        SerializationCodec::DRAFT_NAMESPACED_V1 => {
+            let (schema, fields) = Schema::decode_prefix(bytes)?;
+            match schema {
+                COMMIT_V1 if history == CoreFormat::NamespacedV1 => commit(history, fields),
+                ACCESS_ENVELOPE_V1 if access == CoreFormat::NamespacedV1 => {
+                    envelope(access, fields)
+                }
+                _ => Err(schema.unsupported(expected_cid)),
+            }
+        }
+        _ => unreachable!("serialization checked at step 3"),
     }
 }

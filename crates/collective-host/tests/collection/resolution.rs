@@ -7,7 +7,8 @@ use collective_host::{
     HistoryIndexWalkOptions, HistoryWalkOptions, ReaderRoster, ResolutionOptions, RosterResolver,
 };
 use collective_object::{
-    AccessEnvelope, DRAFT_AEAD_NONCE_LEN, ObjectError, decrypt_draft_aead_v1, encrypt_draft_aead_v1,
+    AccessEnvelope, CoreFormat, DRAFT_AEAD_NONCE_LEN, FaultAttribution, ObjectError,
+    decrypt_draft_aead_v1, encrypt_draft_aead_v1,
 };
 
 use super::*;
@@ -453,6 +454,209 @@ async fn wrap(host: &Host, reference: &ObjectRef, spec: PublishAccessEnvelope) -
     let (encoded, published) = host.encode_access_envelope(reference, &spec).unwrap();
     host.write_objects([encoded], &[]).await.unwrap();
     published.cid
+}
+
+fn mixed_host(f: &Fixture) -> Host {
+    Host::new(
+        HostConfig::new(PeerId::new("editor"))
+            .with_known_peers([PeerId::new("unscoped")])
+            .with_history_format(CoreFormat::NamespacedV1)
+            .with_access_envelope_format(CoreFormat::NamespacedV1),
+        f.capabilities(),
+    )
+}
+
+#[test]
+fn resolves_and_audits_mixed_commits_and_independently_versioned_envelopes() {
+    run(async {
+        for private in [false, true] {
+            let f = Fixture::new();
+            let legacy = f.join().await;
+            let host = mixed_host(&f);
+            let p = &f.genesis;
+            let options = if private {
+                CommitOptions::new().with_encryption(ObjectEncryption::Keyed)
+            } else {
+                CommitOptions::new()
+            };
+            let old = save(&legacy, None, "original", &options).await;
+            let raw =
+                include_bytes!("../../../../spec/vectors/draft-entity-v0/valid/address-v1.bin");
+            let root = ObjectRef::public(Cid::from_draft_sha256(raw));
+            f.store
+                .put_object(root.cid(), Arc::from(raw.as_slice()))
+                .await
+                .unwrap();
+            let new = host
+                .commit_edition(vec![], root.clone(), "new", &options)
+                .await
+                .unwrap();
+            let grants = DraftAccessGrantResolver::new(key(1));
+            let (targets, access) = if private {
+                // Each envelope wraps a commit in the opposite layout.
+                let a = wrap(&host, &old.commit_ref, membership(1, &[1, 2], &[]).1).await;
+                let b = wrap(&legacy, &new.commit_ref, membership(2, &[1, 3], &[]).1).await;
+                ([a, b], editor(&grants))
+            } else {
+                (
+                    [old.target_cid().clone(), new.target_cid().clone()],
+                    ConflictAccess::default(),
+                )
+            };
+            observe_conflict(
+                &host,
+                &[
+                    p.head(1, &targets[0], None, 10),
+                    p.head(1, &targets[1], None, 11),
+                ],
+            )
+            .await;
+            let merge = ResolutionOptions {
+                merged_data_root: Some(root.clone()),
+                membership: private.then(|| membership(3, &[1, 2, 3], &[])),
+                ..Default::default()
+            };
+            if private {
+                let outsider = DraftAccessGrantResolver::new(key(4));
+                assert!(matches!(
+                    host.prepare_head_resolution(&p.id, &Verify, editor(&outsider), &merge)
+                        .await,
+                    Err(CollectionStateError::Storage(PublishError::Object(
+                        ObjectError::MissingPermission
+                    )))
+                ));
+            }
+            let plan = host
+                .prepare_head_resolution(&p.id, &Verify, access, &merge)
+                .await
+                .unwrap();
+            let head = publish(&host, &plan, access).await;
+            let read = if private {
+                let resolved = host
+                    .resolve_access_envelope(head.target_cid(), &grants)
+                    .await
+                    .unwrap();
+                assert_eq!(resolved.envelope.format(), CoreFormat::NamespacedV1);
+                assert_eq!(resolved.envelope.target_cid(), plan.commit_cid());
+                host.read_commit_via_envelope(head.target_cid(), &grants)
+                    .await
+                    .unwrap()
+            } else {
+                host.read_commit(&ObjectRef::public(head.target_cid().clone()))
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(read.encrypted, private);
+            assert_eq!(read.commit.format(), CoreFormat::NamespacedV1);
+            assert_eq!(read.commit.data_root(), &root);
+            let parents: BTreeSet<_> = read
+                .commit
+                .parents()
+                .iter()
+                .map(CommitParentRef::cid)
+                .collect();
+            assert_eq!(parents, [old.commit_ref.cid(), new.commit_ref.cid()].into());
+            assert!(!read.commit.has_keyed_parents());
+            let report = audit(&host, &p.id, access).await;
+            assert!(report.warnings().is_empty(), "{report}");
+            assert!(f.network.recorded_calls().is_empty());
+        }
+    });
+}
+
+async fn metadata_conflict(host: &Host, p: &Epoch, cid: &Cid) {
+    let mut later = p.params(1, cid, None);
+    later.valid_until = Some(155);
+    observe_conflict(host, &[p.head(1, cid, None, 10), signed(later, 11)]).await;
+}
+
+#[test]
+fn conflict_targets_reject_unrecognized_identities_and_invalid_fields_before_grants() {
+    run(async {
+        let cases: &[&[u8]] = &[
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/tag-shaped-uuid.bin"
+            ),
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/unknown-version.bin"
+            ),
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/truncated-uuid.bin"
+            ),
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/keyed-target.bin"
+            ),
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/substituted-links.bin"
+            ),
+        ];
+        for &raw in cases {
+            let f = Fixture::new();
+            let blind = f.join().await;
+            let cid = Cid::from_draft_sha256(raw);
+            f.store.put_object(&cid, Arc::from(raw)).await.unwrap();
+            f.store.flush().await.unwrap();
+            assert_eq!(
+                blind
+                    .fetch_object_bytes(&cid)
+                    .await
+                    .unwrap()
+                    .raw_bytes
+                    .as_ref(),
+                raw
+            );
+            let host = mixed_host(&f);
+            metadata_conflict(&host, &f.genesis, &cid).await;
+            let error = host
+                .prepare_head_resolution(
+                    &f.genesis.id,
+                    &Verify,
+                    ConflictAccess::default(),
+                    &ResolutionOptions::default(),
+                )
+                .await
+                .unwrap_err();
+            let CollectionStateError::Target(ReadError::Object {
+                cid: failed,
+                source,
+                ..
+            }) = error
+            else {
+                panic!("unexpected target failure: {error}");
+            };
+            assert_eq!(failed, cid);
+            assert_eq!(source.fault_attribution(), FaultAttribution::PostCid);
+            // The standalone reader is checked against each vector's exact error.
+            let expected = CoreFormat::NamespacedV1
+                .decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DRAFT)
+                .unwrap_err();
+            assert_eq!(source, expected);
+            assert!(f.network.recorded_calls().is_empty());
+        }
+    });
+}
+
+#[test]
+fn a_namespaced_envelope_cannot_turn_a_plaintext_commit_into_a_private_one() {
+    run(async {
+        let f = Fixture::new();
+        let legacy = f.join().await;
+        let host = mixed_host(&f);
+        let public = save(&legacy, None, "public", &CommitOptions::new()).await;
+        let false_grant = ObjectRef::keyed(public.target_cid().clone(), key(7));
+        let wrapped = wrap(&host, &false_grant, membership(1, &[1], &[]).1).await;
+        metadata_conflict(&host, &f.genesis, &wrapped).await;
+        let grants = DraftAccessGrantResolver::new(key(1));
+        assert!(matches!(
+            host.prepare_head_resolution(
+                &f.genesis.id, &Verify, editor(&grants), &ResolutionOptions::default()
+            ).await,
+            Err(CollectionStateError::Target(ReadError::Object {
+                cid, source: ObjectError::ReferenceCodecMismatch, ..
+            })) if &cid == public.target_cid()
+        ));
+        assert!(f.network.recorded_calls().is_empty());
+    });
 }
 
 #[test]

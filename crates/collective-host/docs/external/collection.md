@@ -28,6 +28,11 @@ or whole-edition coverage. The local API does not broadcast to known peers.
 `collection_state` rather than picking a winner. The last readable edition
 remains available offline.
 
+In simulation, opt into [namespaced history](./commit.md) and
+[access envelopes](./host.md#save-or-publish) independently. A candidate
+can wrap an older commit in a new envelope or the reverse. An unsupported
+schema stops preparation; it is not a missing grant or a public commit.
+
 - **A publisher signed different bodies at the same position.** The host
   quarantines the overlapping keys and freezes that epoch. Recover with an
   endorsed next policy that removes those keys and starts at `min_head_seq = 1`.

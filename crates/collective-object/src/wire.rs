@@ -1,18 +1,19 @@
 //! Explicit canonical binary wire encoders and decoders for `draft-object-v0`
-//! (ADR 0003, ADR 0004, ADR 0009, ADR 0010).
+//! and `draft-namespaced-access-envelope-v0` (ADRs 0003, 0004, 0009, 0010, 0016).
 //!
 //! Every stored byte sequence is defined explicitly by the byte-level
-//! specification in `spec/formats/draft-object-v0.md` — never by derived
-//! serialization traits or Rust struct layout. All parsers enforce strict
+//! specifications in `spec/formats/` — never by derived serialization
+//! traits or Rust struct layout. All parsers enforce strict
 //! canonical rules (minimal unsigned LEB128 integers, definite lengths, sorted
 //! unique links and slots, and zero trailing bytes) without ambient randomness,
 //! clocks, or `std`.
 
 use alloc::vec::Vec;
 
-use crate::access::{AccessEnvelope, AccessSlot, ObjectKey, ObjectRef};
+use crate::access::{ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, ObjectKey, ObjectRef};
 use crate::cid::{Cid, MIN_CID_WIRE_LEN};
 use crate::codec::PayloadCodecHeader;
+use crate::entity::CoreFormat;
 use crate::envelope::{ENVELOPE_VERSION_LEN, EnvelopeVersion, ObjectEnvelope};
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
@@ -374,15 +375,42 @@ pub fn decode_object_ref(bytes: &[u8]) -> Result<ObjectRef, ObjectError> {
     Ok(reference)
 }
 
-/// Encodes an [`AccessEnvelope`] entity into its canonical `draft-object-v0`
-/// serialized entity byte sequence (including its draft `entity_type` and
-/// `schema_version` prefix per ADR 0003 and ADR 0009).
+impl CoreFormat {
+    // Plaintext envelopes and archive pages carry no inline capabilities.
+    pub(crate) fn append_keyless_ref(self, cid: &Cid, out: &mut Vec<u8>) {
+        if self == Self::NamespacedV1 {
+            out.push(OBJECT_REF_TAG_PUBLIC);
+        }
+        out.extend_from_slice(cid.as_canonical_bytes());
+    }
+
+    pub(crate) fn decode_keyless_ref(self, bytes: &[u8]) -> Result<(Cid, &[u8]), ObjectError> {
+        match self {
+            Self::Legacy => Cid::decode_prefix(bytes),
+            Self::NamespacedV1 => match decode_object_ref_prefix(bytes)? {
+                (ObjectRef::Public { cid }, rest) => Ok((cid, rest)),
+                (ObjectRef::Keyed { .. }, _) => Err(ObjectError::KeyInPlaintext),
+            },
+        }
+    }
+}
+
+/// Encode the canonical entity for [`AccessEnvelope::format`]. The target
+/// binding is keyless; only a wrapped grant can supply a read capability.
 #[must_use]
 pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
     let mut out = Vec::new();
-    out.push(DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE);
-    out.push(DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION);
-    out.extend_from_slice(envelope.target_cid().as_canonical_bytes());
+    let format = envelope.format();
+    match format {
+        CoreFormat::Legacy => {
+            out.push(DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE);
+            out.push(DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION);
+        }
+        CoreFormat::NamespacedV1 => ACCESS_ENVELOPE_V1
+            .encode_prefix(&mut out)
+            .expect("valid access-envelope schema"),
+    }
+    format.append_keyless_ref(envelope.target_cid(), &mut out);
 
     encode_uvarint(envelope.slots().len() as u64, &mut out);
     for slot in envelope.slots() {
@@ -392,7 +420,7 @@ pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
 
     encode_uvarint(envelope.subgroup_links().len() as u64, &mut out);
     for cid in envelope.subgroup_links() {
-        out.extend_from_slice(cid.as_canonical_bytes());
+        format.append_keyless_ref(cid, &mut out);
     }
 
     match envelope.roster() {
@@ -460,7 +488,15 @@ pub fn decode_access_envelope(
         });
     }
 
-    let (target_cid, rest) = Cid::decode_prefix(&bytes[2..])?;
+    decode_access_envelope_fields(CoreFormat::Legacy, &bytes[2..], bounds)
+}
+
+pub(crate) fn decode_access_envelope_fields(
+    format: CoreFormat,
+    fields: &[u8],
+    bounds: &ObjectBounds,
+) -> Result<AccessEnvelope, ObjectError> {
+    let (target_cid, rest) = format.decode_keyless_ref(fields)?;
 
     let (slot_count_u64, mut remaining) = decode_uvarint(rest)?;
     // Each non-empty slot takes at least 2 bytes (1-byte length >= 1 plus >= 1 data byte).
@@ -513,10 +549,11 @@ pub fn decode_access_envelope(
         });
     }
     let subgroup_count = subgroup_count_u64 as usize;
-    let safe_subgroup_cap = subgroup_count.min(remaining.len() / MIN_CID_WIRE_LEN);
+    let min_ref_len = MIN_CID_WIRE_LEN + usize::from(format == CoreFormat::NamespacedV1);
+    let safe_subgroup_cap = subgroup_count.min(remaining.len() / min_ref_len);
     let mut subgroup_links = Vec::with_capacity(safe_subgroup_cap);
     for _ in 0..subgroup_count {
-        let (cid, after_cid) = Cid::decode_prefix(remaining)?;
+        let (cid, after_cid) = format.decode_keyless_ref(remaining)?;
         subgroup_links.push(cid);
         remaining = after_cid;
     }
@@ -560,5 +597,5 @@ pub fn decode_access_envelope(
         });
     }
 
-    AccessEnvelope::new(target_cid, slots, subgroup_links, roster)
+    AccessEnvelope::new_with_format(format, target_cid, slots, subgroup_links, roster)
 }

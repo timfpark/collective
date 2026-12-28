@@ -12,8 +12,10 @@ The default host keeps the original draft. For simulations, opt into
 namespaced editions and archive pages and read both formats in one walk.
 `write_commit` and `write_history_index` preserve the supplied format:
 use [`new_with_format` before signing](../../../collective-object/docs/external/history.md#commits).
-This does not switch access envelopes, collection conflict handling, policy
-records or data schemas. Neither draft is for durable data.
+Select [access envelopes](./host.md#save-or-publish) separately.
+[Conflict resolution](./collection.md#resolving-competing-heads) uses both
+settings without switching policy records or application schemas.
+Neither draft is for durable data.
 
 - **Follow parents:** [`walk_commit_history`](../../src/commit/walk.rs)
   follows parent references in the payload, not visible links. A retired

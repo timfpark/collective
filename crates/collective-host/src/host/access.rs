@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use collective_object::{
     AccessEnvelope, AccessSlot, Cid, CompressionCodec, DRAFT_AEAD_NONCE_LEN, EncodedObject,
-    ObjectError, ObjectKey, ObjectRef, canonicalize_links, decode_access_envelope_object,
-    decode_object_ref, decrypt_draft_aead_v1, encode_access_envelope_object, encode_object_ref,
-    encrypt_draft_aead_v1,
+    ObjectError, ObjectKey, ObjectRef, canonicalize_links, decode_object_ref,
+    decrypt_draft_aead_v1, encode_access_envelope_object, encode_object_ref, encrypt_draft_aead_v1,
 };
 use collective_runtime::{CancellationToken, ChaCha20Rng, CryptoRng, DeterministicRngExt};
 
@@ -245,7 +244,8 @@ impl Host {
         };
         let slots = AccessEnvelope::canonicalize_slots(raw_slots);
         let subgroup_links = canonicalize_links(spec.subgroup_links.iter().cloned());
-        let envelope = AccessEnvelope::new(
+        let envelope = AccessEnvelope::new_with_format(
+            self.config.access_envelope_format,
             root_ref.cid().clone(),
             slots,
             subgroup_links,
@@ -283,6 +283,9 @@ impl Host {
         if self.is_shut_down() {
             return Err(PublishError::ShutDown);
         }
+        self.config
+            .access_envelope_format
+            .check_supported(envelope.format())?;
         let encoded = encode_access_envelope_object(
             envelope,
             CompressionCodec::NONE,
@@ -384,6 +387,17 @@ impl Host {
         })
     }
 
+    pub(crate) fn decode_access_envelope_bytes(
+        &self,
+        cid: &Cid,
+        raw: &[u8],
+    ) -> Result<AccessEnvelope, ObjectError> {
+        self.config
+            .access_envelope_format
+            .decode_access_envelope_object(cid, raw, 1, &self.config.bounds, self.config.policy)
+            .map(|(_, envelope)| envelope)
+    }
+
     pub(crate) async fn fetch_and_unwrap_envelope(
         &self,
         envelope_cid: &Cid,
@@ -393,28 +407,17 @@ impl Host {
     ) -> Result<(ObjectRef, AccessEnvelope), ReadError> {
         let raw = self.resolve_raw_object(envelope_cid, cancel, state).await?;
         let envelope = match raw {
-            RawSource::Local(raw_bytes) => decode_access_envelope_object(
-                envelope_cid,
-                &raw_bytes,
-                1,
-                &self.config.bounds,
-                self.config.policy,
-            )
-            .map(|(_, env)| env)
-            .map_err(|source| map_local_decode_error(envelope_cid, source, state.telemetry))?,
+            RawSource::Local(raw_bytes) => self
+                .decode_access_envelope_bytes(envelope_cid, &raw_bytes)
+                .map_err(|source| map_local_decode_error(envelope_cid, source, state.telemetry))?,
             RawSource::Remote(raw_bytes) => {
-                let (_, env) = decode_access_envelope_object(
-                    envelope_cid,
-                    &raw_bytes,
-                    1,
-                    &self.config.bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| ReadError::Object {
-                    cid: envelope_cid.clone(),
-                    source,
-                    telemetry: state.telemetry,
-                })?;
+                let env = self
+                    .decode_access_envelope_bytes(envelope_cid, &raw_bytes)
+                    .map_err(|source| ReadError::Object {
+                        cid: envelope_cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    })?;
                 let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
                 self.cache_remote_arc(envelope_cid, raw_arc, cancel, state)
                     .await?;

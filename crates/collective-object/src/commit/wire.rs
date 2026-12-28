@@ -25,8 +25,8 @@ use crate::pipeline::{
     decompress_stage, encode_object_with_serialization, verify_and_decode_envelope,
 };
 use crate::wire::{
-    OBJECT_REF_TAG_PUBLIC, decode_object_ref_prefix, decode_payload_codec_header, decode_uvarint,
-    encode_object_ref_into, encode_uvarint, uvarint_encoded_len,
+    decode_object_ref_prefix, decode_payload_codec_header, decode_uvarint, encode_object_ref_into,
+    encode_uvarint, uvarint_encoded_len,
 };
 
 /// Unstable draft entity-type identifier for ADR 0013 [`Commit`] payloads
@@ -324,7 +324,7 @@ pub fn decode_commit(
     decode_commit_fields(HistoryFormat::Legacy, &bytes[2..], commit_bounds)
 }
 
-fn decode_commit_fields(
+pub(super) fn decode_commit_fields(
     format: HistoryFormat,
     fields: &[u8],
     commit_bounds: &CommitBounds,
@@ -654,22 +654,16 @@ pub fn encode_history_index(index: &HistoryIndex) -> Vec<u8> {
             .expect("valid history-index schema"),
     }
 
-    let append_ref = |cid: &Cid, out: &mut Vec<u8>| {
-        if index.format() == HistoryFormat::NamespacedV1 {
-            out.push(OBJECT_REF_TAG_PUBLIC);
-        }
-        out.extend_from_slice(cid.as_canonical_bytes());
-    };
     encode_uvarint(index.entries().len() as u64, &mut out);
     for cid in index.entries() {
-        append_ref(cid, &mut out);
+        index.format().append_keyless_ref(cid, &mut out);
     }
 
     match index.prev_index() {
         None => out.push(HISTORY_INDEX_PREV_ABSENT),
         Some(prev_cid) => {
             out.push(HISTORY_INDEX_PREV_PRESENT);
-            append_ref(prev_cid, &mut out);
+            index.format().append_keyless_ref(prev_cid, &mut out);
         }
     }
 
@@ -732,16 +726,6 @@ pub fn decode_history_index(
     )
 }
 
-fn decode_history_ref(format: HistoryFormat, bytes: &[u8]) -> Result<(Cid, &[u8]), ObjectError> {
-    match format {
-        HistoryFormat::Legacy => Cid::decode_prefix(bytes),
-        HistoryFormat::NamespacedV1 => match decode_object_ref_prefix(bytes)? {
-            (ObjectRef::Public { cid }, rest) => Ok((cid, rest)),
-            (ObjectRef::Keyed { .. }, _) => Err(ObjectError::KeyInPlaintext),
-        },
-    }
-}
-
 fn decode_history_index_fields(
     format: HistoryFormat,
     fields: &[u8],
@@ -773,7 +757,7 @@ fn decode_history_index_fields(
     let safe_entry_cap = entry_count.min(remaining.len() / min_entry_len);
     let mut entries = Vec::with_capacity(safe_entry_cap);
     for _ in 0..entry_count {
-        let (cid, after_cid) = decode_history_ref(format, remaining)?;
+        let (cid, after_cid) = format.decode_keyless_ref(remaining)?;
         entries.push(cid);
         remaining = after_cid;
     }
@@ -801,7 +785,7 @@ fn decode_history_index_fields(
                     limit: object_bounds.max_links,
                 });
             }
-            let (prev_cid, after_prev) = decode_history_ref(format, remaining)?;
+            let (prev_cid, after_prev) = format.decode_keyless_ref(remaining)?;
             (Some(prev_cid), after_prev)
         }
         _ => {

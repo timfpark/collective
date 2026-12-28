@@ -1,0 +1,458 @@
+{
+  "format": "draft-namespaced-access-envelope-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-namespaced-access-envelope-v0.md",
+  "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+  "entity_type": "access-envelope",
+  "schema_version": 1,
+  "valid": [
+    {
+      "id": "edition-with-subgroup",
+      "file": "valid/edition-with-subgroup.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa0099887766554433220100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "cid": "818120994f57cbc08a260fa3e922a79ddef3f5b6785f76bee7fc394e3a7acfe136f0fd",
+      "links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa0099887766554433220100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "target_cid": "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68",
+      "slots_hex": [
+        "01aabbccddeeff001122334455667788",
+        "88ffeeddccbbaa009988776655443322"
+      ],
+      "subgroup_links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8"
+      ],
+      "roster_hex": "cafebabe01020304"
+    }
+  ],
+  "boundary": [
+    {
+      "id": "empty-depth-two",
+      "file": "boundary/empty-depth-two.bin",
+      "raw_hex": "8101818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc81820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70650100818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc000000",
+      "cid": "8181200a8fe1e53c1350236c5c3439c82d45657a0c90c338796e442a686ea8ff8290e9",
+      "links": [
+        "818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 2,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70650100818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc000000",
+      "target_cid": "818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc",
+      "slots_hex": [],
+      "subgroup_links": [],
+      "roster_hex": null
+    },
+    {
+      "id": "compressed-slot-128",
+      "file": "boundary/compressed-slot-128.bin",
+      "raw_hex": "81018181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c681828100cc0111d767acf7bf5c45e5885c6dc4fd70e5d70f618063006580730a2d656e76656c6f70650100808123209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6018001fe5500008101",
+      "cid": "81812074d06c8145c96212f23393eb9657e4216ff5e3199537e9f2977484d582b6a404",
+      "links": [
+        "8181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6"
+      ],
+      "serialization": 130,
+      "compression": 129,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f706501008181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6018001555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555500010101",
+      "target_cid": "8181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6",
+      "slots_hex": [
+        "5555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555"
+      ],
+      "subgroup_links": [],
+      "roster_hex": "01"
+    }
+  ],
+  "malformed": [
+    {
+      "id": "foreign-namespace",
+      "file": "malformed/foreign-namespace.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d60f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "cid": "818120fa83ffa882ac93976e5b680921f48c2751f49394b40c6aa7f39dd42751a4dbe6",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d60f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d6",
+        "entity_type": "access-envelope",
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "tag-shaped-uuid",
+      "file": "malformed/tag-shaped-uuid.bin",
+      "raw_hex": "8101818120004000800000000000000106636f6d6d697401aaaaaaaaaaaaaaaaaaaaaaaaaa818200008181818120004000800000000000000106636f6d6d697401aaaaaaaaaaaaaaaaaaaaaaaaaa000000",
+      "cid": "8181202358d0aad02d810701c872b54607d64919d8a73872738353ed9d302549df2ac5",
+      "links": [
+        "818120004000800000000000000106636f6d6d697401aaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "8181818120004000800000000000000106636f6d6d697401aaaaaaaaaaaaaaaaaaaaaaaaaa000000",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "81818181200040008000000000000001",
+        "entity_type": "commit",
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "wrong-type",
+      "file": "malformed/wrong-type.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d686973746f72792d696e64657801",
+      "cid": "818120186d8e8f108410c129e29de502256ff679375bce0bf7a0be7585fe94f5fa71b9",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70d686973746f72792d696e64657801",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "history-index",
+        "schema_version": 1
+      }
+    },
+    {
+      "id": "unknown-version",
+      "file": "malformed/unknown-version.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70658001",
+      "cid": "818120c8c585a7705fe64627448f75030f07b4b19b9a457e305c1067f2e9db88717ef0",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70658001",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "PostCid",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "access-envelope",
+        "schema_version": 128
+      }
+    },
+    {
+      "id": "truncated-uuid",
+      "file": "malformed/truncated-uuid.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5",
+      "cid": "818120faf45166209e450bfed6cd3481db0f650ce967524eaff3e5bb1809a232471752",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "overlong-version",
+      "file": "malformed/overlong-version.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f706581000081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "cid": "818120a9ddff5538b1eddc46655826813f17e145caa61042e4d1317f7e3195f9b8aecc",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f706581000081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "legacy-in-namespaced",
+      "file": "malformed/legacy-in-namespaced.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "cid": "8181203b72093b06ed9cd61343eeab1df0e3b7dadb039f9f912f821b546e280cf23cd8",
+      "links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "818181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa00998877665544332201818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "namespaced-in-legacy",
+      "file": "malformed/namespaced-in-legacy.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881810000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "cid": "818120c39d131180850eb466931a6a4f27fa93394d9fd4b2eb14abcc4e0a1e736ff350",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 129,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "untagged-target",
+      "file": "malformed/untagged-target.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70650181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "cid": "8181202aa7379454101e46e1653c401cf69475c09cd5a3062e5ffbf22f485b2da409ad",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f70650181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "keyed-target",
+      "file": "malformed/keyed-target.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68012a000000",
+      "cid": "8181209beca80b18800d2640b0a0b64115dd3cfc60e38852208d1b3ed3e742d5f8cbb5",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68012a000000",
+      "expected_error": {
+        "variant": "KeyInPlaintext",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "keyed-subgroup",
+      "file": "malformed/keyed-subgroup.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000101818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8012a00",
+      "cid": "8181209d9084c23b6ef7443375b1173b134447d8028933970af5591dd87cee07be38bb",
+      "links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000101818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8012a00",
+      "expected_error": {
+        "variant": "KeyInPlaintext",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "truncated-slot",
+      "file": "malformed/truncated-slot.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68010305",
+      "cid": "8181207a0274ae5a7340796f58963264a20bd2021d7612a0ae106ddf5e2cdba79d072f",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68010305",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "unsorted-slots",
+      "file": "malformed/unsorted-slots.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6802010201010000",
+      "cid": "8181200f2c34d000ddabf684121e5a97ef2e41900555232c9d1103e0f249745c64286a",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6802010201010000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "subgroup-limit",
+      "file": "malformed/subgroup-limit.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68008020",
+      "cid": "818120cff69c6a0c2edea52ba53e672a4c2c32d7dc42540e65c66e0ac1142a4cef67c5",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68008020",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "LinkCount",
+        "actual": 4097,
+        "limit": 4096
+      }
+    },
+    {
+      "id": "target-as-subgroup",
+      "file": "malformed/target-as-subgroup.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800",
+      "cid": "818120ed3d1df20c0cad6edaa968534da8c9a375c761894046974b4522229449589c0b",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "subgroup-at-depth-two",
+      "file": "malformed/subgroup-at-depth-two.bin",
+      "raw_hex": "8102818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d881812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d800",
+      "cid": "818120eb23a9376cb9ad11b53ff257d056f27348f2ac60373994c67a0182ab199e0ce3",
+      "links": [
+        "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 2,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d800",
+      "expected_error": {
+        "variant": "BoundsExceeded",
+        "fault_attribution": "PostCid",
+        "bound_kind": "AccessEnvelopeDepth",
+        "actual": 3,
+        "limit": 2
+      }
+    },
+    {
+      "id": "empty-roster",
+      "file": "malformed/empty-roster.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800000100",
+      "cid": "818120550524fb3d1de316f4772232f523e5aa5a8d0a35c3f80c83df65568d365e5f87",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800000100",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "trailing-byte",
+      "file": "malformed/trailing-byte.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6881820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800000000",
+      "cid": "8181200788e41b0fead4a457c09b0233278a7b4812a1541b43d8d1d096719675956e11",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a6800000000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    },
+    {
+      "id": "missing-target",
+      "file": "malformed/missing-target.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "cid": "81812054b1e572bb818b7feaf948fbe61adc8279cf22532be3e477a306dd92b0a47a0c",
+      "links": [],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [
+          "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "substituted-links",
+      "file": "malformed/substituted-links.bin",
+      "raw_hex": "81028181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc81820000d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa0099887766554433220100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "cid": "81812071611153c5be8def891696f186fef23628247d7493046cf3578f660623c69052",
+      "links": [
+        "8181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6",
+        "818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68021001aabbccddeeff0011223344556677881088ffeeddccbbaa0099887766554433220100818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d80108cafebabe01020304",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "PostCid",
+        "missing": [
+          "818120371895bd44a6ee4415920c8ff497b04f769860ba49b9e6df2ee63601e00887d8",
+          "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+        ],
+        "extra": [
+          "8181209aba0c12fdb471ba585cad493630fae1d3468bca84259fefe6ace41f787eb4c6",
+          "818120c19ee4ceeb0706e1de7c84462d76007c3d94d1f70c5e1a05b77e6c725f4f8fbc"
+        ]
+      }
+    },
+    {
+      "id": "encrypted-envelope",
+      "file": "malformed/encrypted-envelope.bin",
+      "raw_hex": "810181812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a688182008100000000000000000000000000000000aa3a7d3b7b4cfd3fdea36a816af9e3a62738f3d4c5e8dac1fe6ddaaebb94c6b575decff316374b8a552779c8c88aef397d82129f38f0b5a4d4218855492d82cfc22fb0363f94814499e46ff5511cb55729059e002f4b03d492848c7289c9b5ea9d35bc0b012d5ffd4c3ccf12291d89842f5e26c1ce07e9186c8643685044d2b0fa1ea83bb3d7f5f5",
+      "cid": "8181200115c95c05585ec779e001bdc067d18ac615db37cd7cd1c1481aff640205a8fd",
+      "links": [
+        "81812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68"
+      ],
+      "serialization": 130,
+      "compression": 0,
+      "depth": 1,
+      "entity_hex": "d767acf7bf5c45e5885c6dc4fd70e5d70f6163636573732d656e76656c6f7065010081812073e36934b43dc82d3db4883f458c2d9df851a374e68ad7a663a5a7cabd5b2a68000000",
+      "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "nonce_hex": "00000000000000000000000000000000",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "PostCid"
+      }
+    }
+  ]
+}

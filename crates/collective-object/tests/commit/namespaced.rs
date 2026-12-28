@@ -5,11 +5,13 @@ use std::fs;
 use std::path::Path;
 
 use collective_object::{
-    BoundKind, COMMIT_V1, Cid, CidVersion, CodecStage, Commit, CommitAuthor, CommitBounds,
-    CompressionCodec, FaultAttribution, FormatPolicy, HISTORY_INDEX_V1, HistoryFormat,
-    HistoryIndex, ObjectBounds, ObjectError, ObjectKey, Schema, SerializationCodec,
-    UnsupportedCodecReason, WriteEncryption, decode_commit_object, decode_history_index_object,
-    decode_object_with_serialization, encode_commit, encode_commit_object, encode_envelope,
+    ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, BoundKind, COMMIT_V1, Cid, CidVersion,
+    CodecStage, Commit, CommitAuthor, CommitBounds, CompressionCodec, CoreFormat, FaultAttribution,
+    FormatPolicy, HISTORY_INDEX_V1, HeadTarget, HistoryFormat, HistoryIndex, ObjectBounds,
+    ObjectError, ObjectKey, Schema, SerializationCodec, UnsupportedCodecReason, WriteEncryption,
+    decode_access_envelope_object, decode_commit_object, decode_head_target_object,
+    decode_history_index_object, decode_object_with_serialization, encode_access_envelope,
+    encode_access_envelope_object, encode_commit, encode_commit_object, encode_envelope,
     encode_history_index, encode_history_index_object, verify_and_decode_envelope,
 };
 use sha2::{Digest, Sha256};
@@ -21,7 +23,7 @@ use super::{
 
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
-const NEW: HistoryFormat = HistoryFormat::NamespacedV1;
+const NEW: CoreFormat = CoreFormat::NamespacedV1;
 const OBJECTS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const HISTORY: CommitBounds = CommitBounds::DRAFT_DEFAULT;
 const REJECT_DRAFT: ObjectError = ObjectError::UnsupportedCidVersion {
@@ -246,6 +248,150 @@ fn history_index_bytes_cids_and_errors() {
 }
 
 #[test]
+fn access_envelope_bytes_cids_depth_and_errors() {
+    check_vectors(ACCESS_ENVELOPE_V1, |row, cid, raw, _| {
+        let depth = row.field("depth").as_usize();
+        let read = |bounds: &ObjectBounds, policy| {
+            NEW.decode_access_envelope_object(cid, raw, depth, bounds, policy)
+        };
+        let (decoded, envelope) = read(&OBJECTS, DRAFT)?;
+        if row.opt_field("expected_error").is_some() {
+            return Ok(());
+        }
+        let slots = row
+            .field("slots_hex")
+            .as_array()
+            .iter()
+            .map(|s| AccessSlot::new(decode_hex(s.as_str())).unwrap())
+            .collect();
+        let subgroups = row
+            .field("subgroup_links")
+            .as_array()
+            .iter()
+            .map(|c| Cid::from_text(c.as_str()).unwrap())
+            .collect();
+        let expected = AccessEnvelope::new_with_format(
+            NEW,
+            Cid::from_text(row.field("target_cid").as_str()).unwrap(),
+            slots,
+            subgroups,
+            row.opt_field("roster_hex").map(|r| decode_hex(r.as_str())),
+        )?;
+        assert_eq!(envelope, expected);
+        assert_eq!(decoded.links(), expected.required_links());
+        assert_eq!(decoded.entity_bytes(), encode_access_envelope(&expected));
+        let compression = CompressionCodec::from_u8(row.field("compression").as_u8());
+        let write = |bounds: &ObjectBounds, policy| {
+            encode_access_envelope_object(&expected, compression, bounds, policy)
+        };
+        let stored = write(&OBJECTS, DRAFT)?;
+        assert_eq!(stored.raw_bytes(), raw);
+        assert_eq!(stored.cid(), cid);
+        assert_eq!(read(&OBJECTS, DURABLE), Err(REJECT_DRAFT));
+        assert_eq!(write(&OBJECTS, DURABLE), Err(REJECT_DRAFT));
+        assert_eq!(
+            decode_access_envelope_object(cid, raw, depth, &OBJECTS, DRAFT),
+            Err(REJECT_NEW)
+        );
+        let len = decoded.entity_bytes().len();
+        let tight = ObjectBounds {
+            max_decompressed_bytes: len - 1,
+            ..OBJECTS
+        };
+        let error = ObjectError::BoundsExceeded {
+            kind: BoundKind::DecompressedBytes,
+            actual: len,
+            limit: len - 1,
+        };
+        assert_eq!(read(&tight, DRAFT).unwrap_err(), error);
+        assert_eq!(write(&tight, DRAFT).unwrap_err(), error);
+        Ok(())
+    });
+}
+
+#[test]
+fn mixed_envelope_citations_keep_their_layout_and_exact_target_links() {
+    let old =
+        include_bytes!("../../../../spec/vectors/draft-object-v0/valid/access-envelope-object.bin");
+    let new = include_bytes!(
+        "../../../../spec/vectors/draft-namespaced-access-envelope-v0/valid/edition-with-subgroup.bin"
+    );
+    let read = |raw: &[u8], format| {
+        let cid = Cid::from_draft_sha256(raw);
+        let (_, access) = NEW
+            .decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DRAFT)
+            .unwrap();
+        assert_eq!(access.format(), format);
+        assert!(matches!(
+            decode_head_target_object(&cid, raw, CoreFormat::Legacy, NEW, &OBJECTS, &HISTORY, DRAFT),
+            Ok(HeadTarget::AccessEnvelope(value)) if value == access
+        ));
+        let encoded =
+            encode_access_envelope_object(&access, CompressionCodec::NONE, &OBJECTS, DRAFT)
+                .unwrap();
+        assert_eq!(encoded.raw_bytes(), raw);
+        assert_eq!(encoded.cid(), &cid);
+        assert_eq!(
+            NEW.decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DURABLE),
+            Err(REJECT_DRAFT)
+        );
+        access.into_parts()
+    };
+    assert_eq!(read(old, CoreFormat::Legacy), read(new, NEW));
+    assert_ne!(Cid::from_draft_sha256(old), Cid::from_draft_sha256(new));
+}
+
+#[test]
+fn head_targets_require_the_enabled_schema_and_all_commit_checks() {
+    let read = |raw: &[u8], history, access| {
+        decode_head_target_object(
+            &Cid::from_draft_sha256(raw),
+            raw,
+            history,
+            access,
+            &OBJECTS,
+            &HISTORY,
+            DRAFT,
+        )
+    };
+    let public =
+        include_bytes!("../../../../spec/vectors/draft-namespaced-commit-v0/valid/genesis.bin");
+    assert!(matches!(
+        read(public, NEW, CoreFormat::Legacy),
+        Ok(HeadTarget::Commit(commit)) if commit.format() == NEW
+    ));
+    assert!(matches!(
+        read(public, CoreFormat::Legacy, NEW),
+        Err(ObjectError::UnsupportedSchema(schema)) if schema.entity_type.as_ref() == "commit"
+    ));
+    assert!(matches!(
+        read(public, CoreFormat::Legacy, CoreFormat::Legacy),
+        Err(REJECT_NEW)
+    ));
+    let invalid: &[&[u8]] = &[
+        include_bytes!(
+            "../../../../spec/vectors/draft-namespaced-commit-v0/malformed/keyed-root-in-plaintext.bin"
+        ),
+        include_bytes!(
+            "../../../../spec/vectors/draft-namespaced-commit-v0/malformed/parent-instead-of-root.bin"
+        ),
+        include_bytes!(
+            "../../../../spec/vectors/draft-namespaced-commit-v0/malformed/too-many-parents.bin"
+        ),
+        include_bytes!(
+            "../../../../spec/vectors/draft-namespaced-commit-v0/valid/encrypted-keyed.bin"
+        ),
+    ];
+    for &raw in invalid {
+        let cid = Cid::from_draft_sha256(raw);
+        let expected = NEW
+            .decode_commit_object(&cid, raw, None, &OBJECTS, &HISTORY, DRAFT)
+            .unwrap_err();
+        assert!(matches!(read(raw, NEW, NEW), Err(error) if error == expected));
+    }
+}
+
+#[test]
 fn the_same_logical_merge_has_two_distinct_citations_and_signatures() {
     let old = include_bytes!(
         "../../../../spec/vectors/draft-commit-v0/valid/commit-multiparent-public-object.bin"
@@ -299,7 +445,10 @@ fn blind_relay_preserves_unknown_schemas_and_corruption_precedes_parsing() {
     let page = include_bytes!(
         "../../../../spec/vectors/draft-namespaced-history-index-v0/malformed/unknown-version.bin"
     );
-    for raw in [commit.as_slice(), page.as_slice()] {
+    let access = include_bytes!(
+        "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/tag-shaped-uuid.bin"
+    );
+    for raw in [commit.as_slice(), page.as_slice(), access.as_slice()] {
         let cid = Cid::from_draft_sha256(raw);
         let envelope = verify_and_decode_envelope(&cid, raw, &OBJECTS, DRAFT).unwrap();
         assert_eq!(encode_envelope(&envelope), raw);
@@ -320,6 +469,15 @@ fn blind_relay_preserves_unknown_schemas_and_corruption_precedes_parsing() {
                 .unwrap_err(),
             expected
         );
+        assert_eq!(
+            NEW.decode_access_envelope_object(&cid, &damaged, 1, &OBJECTS, DRAFT)
+                .unwrap_err(),
+            expected
+        );
+        assert!(matches!(
+            decode_head_target_object(&cid, &damaged, NEW, NEW, &OBJECTS, &HISTORY, DRAFT),
+            Err(err) if err == expected
+        ));
         assert_eq!(expected.fault_attribution(), FaultAttribution::Peer);
     }
 }

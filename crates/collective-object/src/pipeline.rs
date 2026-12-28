@@ -35,18 +35,19 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
-use crate::access::{AccessEnvelope, ObjectKey, ObjectRef};
+use crate::access::{ACCESS_ENVELOPE_V1, AccessEnvelope, ObjectKey, ObjectRef};
 use crate::cid::{Cid, CidVersion, HashAlgorithm};
 use crate::codec::{
     CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion, SerializationCodec,
 };
+use crate::entity::CoreFormat;
 use crate::envelope::{EnvelopeVersion, ObjectEnvelope, validate_canonical_links};
 use crate::error::{BoundKind, CodecStage, ObjectBounds, ObjectError, UnsupportedCodecReason};
 use crate::id::FormatPolicy;
 use crate::wire::{
-    append_envelope_prefix, decode_access_envelope, decode_envelope_with_offset,
-    decode_payload_codec_header, decode_uvarint, encode_access_envelope, encode_uvarint,
-    envelope_prefix_encoded_len, uvarint_encoded_len,
+    append_envelope_prefix, decode_access_envelope, decode_access_envelope_fields,
+    decode_envelope_with_offset, decode_payload_codec_header, decode_uvarint,
+    encode_access_envelope, encode_uvarint, envelope_prefix_encoded_len, uvarint_encoded_len,
 };
 
 /// Nonce length in bytes for the Stage 1 draft stand-in AEAD (`DRAFT_AEAD_V1`).
@@ -556,9 +557,8 @@ pub fn decode_object_for_ref(
     decode_object(reference.cid(), raw_bytes, reference.key(), bounds, policy)
 }
 
-/// Encodes an [`AccessEnvelope`] as an ordinary stored object whose outer
-/// `payload_codec` declares `EncryptionCodec::NONE` and whose visible `links`
-/// equal [`AccessEnvelope::required_links`] (ADR 0010).
+/// Encodes an [`AccessEnvelope`] in its selected layout with no outer
+/// encryption and exactly [`AccessEnvelope::required_links`] (ADR 0010).
 ///
 /// # Errors
 ///
@@ -571,9 +571,10 @@ pub fn encode_access_envelope_object(
 ) -> Result<EncodedObject, ObjectError> {
     let links = envelope.required_links();
     let entity_bytes = encode_access_envelope(envelope);
-    encode_object(
+    encode_object_with_serialization(
         &links,
         &entity_bytes,
+        envelope.format().serialization(),
         compression,
         WriteEncryption::None,
         bounds,
@@ -581,7 +582,8 @@ pub fn encode_access_envelope_object(
     )
 }
 
-/// Executes all six ADR 0009 steps plus ADR 0010 access-envelope invariants
+/// Reads the original layout only. Use [`CoreFormat::decode_access_envelope_object`]
+/// for mixed citations. Executes all six ADR 0009 steps plus ADR 0010 invariants
 /// (`encryption = none`, 1-based nesting `depth <= 2`, and Step 6 visible-link
 /// cross-check against [`AccessEnvelope::required_links`]).
 ///
@@ -596,40 +598,41 @@ pub fn decode_access_envelope_object(
     bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, AccessEnvelope), ObjectError> {
-    // Step 1: Raw-byte CID verification within normative bounds.
-    expected_cid.verify_raw_bytes_within_bounds(raw_bytes, bounds, policy)?;
+    CoreFormat::Legacy.decode_access_envelope_object(expected_cid, raw_bytes, depth, bounds, policy)
+}
 
-    // Step 2: Host-readable ObjectEnvelope parse.
-    let (envelope, _) = decode_envelope_with_offset(raw_bytes, bounds, policy)?;
-
-    // Step 3: PayloadCodecHeader parse and policy/support validation.
-    let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate_for_serialization(SerializationCodec::DRAFT_CANONICAL_V1, policy)?;
-
-    // ADR 0010 outer-codec invariant: access envelopes must declare encryption = none
-    // (checked immediately after Step 3 so outer-encrypted envelopes fail with
-    // MalformedEncoding rather than MissingPermission).
-    AccessEnvelope::validate_outer_codec(&codec_header)?;
-
-    // Step 5: Bounded decompression (Step 4 decryption is a no-op since encryption == none).
-    let entity_bytes = decompress_stage(
-        codec_header.compression(),
-        payload_bytes,
-        bounds.max_decompressed_bytes,
-    )?;
-    let decoded = DecodedObject {
-        envelope,
-        codec_header,
-        entity_bytes,
-    };
-
-    // Step 6: deserialize AccessEnvelope entity, enforce nesting depth <= 2,
-    // and cross-check required links against visible envelope links.
-    let access_envelope = decode_access_envelope(decoded.entity_bytes(), bounds, policy)?;
-    access_envelope.validate_at_depth(depth)?;
-    let required_links = access_envelope.required_links();
-    decoded.verify_required_links(required_links.iter())?;
-    Ok((decoded, access_envelope))
+impl CoreFormat {
+    /// Verify a single access envelope before consulting any grant resolver.
+    /// Reject outer encryption immediately after checking codec support, not
+    /// as missing permission. `depth` is 1 for a root and 2 for a subgroup.
+    pub fn decode_access_envelope_object(
+        self,
+        expected_cid: &Cid,
+        raw_bytes: &[u8],
+        depth: usize,
+        bounds: &ObjectBounds,
+        policy: FormatPolicy,
+    ) -> Result<(DecodedObject, AccessEnvelope), ObjectError> {
+        let envelope = verify_and_decode_envelope(expected_cid, raw_bytes, bounds, policy)?;
+        let (header, payload) = decode_payload_codec_header(envelope.payload_section())?;
+        header.validate_for_serializations(self.supported(), policy)?;
+        AccessEnvelope::validate_outer_codec(&header)?;
+        let bytes = decompress_stage(header.compression(), payload, bounds.max_decompressed_bytes)?;
+        let access = match header.serialization() {
+            SerializationCodec::DRAFT_CANONICAL_V1 => {
+                decode_access_envelope(&bytes, bounds, policy)?
+            }
+            SerializationCodec::DRAFT_NAMESPACED_V1 => decode_access_envelope_fields(
+                Self::NamespacedV1,
+                ACCESS_ENVELOPE_V1.fields(expected_cid, &bytes)?,
+                bounds,
+            )?,
+            _ => unreachable!("serialization checked at step 3"),
+        };
+        access.validate_at_depth(depth)?;
+        envelope.verify_required_links(access.required_links().iter())?;
+        Ok((DecodedObject::from_parts(envelope, header, bytes), access))
+    }
 }
 
 pub(crate) fn decompress_stage(

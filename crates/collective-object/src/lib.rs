@@ -22,8 +22,9 @@
 //! - [`Commit`], [`CommitParentRef`], [`CommitAuthor`], and [`HistoryIndex`]:
 //!   schema-agnostic immutable commit history and opt-in blind archival index
 //!   entities with original and opt-in namespaced layouts (ADRs 0013 and 0016).
-//! - [`Schema`]: shared namespaced prefix framing. The reader selects the
-//!   exact field decoder after checking the serialization and prefix.
+//! - [`Schema`] and [`CoreFormat`]: namespaced prefix framing and opt-in
+//!   layouts. [`decode_head_target_object`] distinguishes a public commit
+//!   from an access envelope by verified serialization and exact identity.
 //! - [`CollectionId`], [`PolicyFormatSpec`], [`PolicyRecord`],
 //!   [`PolicyEndorsement`], [`SignedHead`], [`EquivocationProof`],
 //!   [`ConcurrentHeadConflict`], [`PolicyEquivocationProof`], and
@@ -57,7 +58,9 @@ pub mod recovery;
 pub mod shard;
 pub mod wire;
 
-pub use access::{AccessEnvelope, AccessSlot, ObjectKey, ObjectRef, validate_canonical_slots};
+pub use access::{
+    ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, ObjectKey, ObjectRef, validate_canonical_slots,
+};
 pub use cid::{
     CID_HEADER_LEN, Cid, CidVersion, HashAlgorithm, MAX_DIGEST_LEN, MIN_CID_WIRE_LEN,
     SHA256_DIGEST_LEN, SHA512_DIGEST_LEN,
@@ -106,16 +109,16 @@ pub use commit::{
     CommitAuthor, CommitBounds, CommitParentRef, DRAFT_COMMIT_ENTITY_TYPE,
     DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_HISTORY_INDEX_ENTITY_TYPE,
     DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1, HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT,
-    HISTORY_INDEX_V1, HistoryFormat, HistoryIndex, MIN_COMMIT_PARENT_REF_LEN,
+    HISTORY_INDEX_V1, HeadTarget, HistoryFormat, HistoryIndex, MIN_COMMIT_PARENT_REF_LEN,
     NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN, commit_author_signing_transcript, decode_commit,
     decode_commit_object, decode_commit_object_for_parent_ref, decode_commit_object_for_ref,
-    decode_commit_parent_ref, decode_commit_parent_ref_prefix, decode_history_index,
-    decode_history_index_object, encode_commit, encode_commit_object, encode_commit_parent_ref,
-    encode_commit_parent_ref_into, encode_history_index, encode_history_index_object,
-    verify_commit_author_signature, verify_commit_codec, verify_commit_links,
-    verify_history_index_codec, verify_history_index_links,
+    decode_commit_parent_ref, decode_commit_parent_ref_prefix, decode_head_target_object,
+    decode_history_index, decode_history_index_object, encode_commit, encode_commit_object,
+    encode_commit_parent_ref, encode_commit_parent_ref_into, encode_history_index,
+    encode_history_index_object, verify_commit_author_signature, verify_commit_codec,
+    verify_commit_links, verify_history_index_codec, verify_history_index_links,
 };
-pub use entity::{CORE_NAMESPACE_UUID, Schema};
+pub use entity::{CORE_NAMESPACE_UUID, CoreFormat, Schema};
 pub use envelope::{
     ENVELOPE_VERSION_LEN, EnvelopeVersion, MIN_LINK_COUNT_FRAMING_LEN, ObjectEnvelope,
     canonical_links_from_refs, canonicalize_links, validate_canonical_links,
