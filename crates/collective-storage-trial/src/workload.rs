@@ -52,6 +52,23 @@ impl Workload {
             Case::Small => ("small", 4096, 4096),
             Case::Media => ("media", 256, 1 << 20),
         };
+        Self::build(name, seed, leaf_count, leaf_bytes, LAST, PATHS, 128)
+    }
+
+    #[cfg(test)]
+    pub fn tiny() -> Self {
+        Self::build("test", 7, 8, 4096, 5, 12, 4)
+    }
+
+    fn build(
+        name: &str,
+        seed: u8,
+        leaf_count: usize,
+        leaf_bytes: usize,
+        last: u32,
+        path_count: usize,
+        misses_count: usize,
+    ) -> Self {
         let rng = ChaCha20Rng::from_seed_u64(seed.into()).derive_substream(name);
         let mut data = rng.derive_substream("buffers");
         let mut access = rng.derive_substream("paths");
@@ -61,7 +78,7 @@ impl Workload {
         let mut levels: Vec<Vec<Key>> = Vec::new();
         let mut parent = None;
         let mut fingerprint = Sha256::new();
-        for label in 1..=LAST {
+        for label in 1..=last {
             let mut puts = Vec::new();
             let mut add = |size, links: &[Key], mention: Option<Key>| {
                 let mut raw = vec![0; size];
@@ -123,7 +140,7 @@ impl Workload {
                 entry,
             });
         }
-        let paths = (0..PATHS)
+        let paths = (0..path_count)
             .map(|_| {
                 let i = access.gen_range_usize(0, leaf_count);
                 fingerprint.update((i as u32).to_be_bytes());
@@ -131,7 +148,7 @@ impl Workload {
             })
             .collect();
         let mut absent = Vec::new();
-        while absent.len() < 128 {
+        while absent.len() < misses_count {
             let key: Key = misses.fill_array();
             if !nodes.contains_key(&key) && !absent.contains(&key) {
                 fingerprint.update(key);
@@ -151,6 +168,10 @@ impl Workload {
 
     pub fn save(&self, label: u32) -> &Save {
         &self.saves[label as usize - 1]
+    }
+
+    pub fn last(&self) -> u32 {
+        self.saves.last().unwrap().label
     }
 
     pub fn leaf(&self, label: u32, index: usize) -> Key {

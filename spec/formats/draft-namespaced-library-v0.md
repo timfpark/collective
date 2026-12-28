@@ -1,9 +1,8 @@
 # Namespaced library fixtures (`draft-namespaced-library-v0`)
 
-**Opt-in simulation only.** These three application schemas describe a
-library catalog, its books and their pages. They are not core entities,
-filesystem types or living collection records. The ordinary Stage 1
-workload keeps its original bytes. See the
+**Simulation only.** Stage 1 and bootstrap use these three application
+schemas for a library catalog, its books and their pages. They are not
+core entities, filesystem types or living collection records. See the
 [vectors](../vectors/draft-namespaced-library-v0/README.md) and
 [replay](../../crates/collective-sim-cli/docs/external/README.md#replay-the-library-fixtures).
 

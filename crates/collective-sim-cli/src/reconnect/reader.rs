@@ -7,7 +7,7 @@ use collective_host::contact::history::{
     ContactHistory, Decision, HistoryError, KeyLoss, KeyStatus, Owner, Recovery, Route,
     SignedUpdate,
 };
-use collective_host::{Host, HostCapabilities, HostConfig, ObjectEncryption};
+use collective_host::{DagNode, Host, HostCapabilities, ObjectEncryption};
 use collective_object::{Cid, CompressionCodec};
 use collective_runtime::{Clock, DurationNs, InstantNs};
 use collective_sim::HostContext;
@@ -19,6 +19,7 @@ use collective_transport::{
 use super::evidence::{Channels, Notice, Statements};
 use super::network::{Client, Contact, UPDATE, time};
 use super::{Arm, DEADLINE, Error, LIMITS, RETURN, SLEEP};
+use crate::runner::workload_host_config;
 
 pub(super) const REQUEST_TIMEOUT: DurationNs = DurationNs::from_millis(2500);
 pub(super) const BACKOFF: DurationNs = DurationNs::from_millis(100);
@@ -275,7 +276,7 @@ pub(super) async fn visit(
 ) -> Result<Observation, Error> {
     let clock = ctx.clock_arc();
     let host = Host::new(
-        HostConfig::new(ctx.peer_id().clone()),
+        workload_host_config(ctx.peer_id().clone()),
         HostCapabilities::new(
             clock.clone(),
             ctx.rng_source_arc(),
@@ -285,18 +286,14 @@ pub(super) async fn visit(
         ),
     );
     host.start()?;
-    let pin = host
-        .write_object(
-            &[],
-            b"retained offline",
-            CompressionCodec::NONE,
-            ObjectEncryption::Public,
-            true,
-        )
-        .await?
-        .object_ref
-        .cid()
-        .clone();
+    let (retained, reference) = host.encode_dag_node(
+        &DagNode::leaf(b"retained offline"),
+        CompressionCodec::NONE,
+        ObjectEncryption::Public,
+    )?;
+    let pin = reference.cid().clone();
+    host.write_objects([retained], std::slice::from_ref(&pin))
+        .await?;
     let mut recovery = Recovery::New;
     let intended = inputs.initial.body().subject.clone();
     let history = host

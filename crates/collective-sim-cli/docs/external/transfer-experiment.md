@@ -26,16 +26,16 @@ The `shard_transfer` JSON report (`schema_version: 1`) contains the
 Match these and each profile's source file hash, then pair by
 **profile, schedule and seed**.
 
-- `public-shard-transfer-v1` uses [draft objects](../../../../spec/formats/draft-object-v0.md)
-  with SHA-256, canonical serialization, no compression or encryption.
-  Leaf `i` (0 through 9) contains byte `i` repeated 16,384 times. The
-  root links to all leaves in CID order and contains
-  the UTF-8 `fixture.id` without a newline. Build one [draft shard](../../../../spec/formats/draft-shard-v0.md)
+- `public-shard-transfer-v2` uses [namespaced DAG nodes](../../../../spec/formats/draft-namespaced-dag-node-v0.md)
+  with SHA-256, no compression or encryption. Leaf `i` (0 through 9)
+  contains byte `i` repeated 16,384 times. The root branch maps each
+  one-byte key `i` to that leaf's public reference. Its visible links
+  are sorted by CID. Build one [draft shard](../../../../spec/formats/draft-shard-v0.md)
   with that root and no stops. Match `shard_id`, `manifest_root` and
   `entries` (CID, raw byte length and `initially_local`).
 - Providers 0 and 1 both start with flushed copies. Reader 2 has only
   the verified root and pinned leaf 0. Request the other nine objects
-  (147,510 raw bytes). No discovery, background replication, reader
+  (147,780 raw bytes). No discovery, background replication, reader
   uploads or announcements. Each host has 192 KiB of storage and at
   most one outbound request or stream at a time in these controls. Allow
   256 KiB of wire traffic, three retries per item and 16 per admission.
@@ -95,12 +95,12 @@ five attempts per arm. Retry traffic includes failures.
 
 | Profile | Schedule | Completions | Useful B/s | p95 seconds | Failed or retried bytes |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Direct | Uninterrupted | 5 / 5 / 5 | 30,231 / 30,643 / 54,389 | 4.883 / 4.816 / 2.714 | 0 / 0 / 0 |
-| Direct | Failover | 5 / 5 / 5 | 29,637 / 29,794 / 51,786 | 4.979 / 4.953 / 2.850 | 424,448 / 100,493 / 100,464 |
-| Direct | Exhaustion | 0 / 0 / 5 | 0 / 0 / 51,786 | Empty / Empty / 2.850 | 273,448 / 116,165 / 100,464 |
-| Simulated Tor | Uninterrupted | 5 / 5 / 5 | 18,450 / 20,832 / 32,931 | 8.031 / 7.117 / 4.514 | 0 / 0 / 0 |
-| Simulated Tor | Failover | 5 / 5 / 5 | 16,449 / 18,024 / 20,698 | 8.989 / 8.216 / 7.139 | 722,234 / 147,149 / 147,149 |
-| Simulated Tor | Exhaustion | 0 / 0 / 0 | 0 / 0 / 0 | Empty / Empty / Empty | 203,944 / 202,169 / 124,428 |
+| Direct | Uninterrupted | 5 / 5 / 5 | 30,235 / 30,645 / 54,395 | 4.891 / 4.825 / 2.718 | 0 / 0 / 0 |
+| Direct | Failover | 5 / 5 / 5 | 29,664 / 29,821 / 51,864 | 4.984 / 4.958 / 2.851 | 424,598 / 100,043 / 100,014 |
+| Direct | Exhaustion | 0 / 0 / 5 | 0 / 0 / 51,864 | Empty / Empty / 2.851 | 272,848 / 115,265 / 100,014 |
+| Simulated Tor | Uninterrupted | 5 / 5 / 5 | 18,465 / 20,845 / 32,957 | 8.039 / 7.125 / 4.519 | 0 / 0 / 0 |
+| Simulated Tor | Failover | 5 / 5 / 5 | 16,466 / 18,040 / 20,715 | 8.997 / 8.223 / 7.146 | 723,284 / 147,149 / 147,149 |
+| Simulated Tor | Exhaustion | 0 / 0 / 0 | 0 / 0 / 0 | Empty / Empty / Empty | 203,794 / 202,019 / 123,828 |
 
 Across the two loss schedules the pipeline completed **10/10 direct**
 versus 5/10 for either control. It finished before the second departure,

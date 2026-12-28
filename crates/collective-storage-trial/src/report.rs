@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{self, Analysis};
-use crate::schedule::{Candidate, Condition, Repetition, repetitions};
+use crate::schedule::{Candidate, Condition, Repetition, Run, repetitions};
 use crate::stats::{ANALYSIS_SEED, RESAMPLES};
 use crate::telemetry::{Failure, LIMITS, Limits, Observation};
 
@@ -24,6 +24,8 @@ pub struct Build {
     pub release: bool,
     pub rustc_version: [u32; 3],
     pub sqlite_version: [u32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rusqlite_version: Option<[u32; 3]>,
     pub redb_version: [u32; 3],
     pub libsodium_version: [u32; 3],
     /// Exact argv vectors, restricted to the harness vocabulary below.
@@ -108,6 +110,12 @@ pub struct Report {
 }
 
 fn public_command(argv: &[String]) -> bool {
+    if let [bin, command, ..] = argv
+        && bin == "collective-storage-trial"
+        && command == "run"
+    {
+        return Run::parse(&argv[1..].iter().map(String::as_str).collect::<Vec<_>>()).is_some();
+    }
     matches!(
         argv.first().map(String::as_str),
         Some("cargo" | "collective-storage-trial")

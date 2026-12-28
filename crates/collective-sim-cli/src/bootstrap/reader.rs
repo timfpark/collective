@@ -139,7 +139,7 @@ impl Reader {
         mut checked: Vec<(Cid, InstantNs)>,
     ) -> Result<Read, Error> {
         let config = self.host.config();
-        let mut step = build_library_path_step(title, page, config.bounds, config.policy);
+        let mut step = build_library_path_step(title, page, config.bounds);
         let result = self
             .host
             .resolve_dag_path(root, |depth, node, decoded| {

@@ -61,12 +61,15 @@ httparse = { version = "1", default-features = false }
 nix = { version = "0.31", default-features = false }
 rand_core = { version = "0.9", default-features = false }
 rcgen = { version = "0.14", default-features = false }
+redb = { version = "=2.6.4", default-features = false }
 region = { version = "4", default-features = false }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "1", default-features = false, features = ["process"] }
 serde = { version = "1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }
 sha2-11 = { package = "sha2", version = "0.11", default-features = false, features = ["zeroize"] }
+signal-hook = { version = "0.4", default-features = false }
 subtle = { version = "2.6", default-features = false }
 swift-bridge = { version = "0.1.59", default-features = false }
 swift-bridge-build = { version = "0.1.59", default-features = false }

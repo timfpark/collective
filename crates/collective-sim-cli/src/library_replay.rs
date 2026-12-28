@@ -14,11 +14,11 @@ use collective_object::{
 use collective_sim::{HostConfig as SimHostConfig, Simulator, TraceFingerprint};
 
 use crate::experiment::object;
-use crate::fixture::{Book, Collection, Page};
+use crate::fixture::{Book, Collection, LibraryEntity, Page};
 use crate::json::JsonValue as Json;
 use crate::read_sim::{Links, PROFILES, host};
+use format::LibraryFormat;
 use format::LibraryFormat::{Legacy, NamespacedV1};
-use format::{LibraryEntity, LibraryFormat};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Paths = BTreeMap<&'static str, Vec<Cid>>;
