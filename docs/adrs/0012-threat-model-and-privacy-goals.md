@@ -220,9 +220,9 @@ Plaintext public links, private envelope links, and passphrase-protected
 ## Problem and constraints
 
 Collective enables ordinary communities — such as branch libraries sharing a
-50 TB [library collection](../../README.md#vision) across public-domain books
-and restricted local manuscripts — to preserve and evolve datasets without a
-central coordinator
+50 TB [library collection](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline)
+across public-domain books and restricted local manuscripts — to preserve
+and evolve datasets without a central coordinator
 ([ADR 0001](./0001-decentralized-local-first-storage.md)). Earlier records
 settled core data, transport, and onboarding building blocks:
 
@@ -941,7 +941,8 @@ or starving honest minority cohorts:
 ## Walkthrough: three concrete library deployments
 
 The deployments below use the familiar
-[library collection](../../README.md#vision) entities from
+[library collection](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline)
+entities from
 [ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0005](./0005-deterministic-simulated-network.md), and
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md):

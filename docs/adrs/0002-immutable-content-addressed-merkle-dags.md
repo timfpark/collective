@@ -68,9 +68,9 @@ Status: Accepted
 ## One correction, two editions
 
 A researcher cites page 7 of the town history in the
-[library collection](../../README.md#vision). The title and page number
-alone won't distinguish the original from a later correction. The
-researcher also records the collection's root CID, `R1`.
+[library collection](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline).
+The title and page number alone won't distinguish the original from a
+later correction. The researcher also records the collection's root CID, `R1`.
 
 Suppose each page is a separate object. The labels below stand for CIDs
 computed from the stored bytes, not assigned version numbers.

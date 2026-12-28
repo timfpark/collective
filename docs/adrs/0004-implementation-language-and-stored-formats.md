@@ -355,8 +355,8 @@ cite years later, it must pass five gates:
 ## Checking an independent reader
 
 Suppose years later another group writes a reader for the
-[library collection](../../README.md#vision) in Python or Go using only the
-published specifications and test vectors.
+[library collection](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline)
+in Python or Go using only the published specifications and test vectors.
 
 1. **Check the test vectors first.** The group runs its decoder and
    identifier function against the repository's committed fixtures. For

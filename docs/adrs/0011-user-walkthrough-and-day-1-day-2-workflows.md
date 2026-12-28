@@ -161,9 +161,10 @@ diagnostics on stderr. The ADR 0012 and ADR 0013 amendments remain in force.*
 
 ## Problem and constraints
 
-In Collective's [library vision](../../README.md#vision), ordinary branch
-librarians, volunteers, and researchers must accomplish four everyday jobs on
-modest Linux, macOS, and Windows machines:
+In the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline),
+ordinary branch librarians, volunteers, and researchers must accomplish
+four everyday jobs on modest Linux, macOS, and Windows machines:
 
 1. Install Collective on a clean computer and verify page 7 of the town history
    without downloading a 50 TB collection.

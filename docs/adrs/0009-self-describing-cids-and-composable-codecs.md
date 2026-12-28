@@ -151,7 +151,8 @@ stored object by a cryptographic hash of its stored bytes, and
 readers to open and verify retained editions offline years after the original
 host has disappeared.
 
-Now suppose a library in the [library collection](../../README.md#vision)
+Now suppose a branch in the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline)
 switches its default compression algorithm from `comp-1` to `comp-2` before a
 volunteer corrects page 7 of the town history:
 

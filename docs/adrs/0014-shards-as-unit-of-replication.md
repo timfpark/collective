@@ -179,9 +179,10 @@ Status: Accepted
 
 ## Problem and constraints
 
-In Collective's [library collection](../../README.md#vision), communities
-preserve 50 TB archives across branch libraries that may each contribute only
-500 GB of storage ([ADR 0001](./0001-decentralized-local-first-storage.md)).
+In the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline),
+communities preserve 50 TB archives across branch libraries that may each
+contribute only 500 GB of storage.
 Every edition is an immutable Merkle DAG rooted at a citation CID `R1`
 ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md)), where each
 object pairs host-visible bare-`Cid` `links` with an opaque payload section so

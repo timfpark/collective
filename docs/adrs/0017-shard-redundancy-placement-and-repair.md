@@ -53,8 +53,9 @@ Status: Accepted
 ## Why full copies remain the reference
 
 A branch with 500 GB free can hold only 1% of the
-[example 50 TB library](../../README.md#vision). Three or five copies
-need 150 or 250 TB before overhead. A **systematic erasure code** keeps
+[example 50 TB library](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline).
+Three or five copies need 150 or 250 TB before overhead. A **systematic
+erasure code** keeps
 `k` original pieces (source symbols) and adds `m` computed pieces (parity).
 Any `k` distinct intact positions in a correct Reed-Solomon codeword
 recover the input. With `10+6`, raw space would be 80 TB, or 130 TB with
