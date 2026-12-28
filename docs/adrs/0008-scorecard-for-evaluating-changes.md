@@ -78,9 +78,11 @@ Status: Accepted
 
 ## Why Collective needs a scorecard before protocol work
 
-In Collective's [library collection](../../README.md#vision), hundreds of
-branch libraries share a 50 TB archive on ordinary machines while readers open
-cited pages, volunteers publish corrections, branches depart permanently, and
+In the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline),
+hundreds of branch libraries share a 50 TB archive on ordinary machines
+while readers open cited pages, volunteers publish corrections, branches
+depart permanently, and
 dishonest peers try to corrupt or trace traffic. Nearly every consequential
 protocol choice helps one goal while straining another:
 
