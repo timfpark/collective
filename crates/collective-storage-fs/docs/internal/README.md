@@ -17,7 +17,8 @@
   Bind it and the expected location to the XChaCha20-Poly1305 body.
   Verify raw object bytes before sealing and after opening, without parsing.
 - [Checkpoints](../../src/protection.rs): Seal a digest of count, tokens,
-  lengths and exact sealed bytes in token order. Only the authenticated
+  lengths and exact sealed bytes in token order. Batch access checks by
+  byte and row count when hashing or listing names. Only the authenticated
   view uses locators to find rows reused from older revisions. Sort opened
   names in memory. A whole consistent rollback needs separate evidence.
 - [Paths](../../src/private.rs): Check owner, exact modes, link count,
