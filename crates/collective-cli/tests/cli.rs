@@ -5,6 +5,9 @@ use std::path::Path;
 use std::process::{self, Command, Output};
 use std::sync::{PoisonError, RwLock};
 
+#[path = "support/profile.rs"]
+mod profile;
+
 const BIN: &str = env!("CARGO_BIN_EXE_collective");
 
 // Hold the write lock while copying a freshly created executable and the read
@@ -19,7 +22,9 @@ fn copy_executable(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> i
 
 fn run_command(command: &mut Command) -> io::Result<Output> {
     let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
-    command.output()
+    let child = command.spawn()?;
+    profile::expect_profile(child.id());
+    child.wait_with_output()
 }
 
 #[test]
@@ -33,9 +38,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 
     let run = |arg: &str| {
         let output = run_command(
-            Command::new(&executable)
+            profile::command(&executable)
                 .arg(arg)
-                .env_clear()
                 .env("HOME", &home)
                 .env("USERPROFILE", &home)
                 // Make session lookup and direct peer access unavailable.
@@ -102,7 +106,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 }
 
 fn assert_rejected(args: &[&str], reason: &str) {
-    let output = run_command(Command::new(BIN).args(args).env_clear()).unwrap();
+    let output = run_command(profile::command(BIN).args(args)).unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
@@ -140,7 +144,7 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
     use std::os::unix::ffi::OsStrExt;
 
     let output =
-        run_command(Command::new(BIN).arg(OsStr::from_bytes(b"not-for-display\xff"))).unwrap();
+        run_command(profile::command(BIN).arg(OsStr::from_bytes(b"not-for-display\xff"))).unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(
@@ -170,8 +174,7 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
 fn unsafe_control_overrides_fail_instead_of_reporting_account_status() {
     for invalid in ["", "relative", BIN] {
         let output = run_command(
-            Command::new(BIN)
-                .env_clear()
+            profile::command(BIN)
                 .env("COLLECTIVE_CONTROL_DIR", invalid)
                 .arg("status"),
         )
@@ -277,14 +280,10 @@ fn reader_commands_reject_unsafe_links_without_echoing_input() {
 
 #[test]
 fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
-    let output = run_command(
-        Command::new(BIN)
-            .args([
-                "join",
-                "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
-            ])
-            .env_clear(),
-    )
+    let output = run_command(profile::command(BIN).args([
+        "join",
+        "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
+    ]))
     .unwrap();
     assert_eq!(output.status.code(), Some(5));
     assert!(output.stdout.is_empty());
@@ -298,7 +297,7 @@ fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
 fn failed_output_reports_the_destination_error() {
     let (reader, writer) = io::pipe().unwrap();
     drop(reader);
-    let output = run_command(Command::new(BIN).arg("--version").stdout(writer)).unwrap();
+    let output = run_command(profile::command(BIN).arg("--version").stdout(writer)).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8(output.stderr)

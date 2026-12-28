@@ -63,6 +63,49 @@ state. Unknown or absent context is not evidence of a clean build.
 Records omit logs, credentials and machine paths. Test titles that
 cannot be stored as bounded identifiers get stable digests instead.
 
+## Measure coverage separately
+
+Use a clean checkout on Linux or macOS with `cargo-llvm-cov` and the
+pinned Rust compiler's `llvm-tools-preview` already installed. Neither
+is required for `./tools/check`. From the repository root:
+
+```sh
+node tools/dx/coverage --base origin/main
+```
+
+The [runner](../tools/dx/coverage/index.js) tests `HEAD`. The optional
+`--base` names the branch or commit to compare against (default
+`origin/main`). It uses the common ancestor, never a substitute revision.
+It runs `cargo fetch --locked`, then `cargo llvm-cov --locked --offline
+--workspace --json` with default features, excluding isolated packages.
+It removes the private build, raw profiles and export on exit. Only
+`coverage.cost` measures the wait, including preparation. Don't compare
+it with ordinary build or test times.
+
+Open `target/dx/<run>.json` with `node tools/dx`. The adjacent `<run>.txt`
+also lists inactive platforms and features, missing maps and missed
+changed lines by repository path and line number. Keep both local.
+
+- `coverage.lines` and `coverage.regions` count distinct executable lines
+  and source spans separately. A positive count in **any** binary is a
+  hit. Workspace percentages use summed hits and totals, not an average
+  of crate percentages.
+- `coverage.changed_lines` counts only added or replaced production lines
+  on the new side of the diff. No eligible lines means **not applicable**.
+  A missing merge base or incomplete map means **unavailable**.
+- [Scope](../tools/dx/coverage/scope.js) starts at each library or tool's
+  `src/` entrypoint and follows active Rust modules, not the parity
+  harness, tests, test fixtures, examples, benchmarks, generated
+  sources, build scripts or dependencies. It skips inline test items too.
+  Review this filter when introducing new ways to declare modules.
+- The runner points `COLLECTIVE_BIN` at this build's debug CLI. It checks
+  for a separate profile from each isolated CLI process and a hit in
+  each command-line entrypoint (CLI and simulator). A missing profile,
+  killed child, nested CLI build or missing expected map makes the affected
+  totals **partial**. Some session recovery tests deliberately kill a
+  process. Observed counts for incomplete runs are diagnostic only, not
+  comparison samples.
+
 ## Verify collection cost outside review
 
 From the repository root:

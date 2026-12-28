@@ -11,11 +11,17 @@ use tokio::process::{Child, Command};
 use super::relay::Relay;
 use crate::{DIRECTORY, Failure, Fixture, Observation, PAGE, SIBLING, Step};
 
+#[path = "../../../collective-cli/tests/support/profile.rs"]
+mod profile;
+
 /// Cargo only provides CARGO_BIN_EXE_* for the package under test. Ask for
 /// the actual artifact (including custom target directories), never search PATH.
 pub fn binary() -> PathBuf {
     if let Some(path) = std::env::var_os("COLLECTIVE_BIN") {
         return fs::canonicalize(path).expect("cannot locate COLLECTIVE_BIN");
+    }
+    if let Some(dir) = std::env::var_os("COLLECTIVE_DX_CHILDREN") {
+        fs::write(Path::new(&dir).join("nested-build"), []).unwrap();
     }
     let output = process::Command::new(env!("CARGO"))
         .args([
@@ -58,18 +64,16 @@ impl<'a> Account<'a> {
     }
 
     fn spawn(&self, args: &[&str]) -> Child {
-        Command::new(self.binary)
+        let child = Command::from(profile::command(self.binary))
             .args(args)
             .current_dir(&self.home)
-            .env_clear()
             .env("HOME", &self.home)
             .env("COLLECTIVE_CONTROL_DIR", self.home.join("c"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .expect("could not run collective")
+            .expect("could not run collective");
+        profile::expect_profile(child.id().unwrap());
+        child
     }
 
     async fn publish(&self, fixture: &Fixture) -> (Child, SocketAddr) {

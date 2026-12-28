@@ -188,4 +188,5 @@ dev container on pushes and pull requests.
 To see what took time, read the summary at the end of `./tools/check` or
 reopen the local record with `node tools/dx <record.json>`. See
 [check timings](./docs/check-timing.md) for the phase boundaries, opt-out
-and overhead check.
+and overhead check. [Local coverage](./docs/check-timing.md#measure-coverage-separately)
+is a separate, optional run, not part of `./tools/check`.
