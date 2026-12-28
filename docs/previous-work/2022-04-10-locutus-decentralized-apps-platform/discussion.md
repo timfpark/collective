@@ -137,7 +137,7 @@ well-differentiated niche in the decentralized ecosystem
 
 [locutus-repo]: https://github.com/freenet/locutus
 [hn-thread]: https://news.ycombinator.com/item?id=30979002
-[freenet-1-0-summary]: ../../user-research/freenet-1.0.md
+[freenet-1-0-summary]: ../2026-12-25-freenet-1-0/discussion.md
 [readme]: ../../../README.md
 [adr-0001]: ../../adrs/0001-decentralized-local-first-storage.md
 [adr-0002]: ../../adrs/0002-immutable-content-addressed-merkle-dags.md
