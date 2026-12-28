@@ -13,8 +13,8 @@ use collective_host::{
     is_payload_operation,
 };
 use collective_object::{
-    ConflictBounds, ConflictVersion, GovernanceForkConflict, HashAlgorithm, ManifestEntry,
-    PolicyEquivocationProof, ShardBounds, ShardFormat, build_shard,
+    ConflictBounds, ConflictVersion, CoreFormat, GovernanceForkConflict, HashAlgorithm,
+    ManifestEntry, PolicyEquivocationProof, ShardBounds, ShardFormat, build_shard,
     encode_governance_fork_conflict, encode_policy_endorsement, encode_policy_equivocation_proof,
     encode_signed_head, encode_uvarint,
 };
@@ -361,6 +361,83 @@ fn unsupported_scheduled_format_stops_before_successor_decode_or_fork_classifica
         let state = host.collection_state(&id, &Verify).await.unwrap();
         assert_eq!(state.policy_chain, valid.verified);
         assert!(state.governance_conflict.is_none());
+    });
+}
+
+#[test]
+fn namespaced_policy_gap_survives_reload_and_precedes_peer_frame_parsing() {
+    run(async {
+        let f = Fixture::new();
+        let peer = PeerId::new("archive");
+        let genesis = include_bytes!(
+            "../../../../spec/vectors/draft-namespaced-policy-record-v0/boundary/schedule-128.bin"
+        );
+        let id = CollectionId::from_genesis_policy_bytes(
+            CollectionIdVersion::DRAFT_V1,
+            HashAlgorithm::DRAFT_SHA256,
+            genesis,
+            DRAFT,
+        )
+        .unwrap();
+        let mut frame = vec![PEER_WIRE_VERSION_DRAFT_V1, 1];
+        append(&mut frame, genesis);
+        let legacy = client(&f, &id, &peer).await;
+        inject(&f, OP_GET_POLICY_CHAIN, frame.clone());
+        let disabled = legacy.get_policy_chain(&peer).await.unwrap_err();
+        assert!(matches!(
+            disabled,
+            CollectionPeerError::UnsupportedFormat(CollectionError::UnsupportedFormat {
+                id: 0x82,
+                ..
+            })
+        ));
+        assert!(!disabled.should_penalize_peer());
+
+        let reader = legacy
+            .clone()
+            .with_policy_record_format(CoreFormat::NamespacedV1);
+        inject(&f, OP_GET_POLICY_CHAIN, frame.clone());
+        let received = reader.get_policy_chain(&peer).await.unwrap();
+        assert_eq!(
+            legacy
+                .get_governance_conflict(&peer, &received.verified, 1)
+                .await,
+            Err(disabled)
+        );
+        assert!(matches!(
+            received.accept(&f.host(), &Verify).await,
+            Err(CollectionStateError::Verification(
+                CollectionError::UnsupportedFormat { .. }
+            ))
+        ));
+        let config = HostConfig::new(PeerId::new("local"))
+            .with_policy_record_format(CoreFormat::NamespacedV1);
+        received
+            .accept(&Host::new(config.clone(), f.capabilities()), &Verify)
+            .await
+            .unwrap();
+        f.store.simulate_crash();
+        let host = Host::new(config, f.capabilities());
+        let state = host.collection_state(&id, &Verify).await.unwrap();
+        assert_eq!(state.policy_chain, received.verified);
+
+        frame[1] = 2; // No successor framing: the authenticated schedule must win.
+        inject(&f, OP_GET_POLICY_CHAIN, frame);
+        for err in [
+            reader.get_policy_chain(&peer).await.unwrap_err(),
+            reader
+                .get_governance_conflict(&peer, &state.policy_chain, 1)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(&err, CollectionPeerError::UnsupportedFormat(
+                CollectionError::UnsupportedSchema(schema)
+            ) if schema.as_schema().schema_version == 128));
+            assert!(!err.should_penalize_peer());
+            assert!(!err.should_try_another_peer());
+        }
+        assert_eq!(f.network.recorded_calls().len(), 3);
+        assert_eq!(host.collection_state(&id, &Verify).await.unwrap(), state);
     });
 }
 

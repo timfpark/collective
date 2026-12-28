@@ -36,7 +36,9 @@
   their exact policy bytes, never local conflict rows or pins.
 - The [client](../../src/collection/wire/client.rs) bounds each page and
   verifies from genesis before handing off to the [local state machine](./collection.md).
-  Check the predecessor's format schedule before parsing the next certificate.
+  Check the predecessor's format and schema schedule before parsing the
+  next certificate or requesting another page. Map every `is_policy_gap()`
+  to non-penalizing `UnsupportedFormat`, not a malformed response.
 
 ## Shard wire dispatch
 

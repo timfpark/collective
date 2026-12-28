@@ -16,6 +16,30 @@ use crate::keys::{Keys, OVERHEAD, corrupt};
 use crate::record::{self, Opened};
 use crate::{Result, SodiumProtection};
 
+// Bound work between provider reads, including scans of tiny or empty rows.
+struct ScanBudget {
+    bytes_left: usize,
+    rows_left: usize,
+}
+
+impl ScanBudget {
+    const FULL: Self = Self {
+        bytes_left: 1024 * 1024,
+        rows_left: 256,
+    };
+
+    fn charge(&mut self, keys: &Keys, bytes: usize) -> Result<()> {
+        // Hashing can stop at the byte boundary; opening a row is indivisible.
+        self.bytes_left = self.bytes_left.saturating_sub(bytes);
+        self.rows_left -= 1;
+        if self.bytes_left == 0 || self.rows_left == 0 {
+            keys.check_access()?;
+            *self = Self::FULL;
+        }
+        Ok(())
+    }
+}
+
 impl SodiumProtection {
     fn checkpoint_ad(&self, id: CheckpointId) -> Result<Vec<u8>> {
         if self.identity != id.identity {
@@ -28,13 +52,20 @@ impl SodiumProtection {
 
     fn digest(&self, keys: &Keys, rows: &SealedInventory) -> Result<Zeroizing<[u8; 32]>> {
         let mut hash = Sha256::new();
+        let mut budget = ScanBudget::FULL;
         hash.update((rows.len() as u64).to_be_bytes());
         for (token, sealed) in rows {
             hash.update(token.0);
             hash.update((sealed.len() as u64).to_be_bytes());
-            for chunk in sealed.chunks(1024 * 1024) {
-                keys.check_access()?;
+            let mut bytes = sealed.as_ref();
+            loop {
+                let (chunk, rest) = bytes.split_at(bytes.len().min(budget.bytes_left));
                 hash.update(chunk);
+                budget.charge(keys, chunk.len())?;
+                if rest.is_empty() {
+                    break;
+                }
+                bytes = rest;
             }
         }
         let mut digest = Zeroizing::new([0; 32]);
@@ -183,10 +214,11 @@ impl VerifiedInventory<'_> {
     pub fn keys(&self) -> Result<Vec<RecordKey>> {
         let names = self.protection.with_keys(|keys| {
             let mut names = Vec::with_capacity(self.rows.len());
+            let mut budget = ScanBudget::FULL;
             for (&token, row) in self.rows {
-                keys.check_access()?;
                 let context = record::locate(keys, self.id, token, row)?;
                 names.push(Opened::open(keys, context, row)?.name_only());
+                budget.charge(keys, row.len())?;
             }
             names.sort_unstable_by(|a, b| a.parts().cmp(&b.parts()));
             Ok(names)

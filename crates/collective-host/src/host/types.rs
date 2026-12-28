@@ -95,6 +95,8 @@ pub struct HostConfig {
     pub history_format: HistoryFormat,
     /// Format for new access envelopes and the corresponding reader.
     pub access_envelope_format: CoreFormat,
+    /// Enabled policy layouts for local and peer chain verification.
+    pub policy_record_format: CoreFormat,
     /// Format for new [`crate::DagNode`] values and reader support for DAG objects.
     pub dag_node_format: CoreFormat,
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
@@ -129,6 +131,7 @@ impl HostConfig {
             commit_bounds: CommitBounds::DRAFT_DEFAULT,
             history_format: HistoryFormat::Legacy,
             access_envelope_format: CoreFormat::Legacy,
+            policy_record_format: CoreFormat::Legacy,
             dag_node_format: CoreFormat::Legacy,
             policy: FormatPolicy::AllowDraft,
             replication: None,
@@ -215,6 +218,14 @@ impl HostConfig {
     #[must_use]
     pub const fn with_access_envelope_format(mut self, format: CoreFormat) -> Self {
         self.access_envelope_format = format;
+        self
+    }
+
+    /// Opt into namespaced policy chains without changing history or access
+    /// readers. Each chain retains the serialization of its verified genesis.
+    #[must_use]
+    pub const fn with_policy_record_format(mut self, format: CoreFormat) -> Self {
+        self.policy_record_format = format;
         self
     }
 

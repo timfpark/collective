@@ -119,6 +119,7 @@ impl<T: PeerTransport + 'static> PeerClient<T> {
                 verifier,
                 cancel: CancellationToken::new(),
             }),
+            policy_record_format: self.policy_record_format,
             bounds: self.bounds,
             shard_bounds: self.shard_bounds,
             policy: self.policy,

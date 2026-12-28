@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::sync::Mutex;
 
-use collective_storage::{CheckpointId, LookupToken, SealedInventory};
+use collective_storage::{CheckpointId, LookupToken, RecordKey, SealedInventory, StoreRecord};
 use zeroize::Zeroizing;
 
 use super::*;
@@ -12,6 +12,7 @@ struct Items {
     probe: i32,
     add: i32,
     reads: VecDeque<i32>,
+    read_count: usize,
     entries: BTreeMap<String, Zeroizing<Vec<u8>>>,
     substitute: bool,
     keep_deleted: bool,
@@ -52,6 +53,7 @@ impl SecItem for Mutex<Items> {
 
     fn read(&self, account: &str, key: &mut GenerationKey<'_>) -> i32 {
         let mut state = self.lock().unwrap();
+        state.read_count += 1;
         let Some(value) = state.entries.get(account) else {
             return NOT_FOUND;
         };
@@ -176,6 +178,56 @@ fn reopens_the_checkpoint_and_retires_only_the_named_generation() {
 }
 
 #[test]
+fn inventory_scans_batch_keychain_reads_and_stop_on_revocation() {
+    // Entry and exit, plus eight 256-row batches or two cumulative MiB.
+    for (count, size, expected_reads) in [(2049_u32, 32, 10), (5, 512 * 1024, 4)] {
+        let items = Arc::new(Mutex::new(Items::default()));
+        let provider = MacKeychain::connect(items.clone()).unwrap();
+        let lease = provider.provision(None).unwrap();
+        let id = CheckpointId {
+            identity: lease.identity(),
+            revision: 1,
+        };
+        let load = {
+            let items = items.clone();
+            move |id, key: &mut GenerationKey<'_>| access(items.read(&account(id), key))
+        };
+        let protection = SodiumProtection::unlock(id.identity, &load, provider.session()).unwrap();
+        let mut rows = SealedInventory::new();
+        let value: Arc<[u8]> = vec![0; size].into();
+        for i in 0..count {
+            let record = StoreRecord {
+                key: RecordKey::Control(Box::new(i.to_be_bytes())),
+                value: value.clone(),
+            };
+            protection.insert_new(id, &mut rows, &record).unwrap();
+        }
+        let protection = protection.require_reopen(load).unwrap();
+        let reads = || items.lock().unwrap().read_count;
+        let before = reads();
+        let proof = lease.seal_checkpoint(id, &rows).unwrap();
+        assert_eq!(reads() - before, expected_reads);
+        let before = reads();
+        let inventory = protection.verify_inventory(id, &rows, &proof).unwrap();
+        assert_eq!(reads() - before, expected_reads);
+        let before = reads();
+        assert_eq!(inventory.keys().unwrap().len(), rows.len());
+        assert_eq!(reads() - before, expected_reads);
+
+        // Revoke on the second mid-scan read, before either exit check.
+        items.lock().unwrap().reads.extend([0, 0, -25293]);
+        assert_eq!(
+            lease.verify_checkpoint(id, &rows, &proof),
+            Err(ProtectionError::Denied.into())
+        );
+        assert_eq!(lease.recheck(), Err(ProtectionError::Locked.into()));
+        items.lock().unwrap().reads.extend([0, 0, -25293]);
+        assert_eq!(inventory.keys().err(), Some(ProtectionError::Denied.into()));
+        assert_eq!(protection.recheck(), Err(ProtectionError::Locked.into()));
+    }
+}
+
+#[test]
 fn lost_access_during_a_checkpoint_or_a_replaced_item_kills_the_lease() {
     let items = Arc::new(Mutex::new(Items::default()));
     let provider = MacKeychain::connect(items.clone()).unwrap();
@@ -184,7 +236,10 @@ fn lost_access_during_a_checkpoint_or_a_replaced_item_kills_the_lease() {
         identity,
         revision: 7,
     };
-    let rows = SealedInventory::from([(LookupToken([0; 32]), Arc::from(vec![1; 1024 * 1024 + 1]))]);
+    let rows = SealedInventory::from([(
+        LookupToken([0; 32]),
+        Arc::from(vec![1; 2 * 1024 * 1024 + 1]),
+    )]);
     for (status, error) in [
         (-25308, ProtectionError::Locked),
         (-25293, ProtectionError::Denied),

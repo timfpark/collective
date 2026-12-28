@@ -560,13 +560,12 @@ where
 ///    looks up verified parent `P_{d-1}` in `verified_chain`.
 /// 2. **Pre-classification `PolicyFormatSpec` check:** validates
 ///    `P_{d-1}.next_policy_format` is supported under `policy` **before**
-///    inspecting any candidate bytes (`UnsupportedFormat` / `PolicyGap` on
-///    un-upgraded hosts — never misclassified as `NonCanonicalFormat` or a
-///    governance fork).
+///    inspecting any candidate bytes (an unsupported format or schema is
+///    a `PolicyGap`, never a governance fork).
 /// 3. Runs full successor validation (`verify_successor_step`) on every
 ///    candidate step — enforcing exact mandated `PolicyFormatSpec`
-///    (`NonCanonicalFormat` on non-canonical hash, envelope, codec, compression,
-///    encryption, or `policy_version`), Step 1 raw-byte CID check (`Peer`
+///    (`NonCanonicalFormat` for a single-byte mismatch, `NonCanonicalSchema`
+///    for a namespaced identity mismatch), Step 1 raw-byte CID check (`Peer`
 ///    fault), exact `links == [Cid(P_{d-1})]`, and detached governance quorum
 ///    signatures via `verify_governance`.
 /// 4. Groups verified candidates by canonical `policy_cid` and performs an
@@ -652,8 +651,7 @@ where
     let parent_entry = lookup_parent_policy_entry(verified_chain, expected_policy_seq)?;
 
     // Enforce mandated next_policy_format support strictly BEFORE inspecting
-    // candidate bytes so un-upgraded hosts return UnsupportedFormat (PolicyGap)
-    // and never misclassify a scheduled migration as NonCanonicalFormat or fork.
+    // candidate bytes so a policy gap is never misclassified as a fork.
     parent_entry
         .record
         .next_policy_format()

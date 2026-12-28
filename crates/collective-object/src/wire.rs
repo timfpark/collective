@@ -376,7 +376,7 @@ pub fn decode_object_ref(bytes: &[u8]) -> Result<ObjectRef, ObjectError> {
 }
 
 impl CoreFormat {
-    // Plaintext envelopes and archive pages carry no inline capabilities.
+    // Plaintext envelopes, archive pages and policies carry no inline capabilities.
     pub(crate) fn append_keyless_ref(self, cid: &Cid, out: &mut Vec<u8>) {
         if self == Self::NamespacedV1 {
             out.push(OBJECT_REF_TAG_PUBLIC);

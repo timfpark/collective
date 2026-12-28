@@ -41,6 +41,9 @@ Choose a peer explicitly. The [client](../../src/collection/wire/client.rs)
 verifies replies before the caller decides whether to retain them:
 
 - `get_policy_chain` returns exact policy objects and detached endorsements.
+  A standalone client opts into [namespaced chains](./collection.md)
+  with `PeerClient::with_policy_record_format`. A host's client inherits
+  that setting from `HostConfig`.
   Call `FetchedPolicyChain::accept` before using the accepted policy for
   `get_signed_head`. Pass the result to `Host::accept_head` for the
   [local rollback and conflict checks](./collection.md).
@@ -50,7 +53,8 @@ verifies replies before the caller decides whether to retain them:
   proof or disjoint fork without choosing a winner.
 
 `MalformedResponse` warrants a peer penalty. `UnsupportedFormat` means the
-local verifier cannot follow a format, not that the peer sent a rival policy.
+local verifier cannot follow a format or schema, not that the peer sent a
+rival policy.
 No call discovers peers, broadcasts a head or confirms remote durability.
 
 ## Shard wire operations

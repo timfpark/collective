@@ -1,17 +1,16 @@
 //! Explicit canonical binary wire codecs, signing transcripts, and object
-//! encoders for `draft-collection-v0` (`spec/formats/draft-collection-v0.md`,
-//! ADR 0004, ADR 0009, ADR 0013).
+//! encoders for `draft-collection-v0` and `draft-namespaced-policy-record-v0`
+//! (ADRs 0004, 0009, 0013 and 0016).
 //!
-//! Every identifier lives strictly in the unstable draft namespace
-//! (`0x80..=0xFE`) and is rejected under [`FormatPolicy::DurableOnly`].
+//! Draft format identifiers (`0x80..=0xFE`) are rejected under
+//! [`FormatPolicy::DurableOnly`]. Namespaced versions are not format IDs.
 
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use core::cmp::Ordering;
 
 use crate::cid::{Cid, HashAlgorithm, compute_digest_parts};
-use crate::codec::{
-    CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion, SerializationCodec,
-};
+use crate::codec::{CompressionCodec, EncryptionCodec, PayloadCodecHeader, PayloadCodecVersion};
 use crate::collection::error::{
     COLLECTION_RECORD_HEADER_LEN, CollectionBoundKind, CollectionBounds, CollectionError,
     CollectionFormatField, CollectionKeyListField, CollectionRecordKind, ThresholdRole,
@@ -22,14 +21,15 @@ use crate::collection::head::{
 };
 use crate::collection::id::{
     CollectionId, CollectionIdVersion, GENESIS_CID_FORMAT_WIRE_LEN, GenesisCidFormat,
-    POLICY_FORMAT_SPEC_WIRE_LEN, PolicyFormatSpec, PolicyVersion, check_hash_algorithm_supported,
-    check_policy_version_supported,
+    POLICY_FORMAT_SPEC_WIRE_LEN, PolicyFormatSpec, PolicySchema, PolicyVersion,
+    check_hash_algorithm_supported, map_schema_error,
 };
 use crate::collection::policy::{
     EndorsementVersion, GENESIS_SALT_LEN, GovernancePublicKey, GovernanceSignature,
     PolicyEndorsement, PolicyLinkage, PolicyRecord, PolicyRecordParams, PublisherPublicKey,
     PublisherSignature, SignatureBytes, check_endorsement_version_supported,
 };
+use crate::entity::{CoreFormat, Schema};
 use crate::envelope::EnvelopeVersion;
 use crate::error::{LinkOrderViolation, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
@@ -87,12 +87,70 @@ pub struct EncodedPolicyRecord {
     pub raw_bytes: Vec<u8>,
 }
 
-/// Encodes a [`PolicyFormatSpec`] to its canonical 6-byte wire representation.
+impl PolicyVersion {
+    fn append_to(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Legacy(id) => out.push(*id),
+            Self::Namespaced(schema) => schema
+                .as_schema()
+                .encode_prefix(out)
+                .expect("validated policy schema"),
+        }
+    }
+
+    fn decode_prefix(format: CoreFormat, bytes: &[u8]) -> Result<(Self, &[u8]), CollectionError> {
+        match format {
+            CoreFormat::Legacy => {
+                let (&id, rest) =
+                    bytes
+                        .split_first()
+                        .ok_or(CollectionError::MalformedEncoding {
+                            detail: "missing legacy policy_version",
+                        })?;
+                Ok((Self::Legacy(id), rest))
+            }
+            CoreFormat::NamespacedV1 => {
+                let (schema, rest) = Schema::decode_prefix(bytes).map_err(map_schema_error)?;
+                Ok((Self::Namespaced(PolicySchema::new(schema)?), rest))
+            }
+        }
+    }
+}
+
+impl PolicyFormatSpec {
+    pub(super) fn append_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[
+            self.cid_version.as_u8(),
+            self.hash_algorithm.as_u8(),
+            self.envelope_version.as_u8(),
+            self.payload_codec_version.as_u8(),
+            self.serialization_codec.as_u8(),
+        ]);
+        self.policy_version.append_to(out);
+    }
+
+    fn decode_prefix(
+        format: CoreFormat,
+        bytes: &[u8],
+        policy: FormatPolicy,
+    ) -> Result<(Self, &[u8]), CollectionError> {
+        let (ids, rest) = bytes
+            .split_first_chunk()
+            .ok_or(CollectionError::MalformedEncoding {
+                detail: "truncated PolicyFormatSpec identifiers",
+            })?;
+        // The enclosing layout, not a possibly unknown scheduled codec, frames the pin.
+        let (version, rest) = PolicyVersion::decode_prefix(format, rest)?;
+        let spec = Self::from_parts(*ids, version);
+        spec.validate_scheduled(policy)?;
+        Ok((spec, rest))
+    }
+}
+
+/// Encodes a legacy six-byte pin or a namespaced pin with its full schema.
 #[must_use]
-pub const fn encode_policy_format_spec(
-    spec: PolicyFormatSpec,
-) -> [u8; POLICY_FORMAT_SPEC_WIRE_LEN] {
-    spec.to_bytes()
+pub fn encode_policy_format_spec(spec: impl Borrow<PolicyFormatSpec>) -> Vec<u8> {
+    spec.borrow().to_bytes()
 }
 
 /// Decodes a standalone canonical 6-byte [`PolicyFormatSpec`], validating
@@ -111,24 +169,52 @@ pub fn decode_policy_format_spec(
     bytes: &[u8],
     policy: FormatPolicy,
 ) -> Result<PolicyFormatSpec, CollectionError> {
-    let raw: [u8; POLICY_FORMAT_SPEC_WIRE_LEN] =
-        bytes
-            .try_into()
-            .map_err(|_| CollectionError::MalformedEncoding {
-                detail: "PolicyFormatSpec must be exactly 6 bytes",
-            })?;
-    let spec = PolicyFormatSpec::from_bytes(raw);
-    spec.validate_scheduled(policy)?;
-    Ok(spec)
+    CoreFormat::Legacy.decode_policy_format_spec(bytes, policy)
 }
 
-/// Encodes a validated [`PolicyRecord`] into its canonical
-/// `draft-collection-v0` entity payload bytes (signature-free).
+impl CoreFormat {
+    /// Decode one standalone pin in the specified enclosing layout.
+    /// Unknown schedules are allowed until activation.
+    pub fn decode_policy_format_spec(
+        self,
+        bytes: &[u8],
+        policy: FormatPolicy,
+    ) -> Result<PolicyFormatSpec, CollectionError> {
+        if self == Self::Legacy && bytes.len() != POLICY_FORMAT_SPEC_WIRE_LEN {
+            return Err(CollectionError::MalformedEncoding {
+                detail: "PolicyFormatSpec must be exactly 6 bytes",
+            });
+        }
+        let (spec, rest) = PolicyFormatSpec::decode_prefix(self, bytes, policy)?;
+        if !rest.is_empty() {
+            return Err(CollectionError::MalformedEncoding {
+                detail: "trailing bytes after PolicyFormatSpec",
+            });
+        }
+        Ok(spec)
+    }
+
+    /// Decode an already verified entity in exactly this layout. Use
+    /// [`Self::verify_policy_chain`] to authenticate raw objects and enforce pins.
+    pub fn decode_policy_record_payload(
+        self,
+        bytes: &[u8],
+        object_bounds: &ObjectBounds,
+        collection_bounds: &CollectionBounds,
+        policy: FormatPolicy,
+    ) -> Result<PolicyRecord, CollectionError> {
+        decode_policy_payload(self, bytes, None, object_bounds, collection_bounds, policy)
+    }
+}
+
+/// Encodes a validated [`PolicyRecord`] in its original layout (signature-free).
 #[must_use]
 pub fn encode_policy_record_payload(record: &PolicyRecord) -> Vec<u8> {
     let mut out = Vec::new();
-    out.push(DRAFT_POLICY_RECORD_ENTITY_TYPE);
-    out.push(record.policy_version().as_u8());
+    if record.format() == CoreFormat::Legacy {
+        out.push(DRAFT_POLICY_RECORD_ENTITY_TYPE);
+    }
+    record.policy_version().append_to(&mut out);
     encode_uvarint(record.policy_seq(), &mut out);
 
     match record.linkage() {
@@ -144,11 +230,13 @@ pub fn encode_policy_record_payload(record: &PolicyRecord) -> Vec<u8> {
             prev_policy_cid,
         } => {
             out.extend_from_slice(collection_id.as_canonical_bytes());
-            out.extend_from_slice(prev_policy_cid.as_canonical_bytes());
+            record
+                .format()
+                .append_keyless_ref(prev_policy_cid, &mut out);
         }
     }
 
-    out.extend_from_slice(&record.next_policy_format().to_bytes());
+    record.next_policy_format().append_to(&mut out);
 
     encode_uvarint(u64::from(record.governance_threshold()), &mut out);
     encode_uvarint(record.governance_keys().len() as u64, &mut out);
@@ -179,6 +267,17 @@ pub fn decode_policy_record_payload(
     collection_bounds: &CollectionBounds,
     policy: FormatPolicy,
 ) -> Result<PolicyRecord, CollectionError> {
+    CoreFormat::Legacy.decode_policy_record_payload(bytes, object_bounds, collection_bounds, policy)
+}
+
+pub(super) fn decode_policy_payload(
+    format: CoreFormat,
+    bytes: &[u8],
+    pin: Option<&PolicyVersion>,
+    object_bounds: &ObjectBounds,
+    collection_bounds: &CollectionBounds,
+    policy: FormatPolicy,
+) -> Result<PolicyRecord, CollectionError> {
     collection_bounds.validate()?;
     if bytes.len() > object_bounds.max_decompressed_bytes {
         return Err(CollectionError::BoundsExceeded {
@@ -187,20 +286,21 @@ pub fn decode_policy_record_payload(
             limit: object_bounds.max_decompressed_bytes,
         });
     }
-    if bytes.len() < 2 {
-        return Err(CollectionError::MalformedEncoding {
-            detail: "PolicyRecord payload truncated before entity_type and policy_version",
-        });
+    let bytes = match format {
+        CoreFormat::Legacy => bytes
+            .strip_prefix(&[DRAFT_POLICY_RECORD_ENTITY_TYPE])
+            .ok_or(CollectionError::MalformedEncoding {
+                detail: "PolicyRecord payload missing legacy entity_type",
+            })?,
+        CoreFormat::NamespacedV1 => bytes,
+    };
+    let (policy_version, rest) = PolicyVersion::decode_prefix(format, bytes)?;
+    if let Some(expected) = pin {
+        expected.check_actual(&policy_version)?;
     }
-    if bytes[0] != DRAFT_POLICY_RECORD_ENTITY_TYPE {
-        return Err(CollectionError::MalformedEncoding {
-            detail: "PolicyRecord payload has unexpected entity_type byte",
-        });
-    }
-    let policy_version = PolicyVersion::from_u8(bytes[1]);
-    check_policy_version_supported(policy_version, policy)?;
+    policy_version.validate_supported(policy)?;
 
-    let (policy_seq, rest) = decode_uvarint_coll(&bytes[2..])?;
+    let (policy_seq, rest) = decode_uvarint_coll(rest)?;
 
     let (linkage, rest) = if policy_seq == 0 {
         if rest.len() < GENESIS_SALT_LEN + GENESIS_CID_FORMAT_WIRE_LEN {
@@ -225,7 +325,9 @@ pub fn decode_policy_record_payload(
         )
     } else {
         let (collection_id, rest) = CollectionId::decode_prefix(rest)?;
-        let (prev_policy_cid, rest) = Cid::decode_prefix(rest).map_err(map_cid_decode_err)?;
+        let (prev_policy_cid, rest) = format
+            .decode_keyless_ref(rest)
+            .map_err(map_cid_decode_err)?;
         (
             PolicyLinkage::Successor {
                 collection_id,
@@ -235,17 +337,7 @@ pub fn decode_policy_record_payload(
         )
     };
 
-    if rest.len() < POLICY_FORMAT_SPEC_WIRE_LEN {
-        return Err(CollectionError::MalformedEncoding {
-            detail: "PolicyRecord truncated before next_policy_format",
-        });
-    }
-    let spec_bytes: [u8; POLICY_FORMAT_SPEC_WIRE_LEN] = rest[..POLICY_FORMAT_SPEC_WIRE_LEN]
-        .try_into()
-        .expect("exact 6-byte slice");
-    let next_policy_format = PolicyFormatSpec::from_bytes(spec_bytes);
-    next_policy_format.validate_scheduled(policy)?;
-    let rest = &rest[POLICY_FORMAT_SPEC_WIRE_LEN..];
+    let (next_policy_format, rest) = PolicyFormatSpec::decode_prefix(format, rest, policy)?;
 
     let (governance_threshold, governance_keys, rest) = decode_canonical_key_list(
         rest,
@@ -327,12 +419,12 @@ pub fn encode_genesis_policy_object(
         hash_algorithm: genesis_cid_format.hash_algorithm,
         envelope_version: EnvelopeVersion::DRAFT_V1,
         payload_codec_version: PayloadCodecVersion::DRAFT_V1,
-        serialization_codec: SerializationCodec::DRAFT_CANONICAL_V1,
-        policy_version: record.policy_version(),
+        serialization_codec: record.format().serialization(),
+        policy_version: record.policy_version().clone(),
     };
     spec.validate_supported(policy)?;
 
-    let encoded = encode_policy_object_with_spec(record, spec, object_bounds, policy)?;
+    let encoded = encode_policy_object_with_spec(record, &spec, object_bounds, policy)?;
     let collection_id = CollectionId::from_genesis_policy_bytes(
         collection_id_version,
         genesis_cid_format.hash_algorithm,
@@ -353,17 +445,16 @@ pub fn encode_genesis_policy_object(
 ///
 /// # Errors
 ///
-/// Returns [`CollectionError::UnsupportedFormat`] if `mandated_format` is
-/// unsupported under `policy`, [`CollectionError::NonCanonicalFormat`] if
-/// `record.policy_version() != mandated_format.policy_version`, or other
-/// [`CollectionError`] variants on validation/bounds failures.
+/// Rejects unsupported schedules before checking the record, and never
+/// converts a record to another layout to satisfy a pin.
 pub fn encode_successor_policy_object(
     record: &PolicyRecord,
-    mandated_format: PolicyFormatSpec,
+    mandated_format: impl Borrow<PolicyFormatSpec>,
     object_bounds: &ObjectBounds,
     collection_bounds: &CollectionBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedPolicyRecord, CollectionError> {
+    let mandated_format = mandated_format.borrow();
     mandated_format.validate_supported(policy)?;
     record.validate(collection_bounds, policy)?;
     if record.is_genesis() {
@@ -371,19 +462,15 @@ pub fn encode_successor_policy_object(
             detail: "encode_successor_policy_object requires policy_seq >= 1",
         });
     }
-    if record.policy_version() != mandated_format.policy_version {
-        return Err(CollectionError::NonCanonicalFormat {
-            field: CollectionFormatField::PolicyVersion,
-            expected: mandated_format.policy_version.as_u8(),
-            actual: record.policy_version().as_u8(),
-        });
-    }
+    mandated_format
+        .policy_version
+        .check_actual(record.policy_version())?;
     encode_policy_object_with_spec(record, mandated_format, object_bounds, policy)
 }
 
 fn encode_policy_object_with_spec(
     record: &PolicyRecord,
-    spec: PolicyFormatSpec,
+    spec: &PolicyFormatSpec,
     object_bounds: &ObjectBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedPolicyRecord, CollectionError> {
@@ -1191,6 +1278,13 @@ fn decode_canonical_signature_list<'a, K, S>(
 pub(crate) fn map_cid_decode_err(err: ObjectError) -> CollectionError {
     match err {
         ObjectError::MalformedEncoding { detail } => CollectionError::MalformedEncoding { detail },
+        ObjectError::KeyInPlaintext
+        | ObjectError::BoundsExceeded {
+            kind: crate::BoundKind::KeyBytes,
+            ..
+        } => CollectionError::MalformedEncoding {
+            detail: "previous policy must be a public reference",
+        },
         ObjectError::BoundsExceeded { actual, limit, .. } => CollectionError::BoundsExceeded {
             kind: CollectionBoundKind::DigestBytes,
             actual,

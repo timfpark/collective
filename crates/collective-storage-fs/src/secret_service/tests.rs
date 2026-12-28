@@ -673,7 +673,10 @@ fn loss_during_a_checkpoint_or_an_intervening_lock_permanently_closes_the_lease(
         identity,
         revision: 1,
     };
-    let rows = SealedInventory::from([(LookupToken([0; 32]), Arc::from(vec![0; 1024 * 1024 + 1]))]);
+    let rows = SealedInventory::from([(
+        LookupToken([0; 32]),
+        Arc::from(vec![0; 2 * 1024 * 1024 + 1]),
+    )]);
     {
         let mut state = bus.0.lock().unwrap();
         state.lose_service_at = state.checks + 3;
