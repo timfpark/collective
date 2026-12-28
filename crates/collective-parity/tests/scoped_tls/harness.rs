@@ -3,73 +3,30 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use collective_runtime::{
-    BoxFuture, CancellationToken, Clock, DropGuard, DurationNs, InstantNs, RngSource, Semaphore,
-    TryAcquireError,
+    BoxFuture, CancellationToken, Clock, DropGuard, DurationNs, Semaphore, TryAcquireError,
 };
-use collective_tokio::{TokioClock, os_rng_source};
+use collective_tokio::TokioClock;
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, ChannelBinding, ClientIdentity, ClientWindow,
-    ClientWindows, ContactBody, ContactEndpoint, ContactLimits, ContactPurpose, ContactRecord,
-    ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactVerifier, Freshness,
-    OperationId, PeerId, PeerTransport, Permission, ReachabilityMode, RoutedSession, RoutingPolicy,
-    ScopedPeer, ServingRole, SessionAcceptor, SessionCall, SessionChannel, SessionDialer,
-    SessionPolicy, SessionProofs, SessionRoute, SessionTarget, SessionValidity, StreamOptions,
-    TransportError, TransportKind, TransportRouter,
+    ClientWindows, ContactBody, ContactPurpose, ContactRoutes, ContactScope, ContactTimeNs,
+    EndpointDescriptor, Freshness, OperationId, PeerId, PeerTransport, ReachabilityMode,
+    RoutedSession, RoutingPolicy, ScopedPeer, ServingRole, SessionAcceptor, SessionCall,
+    SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute, SessionTarget,
+    SessionValidity, StreamOptions, TransportError, TransportKind, TransportRouter,
 };
 use rcgen::CertificateParams;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+use tokio_rustls::TlsStream;
+use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-use super::binding::{Client, Credential, Identities, Server, Sign};
+use super::binding::{Client, Identities, Server};
+use super::fixture::{LIFETIME, OPEN, REPLY, REQUEST, contacts, credential, windows};
 use super::tls;
 
-pub const OPEN: DurationNs = DurationNs::from_secs(5);
-const LIFETIME: DurationNs = DurationNs::from_secs(60);
+const ENDPOINT: EndpointDescriptor =
+    EndpointDescriptor::from_static(TransportKind::DirectTcp, tls::SERVICE.as_bytes());
 const READ: OperationId = OperationId::from_static("parity.read");
-const REQUEST: &[u8] = b"public test page";
-pub const REPLY: &[u8] = b"fixed public test bytes";
-
-/// Stand in for exactly one pre-checked contact, not a contact codec.
-struct KnownContact(ContactBody);
-
-impl ContactVerifier for KnownContact {
-    fn active_key(&self, peer: &ScopedPeer, key: &[u8]) -> bool {
-        peer == &self.0.subject && key == self.0.verification_key
-    }
-
-    fn adapter_matches(&self, peer: &ScopedPeer, endpoint: &ContactEndpoint) -> bool {
-        peer == &self.0.subject && self.0.endpoints.contains(endpoint)
-    }
-
-    fn verify_owner(&self, body: &ContactBody, evidence: &[u8]) -> Option<Bytes> {
-        (body == &self.0 && evidence == b"fixture").then_some(Bytes::from_static(b"contact-7"))
-    }
-
-    fn independently_confirmed(
-        &self,
-        _: &ScopedPeer,
-        _: &ContactRecord,
-        _: &ContactRevision,
-    ) -> bool {
-        false
-    }
-}
-
-fn credential(until: InstantNs) -> (Credential, Sign) {
-    let key = Ed25519KeyPair::generate().unwrap();
-    let credential = Credential {
-        public: Bytes::copy_from_slice(key.public_key().as_ref()),
-        permission: Permission {
-            until,
-            revoked: CancellationToken::new(),
-        },
-    };
-    (
-        credential,
-        Arc::new(move |message| key.sign(message).as_ref().try_into().unwrap()),
-    )
-}
 
 pub struct Harness {
     pub clock: Arc<TokioClock>,
@@ -94,7 +51,7 @@ impl Harness {
 
     pub fn with_leaf(named: bool, leaf: CertificateParams) -> Self {
         let clock = Arc::new(TokioClock::new());
-        let (client_tls, server_tls) = tls::issue(clock.clone(), leaf);
+        let (client_tls, server_tls) = tls::issue(clock.clone(), ENDPOINT, leaf);
         let (serving, sign) = credential(
             server_tls
                 .valid_until
@@ -117,27 +74,15 @@ impl Harness {
             expires_at: ContactTimeNs(LIFETIME.as_nanos()),
             endpoints: vec![server_tls.endpoint.clone()],
         };
-        let mut contacts = ContactRoutes::new(
-            RoutingPolicy::direct_only(),
-            ContactLimits {
-                max_endpoints: 1,
-                max_bytes: 1024,
-                max_lifetime: LIFETIME,
-            },
-            Arc::new(KnownContact(body.clone())),
-        );
+        let mut contacts = contacts(vec![body.clone()]);
         let now = Freshness::Trusted(ContactTimeNs(0));
         let _ = contacts.update(&server, body, b"fixture", now).unwrap();
         let route = contacts.session_route(&server, now, clock.clone()).unwrap();
-        let mut windows = ClientWindows::new(
-            clock.clone(),
-            os_rng_source().unwrap().crypto_stream("parity reader"),
-            LIFETIME,
-            LIFETIME,
-        );
+        let mut windows = windows(clock.clone());
         let reader = windows.reader(b"parity", &server);
         let identities = Arc::new(Identities {
             server,
+            descriptor: ENDPOINT,
             serving,
             client: reader.identity().clone(),
             caller,
@@ -198,7 +143,7 @@ impl Harness {
             TryAcquireError::Closed => TransportError::Cancelled,
             TryAcquireError::NoPermits => TransportError::Overloaded,
         })?;
-        let mut accepted = self
+        let incoming = self
             .server
             .accept(
                 io,
@@ -208,25 +153,23 @@ impl Harness {
             )
             .await?;
         // Even an accurate routing hint must leave an anonymous caller unnamed.
-        let ctx = accepted
-            .context
+        let ctx = incoming
+            .accepted
+            .peer_context(self.stop.clone())
             .with_source(Some(self.reader.identity().peer_id.clone()));
         let session = ctx.admitted_by(&self.server.listener)?;
         let lease = session.for_call()?.cancelled_by(ctx.cancel().clone());
+        let mut io = incoming.accepted.into_stream().compat();
         lease
             .guard(async {
                 let mut request = [0; REQUEST.len()];
-                accepted
-                    .io
-                    .read_exact(&mut request)
-                    .await
-                    .map_err(tls::failure)?;
+                io.read_exact(&mut request).await.map_err(tls::failure)?;
                 ctx.check()?;
                 if request != REQUEST {
                     return Err(TransportError::Rejected);
                 }
-                accepted.io.write_all(REPLY).await.map_err(tls::failure)?;
-                accepted.io.flush().await.map_err(tls::failure)?;
+                io.write_all(REPLY).await.map_err(tls::failure)?;
+                io.flush().await.map_err(tls::failure)?;
                 Ok(ctx.peer_id().cloned())
             })
             .await
@@ -310,7 +253,7 @@ impl SessionDialer for Dialer {
 struct Probe {
     channel: ChannelBinding,
     proofs: SessionProofs,
-    io: Mutex<Option<tls::Stream>>,
+    io: Mutex<Option<TlsStream<DuplexStream>>>,
     attempted: Arc<AtomicUsize>,
     _close: DropGuard,
 }

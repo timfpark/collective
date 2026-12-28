@@ -2,9 +2,10 @@
 
 ## Isolated TLS binding
 
-- [TLS edge](../../tests/scoped_tls/tls.rs): Use only Tokio duplex
-  streams. Check the chain, service name and time against a fresh test
-  root and injected clock. Match the leaf public key to the selected
+- [TLS edge](../../tests/scoped_tls/tls.rs): The isolated target supplies
+  only Tokio duplex streams. Both targets check the chain, service name
+  and time against a fresh test root and injected clock.
+  Match the leaf public key to the selected
   adapter key. Require a full TLS 1.3 handshake and the test protocol.
   No early data, tickets or resumption.
 - [Proof exchange](../../tests/scoped_tls/binding.rs): Each end derives
@@ -12,9 +13,12 @@
   from its own connection. Verify the scoped server signature before
   answering. Check the separate reader signature or the explicitly
   permitted anonymous response through `AcceptedStream::authenticate`
-  before confirming. A bad signature never becomes an anonymous read.
-- [Harness](../../tests/scoped_tls/harness.rs): The contact and temporary
-  reader key mappings are test doubles. `TransportRouter::open_session`
+  before confirming. Keep the same authenticated stream for framing.
+  A bad signature never becomes an anonymous read.
+- [Fixtures](../../tests/scoped_tls/fixture.rs): Both targets pin complete
+  contact bodies locally and generate independent signing keys. These are
+  test mappings, not contact distribution or a wire format.
+- [Harness](../../tests/scoped_tls/harness.rs): `TransportRouter::open_session`
   checks the same channel before the one allowed probe. Keep the route,
   credentials and cancellation signals live through the reply. No
   background tasks or reusable pool slots.
@@ -22,6 +26,23 @@
   replay on fresh handshakes. Count attempted application bytes, check
   closure and permit release, and advance paused time to test expiry
   independently of the setup deadline.
+
+## Scoped TLS and HTTP on loopback
+
+- [Edge](../../tests/scoped_loopback/edge.rs): Bind before selecting an
+  endpoint. Only the bound numeric descriptors can reach `LoopbackTcpDialer`.
+  Count HTTP writes and reads between TLS and the pool, separately for
+  each listener. A move during setup waits for TLS, not a sleep.
+- [Harness](../../tests/scoped_loopback/harness.rs): Share one router
+  and pool. Keep the disconnect guard alive through `serve_connection`.
+  Observe idle socket release while still holding the stale session.
+  Join serving tasks and check the pool watches, timers and permits.
+- [Cases](../../tests/scoped_loopback/main.rs) and
+  [common checks](../../tests/scoped_loopback/conformance.rs): Keep the
+  `Case` expectations, fixed operation and `PeerContext` checks independent
+  of TLS for [#252](https://github.com/timfpark/collective/issues/252).
+  The real timeout bounds the entire case even when the contact clock
+  stands still. Follow the [review gate](../external/README.md#scoped-tls-and-http-on-loopback).
 
 ## Filesystem comparison
 

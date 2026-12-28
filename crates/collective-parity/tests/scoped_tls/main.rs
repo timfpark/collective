@@ -1,6 +1,7 @@
 //! Non-shipping ADR 0022 checks. Neither side has a network dialer.
 
 mod binding;
+mod fixture;
 mod harness;
 mod tls;
 
@@ -16,10 +17,11 @@ use collective_transport::{
 };
 use rcgen::CertificateParams;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+use tokio_rustls::TlsStream;
 
 use TransportError::{Cancelled, Rejected, TimedOut};
-use binding::Sign;
-use harness::{Harness, OPEN, REPLY};
+use fixture::{OPEN, REPLY, expect_closed, replay};
+use harness::Harness;
 
 async fn succeeds(h: &Harness) {
     let (reply, caller) = h.exchange().await;
@@ -81,7 +83,12 @@ async fn a_valid_certificate_cannot_replace_the_selected_adapter_key() {
     let other = Harness::new(true);
     let (client, server) = duplex(1024);
     let (result, peer) = tokio::join!(
-        tls::connect(&h.client.tls, client, &other.server.tls.endpoint),
+        tls::connect(
+            &h.client.tls,
+            client,
+            &h.client.identities.descriptor,
+            &other.server.tls.endpoint
+        ),
         h.server.tls.accept(server)
     );
     assert!(matches!(result, Err(Rejected)));
@@ -159,11 +166,6 @@ async fn a_valid_service_cannot_substitute_a_peer_revision_body_or_reader() {
     }
 }
 
-fn replay(sign: Sign) -> Sign {
-    let first = OnceLock::new();
-    Arc::new(move |message| *first.get_or_init(|| sign(message)))
-}
-
 #[tokio::test(start_paused = true)]
 async fn neither_signature_survives_a_new_tls_connection() {
     let mut server = Harness::new(true);
@@ -205,18 +207,18 @@ async fn a_caller_signature_for_the_server_direction_is_rejected() {
     assert_eq!(fails_closed(&h).await.1, Rejected);
 }
 
-async fn expect_closed(io: &mut tls::Stream) {
-    match io.read(&mut [0]).await {
-        Ok(0) => (),
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => (),
-        _ => panic!("expected closure without a confirmation or application byte"),
-    }
-}
-
-async fn wait_for_caller(h: &Harness, io: tokio::io::DuplexStream) -> tls::Stream {
-    let (mut stream, _) = tls::connect(&h.client.tls, io, &h.server.listener.target().endpoint)
-        .await
-        .unwrap();
+async fn wait_for_caller(
+    h: &Harness,
+    io: tokio::io::DuplexStream,
+) -> TlsStream<tokio::io::DuplexStream> {
+    let (mut stream, _) = tls::connect(
+        &h.client.tls,
+        io,
+        &h.client.identities.descriptor,
+        &h.server.listener.target().endpoint,
+    )
+    .await
+    .unwrap();
     stream.read_exact(&mut [0; 64]).await.unwrap();
     stream
 }

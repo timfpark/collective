@@ -25,6 +25,43 @@ pull request. Recheck a changed head. Report only outcomes, never key
 material, proofs or raw captures. Passing these checks or accepting
 the ADR does not authorize a network trial.
 
+## Scoped TLS and HTTP on loopback
+
+Can a reader reuse a verified connection, then follow the same library
+to a new address without trusting the old connection? `scoped_loopback`
+runs the binding above through the real TCP dialer, listener and HTTP/1.1
+pool. It uses only OS-assigned ports on `127.0.0.1`, temporary identities
+and fixed public test bytes. No name lookup, external connection, draft
+object, preview link or `collective` process is involved.
+
+For review, start with a clean checkout and cached dependencies. Record
+the commit, each step's counts and the test verdicts together:
+
+```sh
+test -z "$(git status --porcelain)" &&
+  git rev-parse --verify HEAD &&
+  cargo test --locked --offline -p collective-parity \
+    --test scoped_tls --test scoped_loopback -- --nocapture --test-threads=1
+```
+
+Counts are changes since the previous check on that endpoint. Bytes
+include HTTP framing, not TLS or proof traffic. Each successful read
+checks the caller at dispatch and the exact reply at the reader.
+
+| Step | New TCP connections | HTTP and handler |
+| --- | --- | --- |
+| First read, move or new revision at the same address | One each | One dispatch per read |
+| Same session or unaffected reader | None | One dispatch per read |
+| Wrong key, stale proof, replay or move during setup | One each | No write attempt, bytes or dispatch |
+| Wrong scope or role, old route, withdrawal or expiry | None | No write attempt, bytes or dispatch |
+
+**Before [#234](https://github.com/timfpark/collective/issues/234)** a
+human must review the passing evidence and shared binding for that exact
+revision. Record the reviewer, verdict and constraints in the pull request.
+Recheck a changed head. Never include keys, proofs or captures.
+[The separate lab hold](../../../../docs/adrs/0022-peer-session-authentication.md#review-and-evidence-still-required)
+remains in force: a local pass does not authorize off-machine testing.
+
 ## Verified filesystem reads
 
 On Linux or macOS, run this from the repository root:
