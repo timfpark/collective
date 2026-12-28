@@ -229,8 +229,15 @@ impl Backend {
                     syncs: syncs.clone(),
                     probe: dir.probe.clone(),
                 };
+                // Use redb's v3 file format so allocator state lives in a
+                // two-phase-committed system table instead of region headers.
+                // In redb 2.6.4's default v2 format, end_repair() flushes
+                // header.recovery_required = false in the same unsynced write
+                // buffer as region-header allocator pages, so an interrupted
+                // repair can skip recovery on reopen and overwrite live pages.
                 let db = Database::builder()
                     .set_cache_size(CACHE_BYTES)
+                    .create_with_file_format_v3(true)
                     .create_with_backend(backend)
                     .map_err(redb_database_error)?;
                 Ok(Self::Redb(db))

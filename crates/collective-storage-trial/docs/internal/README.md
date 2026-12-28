@@ -12,7 +12,8 @@
   sibling directory, not the measured objects. Never bypass mount checks.
 - [Disk engines](../../src/engine/disk/mod.rs) share staging and accounting.
   [Database barriers](../../src/engine/disk/database.rs) check SQLite
-  pragmas or observe both immediate redb syncs. In the split layout,
+  pragmas or open redb in its v3 format and observe both immediate syncs.
+  In the split layout,
   [files and directory](../../src/engine/disk/directory.rs) sync before
   publication. Unlink only after committing the deletion.
 - [Safety runner](../../src/engine/disk/safety/mod.rs) replays the
