@@ -307,11 +307,13 @@ clearing and the storage integration under ADR 0012.
 
 ## Existing storage work
 
-- [#334 (S1)](https://github.com/timfpark/collective/issues/334) owns the
+- [ADR 0025](./0025-local-storage-and-crash-consistency.md)
+  ([#334, S1](https://github.com/timfpark/collective/issues/334)) owns the
   injected boundary, crash and flush contract, budgets and predeclared
   comparison, not the provider, cryptography or engine choice.
 - [#340 (S2)](https://github.com/timfpark/collective/issues/340) follows
-  #334 and #335. Compare SQLite, redb and immutable files with embedded
+  ADR 0025 and this decision. Compare SQLite, redb and immutable files
+  with embedded
   metadata under the same protection, sync barriers, budgets, workload
   and cache treatment. **Rank protected runs only**, including real time
   and space overhead. Failed protection or durability vetoes a candidate
