@@ -16,6 +16,8 @@ object keys on output.
    for each pass. Each host context supplies the clock, random streams, child
    task group, transport, and store for `HostCapabilities`. The runner builds
    a `collective_host::Host` and registers its peer handler on that context.
+   Use `workload_host_config` for the suites and experiments. It selects
+   namespaced DAG nodes, access envelopes, history and policy records.
 3. [`runner/workload`](../../src/runner/workload.rs) publishes the initial
    edition with the [Stage 1 library fixture](../../src/fixture.rs) or
    [Stage 2 synthetic Merkle DAG](../../src/dag_workload.rs). Seed initial
@@ -25,12 +27,16 @@ object keys on output.
 
 ## Read a mixed library citation
 
-Only [`library-replay`](../../src/library_replay.rs) opts into the
-[namespaced fixture codec](../../src/library_replay/format.rs). The
-[bootstrap report](../../src/bootstrap/report.rs) hashes the
-[original fixture source](../../src/fixture.rs) itself. Keep it unchanged.
-Reuse its typed field codecs only after selecting the exact layout and
-identity. Check all required links before following a reference.
+Stage 1 and bootstrap use the [library fixture](../../src/fixture.rs)
+with `0x82` serialization. Select the exact schema and check every
+required link before following a reference. Keyed library writes use
+the publisher's `library-publish` stream, separate from envelope grants.
+Only [`library-replay`](../../src/library_replay.rs) adds the
+[original tags](../../src/library_replay/format.rs) for mixed citations.
+The [bootstrap report](../../src/bootstrap/report.rs) hashes the fixture
+source. Reproduce [archived ADR 0020 runs](../../../../scorecard/records/README.md#adr-0020-first-verified-page-after-publisher-loss)
+at their recorded revision, not with the current fixture.
+
 Share [host and link setup](../../src/read_sim.rs) with
 filesystem reads, not the schemas. `Host::write_objects` and
 `Host::fetch_object_bytes` see only stored bytes and bare CIDs.

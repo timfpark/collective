@@ -17,7 +17,7 @@ use collective_host::{
     DraftAccessGrantResolver, Host, HostCapabilities, HostConfig as CoreHostConfig, OP_GET_OBJECT,
     ReplicationConfig, ReplicationError,
 };
-use collective_object::{Cid, ObjectKey};
+use collective_object::{Cid, CoreFormat, HistoryFormat, ObjectKey};
 use collective_runtime::{CancellationToken, DeterministicRngExt, InstantNs, TaskGroup};
 use collective_sim::{
     HostConfig as SimHostConfig, HostId, HostState, SimConfig, SimError, SimLocalStore,
@@ -30,6 +30,7 @@ use crate::config::{
     FixturePublishMode, HostilePeerPlacement, LinkProfileConfig, LoadedLinkProfile, LoadedScenario,
     ReaderInitialCache, ScenarioManifest,
 };
+use crate::dag_workload::DAG_FORMAT;
 use crate::experiment::Trial;
 use crate::scorecard::{
     HonestHostStorageCheck, SIMULATOR_VERSION, ScorecardProvenance, ScorecardReport,
@@ -48,6 +49,15 @@ use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,
     publish_initial_dataset, schedule_reader_workload,
 };
+
+/// Keep the suite and supplemental experiments on the same draft layouts.
+pub(crate) fn workload_host_config(peer: PeerId) -> CoreHostConfig {
+    CoreHostConfig::new(peer)
+        .with_dag_node_format(DAG_FORMAT)
+        .with_access_envelope_format(CoreFormat::NamespacedV1)
+        .with_history_format(HistoryFormat::NamespacedV1)
+        .with_policy_record_format(CoreFormat::NamespacedV1)
+}
 
 /// Error returned while constructing or running a deterministic simulation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -335,7 +345,7 @@ pub(super) fn run_single_seed_inner(
             observer.downgrade(),
         ));
         honest_task_groups.push(Arc::new(ctx.tasks().child_group()));
-        let mut host_cfg = CoreHostConfig::new(ctx.peer_id().clone())
+        let mut host_cfg = workload_host_config(ctx.peer_id().clone())
             .with_known_peers(ordered_known_peers.iter().cloned())
             .with_request_timeout(manifest.hosts.request_timeout)
             .with_max_retries_per_peer(manifest.hosts.max_retries_per_peer)
@@ -400,7 +410,7 @@ pub(super) fn run_single_seed_inner(
 
     let mut hostile_hosts: Vec<Arc<Host>> = Vec::with_capacity(hostile_contexts.len());
     for ctx in &hostile_contexts {
-        let host_cfg = CoreHostConfig::new(ctx.peer_id().clone());
+        let host_cfg = workload_host_config(ctx.peer_id().clone());
         let caps = HostCapabilities::new(
             ctx.clock_arc(),
             ctx.rng_source_arc(),

@@ -3,12 +3,12 @@ use std::fs;
 use std::process::Command;
 
 use collective_host::{
-    GetManifestPageRequest, GetObjectRequest, GetShardDescriptorRequest, GetShardObjectsRequest,
-    encode_shard_object_stream_frame,
+    DagNode, GetManifestPageRequest, GetObjectRequest, GetShardDescriptorRequest,
+    GetShardObjectsRequest, encode_dag_node_object_with_format, encode_shard_object_stream_frame,
 };
 use collective_object::{
-    BuiltShard, Cid, CompressionCodec, FormatPolicy, ManifestEntry, ObjectBounds, ShardBounds,
-    ShardFormat, WriteEncryption, build_shard, encode_object,
+    BuiltShard, Cid, CompressionCodec, CoreFormat, FormatPolicy, ManifestEntry, ObjectBounds,
+    ObjectRef, ShardBounds, ShardFormat, WriteEncryption, build_shard,
 };
 use collective_storage::pin_record_bytes;
 
@@ -31,10 +31,11 @@ struct Witness {
 
 impl Witness {
     fn rebuild(fixture: &Row) -> Self {
-        let encode = |links: &[Cid], bytes: &[u8]| {
-            encode_object(
-                links,
-                bytes,
+        assert_eq!(fixture["id"].as_str(), "public-shard-transfer-v2");
+        let encode = |node: DagNode| {
+            encode_dag_node_object_with_format(
+                CoreFormat::NamespacedV1,
+                &node,
                 CompressionCodec::NONE,
                 WriteEncryption::None,
                 &ObjectBounds::DRAFT_DEFAULT,
@@ -45,13 +46,15 @@ impl Witness {
         };
         let size = fixture["leaf_payload_bytes"].as_u64() as usize;
         let mut objects = BTreeMap::new();
+        let mut children = BTreeMap::new();
         for i in 0..fixture["leaf_count"].as_u64() {
-            let (cid, raw) = encode(&[], &vec![i as u8; size]);
+            let digit = u8::try_from(i).unwrap();
+            let (cid, raw) = encode(DagNode::leaf(vec![digit; size]));
+            children.insert(vec![digit], ObjectRef::public(cid.clone()));
             objects.insert(cid, raw);
         }
-        let (pin, leaf) = encode(&[], &vec![0; size]);
-        let links: Vec<_> = objects.keys().cloned().collect();
-        let (root, raw) = encode(&links, fixture["id"].as_str().as_bytes());
+        let (pin, leaf) = encode(DagNode::leaf(vec![0; size]));
+        let (root, raw) = encode(DagNode::Branch(children));
         assert_eq!(root.to_text(), fixture["root_cid"].as_str());
         assert_eq!(pin.to_text(), fixture["pinned_cid"].as_str());
         let initial = (leaf.len() + raw.len()) as u64;

@@ -1,6 +1,6 @@
 //! Generic synthetic Merkle DAG generator, editor, and verified leaf reader
-//! layered directly on `collective-host`'s schema-agnostic `DagNode` (`0x85`)
-//! APIs (ADRs 0002, 0003, 0008, 0009, and 0010).
+//! layered on `collective-host`'s namespaced `dag-node` v1 APIs
+//! (ADRs 0002, 0003, 0008, 0009, 0010, and 0016).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,12 +8,33 @@ use std::fmt;
 use collective_host::{
     AccessGrantResolver, DagNode, DagNodeNavError, DagTraversalError, Host, ObjectEncryption,
     PublishAccessEnvelope, PublishError, PublishOptions, PublishedAccessEnvelope, ReadTelemetry,
+    encode_dag_node_object_with_format,
 };
-use collective_object::{Cid, CompressionCodec, EncodedObject, ObjectError, ObjectRef};
+use collective_object::{
+    Cid, CompressionCodec, CoreFormat, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
+    ObjectRef, WriteEncryption,
+};
 use collective_runtime::{CancellationToken, ChaCha20Rng, DeterministicRng};
 use sha2::{Digest, Sha256};
 
 use crate::config::{DagSpec, EditMutationSpec, FixturePublishMode};
+
+pub(crate) const DAG_FORMAT: CoreFormat = CoreFormat::NamespacedV1;
+
+/// Build uncompressed experiment inputs outside a running host.
+pub(crate) fn encode_fixture_node(
+    node: &DagNode,
+    encryption: WriteEncryption<'_>,
+) -> Result<EncodedObject, ObjectError> {
+    encode_dag_node_object_with_format(
+        DAG_FORMAT,
+        node,
+        CompressionCodec::NONE,
+        encryption,
+        &ObjectBounds::DRAFT_DEFAULT,
+        FormatPolicy::AllowDraft,
+    )
+}
 
 /// Typed error returned when building or publishing a synthetic Merkle DAG.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -749,7 +770,7 @@ pub struct PublishedSyntheticDag {
 /// on `host` according to `spec`.
 ///
 /// When `spec.sharing` is `None`, builds a strict unshared tree preserving
-/// exact Stage 1/Stage 2 RNG draw order and CIDs. When `spec.sharing` is
+/// the size and key draw order. When `spec.sharing` is
 /// `Some(_)`, builds an acyclic shared Merkle DAG where multiple distinct
 /// parent branches reference the exact same leaf and/or interior subtree
 /// [`ObjectRef`] (including identical `Cid` and `ObjectKey` in keyed modes)

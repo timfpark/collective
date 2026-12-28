@@ -78,8 +78,17 @@ fn recovery_pairs_replay_without_changing_citations_or_crediting_symbols_as_copi
             repair["background_tx_bytes"].as_f64() / delivered as f64
         );
         let storage = coded["recovery_storage"].obj();
+        let recoded_storage =
+            recoded.obj()["pairs"].arr()[i].obj()["candidate"].obj()["recovery_storage"].obj();
         assert!(storage["source_framing_bytes"].as_u64() > 0);
-        assert!(storage["source_padding_bytes"].as_u64() > 0);
+        // These namespaced frames divide evenly into two symbols, but not three.
+        assert_eq!(storage["source_padding_bytes"].as_u64(), 0);
+        let padding = recoded_storage["source_padding_bytes"].as_u64();
+        assert!(padding > 0);
+        assert_eq!(
+            recoded_storage["source_bytes"].as_u64(),
+            storage["source_bytes"].as_u64() + padding
+        );
         assert!(
             storage["fragment_storage_bytes"].as_u64()
                 > storage["source_bytes"].as_u64() + storage["parity_bytes"].as_u64()

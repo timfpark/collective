@@ -89,7 +89,7 @@ impl DagSharingSpec {
 /// Models representative file/directory tree and shared-DAG shapes
 /// parameterized by depth, fan-out, leaf payload sizes, encryption mode, and
 /// optional bounded intra-edition sharing using schema-agnostic
-/// `collective_host::DagNode` (`Leaf` / key-sorted `Branch`, entity `0x85`).
+/// `collective_host::DagNode` (`Leaf` / key-sorted `Branch`, `dag-node` v1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DagSpec {
     pub depth: usize,

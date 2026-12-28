@@ -8,18 +8,16 @@ use std::process::Command;
 use collective_object::{
     BoundKind, Cid, CidVersion, CodecStage, CompressionCodec, FormatPolicy, ObjectBounds,
     ObjectError, ObjectKey, ObjectRef, Schema, SerializationCodec, UnsupportedCodecReason,
-    WriteEncryption, decode_object_with_serialization,
+    WriteEncryption, decode_object_for_ref, decode_object_with_serialization,
 };
 
-use crate::fixture::{
-    Book, Collection, LibraryEntity as Original, Page, decode_library_entity_object,
-};
+use crate::fixture::{Book, Collection, LibraryEntity, Page, decode_library_entity_object};
 use crate::harness::{
     BIN_PATH, TempTestDir, TestJson, assert_compare_succeeded, repo_root, run_cli,
 };
 use crate::json::JsonValue as Json;
+use format::LibraryFormat;
 use format::LibraryFormat::{Legacy, NamespacedV1};
-use format::{LibraryEntity, LibraryFormat};
 
 const SUITE: &str = "draft-namespaced-library-v0";
 const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
@@ -130,25 +128,29 @@ fn check_failure(id: &str, cid: &Cid, error: ObjectError, expected: &Row) {
     }
 }
 
-fn check_original_reader(
+fn check_single_layout_readers(
     layout: SerializationCodec,
     root: &ObjectRef,
     raw: &[u8],
     expanded: &LibraryEntity,
 ) -> LibraryFormat {
-    let original = |reference| decode_library_entity_object(reference, raw, &BOUNDS, DRAFT);
+    let original = |reference| decode_object_for_ref(reference, raw, &BOUNDS, DRAFT);
+    let fixture = decode_library_entity_object(root, raw, &BOUNDS, DRAFT);
     match layout {
         SerializationCodec::DRAFT_CANONICAL_V1 => {
-            let (_, control) = original(root).unwrap();
-            let control = match control {
-                Original::Page(value) => LibraryEntity::Page(value),
-                Original::Book(value) => LibraryEntity::Book(value),
-                Original::Collection(value) => LibraryEntity::Collection(value),
-            };
-            assert_eq!(&control, expanded);
+            original(root).unwrap();
+            assert_eq!(
+                fixture,
+                Err(ObjectError::UnsupportedCodec {
+                    stage: CodecStage::Serialization,
+                    id: layout.as_u8(),
+                    reason: UnsupportedCodecReason::Unknown,
+                })
+            );
             Legacy
         }
         SerializationCodec::DRAFT_NAMESPACED_V1 => {
+            assert_eq!(&fixture.unwrap().1, expanded);
             assert_eq!(
                 original(&ObjectRef::public(root.cid().clone())),
                 Err(ObjectError::UnsupportedCodec {
@@ -214,7 +216,7 @@ fn exact_library_bytes_citations_and_step_six_failures() {
             let (verified, entity) = result.expect(id);
             assert_eq!(verified, decoded);
             assert_eq!(entity, logical_value(row), "{id}");
-            let format = check_original_reader(layout, &root, &raw, &entity);
+            let format = check_single_layout_readers(layout, &root, &raw, &entity);
             if let NamespacedV1 = format {
                 let (schema, _) = Schema::decode_prefix(decoded.entity_bytes()).unwrap();
                 assert_eq!(

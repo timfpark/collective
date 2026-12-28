@@ -26,6 +26,12 @@ cargo run --locked -p collective-sim-cli -- run \
 Suites replay every seed on each profile. Use a suite, not `run`, to produce
 a candidate for [`compare`](./reports.md).
 
+The library and synthetic DAG workloads use
+[namespaced draft entities](../../../../spec/formats/draft-entity-v0.md)
+(`0x82`). Compare against the [matching baselines](../../../../scorecard/baselines/README.md):
+the same logical pages and edits have different stored bytes and CIDs
+from the original one-byte fixtures.
+
 | Command | Default scenario directory | Profiles | Fallback seeds |
 | --- | --- | --- | --- |
 | `smoke` | `scenarios/smoke` | `direct`, `tor` | `1000..=1004` |
@@ -116,7 +122,7 @@ disagreement fails the command. Stdout shows the root content identifiers
 (CIDs). The optional `library_replay` JSON lists each run's profile,
 profile hash, seed, trace fingerprint and `paths` by case. Each path gives
 the verified catalog, book and three page CIDs in reading order, including
-the repeat. No scenario or scorecard command switches to this layout.
+the repeat. Only this command writes the original and mixed citations.
 
 ## Exit codes
 

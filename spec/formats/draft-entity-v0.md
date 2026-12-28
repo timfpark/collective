@@ -29,7 +29,7 @@ namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
   [`access-envelope` v1](./draft-namespaced-access-envelope-v0.md),
   [`dag-node` v1](./draft-namespaced-dag-node-v0.md) and
   [`policy-record` v1](./draft-namespaced-policy-record-v0.md).
-  The opt-in [library fixtures](./draft-namespaced-library-v0.md) use a
+  The [library fixtures](./draft-namespaced-library-v0.md) use a
   separate application namespace, `ed9d3adb-e0e5-496f-a443-bbbeb834887c`.
 - `entity_type` is 1 to 64 ASCII bytes matching `[a-z][a-z0-9-]*` in
   full. Do not normalize or fold case. Check the length against both

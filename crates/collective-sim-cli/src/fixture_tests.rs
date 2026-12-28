@@ -10,14 +10,15 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use collective_host::{
-    DraftAccessGrantResolver, Host, HostCapabilities, HostConfig, HostPeerHandler, PeerClient,
+    DraftAccessGrantResolver, Host, HostCapabilities, HostPeerHandler, PeerClient,
     PublishAccessEnvelope,
 };
 use collective_object::{
-    BoundKind, Cid, CompressionCodec, DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, DRAFT_AEAD_NONCE_LEN,
-    FormatPolicy, LinkOrderViolation, ObjectBounds, ObjectError, ObjectKey, ObjectRef,
-    WriteEncryption, canonicalize_links, decode_envelope, encode_envelope, encode_object,
-    encode_object_ref_into, encode_uvarint,
+    BoundKind, Cid, CidVersion, CompressionCodec, DRAFT_AEAD_NONCE_LEN, FormatPolicy,
+    LinkOrderViolation, ObjectBounds, ObjectError, ObjectKey, ObjectRef, Schema,
+    SerializationCodec, WriteEncryption, canonicalize_links, decode_envelope,
+    decode_object_with_serialization, encode_envelope, encode_object_ref_into,
+    encode_object_with_serialization, encode_uvarint,
 };
 use collective_runtime::{
     CancellationToken, ChaCha20RngSource, Clock, DeterministicRng, ManualClock, RngSource,
@@ -27,15 +28,13 @@ use collective_storage::{LocalStore, MemoryLocalStore};
 use collective_transport::{LoopbackPeerTransport, PeerId, PeerTransport};
 
 use crate::fixture::{
-    Book, BookDraft, Collection, CollectionDraft, CollectionPublishOptions, DRAFT_BOOK_ENTITY_TYPE,
-    DRAFT_BOOK_SCHEMA_VERSION_V1, DRAFT_COLLECTION_ENTITY_TYPE, DRAFT_COLLECTION_SCHEMA_VERSION_V1,
-    DRAFT_PAGE_ENTITY_TYPE, DRAFT_PAGE_SCHEMA_VERSION_V1, LibraryEntity, LibraryNavError, Page,
-    decode_book, decode_book_object, decode_collection, decode_collection_object,
-    decode_library_entity, decode_library_entity_object, decode_page, decode_page_object,
-    encode_book, encode_book_object, encode_collection, encode_collection_object,
-    encode_library_entity_object, encode_page, publish_collection,
-    read_page_via_envelope_with_cancel, read_page_with_cancel,
+    Book, BookDraft, Collection, CollectionDraft, CollectionPublishOptions, LibraryEntity,
+    LibraryNavError, PAGE_V1, Page, decode_book_fields, decode_book_object,
+    decode_collection_fields, decode_collection_object, decode_library_entity_object,
+    decode_page_fields, decode_page_object, publish_collection, read_page_via_envelope_with_cancel,
+    read_page_with_cancel,
 };
+use crate::runner::workload_host_config;
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
     let mut fut = pin!(fut);
@@ -75,15 +74,8 @@ fn public_library_dag_round_trip_dedup_links_and_non_required_mentions() {
     let q = Page::from_text("page 8 text — naïve café 日本語");
     let empty_page = Page::new(Vec::new());
 
-    let p1_obj = p1
-        .encode_object(
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        )
-        .unwrap();
-    let q_obj = q
+    let p1_obj = p1.encode_draft_object(WriteEncryption::None).unwrap();
+    let q_obj = LibraryEntity::Page(q.clone())
         .encode_object(
             CompressionCodec::DRAFT_V1,
             WriteEncryption::None,
@@ -359,9 +351,10 @@ fn link_omission_extra_link_and_leaked_mention_detected_in_step_6() {
     let book = Book::new("Town History", BTreeMap::new())
         .with_page(1, ObjectRef::public(cid_p1.clone()))
         .with_page(2, ObjectRef::public(cid_q.clone()));
-    let omitted_obj = encode_object(
+    let omitted_obj = encode_object_with_serialization(
         std::slice::from_ref(&cid_p1),
-        &encode_book(&book),
+        &LibraryEntity::Book(book).payload().unwrap(),
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         WriteEncryption::None,
         &bounds,
@@ -385,9 +378,10 @@ fn link_omission_extra_link_and_leaked_mention_detected_in_step_6() {
         .with_page(1, ObjectRef::public(cid_p1.clone()))
         .with_mention(cid_atlas.clone());
     let leaked_links = canonicalize_links([cid_p1.clone(), cid_atlas.clone()]);
-    let leaked_obj = encode_object(
+    let leaked_obj = encode_object_with_serialization(
         &leaked_links,
-        &encode_book(&book_with_mention),
+        &LibraryEntity::Book(book_with_mention).payload().unwrap(),
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         WriteEncryption::None,
         &bounds,
@@ -407,9 +401,12 @@ fn link_omission_extra_link_and_leaked_mention_detected_in_step_6() {
         })
     );
 
-    let page_extra_obj = encode_object(
+    let page_extra_obj = encode_object_with_serialization(
         std::slice::from_ref(&cid_q),
-        &encode_page(&Page::from_text("leaf")),
+        &LibraryEntity::Page(Page::from_text("leaf"))
+            .payload()
+            .unwrap(),
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         WriteEncryption::None,
         &bounds,
@@ -432,9 +429,10 @@ fn link_omission_extra_link_and_leaked_mention_detected_in_step_6() {
     let key = ObjectKey::from_array([0x33; 32]);
     let nonce = [0x44; DRAFT_AEAD_NONCE_LEN];
     let coll = Collection::empty().with_book("History", ObjectRef::public(cid_p1.clone()));
-    let coll_mismatch_obj = encode_object(
+    let coll_mismatch_obj = encode_object_with_serialization(
         std::slice::from_ref(&cid_atlas),
-        &encode_collection(&coll),
+        &LibraryEntity::Collection(coll).payload().unwrap(),
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         WriteEncryption::DraftAeadV1 { key: &key, nonce },
         &bounds,
@@ -462,63 +460,63 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
     let allow = FormatPolicy::AllowDraft;
     let durable = FormatPolicy::DurableOnly;
 
-    let page_bytes = encode_page(&Page::from_text("hello"));
-    let book_bytes = encode_book(&Book::new("Title", BTreeMap::new()));
-    let coll_bytes = encode_collection(&Collection::empty());
+    let wrap = |payload: &[u8]| {
+        encode_object_with_serialization(
+            &[],
+            payload,
+            SerializationCodec::DRAFT_NAMESPACED_V1,
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            allow,
+        )
+        .unwrap()
+    };
+    let page = LibraryEntity::Page(Page::from_text("hello"));
+    let book = LibraryEntity::Book(Book::new("Title", BTreeMap::new()));
+    let collection = LibraryEntity::Collection(Collection::empty());
+    let book_object = book.encode_draft_object(WriteEncryption::None).unwrap();
+    assert!(matches!(
+        decode_page_object(
+            &book_object.public_ref(),
+            book_object.raw_bytes(),
+            &bounds,
+            allow
+        ),
+        Err(ObjectError::MalformedEncoding { .. })
+    ));
+    let future = Schema {
+        schema_version: 2,
+        ..PAGE_V1
+    };
+    let mut prefix = Vec::new();
+    future.encode_prefix(&mut prefix).unwrap();
+    let unknown = wrap(&prefix);
+    assert_eq!(
+        decode_library_entity_object(&unknown.public_ref(), unknown.raw_bytes(), &bounds, allow),
+        Err(future.unsupported(unknown.cid()))
+    );
 
-    assert!(matches!(
-        decode_page(&page_bytes, &bounds, durable),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        decode_book(&book_bytes, &bounds, durable),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        decode_collection(&coll_bytes, &bounds, durable),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-
-    assert!(matches!(
-        decode_page(&book_bytes, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        decode_book(&coll_bytes, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        decode_library_entity(&[DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, 0x81], &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    let mut bad_ver = page_bytes.clone();
-    bad_ver[1] = 0x82;
-    assert!(matches!(
-        decode_page(&bad_ver, &bounds, allow),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-
-    for (mut raw, expected) in [
-        (page_bytes.clone(), "page"),
-        (book_bytes, "book"),
-        (coll_bytes, "collection"),
-    ] {
-        raw.push(0x00);
-        let res = decode_library_entity(&raw, &bounds, allow);
+    for entity in [&page, &book, &collection] {
+        let valid = entity.encode_draft_object(WriteEncryption::None).unwrap();
+        assert_eq!(
+            decode_library_entity_object(&valid.public_ref(), valid.raw_bytes(), &bounds, durable),
+            Err(ObjectError::UnsupportedCidVersion {
+                version: CidVersion::DRAFT_V1
+            })
+        );
+        let mut payload = entity.payload().unwrap();
+        payload.push(0x00);
+        let bad = wrap(&payload);
+        let res = decode_library_entity_object(&bad.public_ref(), bad.raw_bytes(), &bounds, allow);
         assert!(
             matches!(res, Err(ObjectError::MalformedEncoding { .. })),
-            "expected MalformedEncoding for trailing byte on {expected}, got {res:?}"
+            "expected MalformedEncoding for trailing byte on {entity:?}, got {res:?}"
         );
     }
 
-    let noncanonical_page = [
-        DRAFT_PAGE_ENTITY_TYPE,
-        DRAFT_PAGE_SCHEMA_VERSION_V1,
-        0x80,
-        0x00,
-    ];
     assert!(matches!(
-        decode_page(&noncanonical_page, &bounds, allow),
+        decode_page_fields(&[0x80, 0x00]),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
@@ -530,7 +528,7 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
         (cid_b, cid_a)
     };
 
-    let mut unsorted_pages_book = vec![DRAFT_BOOK_ENTITY_TYPE, DRAFT_BOOK_SCHEMA_VERSION_V1];
+    let mut unsorted_pages_book = Vec::new();
     encode_uvarint(1, &mut unsorted_pages_book);
     unsorted_pages_book.push(b'T');
     encode_uvarint(2, &mut unsorted_pages_book);
@@ -540,11 +538,11 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
     encode_object_ref_into(&ObjectRef::public(cid_hi.clone()), &mut unsorted_pages_book);
     encode_uvarint(0, &mut unsorted_pages_book);
     assert!(matches!(
-        decode_book(&unsorted_pages_book, &bounds, allow),
+        decode_book_fields(&unsorted_pages_book, &bounds),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let mut unsorted_mentions_book = vec![DRAFT_BOOK_ENTITY_TYPE, DRAFT_BOOK_SCHEMA_VERSION_V1];
+    let mut unsorted_mentions_book = Vec::new();
     encode_uvarint(1, &mut unsorted_mentions_book);
     unsorted_mentions_book.push(b'T');
     encode_uvarint(0, &mut unsorted_mentions_book);
@@ -552,17 +550,14 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
     unsorted_mentions_book.extend_from_slice(cid_hi.as_canonical_bytes());
     unsorted_mentions_book.extend_from_slice(cid_lo.as_canonical_bytes());
     assert_eq!(
-        decode_book(&unsorted_mentions_book, &bounds, allow),
+        decode_book_fields(&unsorted_mentions_book, &bounds),
         Err(ObjectError::UnsortedOrDuplicateLinks {
             index: 1,
             kind: LinkOrderViolation::Unsorted,
         })
     );
 
-    let mut unsorted_coll = vec![
-        DRAFT_COLLECTION_ENTITY_TYPE,
-        DRAFT_COLLECTION_SCHEMA_VERSION_V1,
-    ];
+    let mut unsorted_coll = Vec::new();
     encode_uvarint(2, &mut unsorted_coll);
     encode_uvarint(1, &mut unsorted_coll);
     unsorted_coll.push(b'b');
@@ -571,30 +566,20 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
     unsorted_coll.push(b'a');
     encode_object_ref_into(&ObjectRef::public(cid_hi.clone()), &mut unsorted_coll);
     assert!(matches!(
-        decode_collection(&unsorted_coll, &bounds, allow),
+        decode_collection_fields(&unsorted_coll, &bounds),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let invalid_utf8_book = [
-        DRAFT_BOOK_ENTITY_TYPE,
-        DRAFT_BOOK_SCHEMA_VERSION_V1,
-        0x01,
-        0xFF,
-        0x00,
-        0x00,
-    ];
+    let invalid_utf8_book = [0x01, 0xFF, 0x00, 0x00];
     assert!(matches!(
-        decode_book(&invalid_utf8_book, &bounds, allow),
+        decode_book_fields(&invalid_utf8_book, &bounds),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
-    let mut huge_count_coll = vec![
-        DRAFT_COLLECTION_ENTITY_TYPE,
-        DRAFT_COLLECTION_SCHEMA_VERSION_V1,
-    ];
+    let mut huge_count_coll = Vec::new();
     encode_uvarint(u64::MAX, &mut huge_count_coll);
     assert!(matches!(
-        decode_collection(&huge_count_coll, &bounds, allow),
+        decode_collection_fields(&huge_count_coll, &bounds),
         Err(ObjectError::MalformedEncoding { .. })
     ));
 
@@ -603,11 +588,17 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
         max_links: 1,
         ..ObjectBounds::DRAFT_DEFAULT
     };
+    let encoded = page.encode_draft_object(WriteEncryption::None).unwrap();
     assert_eq!(
-        decode_page(&page_bytes, &tight_bounds, allow),
+        decode_page_object(
+            &encoded.public_ref(),
+            encoded.raw_bytes(),
+            &tight_bounds,
+            allow
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::DecompressedBytes,
-            actual: page_bytes.len(),
+            actual: page.payload().unwrap().len(),
             limit: 4,
         })
     );
@@ -615,13 +606,20 @@ fn entity_wire_canonicality_bounds_and_durable_policy_checks() {
     let two_book_coll = Collection::empty()
         .with_book("A", ObjectRef::public(cid_lo))
         .with_book("B", ObjectRef::public(cid_hi));
-    let two_book_bytes = encode_collection(&two_book_coll);
+    let two_book_bytes = two_book_coll
+        .encode_draft_object(WriteEncryption::None)
+        .unwrap();
     let tight_links_bounds = ObjectBounds {
         max_links: 1,
         ..ObjectBounds::DRAFT_DEFAULT
     };
     assert_eq!(
-        decode_collection(&two_book_bytes, &tight_links_bounds, allow),
+        decode_collection_object(
+            &two_book_bytes.public_ref(),
+            two_book_bytes.raw_bytes(),
+            &tight_links_bounds,
+            allow
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::LinkCount,
             actual: 2,
@@ -732,31 +730,10 @@ fn unencrypted_book_and_collection_reject_keyed_children_preserving_blind_host_b
     let mixed_book = Book::new("Mixed Book", BTreeMap::new())
         .with_page(1, public_page_ref.clone())
         .with_page(2, keyed_page_ref);
-    assert!(matches!(
+    assert_eq!(
         mixed_book.encode_draft_object(WriteEncryption::None),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        encode_book_object(
-            &mixed_book,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        ),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    let mixed_book_entity = LibraryEntity::Book(mixed_book.clone());
-    assert!(matches!(
-        encode_library_entity_object(
-            &mixed_book_entity,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        ),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
+        Err(ObjectError::KeyInPlaintext)
+    );
 
     let enc_mixed_book = mixed_book
         .encode_draft_object(WriteEncryption::DraftAeadV1 {
@@ -784,33 +761,12 @@ fn unencrypted_book_and_collection_reject_keyed_children_preserving_blind_host_b
     let mixed_coll = Collection::empty()
         .with_book("Public Book", plain_book.public_ref())
         .with_book("Mixed Book", enc_mixed_book_ref);
-    assert!(matches!(
+    assert_eq!(
         mixed_coll.encode_draft_object(WriteEncryption::None),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    assert!(matches!(
-        encode_collection_object(
-            &mixed_coll,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        ),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
-    let mixed_coll_entity = LibraryEntity::Collection(mixed_coll.clone());
-    assert!(matches!(
-        encode_library_entity_object(
-            &mixed_coll_entity,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &bounds,
-            policy,
-        ),
-        Err(ObjectError::MalformedEncoding { .. })
-    ));
+        Err(ObjectError::KeyInPlaintext)
+    );
 
-    let enc_mixed_coll = mixed_coll_entity
+    let enc_mixed_coll = mixed_coll
         .encode_draft_object(WriteEncryption::DraftAeadV1 {
             key: &k_coll,
             nonce: n_coll,
@@ -842,7 +798,7 @@ fn fixture_publish_and_read_layer_cleanly_over_generic_host_dag_apis() {
             Arc::new(ChaCha20RngSource::for_host_bytes(seed, peer_id.as_bytes()));
         let tasks = TaskGroup::new(Arc::new(NoopSpawner));
         Host::new(
-            HostConfig::new(peer_id).with_known_peers(peers),
+            workload_host_config(peer_id).with_known_peers(peers),
             HostCapabilities::new(
                 Arc::clone(&clock) as Arc<dyn Clock>,
                 rng,
@@ -864,13 +820,35 @@ fn fixture_publish_and_read_layer_cleanly_over_generic_host_dag_apis() {
     );
 
     let reader_key = ObjectKey::from_array([0x42; 32]);
-    let options = CollectionPublishOptions::keyed_with_envelope(
-        PublishAccessEnvelope::for_draft_recipients([reader_key.clone()]),
+    let options = CollectionPublishOptions::keyed(
+        oak.rng_source().crypto_stream("library-publish"),
+        Some(PublishAccessEnvelope::for_draft_recipients([
+            reader_key.clone()
+        ])),
     )
     .with_page_compression(CompressionCodec::DRAFT_V1);
 
-    let published = block_on_ready(publish_collection(&oak, &draft, &options)).unwrap();
+    let published = block_on_ready(publish_collection(&oak, &draft, options)).unwrap();
     let env_cid = published.access_envelope.as_ref().unwrap().cid.clone();
+    for (reference, kind) in [
+        (&ObjectRef::public(env_cid.clone()), "access-envelope"),
+        (&published.root_ref, "collection"),
+        (&published.book_refs["Town History"], "book"),
+        (&published.page_refs["Town History"][&7], "page"),
+    ] {
+        let raw = block_on_ready(oak.store().get_object(reference.cid())).unwrap();
+        let decoded = decode_object_with_serialization(
+            reference.cid(),
+            &raw,
+            reference.key(),
+            SerializationCodec::DRAFT_NAMESPACED_V1,
+            &ObjectBounds::DRAFT_DEFAULT,
+            FormatPolicy::AllowDraft,
+        )
+        .unwrap();
+        let (schema, _) = Schema::decode_prefix(decoded.entity_bytes()).unwrap();
+        assert_eq!(schema.entity_type, kind);
+    }
 
     let via_env = block_on_ready(read_page_via_envelope_with_cancel(
         &pine,
