@@ -994,6 +994,138 @@ fn filesystem_sizes_pair_only_eligible_reads_and_distinguish_payload_from_wire()
 }
 
 #[test]
+#[ignore = "opt-in FSX-13b composition and 256 MiB capacity boundary"]
+fn filesystem_combined_pairs_only_representable_public_trees_and_checks_faults() {
+    let run = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-experiment",
+        &["--case=combined"],
+    ));
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=combined"],
+    ));
+    let report = run.obj();
+    assert_eq!(report["workload"], local.obj()["workload"]);
+    assert_eq!(report["fixture_sha256"], local.obj()["fixture_sha256"]);
+    assert!(report["duplicate_seed_trace_check"].as_bool());
+    let requests = report["workload"].obj()["requests"].arr();
+    let controls = local.obj()["combined"].obj()["layouts"].arr();
+    assert_eq!(controls.len(), 2);
+    assert_eq!(report["layouts"].arr().len(), 2);
+    for (index, layout) in report["layouts"].arr().iter().enumerate() {
+        let layout = layout.obj();
+        let control = layout["control"].obj();
+        assert_eq!(layout["control"], controls[index]);
+        let flat = index == 0;
+        assert!(control["eligible"].as_bool());
+        assert!(control["history_independent"].as_bool());
+        let checkpoints: BTreeMap<_, _> = control["checkpoints"]
+            .arr()
+            .iter()
+            .map(|c| (c.obj()["id"].as_str(), c.obj()))
+            .collect();
+        for id in ["names-257", "parts-257"] {
+            let c = checkpoints[id];
+            if flat {
+                assert_eq!(c["status"].as_str(), "unsupported");
+                assert_eq!(c["required"].as_u64(), 257);
+                assert!(!c.contains_key("root_cid"));
+            } else {
+                assert_eq!(c["status"].as_str(), "verified");
+            }
+        }
+        for id in ["restore_16383", "undo-insert", "undo-rename", "undo-name"] {
+            assert_eq!(
+                checkpoints[id]["root_cid"],
+                checkpoints["original"]["root_cid"]
+            );
+        }
+        assert_eq!(
+            checkpoints["insert-rename"]["root_cid"],
+            checkpoints["rename-insert"]["root_cid"]
+        );
+        assert_eq!(
+            checkpoints["parts-256"]["root_cid"],
+            checkpoints["undo-part"]["root_cid"]
+        );
+        assert_eq!(
+            checkpoints["rename"]["delta"].obj()["new_unique_data_bytes"].as_u64(),
+            0
+        );
+        if !flat {
+            assert!(checkpoints["insert"]["delta"].obj()["retained_bytes"].as_u64() > 0);
+            let reel = checkpoints["parts-257"]["files"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .find(|f| f["path"].as_str() == "shelf/reel.bin")
+                .unwrap();
+            assert_eq!(reel["part_count"].as_u64(), 257);
+            assert_eq!(reel["tail_bytes"].as_u64(), 17);
+            assert!(reel["file_levels"].as_u64() >= 3);
+        }
+        for profile in ["direct", "tor"] {
+            let runs = layout["profiles"].obj()[profile].obj()["runs"].arr();
+            assert_eq!(runs.len(), 5);
+            for (seed, run) in (1000..=1004).zip(runs) {
+                assert_eq!(run.obj()["seed"].as_u64(), seed);
+                let operations = run.obj()["operations"].arr();
+                assert_eq!(operations.len(), requests.len() * 4);
+                let mut faults = Vec::new();
+                for (request, phases) in requests.iter().zip(operations.as_chunks::<4>().0) {
+                    let id = request.obj()["checkpoint"].as_str();
+                    if flat && matches!(id, "names-257" | "parts-257") {
+                        assert!(
+                            phases
+                                .iter()
+                                .all(|p| p.obj()["outcome"].as_str() == "unsupported"
+                                    && p.obj()["observation"].is_null())
+                        );
+                        continue;
+                    }
+                    let costs = |i: usize| phases[i].obj()["observation"].obj()["costs"].obj();
+                    assert!(phases[1..].iter().all(|p| p.obj()["verified"].as_bool()));
+                    assert_eq!(costs(3)["wire_bytes"].as_u64(), 0);
+                    let first = phases[0].obj();
+                    if !first["verified"].as_bool() {
+                        faults.push(first["outcome"].as_str());
+                        assert_eq!(costs(0)["useful_bytes"].as_u64(), 0);
+                        assert!(first["observation"].obj()["latency_ns"].is_null());
+                    }
+                    match first["operation"].as_str() {
+                        "corrupt_data" => {
+                            assert_eq!(costs(0)["corrupt_rejections"].as_u64(), 1);
+                            assert!(costs(0)["leaf_payload_bytes"].as_u64() > 0);
+                        }
+                        "first_listing" if id == "names-256" => {
+                            assert_eq!(
+                                costs(0)["directory_requests"].as_u64(),
+                                if flat { 1 } else { 2 }
+                            );
+                            assert_eq!(costs(0)["file_metadata_requests"].as_u64(), 0);
+                        }
+                        "page_16384" => {
+                            assert_eq!(costs(0)["data_requests"].as_u64(), u64::from(flat))
+                        }
+                        "page_16385" => assert_eq!(costs(0)["data_requests"].as_u64(), 1),
+                        "cross_boundary_range" | "large_tail" => {
+                            assert_eq!(costs(0)["data_requests"].as_u64(), 2);
+                            assert_eq!(costs(0)["useful_bytes"].as_u64(), 65536);
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(faults, ["unavailable", "unavailable", "corrupt_rejected"]);
+                assert_eq!(
+                    operations.last().unwrap().obj()["operation"].as_str(),
+                    "sequential_read"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-08 file indexes, large-file seeks and sequential reads"]
 fn filesystem_trees_pair_verified_reads_and_compare_only_representable_flat_inputs() {
     let text = run_report("filesystem-experiment", &["--case=trees", "--seeds=1000"]);

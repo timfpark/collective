@@ -27,7 +27,7 @@ pub(in crate::filesystem::corpus) struct Work {
 }
 
 impl Work {
-    fn ancestor(
+    pub(in crate::filesystem::corpus) fn ancestor(
         &mut self,
         store: &mut Objects,
         node: &impl EncodeEntity,
@@ -108,6 +108,17 @@ fn touched(cuts: &[usize], edit: &Range<usize>) -> Range<usize> {
     first..end
 }
 
+pub(in crate::filesystem::corpus) fn incremental_window(
+    cuts: &[usize],
+    edit: &Range<usize>,
+) -> Range<usize> {
+    let mut range = touched(cuts, edit);
+    // EOF may have flushed a short part, not reset the cutter. On
+    // append conservatively restart at the start of the last part.
+    range.start = range.start.min(cuts.len() - 2);
+    range
+}
+
 fn local_window(
     cuts: &[usize],
     edit: &Range<usize>,
@@ -150,7 +161,7 @@ fn local_window(
 /// Test *before* decoding it: only here do both streams have the very same
 /// remaining input, and only `at_cut` proves equal length/hash/window state.
 /// Without such a join, keep scanning to EOF and flush the remainder once.
-fn resume_cuts(
+pub(in crate::filesystem::corpus) fn resume_cuts(
     policy: Policy,
     old: &Graph,
     parts: &[FilePart],
@@ -205,11 +216,7 @@ pub(in crate::filesystem::corpus) fn rewrite(old: &Graph, pass: Pass) -> Result<
     let mut window = if local {
         local_window(&cuts, &edit, patch.len(), target)
     } else if matches!(pass, Pass::Incremental(_)) {
-        let mut range = touched(&cuts, &edit);
-        // EOF may have flushed a short part, not reset the cutter. On
-        // append conservatively restart at the start of the last part.
-        range.start = range.start.min(parts.len() - 1);
-        range
+        incremental_window(&cuts, &edit)
     } else {
         0..parts.len()
     };

@@ -20,7 +20,8 @@
   in context. Only the global right edge may end short. The
   [builder](../../src/draft/file_index/build.rs) rescans each level but
   reuses exact groups. The [seek path](../../src/draft/reader/indexed.rs)
-  visits intersecting metadata by height before using the shared data
+  accepts a path or an already verified index root from a catalog.
+  Both visit intersecting metadata by height before using the shared data
   reader. Keep the [index vectors](../../tests/draft_file_index_v0_vectors.rs)
   separate from the preview decoders.
 - The [directory codec](../../src/draft/directory.rs) shares name and
@@ -32,6 +33,8 @@
   and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)
   aligned with the [byte rules](../../../../spec/formats/draft-ordered-directory-v0.md).
   Verify each child range and repack ordered entries from the left.
+  `ReplaceFile` changes only an existing file reference and its ancestor
+  pages. It never opens file contents or turns a directory into a file.
   The [prefix codec](../../src/draft/catalog/prefix.rs) checks slots,
   counts and the full hash route before using a bucket. See the
   [routing rules](../../../../spec/formats/draft-prefix-directory-v0.md)

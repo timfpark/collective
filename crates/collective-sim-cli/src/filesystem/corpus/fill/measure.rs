@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use collective_fs::draft::file::{File, MAX_DATA_BYTES};
+use collective_fs::draft::file::{File, FilePart, MAX_DATA_BYTES};
 use collective_object::Cid;
 
 use super::super::graph::Graph;
@@ -35,19 +35,31 @@ pub(in crate::filesystem::corpus) struct Delta {
 
 impl Delta {
     pub fn between(prior: Option<&Graph>, graph: &Graph) -> Result<Self, Error> {
+        let old = prior.map(scan).transpose()?;
+        let (_, file) = scan(graph)?;
+        Ok(Self::from_parts(
+            prior,
+            graph,
+            old.iter().flat_map(|(_, file)| file.parts()),
+            file.parts(),
+        ))
+    }
+
+    pub fn from_parts<'a>(
+        prior: Option<&Graph>,
+        graph: &Graph,
+        before: impl IntoIterator<Item = &'a FilePart>,
+        after: impl IntoIterator<Item = &'a FilePart>,
+    ) -> Self {
         let mut delta = Self::default();
         let mut remaining = BTreeMap::new();
-        if let Some(old) = prior {
-            let (_, file) = scan(old)?;
-            for part in file.parts() {
-                *remaining.entry(part.child.cid().clone()).or_insert(0) += 1;
-                delta.old_parts += 1;
-                delta.old_bytes += part.length;
-            }
+        for part in before {
+            *remaining.entry(part.child.cid().clone()).or_insert(0) += 1;
+            delta.old_parts += 1;
+            delta.old_bytes += part.length;
         }
-        let (_, file) = scan(graph)?;
         let mut data = BTreeSet::new();
-        for part in file.parts() {
+        for part in after {
             let cid = part.child.cid();
             if data.insert(cid) {
                 if remaining.contains_key(cid) {
@@ -64,7 +76,7 @@ impl Delta {
                 delta.retained_bytes += part.length;
             }
         }
-        // This fixture has one multipart file; all other nodes are metadata.
+        // Other nodes (including inline files) are charged as metadata here.
         for (cid, bytes) in &graph.objects {
             if prior.is_some_and(|old| old.objects.contains_key(cid)) {
                 continue;
@@ -77,7 +89,7 @@ impl Delta {
                 delta.new_unique_metadata_bytes += bytes.len() as u64;
             }
         }
-        Ok(delta)
+        delta
     }
 
     pub(in crate::filesystem::corpus) fn json(&self) -> Json {

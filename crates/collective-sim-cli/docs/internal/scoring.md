@@ -42,7 +42,9 @@ use `paired_raw_statistics` on integer nanoseconds without setting a
 practical threshold or declaring a winner. Compare per-seed median file
 reads against the same cutter at 1 MiB or the flat file index, individual
 256-name probes against flat directories, and median edit propagation
-against each shard factor's control. Never drop a failed seed to form
+against each shard factor's control. Keep the [combined trial](../external/filesystem-experiment.md#combined-public-tree)
+separate: pair only common prefixes and random ranges with the flat
+4 KiB / 1 MiB control. Never drop a failed seed to form
 a comparison. Keep the single stress run out of inference.
 
 ## Follow a metric across milestones

@@ -9,20 +9,20 @@ use collective_fs::draft::file::FilePart;
 use collective_fs::draft::file_index::IndexEntry;
 use collective_object::Cid;
 
-use super::graph::Graph;
-use super::{Case, DATA_SEED, Error, Json, object};
+use super::graph::{Graph, Profile};
+use super::{Case, DATA_SEED, Error, Json, combined, object};
 
 #[derive(Default)]
-struct Nodes {
-    parts: BTreeMap<String, Vec<FilePart>>,
-    indexes: BTreeMap<String, Vec<Vec<IndexEntry>>>,
-    files: BTreeMap<String, Cid>,
-    directories: BTreeMap<String, Cid>,
-    pages: Vec<Cid>,
+pub(super) struct Nodes {
+    pub parts: BTreeMap<String, Vec<FilePart>>,
+    pub indexes: BTreeMap<String, Vec<Vec<IndexEntry>>>,
+    pub files: BTreeMap<String, Cid>,
+    pub directories: BTreeMap<String, Cid>,
+    pub pages: Vec<Cid>,
 }
 
 impl Nodes {
-    fn read(graph: &Graph) -> Result<Self, Error> {
+    pub fn read(graph: &Graph) -> Result<Self, Error> {
         let mut nodes = Self::default();
         if graph.profile.page_capacity().is_some() {
             let index = graph.directory(&graph.root)?;
@@ -32,9 +32,18 @@ impl Nodes {
                 .map(|e| e.child.cid().clone())
                 .collect();
         }
-        let mut pending = vec![(String::new(), graph.listing()?)];
-        while let Some((parent, directory)) = pending.pop() {
-            for entry in directory.entries() {
+        let mut pending = vec![(String::new(), graph.root.clone())];
+        while let Some((parent, reference)) = pending.pop() {
+            let entries = if graph.profile == Profile::Combined {
+                let directory = combined::Directory::load(graph, &reference)?;
+                nodes.pages.extend(directory.pages);
+                directory.entries
+            } else if parent.is_empty() {
+                graph.listing()?.entries().to_vec()
+            } else {
+                graph.directory(&reference)?.entries().to_vec()
+            };
+            for entry in entries {
                 let path = if parent.is_empty() {
                     entry.name.clone()
                 } else {
@@ -50,7 +59,7 @@ impl Nodes {
                     }
                     EntryKind::Directory => {
                         nodes.directories.insert(path.clone(), child.cid().clone());
-                        pending.push((path, graph.directory(child)?));
+                        pending.push((path, entry.child));
                     }
                 }
             }
@@ -293,10 +302,13 @@ pub(super) fn compare_with_seed(
         ("reachable_bytes_equal", Json::Bool(reachable_equal)),
         ("first_difference", difference),
     ]);
-    if case == Case::Trees
+    if matches!(case, Case::Trees | Case::Combined)
         && let Json::Object(fields) = &mut evidence
     {
         fields.insert("file_index_levels_equal".into(), Json::Bool(indexes_equal));
+        if case == Case::Combined {
+            fields.insert("directory_pages_equal".into(), Json::Bool(pages_equal));
+        }
     }
     Ok(Comparison { failure, evidence })
 }

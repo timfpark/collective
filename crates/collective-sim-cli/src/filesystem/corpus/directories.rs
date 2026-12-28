@@ -141,6 +141,7 @@ impl Probe {
                 Edit::Insert(_) => "insert",
                 Edit::Remove(_) => "delete",
                 Edit::Rename { .. } => "rename",
+                Edit::ReplaceFile { .. } => "replace_file",
             },
         }
     }

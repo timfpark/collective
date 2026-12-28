@@ -163,11 +163,22 @@ stored objects for identity and request audits, not from the editor's
 state. Only the opt-in reader sees the new schema. See the
 [paired results](../external/filesystem-trees.md).
 
+The [combined trial](../../src/filesystem/corpus/combined.rs) pairs the
+flat control with one ordered tree. The [writer](../../src/filesystem/corpus/combined/writer.rs)
+reopens the last part on append, splices the prior index and replaces
+the file reference through the catalog editor. The [reader](../../src/filesystem/corpus/combined/reader.rs)
+selects inline or indexed content by verified schema, not the oracle.
+Check the [whole logical image](../../src/filesystem/corpus/combined/measure.rs)
+even when the flat control cannot build it. See the
+[Smoke case and expected failures](../external/filesystem-experiment.md#combined-public-tree).
+
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
 out of `Session::fetch`: intersect the range with the complete ordered
 part lengths, not a nominal stride. Check the host lookups, simulated
-calls and flushed cache. Charge a shared leaf once per read.
+calls and flushed cache. For ordered proofs, select ranks from a full
+traversal. Retain the union of the listing and open paths on repeat.
+Charge a shared leaf once per read.
 The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
 priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
 and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)

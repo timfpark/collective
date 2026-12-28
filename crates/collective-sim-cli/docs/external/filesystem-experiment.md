@@ -18,8 +18,9 @@ includes the first 64 KiB, aligned, boundary-crossing, tail and seeded
 random ranges, and a full read of the original 8 MiB file. `parts` tests
 repeated data. `million` exceeds the flat directory limit.
 [`sizes`](./filesystem-sizes.md) varies chunk targets and inline cutoffs.
-[`trees`](./filesystem-trees.md) compares three file indexes. Both report
-`control` and `profiles` under each `layouts[]` entry instead of once.
+[`trees`](./filesystem-trees.md) compares three file indexes. These and
+[`combined`](#combined-public-tree) report `control` and `profiles` under
+each `layouts[]` entry instead of once.
 
 ## Pairing the observations
 
@@ -33,7 +34,7 @@ Match the inputs, selected seeds, cache and retry settings, simulator
 version and `link_profile_sha256`. Pair by profile, seed, `target_index`
 and `phase`. Never combine direct and simulated Tor. On each `broadband`
 profile one publisher holds the verified objects. The reader knows only
-that publisher. There is no background traffic or scheduled failure.
+that publisher. There is no background traffic. Only `combined` injects faults.
 Each seed runs twice, requiring identical trace fingerprints and results.
 Only the first run counts.
 
@@ -89,10 +90,57 @@ because the archive runs other requests first.
 | `after_listing` | 46.992 / 48.176 | 534.039 / 538.519 | 72 / 5,255 |
 | `repeat` | 0 / 0 | 0 / 0 | 0 / 0 |
 
+## Combined public tree
+
+Run the local history check or repeat it with five paired Smoke seeds.
+Keep the reports temporary. Neither command saves draft objects.
+
+```sh
+cargo build --locked --release -p collective-sim-cli
+target/release/collective-sim-cli filesystem-corpus \
+  --case combined --output "$TMPDIR/combined-edits.json"
+target/release/collective-sim-cli filesystem-experiment \
+  --case combined --seeds 1000..=1004 --output "$TMPDIR/combined-reads.json"
+```
+
+This checks **composition**, not the effect of any one choice or a
+production default. `layouts[0]` uses the flat 4 KiB inline, fixed 1 MiB
+control. `layouts[1]` uses [ordered directories](./directory-experiment.md)
+(32 names per leaf, fanout eight). Empty files through 16,384 bytes use
+inline `file` v3. Larger files point directly to an
+[anchored index](./filesystem-trees.md) (8–16 at every level) over
+[Gear cuts](./filesystem-corpus.md#comparing-content-defined-cuts)
+(64 KiB minimum, 256 KiB target, 1 MiB maximum, short tail allowed).
+The full versioned identifier is `control.policy`.
+
+Grow and shrink a page by one byte on each side of the cutoff. Insert
+64 bytes into `shelf/scan.bin`, rename it, undo each and try both orders.
+Reopen the original scan after all edits. Compare each history with a
+clean import **within its policy**, including all reachable bytes. The
+flat control cannot represent name 257 or part 257 (256 MiB + 17 bytes).
+These checkpoints have no control root or timing. Compare the candidate
+with the logical answers only. Returning from an unsupported parent
+requires a fresh flat import, not a measured edit.
+
+Match `combined.layouts[]` in the local report with `layouts[].control`.
+`checkpoints[].delta` counts new objects once against the parent and
+retained data by occurrence. `new_metadata_bytes` excludes inline content.
+`work` includes repeated encodes. For matched cold paths compare
+`costs.directory_requests`, `file_metadata_requests` and `data_requests`
+by target, not averages across different supported inputs.
+
+`workload.failure_schedule` withholds the last page of a gap proof and
+the named file root, then corrupts the last data reply of a range.
+These three separate `one_shot` failures must be `unavailable`,
+`unavailable` and `corrupt_rejected`, never absence or partial success.
+The independent browsing session gets intact bytes. Every retained
+`repeat` must verify without traffic.
+
 ## Full and protected runs
 
 To collect evidence for a layout decision, freeze the [sizes](./filesystem-sizes.md),
-[trees](./filesystem-trees.md), [directory](./directory-experiment.md) and
+[trees](./filesystem-trees.md), [combined](#combined-public-tree),
+[directory](./directory-experiment.md) and
 [single-factor shard](./filesystem-shards.md) trials together. This does
 not choose a winner or enable sharding. Use a clean, committed checkout
 and unused output paths:
@@ -119,7 +167,7 @@ target/release/collective-sim-cli filesystem-experiment holdout \
   Smoke, Full and Holdout suites against their own floors. `--jobs`
   applies only to those suites, including `dual` where defined.
 - `holdout` (`90000..=90019`) and `holdout_unseen` are separate. For
-  each network seed `s`, sizes and trees use `2*s` for generated data
+  each network seed `s`, sizes, trees and combined use `2*s` for generated data
   and `2*s+1` for requests. Both must fit in `u64` without reusing an
   earlier corpus draw. Every layout and both broadband profiles share
   the draw. Catalogs, shard fixtures and edit scripts stay fixed.
@@ -128,7 +176,7 @@ target/release/collective-sim-cli filesystem-experiment holdout \
   **one diagnostic**, on the lowest seed in each batch. No paired
   statistics for it. `--raw-dir` is optional; it saves temporary
   `filesystem-<seed_set_id>-<trial>-<seed>.json` observations, not
-  objects. Budget for 161 reports per batch (128 MiB limit per report).
+  objects. Budget for 181 reports per batch (128 MiB limit per report).
   No file is overwritten. Discard raw reports after inspection.
 
 Match the recorded build, profile hashes and `trials.<name>.runs[]`

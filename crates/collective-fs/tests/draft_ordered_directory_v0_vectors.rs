@@ -156,6 +156,35 @@ fn multilevel_cursor_and_point_proofs_do_not_open_values_or_skip_gaps() {
 }
 
 #[test]
+fn replacing_a_file_requires_an_existing_file_and_preserves_the_old_catalog() {
+    let mut entries = rows(33);
+    entries[32].kind = EntryKind::Directory;
+    entries[32].child = ObjectRef::public(Cid::from_draft_sha256(b"subdirectory"));
+    let batch = Layout::Ordered.encode(entries.clone(), DRAFT).unwrap();
+    let root = batch.last().unwrap().public_ref();
+    let store: Store = batch.into_iter().map(|o| o.into_parts()).collect();
+    let child = ObjectRef::public(Cid::from_draft_sha256(b"replacement"));
+    let replace = |name: &str| Edit::ReplaceFile {
+        name: name.into(),
+        child: child.clone(),
+    };
+    let mut read = reader(&store, &root);
+    assert!(matches!(
+        ready(read.edit("", replace("missing"))),
+        Err(ReadError::NameAbsent { .. })
+    ));
+    assert!(matches!(
+        ready(read.edit("", replace("N0032"))),
+        Err(ReadError::WrongKind { .. })
+    ));
+    let changed = ready(read.edit("", replace("N0000"))).unwrap();
+    assert_eq!(ready(listing(&store, &root)).unwrap(), entries);
+    entries[0].child = child;
+    let clean = Layout::Ordered.encode(entries, DRAFT).unwrap();
+    assert_eq!(changed.last().unwrap().cid(), clean.last().unwrap().cid());
+}
+
+#[test]
 fn invalid_requests_and_cross_page_conflicts_do_not_create_new_editions() {
     let mut entries = rows(65);
     let batch = Layout::Ordered.encode(entries.clone(), DRAFT).unwrap();

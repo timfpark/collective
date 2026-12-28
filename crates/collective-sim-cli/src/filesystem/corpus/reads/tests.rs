@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::corpus::chunks::{Algorithm, Policy};
+use crate::filesystem::corpus::graph::Profile;
 use crate::filesystem::corpus::{Case, Origin, PUBLISHER_BUDGET, Source, Workload, flat, ready};
 use crate::json::JsonValue as Json;
 use collective_fs::draft::file::FileSchema;
@@ -12,7 +13,7 @@ fn plan(origin: Origin) -> Plan {
     workload.add("test", origin).unwrap();
     workload.schedule(Case::Quick).unwrap();
     let control = ready(flat::check(Case::Quick, &workload)).unwrap();
-    Plan::new(workload.requests, control.graphs).unwrap()
+    Plan::new(Case::Quick, workload.requests, control.graphs).unwrap()
 }
 
 fn simulate(sim: &mut Simulator, plan: &Arc<Plan>) -> Result<Run, Error> {
@@ -58,7 +59,7 @@ fn sizing_counts_real_intersecting_leaves_not_target_strides_or_siblings() {
         let policy = Policy::new(algorithm, WINDOW, target, MIB).unwrap();
         let profile = Profile::Sizes(policy, FileSchema::V1);
         let graph = profile.import(w.checkpoints[0].image.entries()).unwrap();
-        let plan = Arc::new(Plan::new(requests.clone(), vec![Some(graph)]).unwrap());
+        let plan = Arc::new(Plan::new(Case::Sizes, requests.clone(), vec![Some(graph)]).unwrap());
         let run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
         let read = &run.visits[1];
         for (sample, metadata) in [
@@ -100,7 +101,7 @@ fn a_cutoff_changes_the_fetch_not_the_name_or_verified_content() {
     for (schema, inline) in [(FileSchema::V1, 0), (FileSchema::Inline16KiB, 4097)] {
         let profile = Profile::Sizes(policy, schema);
         let graph = profile.import(w.checkpoints[0].image.entries()).unwrap();
-        let plan = Arc::new(Plan::new(w.requests.clone(), vec![Some(graph)]).unwrap());
+        let plan = Arc::new(Plan::new(Case::Sizes, w.requests.clone(), vec![Some(graph)]).unwrap());
         let run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
         let lookup = run.visits[1].one_shot.as_ref().unwrap();
         assert_eq!(lookup.remote_body_bytes, inline);
@@ -128,7 +129,7 @@ fn a_lost_attempt_and_a_corrupt_last_part_both_cost_wire_but_only_one_page_compl
     workload.schedule(Case::Quick).unwrap();
     workload.requests.reverse(); // Fault the open, not the listing.
     let control = ready(flat::check(Case::Quick, &workload)).unwrap();
-    let plan = Arc::new(Plan::new(workload.requests, control.graphs).unwrap());
+    let plan = Arc::new(Plan::new(Case::Quick, workload.requests, control.graphs).unwrap());
     let mut sim = Simulator::with_seed(1000);
     sim.inject_next_fault(None, None, Some(OP_GET_OBJECT), SimFaultAction::SilentDrop);
     let retried = simulate(&mut sim, &plan).unwrap();

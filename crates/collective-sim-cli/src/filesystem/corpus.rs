@@ -3,6 +3,7 @@
 
 pub(crate) mod benchmark;
 mod chunks;
+mod combined;
 pub(crate) mod directories;
 mod fill;
 mod flat;
@@ -69,6 +70,7 @@ pub(crate) enum Case {
     Hybrid,
     Sizes,
     Trees,
+    Combined,
 }
 
 impl Case {
@@ -84,6 +86,7 @@ impl Case {
             Self::Hybrid => "hybrid",
             Self::Sizes => "sizes",
             Self::Trees => "trees",
+            Self::Combined => "combined",
         }
     }
 }
@@ -118,6 +121,13 @@ struct Request {
     path: String,
     op: Op,
     expected: Answer,
+    fault: Option<Fault>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    Missing,
+    Corrupt,
 }
 
 #[derive(Default)]
@@ -132,7 +142,9 @@ impl Workload {
         let image = match &origin {
             Origin::Import(inputs) => Image::import_with_seed(inputs, self.draw.data)?,
             Origin::Catalog(count) => Image::Catalog(*count),
-            Origin::Change(parent, edit) => self.checkpoints[*parent].image.edit(*edit)?,
+            Origin::Change(parent, edit) => self.checkpoints[*parent]
+                .image
+                .edit_with_seed(*edit, self.draw.data)?,
         };
         let inventory = image.inventory();
         // Neither matching hashes nor matching file lists establish equality.
@@ -241,6 +253,7 @@ impl Workload {
             Case::Hybrid => hybrid::populate(&mut w)?,
             Case::Sizes => sizes::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
+            Case::Combined => combined::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -248,6 +261,9 @@ impl Workload {
 
     fn schedule(&mut self, case: Case) -> Result<(), Error> {
         let mut rng = ChaCha20Rng::from_seed_u64(self.draw.request);
+        if case == Case::Combined {
+            return combined::schedule(self, &mut rng);
+        }
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
             let mut ask = |path: &str, op: Op| -> Result<(), Error> {
                 let expected = checkpoint.image.answer(path, &op)?;
@@ -256,6 +272,7 @@ impl Workload {
                     path: path.into(),
                     op,
                     expected,
+                    fault: None,
                 });
                 Ok(())
             };
@@ -329,6 +346,7 @@ impl Workload {
                 path: path.clone(),
                 op: Op::Read,
                 expected: original.image.answer(path, &Op::Read)?,
+                fault: None,
             });
         }
         Ok(())
@@ -369,6 +387,18 @@ impl Workload {
                 ("expected", r.expected.json()),
             ])
         });
+        let faults = self.requests.iter().enumerate().filter_map(|(i, r)| {
+            let fault = match r.fault? {
+                Fault::Missing => "not_found",
+                Fault::Corrupt => "corrupt_bytes",
+            };
+            Some(object([
+                ("target_index", Json::uint(i as u64)),
+                ("phase", Json::string("one_shot")),
+                ("object", Json::string("last_required")),
+                ("fault", Json::string(fault)),
+            ]))
+        });
         object([
             ("corpus", Json::string(VERSION)),
             ("case", Json::string(case.name())),
@@ -385,7 +415,7 @@ impl Workload {
                     ("reader", Json::uint(READER_BUDGET)),
                 ]),
             ),
-            ("failure_schedule", Json::Array(vec![])),
+            ("failure_schedule", Json::Array(faults.collect())),
             ("checkpoints", Json::Array(checkpoints.collect())),
             ("requests", Json::Array(requests.collect())),
         ])
@@ -450,6 +480,7 @@ impl Corpus {
         let inputs = workload.json(case);
         let fingerprint = hash(&inputs)?;
         let controls = match case {
+            Case::Combined => ready(combined::check(&workload))?,
             Case::Trees => ready(trees::check(&workload))?,
             Case::Sizes => ready(sizes::check(&workload))?,
             _ => vec![ready(flat::check(case, &workload))?],
@@ -485,6 +516,10 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::Hybrid => ("rechunking", ready(hybrid::check(&workload))?),
         Case::Sizes => ("file_sizes", layout_report(ready(sizes::check(&workload))?)),
         Case::Trees => ("file_trees", layout_report(ready(trees::check(&workload))?)),
+        Case::Combined => (
+            "combined",
+            layout_report(ready(combined::check(&workload))?),
+        ),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };
     if let Some(path) = output {

@@ -36,6 +36,8 @@ cutoffs and chunk targets. The [file index comparison](./docs/external/filesyste
 keeps the data leaves fixed across layouts. The
 [directory experiment](./docs/external/directory-experiment.md) compares
 flat, ordered and hash-prefix catalogs without opening any files. The
+[combined case](./docs/external/filesystem-experiment.md#combined-public-tree)
+checks ordered directories with both inline and indexed files. The
 [filesystem shard experiment](./docs/external/filesystem-shards.md) measures
 how many bytes and how much time it takes to preserve those edits. A
 separate [local benchmark](./docs/external/filesystem-benchmark.md) checks

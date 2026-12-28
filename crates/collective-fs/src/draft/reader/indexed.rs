@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::ops::Range;
 
-use collective_object::{Cid, ObjectError};
+use collective_object::{Cid, ObjectError, ObjectRef};
 
 use super::{EntryKind, FilePart, ReadError, Reader};
 use crate::EntityError;
@@ -60,6 +60,18 @@ where
                 IndexNode::decode_root(r, raw, grouping, policy)
             })
             .await?;
+        self.read_indexed_root(reference, root, range).await
+    }
+
+    /// Read from a root already verified by [`IndexNode::decode_root`], including
+    /// one reached through an experimental catalog. Supply the same reference
+    /// for error attribution. The root itself is not fetched again.
+    pub async fn read_indexed_root(
+        &mut self,
+        reference: &ObjectRef,
+        root: IndexNode,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
         let length = root.byte_len();
         let range = range.unwrap_or(0..length);
         if range.start > range.end || range.end > length {

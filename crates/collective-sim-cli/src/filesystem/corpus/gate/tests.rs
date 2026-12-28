@@ -4,7 +4,7 @@ use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
 use super::*;
 use crate::cli::{CliCommand, parse_cli_args};
-use crate::filesystem::corpus::{Answer, Op, Origin, SCAN, Source, WINDOW};
+use crate::filesystem::corpus::{Answer, Edit, Op, Origin, SCAN, Source, WINDOW};
 
 fn map(value: &Json) -> &BTreeMap<String, Json> {
     value.as_object().unwrap()
@@ -49,7 +49,7 @@ fn only_the_explicit_gate_accepts_complete_disjoint_draws() {
     assert_eq!(Batch::Unseen(&extra).selected(stress), [30000]);
     for batch in [Batch::Full, Batch::Locked, Batch::Unseen(&extra)] {
         assert_eq!(batch.selected(stress).len(), 1);
-        assert_eq!(batch.raw_names().collect::<BTreeSet<_>>().len(), 8 * 20 + 1);
+        assert_eq!(batch.raw_names().collect::<BTreeSet<_>>().len(), 9 * 20 + 1);
     }
     for args in [
         &["full", "--seeds=10000", "--output=a"][..],
@@ -64,6 +64,7 @@ fn only_the_explicit_gate_accepts_complete_disjoint_draws() {
         ],
         &["--case=sizes", "--seeds=10000"],
         &["--case=trees", "--seeds=90000"],
+        &["--case=combined", "--seeds=10000"],
     ] {
         assert!(parse_cli_args(["filesystem-experiment"].iter().chain(args).copied()).is_err());
     }
@@ -89,6 +90,16 @@ fn miniature(case: Case, draw: Draw) -> Result<Workload, Error> {
                 Origin::Import(vec![("shelf/scan.bin", Source::Binary(2 * WINDOW))]),
             )?;
         }
+        Case::Combined => {
+            let shelf = w.add("folder", Origin::Import(vec![("shelf", Source::Directory)]))?;
+            w.add(
+                "original",
+                Origin::Change(
+                    shelf,
+                    Edit::Create("shelf/scan.bin", Source::Binary(2 * WINDOW)),
+                ),
+            )?;
+        }
         Case::Quick => {
             w.add("names-256", Origin::Catalog(256))?;
         }
@@ -112,7 +123,7 @@ fn paired_file_inputs_drive_the_actual_content_offsets_and_report_hashes() {
     let dir = tempfile::tempdir().unwrap();
     let seeds = [37, 29];
     let batch = Batch::Unseen(&seeds);
-    for case in [Case::Sizes, Case::Trees] {
+    for case in [Case::Sizes, Case::Trees, Case::Combined] {
         let trial = Trial::Files(case);
         let full = Batch::Full.draw(trial, 10000).unwrap();
         assert_eq!((full.data, full.request), (205, 285));
@@ -146,7 +157,7 @@ fn paired_file_inputs_drive_the_actual_content_offsets_and_report_hashes() {
             );
             let mut bytes = vec![
                 0;
-                if case == Case::Trees {
+                if case != Case::Sizes {
                     2 * WINDOW
                 } else {
                     1025
@@ -159,11 +170,22 @@ fn paired_file_inputs_drive_the_actual_content_offsets_and_report_hashes() {
                     .iter()
                     .any(|r| map(r)["expected"] == expected)
             );
-            if case == Case::Trees {
+            if case != Case::Sizes {
                 let start = ChaCha20Rng::from_seed_u64(2 * seed + 1).gen_range_usize(0, WINDOW + 1);
                 assert!(array(requests).iter().any(
                     |r| map(r)["op"] == Op::Range(start..start + WINDOW, "random_range").json()
                 ));
+            }
+            if case == Case::Combined {
+                let failures = array(&map(row)["failures"]);
+                assert_eq!(failures.len(), 3 * 2 * 2);
+                for outcome in ["unavailable", "corrupt_rejected"] {
+                    assert!(
+                        failures
+                            .iter()
+                            .any(|f| map(f)["outcome"] == Json::string(outcome))
+                    );
+                }
             }
         }
         let profiles = map(&map(&result)["profiles"]);

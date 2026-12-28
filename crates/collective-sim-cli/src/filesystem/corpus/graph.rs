@@ -19,7 +19,7 @@ use collective_object::{
 use collective_storage::LocalStoreError;
 use sha2::{Digest, Sha256};
 
-use super::{Answer, Edit, Error, Node, Op, chunks, flat, trees};
+use super::{Answer, Edit, Error, Node, Op, chunks, combined, flat, trees};
 use crate::filesystem::DRAFT;
 
 pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
@@ -36,6 +36,7 @@ pub(super) enum Profile {
     Chunks(chunks::Policy),
     Sizes(chunks::Policy, FileSchema),
     Trees(Option<Grouping>),
+    Combined,
 }
 
 impl Profile {
@@ -54,6 +55,7 @@ impl Profile {
             Self::Trees(Some(Grouping::Anchored)) => {
                 "public-file-index-anchored8-16-64kib-v1".into()
             }
+            Self::Combined => "public-ordered32x8-file-v3-inline16384-index-v1-anchored8-16-fastcdc-gear-65536-262144-1048576-v1".into(),
         }
     }
 
@@ -63,6 +65,7 @@ impl Profile {
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
+            Self::Combined => combined::GEAR.target(),
             _ => pages::TARGET,
         }
     }
@@ -70,6 +73,7 @@ impl Profile {
     pub fn file_schema(self) -> FileSchema {
         match self {
             Self::Sizes(_, schema) => schema,
+            Self::Combined => FileSchema::Inline16KiB,
             _ => FileSchema::V1,
         }
     }
@@ -77,6 +81,7 @@ impl Profile {
     pub fn chunk_policy(self) -> Option<chunks::Policy> {
         match self {
             Self::Chunks(policy) | Self::Sizes(policy, _) => Some(policy),
+            Self::Combined => Some(combined::GEAR),
             _ => None,
         }
     }
@@ -103,6 +108,9 @@ impl Profile {
         }
         if matches!(self, Self::Trees(_)) {
             return Err("tree comparisons require the shared ordered leaf input".into());
+        }
+        if self == Self::Combined {
+            return Err("combined imports require the ordered catalog writer".into());
         }
         let mut store = Objects::new();
         let entries = rows
@@ -178,6 +186,11 @@ pub(super) struct Graph<P = Profile> {
     pub profile: P,
     pub root: ObjectRef,
     pub objects: Objects,
+}
+
+pub(super) enum FileRoot {
+    File(File),
+    Index(IndexNode),
 }
 
 /// Reconstruct the ordered occurrences from stored bytes, not the editor's
@@ -284,23 +297,32 @@ impl Graph {
     }
 
     pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {
-        if let Profile::Trees(Some(grouping)) = self.profile {
-            let root = IndexNode::decode_root(reference, self.raw(reference)?, grouping, DRAFT)?;
-            let mut layout = FileLayout {
-                length: root.byte_len(),
-                levels: vec![Vec::new(); usize::from(root.height() - 1)],
-                ..FileLayout::default()
-            };
-            layout.visit(self, root)?;
-            Ok(layout)
-        } else {
-            let file = self.file(reference)?;
-            Ok(FileLayout {
+        let root = match self.profile {
+            Profile::Combined => FileRoot::decode_combined(reference, self.raw(reference)?)?,
+            Profile::Trees(Some(grouping)) => FileRoot::Index(IndexNode::decode_root(
+                reference,
+                self.raw(reference)?,
+                grouping,
+                DRAFT,
+            )?),
+            _ => FileRoot::File(self.file(reference)?),
+        };
+        match root {
+            FileRoot::Index(root) => {
+                let mut layout = FileLayout {
+                    length: root.byte_len(),
+                    levels: vec![Vec::new(); usize::from(root.height() - 1)],
+                    ..FileLayout::default()
+                };
+                layout.visit(self, root)?;
+                Ok(layout)
+            }
+            FileRoot::File(file) => Ok(FileLayout {
                 length: file.byte_len(),
                 inline_bytes: file.inline_bytes().map_or(0, <[u8]>::len),
                 parts: file.parts().to_vec(),
                 levels: Vec::new(),
-            })
+            }),
         }
     }
 
@@ -403,6 +425,15 @@ impl Graph {
     }
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
+        if self.profile == Profile::Combined {
+            return combined::answer(self.root.clone(), path, op, async |cid| {
+                self.objects
+                    .get(cid)
+                    .cloned()
+                    .ok_or(LocalStoreError::UnavailableLocally)
+            })
+            .await;
+        }
         let mut reader = self.reader(path)?;
         if matches!(self.profile, Profile::Trees(_) | Profile::Sizes(..)) {
             return reader_answer(&mut reader, self.profile, path, op).await;
