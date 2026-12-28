@@ -1,5 +1,5 @@
 //! Read-only, local input for the public draft preview (ADRs 0018 and 0019).
-//! Only a completed capture leaves this module, never a live filesystem handle.
+//! Only a completed capture reaches session code, never a live filesystem handle.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -84,7 +84,7 @@ pub(crate) fn build(inputs: &Entries) -> io::Result<Snapshot> {
     Ok(snapshot)
 }
 
-fn open_root(path: &Path) -> io::Result<File> {
+pub(crate) fn open_root(path: &Path) -> io::Result<File> {
     // Reject links in the caller's path too, including before a trailing slash.
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     #[cfg(target_os = "linux")]
@@ -100,7 +100,8 @@ fn open_root(path: &Path) -> io::Result<File> {
     Ok(root.into())
 }
 
-fn open_child(parent: &File, name: &str, kind: FileType) -> io::Result<File> {
+/// `name` must be one validated component, never a path.
+pub(crate) fn open_child(parent: &File, name: &str, kind: FileType) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let flags = match kind {
         FileType::Directory => flags | OFlags::DIRECTORY,

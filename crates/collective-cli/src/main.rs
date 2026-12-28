@@ -7,6 +7,8 @@ pub mod import;
 pub mod link;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod working_folder;
 
 use std::env;
 use std::ffi::OsString;
