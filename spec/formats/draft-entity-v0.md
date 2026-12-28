@@ -27,6 +27,8 @@ namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
   [`commit` v1](./draft-namespaced-commit-v0.md),
   [`history-index` v1](./draft-namespaced-history-index-v0.md) and
   [`access-envelope` v1](./draft-namespaced-access-envelope-v0.md).
+  The opt-in [library fixtures](./draft-namespaced-library-v0.md) use a
+  separate application namespace, `ed9d3adb-e0e5-496f-a443-bbbeb834887c`.
 - `entity_type` is 1 to 64 ASCII bytes matching `[a-z][a-z0-9-]*` in
   full. Do not normalize or fold case. Check the length against both
   the limit and the remaining bytes before slicing or allocating.

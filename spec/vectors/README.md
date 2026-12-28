@@ -12,6 +12,7 @@ crates and independent decoders verify against these vectors
 | --- | --- | --- |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for CIDs, envelopes, codecs, `ObjectRef`, and `AccessEnvelope` |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
+| [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public, keyed and mixed library paths, one-byte controls, repeated pages, mentions and exact dispatch errors |
 | [`draft-file-v0/`](./draft-file-v0/README.md) | [`draft-file-v0.md`](../formats/draft-file-v0.md) | Inline and referenced files, repeated data, size limits, malformed fields and link mismatches |
 | [`draft-file-cutoffs-v0/`](./draft-file-cutoffs-v0/README.md) | [`draft-file-cutoffs-v0.md`](../formats/draft-file-cutoffs-v0.md) | Experimental form transitions, invalid lengths and missing links |
 | [`draft-file-index-v0/`](./draft-file-index-v0/README.md) | [`draft-file-index-v0.md`](../formats/draft-file-index-v0.md) | Experimental file tree heights, cuts, repetitions, malformed nodes and parent disagreements |
@@ -29,7 +30,8 @@ crates and independent decoders verify against these vectors
 
 ## Status
 
-`draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-file-cutoffs-v0`,
+`draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
+`draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
 `draft-prefix-directory-v0`, `draft-commit-v0`,
 `draft-namespaced-commit-v0`, `draft-namespaced-history-index-v0`,

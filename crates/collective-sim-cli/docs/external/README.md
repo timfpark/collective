@@ -49,6 +49,8 @@ ledger, see [`record` and `history`](./milestones.md).
 
 These commands produce separate reports, never inputs to `compare`:
 
+- [`library-replay`](#replay-the-library-fixtures) reopens the same book
+  across original, namespaced and mixed draft layouts.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
@@ -93,6 +95,28 @@ These commands produce separate reports, never inputs to `compare`:
   Add `--pipeline` to compare two concurrent providers on the same inputs.
 - [`recovery-experiment`](./recovery-experiments.md) compares full-copy
   and hybrid storage on fixed cuts.
+
+## Replay the library fixtures
+
+```sh
+cargo run --locked -q -p collective-sim-cli -- library-replay \
+  --seeds 1000 --output "$TMPDIR/library.json"
+```
+
+The reader verifies pages 7, 8 and 9 of *Town History* from four
+[fixed citations](../../../../spec/vectors/draft-namespaced-library-v0/README.md).
+`legacy` uses the original one-byte tags. `public` and `keyed` use the
+[library namespace](../../../../spec/formats/draft-namespaced-library-v0.md).
+`mixed` opens an original catalog, a namespaced book and pages in both
+layouts. The keys are public test inputs, not protection for real data.
+
+Omit `--seeds` for all five seeds (`1000..=1004`). Each runs twice on
+both direct and simulated Tor broadband links. A content, path or trace
+disagreement fails the command. Stdout shows the root content identifiers
+(CIDs). The optional `library_replay` JSON lists each run's profile,
+profile hash, seed, trace fingerprint and `paths` by case. Each path gives
+the verified catalog, book and three page CIDs in reading order, including
+the repeat. No scenario or scorecard command switches to this layout.
 
 ## Exit codes
 

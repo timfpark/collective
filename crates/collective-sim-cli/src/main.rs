@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
+//!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
@@ -47,6 +47,8 @@
 //!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
 //!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
 //!   DAG APIs.
+//! - `library_replay`: opt-in reads across original and namespaced fixture layouts.
+//! - `read_sim`: host and profile setup shared by supplemental read fixtures.
 //! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
 //!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit
 //!   integer counters.
@@ -85,7 +87,9 @@ mod fixture;
 #[cfg(test)]
 mod fixture_tests;
 mod json;
+mod library_replay;
 mod milestone;
+mod read_sim;
 mod reconnect;
 mod recovery;
 mod runner;
@@ -123,6 +127,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::Smoke(args)) => execute_smoke(&args),
         Ok(CliCommand::Full(args)) => execute_full(&args),
         Ok(CliCommand::Holdout(args)) => execute_holdout(&args),
+        Ok(CliCommand::LibraryReplay { seeds, output }) => {
+            finish_experiment(library_replay::execute(&seeds, output.as_deref()))
+        }
         Ok(CliCommand::FilesystemRead { seeds, output }) => {
             finish_experiment(filesystem::execute(&seeds, output.as_deref()))
         }

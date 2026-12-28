@@ -33,8 +33,11 @@ the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-host
 - **Serialization:** The original generic readers require `draft-canonical-v1`.
   For [namespaced entities](../../../../spec/formats/draft-entity-v0.md),
   use `encode_object_with_serialization` and `decode_object_with_serialization`
-  with `DRAFT_NAMESPACED_V1`. [`Schema`](../../src/entity.rs) reads and
-  writes the prefix. Applications own field codecs and decoder selection.
+  with `DRAFT_NAMESPACED_V1`. A reader supporting both layouts can pass
+  its list to `decode_object_with_serializations` and dispatch on the
+  checked header. [`Schema`](../../src/entity.rs) reads and writes the
+  prefix. Match the full identity or return `schema.unsupported(cid)`
+  without inspecting the fields.
 - **Errors:** Use [`ObjectError::fault_attribution`](../../src/error.rs) to
   distinguish invalid peer bytes from an unverifiable CID or a failure after
   verification, such as a missing key.

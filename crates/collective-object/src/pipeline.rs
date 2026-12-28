@@ -465,9 +465,10 @@ pub fn decode_object_with_serialization(
     )
 }
 
-/// Readers supporting multiple layouts must dispatch on the checked header,
-/// never retry decoding after a failure.
-pub(crate) fn decode_object_with_serializations(
+/// Like [`decode_object_with_serialization`], but accept any serialization
+/// in `supported` at step 3. Dispatch on the returned object's checked
+/// [`DecodedObject::codec_header`], never by retrying a failed decode.
+pub fn decode_object_with_serializations(
     expected_cid: &Cid,
     raw_bytes: &[u8],
     key: Option<&ObjectKey>,

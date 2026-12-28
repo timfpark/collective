@@ -140,7 +140,9 @@ impl<'a> Schema<'a> {
         Ok(fields)
     }
 
-    pub(crate) fn unsupported(self, cid: &Cid) -> ObjectError {
+    /// Report the full verified identity when no application decoder matches.
+    #[must_use]
+    pub fn unsupported(self, cid: &Cid) -> ObjectError {
         ObjectError::UnsupportedSchema(Box::new(UnsupportedSchema {
             cid: cid.clone(),
             namespace_uuid: self.namespace_uuid,
