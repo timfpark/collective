@@ -126,12 +126,12 @@ pub use commit::{
     AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitHistoryEntry,
     CommitHistoryWalk, CommitLoader, CommitOptions, CommitParentRef, CommitReadOutcome,
     DEFAULT_MAX_HISTORY_INDEX_WALK_PAGES, DEFAULT_MAX_HISTORY_WALK_COMMITS, EnrollmentError,
-    EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome, FnCommitLoader, HistoryIndex,
-    HistoryIndexOptions, HistoryIndexPageEntry, HistoryIndexReadOutcome, HistoryIndexWalk,
-    HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions, LOCAL_COMMITS_NAMESPACE,
-    LoadedCommit, PendingLocalCommitTip, PublishedCommit, PublishedHistoryIndex,
-    PublishedHistoryIndexChain, StoppedParentCommit, UnauthorizedHistoryAction,
-    walk_commit_history_with_loader,
+    EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome, FnCommitLoader, HistoryFormat,
+    HistoryIndex, HistoryIndexOptions, HistoryIndexPageEntry, HistoryIndexReadOutcome,
+    HistoryIndexWalk, HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions,
+    LOCAL_COMMITS_NAMESPACE, LoadedCommit, PendingLocalCommitTip, PublishedCommit,
+    PublishedHistoryIndex, PublishedHistoryIndexChain, StoppedParentCommit,
+    UnauthorizedHistoryAction, walk_commit_history_with_loader,
 };
 pub use dag::{
     DAG_NODE_TAG_BRANCH, DAG_NODE_TAG_LEAF, DRAFT_DAG_NODE_ENTITY_TYPE,

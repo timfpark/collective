@@ -33,23 +33,23 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CompressionCodec, DecodedObject, EncodedObject, ObjectError, ObjectRef, decode_commit,
-    decode_commit_object_for_parent_ref, decode_object_for_ref, encode_commit_object,
-    verify_commit_codec, verify_commit_links,
+    Cid, CompressionCodec, DecodedObject, EncodedObject, ObjectError, ObjectKey, ObjectRef,
+    encode_commit_object,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::{LocalStoreError, MetadataNamespace};
 
 use crate::host::{
-    AccessGrantResolver, DagTraversalError, Host, MetadataMutation, ObjectEncryption,
-    PublishAccessEnvelope, PublishError, PublishedAccessEnvelope, ReadCancel, ReadError, ReadState,
-    ReadTelemetry, StepError, dedup_cids, map_local_publish_decode_error, push_unique_object,
-    sum_object_bytes,
+    AccessGrantResolver, Host, MetadataMutation, ObjectEncryption, PublishAccessEnvelope,
+    PublishError, PublishedAccessEnvelope, RawSource, ReadCancel, ReadError, ReadState,
+    ReadTelemetry, dedup_cids, map_local_decode_error, map_local_publish_decode_error,
+    push_unique_object, sum_object_bytes,
 };
 use crate::peer::validate_cid_verifiable;
 
 pub use collective_object::{
-    AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryIndex,
+    AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryFormat,
+    HistoryIndex,
 };
 pub use enrollment::{
     EnrollmentError, EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome,
@@ -442,6 +442,9 @@ impl Host {
         compression: CompressionCodec,
         encryption: ObjectEncryption,
     ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
+        self.config
+            .history_format
+            .check_supported(commit.format())?;
         self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
             encode_commit_object(
                 commit,
@@ -535,13 +538,15 @@ impl Host {
             Either::First(()) => return Err(PublishError::ShutDown),
             Either::Second(res) => res?,
         };
-        decode_object_for_ref(
-            commit.data_root(),
-            &existing_root_bytes,
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(map_local_publish_decode_error)?;
+        self.config
+            .history_format
+            .decode_data_root(
+                commit.data_root(),
+                &existing_root_bytes,
+                &self.config.bounds,
+                self.config.policy,
+            )
+            .map_err(map_local_publish_decode_error)?;
 
         // If any CommitParentRef::Keyed parent is locally retained, verify it
         // immediately so keyed-to-plaintext downgrades or mismatched keys are
@@ -561,14 +566,8 @@ impl Host {
             };
             match lookup {
                 Ok(parent_raw) => {
-                    decode_commit_object_for_parent_ref(
-                        parent,
-                        &parent_raw,
-                        &self.config.bounds,
-                        &self.config.commit_bounds,
-                        self.config.policy,
-                    )
-                    .map_err(map_local_publish_decode_error)?;
+                    self.decode_commit_bytes(parent.cid(), &parent_raw, parent.key())
+                        .map_err(map_local_publish_decode_error)?;
                 }
                 Err(LocalStoreError::UnavailableLocally) => {}
                 Err(err) => return Err(PublishError::LocalStore(err)),
@@ -656,7 +655,8 @@ impl Host {
         if self.is_shut_down() {
             return Err(PublishError::ShutDown);
         }
-        let commit = Commit::new(
+        let commit = Commit::new_with_format(
+            self.config.history_format,
             data_root,
             parents,
             None,
@@ -703,7 +703,8 @@ impl Host {
             .into_iter()
             .map(CommitParentRef::bare)
             .collect();
-        let commit = Commit::new(
+        let commit = Commit::new_with_format(
+            self.config.history_format,
             reencrypted_data_root,
             parents,
             committed_at,
@@ -919,31 +920,8 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<CommitReadOutcome, ReadError> {
-        let bounds = self.config.bounds;
-        let commit_bounds = self.config.commit_bounds;
-        let policy = self.config.policy;
-        let mut step = |_depth: usize, _ref: &ObjectRef, decoded: DecodedObject| {
-            let encrypted = decoded.codec_header().is_encrypted();
-            let commit = decode_commit(decoded.entity_bytes(), &bounds, &commit_bounds, policy)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            verify_commit_codec(&decoded.codec_header(), &commit)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            verify_commit_links(decoded.envelope(), &commit)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            Ok((encrypted, commit))
-        };
-        let (encrypted, commit) = match self
-            .resolve_and_run_step(0, reference, cancel, state, &mut step)
-            .await
-        {
-            Ok(out) => out,
-            Err(
-                DagTraversalError::Read { source, .. } | DagTraversalError::AccessEnvelope(source),
-            ) => {
-                return Err(source);
-            }
-            Err(DagTraversalError::Callback { error, .. }) => match error {},
-        };
+        let LoadedCommit { encrypted, commit } =
+            self.load_commit(reference, true, cancel, state).await?;
         self.flush_cached_reads(reference.cid(), cancel, state)
             .await?;
         if cancel.is_cancelled() {
@@ -958,5 +936,110 @@ impl Host {
             envelope_cid,
             telemetry: state.telemetry,
         })
+    }
+
+    fn decode_commit_bytes(
+        &self,
+        cid: &Cid,
+        raw_bytes: &[u8],
+        key: Option<&ObjectKey>,
+    ) -> Result<(DecodedObject, Commit), ObjectError> {
+        self.config.history_format.decode_commit_object(
+            cid,
+            raw_bytes,
+            key,
+            &self.config.bounds,
+            &self.config.commit_bounds,
+            self.config.policy,
+        )
+    }
+
+    async fn load_commit(
+        &self,
+        reference: &ObjectRef,
+        allow_remote_fetch: bool,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+    ) -> Result<LoadedCommit, ReadError> {
+        let cid = reference.cid();
+        let (decoded, commit) = self
+            .load_history_object(cid, allow_remote_fetch, cancel, state, |raw| {
+                self.decode_commit_bytes(cid, raw, reference.key())
+            })
+            .await?;
+        Ok(LoadedCommit {
+            encrypted: decoded.codec_header().is_encrypted(),
+            commit,
+        })
+    }
+
+    // Both walks and direct reads must check the complete entity and its
+    // links before caching, without widening the generic DAG reader.
+    async fn load_history_object<T>(
+        &self,
+        cid: &Cid,
+        allow_remote_fetch: bool,
+        cancel: &ReadCancel,
+        state: &mut ReadState,
+        decode: impl FnOnce(&[u8]) -> Result<(DecodedObject, T), ObjectError>,
+    ) -> Result<(DecodedObject, T), ReadError> {
+        if cancel.is_cancelled() {
+            return Err(ReadError::Cancelled {
+                telemetry: state.telemetry,
+            });
+        }
+        self.config
+            .commit_bounds
+            .validate()
+            .map_err(|source| ReadError::Object {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            })?;
+        let raw = if allow_remote_fetch {
+            self.resolve_raw_object(cid, cancel, state).await?
+        } else {
+            validate_cid_verifiable(cid, self.config.policy)
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
+            match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid))).await {
+                Either::First(()) => {
+                    return Err(ReadError::Cancelled {
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(Ok(bytes)) => {
+                    state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
+                    RawSource::Local(bytes)
+                }
+                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
+                    return Err(ReadError::UnavailableLocally {
+                        cid: cid.clone(),
+                        telemetry: state.telemetry,
+                    });
+                }
+                Either::Second(Err(source)) => {
+                    return Err(ReadError::LocalStore {
+                        cid: cid.clone(),
+                        source,
+                        telemetry: state.telemetry,
+                    });
+                }
+            }
+        };
+        let (decoded, entity) = match &raw {
+            RawSource::Local(bytes) => decode(bytes)
+                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?,
+            RawSource::Remote(bytes) => decode(bytes).map_err(|source| ReadError::Object {
+                cid: cid.clone(),
+                source,
+                telemetry: state.telemetry,
+            })?,
+        };
+        self.record_verified_links(cid.clone(), decoded.links());
+        if let RawSource::Remote(bytes) = raw {
+            self.cache_remote_arc(cid, Arc::from(bytes.as_ref()), cancel, state)
+                .await?;
+        }
+        Ok((decoded, entity))
     }
 }

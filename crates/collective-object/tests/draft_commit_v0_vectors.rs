@@ -2,6 +2,9 @@
 //! language-neutral fixtures under `spec/vectors/draft-commit-v0/`
 //! (ADR 0004, ADR 0009, ADR 0010, ADR 0012, ADR 0013).
 
+#[path = "commit/namespaced.rs"]
+mod namespaced;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

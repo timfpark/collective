@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use collective_object::{
     CidVersion, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, ObjectError,
     ObjectRef, SerializationCodec, WriteEncryption, canonical_links_from_refs,
-    decode_object_with_serialization, decode_uvarint, encode_object_with_serialization,
-    encode_uvarint,
+    decode_object_with_serialization, encode_object_with_serialization,
 };
 use zeroize::Zeroizing;
 
@@ -99,16 +98,11 @@ pub fn encode_entity(
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
     require_draft(policy)?;
-    let schema = entity.schema();
-    schema.validate()?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    entity.schema().encode_prefix(&mut bytes)?;
     check_refs(entity, !matches!(encryption, WriteEncryption::None))?;
     let links = canonical_links_from_refs(entity.required_refs());
 
-    let mut bytes = Zeroizing::new(Vec::new());
-    bytes.extend_from_slice(&schema.namespace_uuid);
-    encode_uvarint(schema.entity_type.len() as u64, &mut bytes);
-    bytes.extend_from_slice(schema.entity_type.as_bytes());
-    encode_uvarint(schema.schema_version, &mut bytes);
     entity.encode_fields(&mut bytes)?;
     encode_object_with_serialization(
         &links,
@@ -156,7 +150,7 @@ fn decode_bounded<T: RequiredRefs>(
     )?;
     let (envelope, header, bytes) = decoded.into_parts();
     let bytes = Zeroizing::new(bytes);
-    let (schema, fields) = decode_prefix(&bytes)?;
+    let (schema, fields) = Schema::decode_prefix(&bytes)?;
     let mut matching = decoders.iter().filter(|decoder| decoder.schema == schema);
     let Some(decoder) = matching.next() else {
         return Err(EntityError::UnsupportedSchema {
@@ -182,35 +176,6 @@ fn decode_bounded<T: RequiredRefs>(
     check_refs(&entity, header.is_encrypted())?;
     envelope.verify_required_refs(entity.required_refs())?;
     Ok(entity)
-}
-
-fn decode_prefix(bytes: &[u8]) -> Result<(Schema<'_>, &[u8]), ObjectError> {
-    let (uuid, rest) = bytes
-        .split_first_chunk()
-        .ok_or(ObjectError::MalformedEncoding {
-            detail: "truncated namespace UUID",
-        })?;
-    let (len, rest) = decode_uvarint(rest)?;
-    if !(1..=Schema::MAX_TYPE_BYTES as u64).contains(&len) {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "entity type length must be 1 to 64 bytes",
-        });
-    }
-    let (name, rest) =
-        rest.split_at_checked(len as usize)
-            .ok_or(ObjectError::MalformedEncoding {
-                detail: "truncated entity type",
-            })?;
-    let (schema_version, fields) = decode_uvarint(rest)?;
-    let schema = Schema {
-        namespace_uuid: *uuid,
-        entity_type: str::from_utf8(name).map_err(|_| ObjectError::MalformedEncoding {
-            detail: "entity type is not ASCII",
-        })?,
-        schema_version,
-    };
-    schema.validate()?;
-    Ok((schema, fields))
 }
 
 fn check_refs(entity: &impl RequiredRefs, encrypted: bool) -> Result<(), ObjectError> {

@@ -5,16 +5,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::pin;
 
 use collective_object::{
-    Cid, Commit, CommitParentRef, DecodedObject, ObjectError, ObjectKey, ObjectRef,
-    decode_access_envelope_object, decode_commit, decode_commit_object_for_ref,
-    verify_commit_codec, verify_commit_links,
+    Cid, Commit, CommitParentRef, ObjectError, ObjectKey, ObjectRef, decode_access_envelope_object,
 };
 use collective_runtime::{BoxFuture, CancellationToken, Either, select_biased};
 use collective_storage::LocalStoreError;
 
 use crate::host::{
-    AccessGrantResolver, DagTraversalError, Host, ReadCancel, ReadError, ReadState, ReadTelemetry,
-    StepError, map_local_decode_error,
+    AccessGrantResolver, Host, ReadCancel, ReadError, ReadState, ReadTelemetry,
+    map_local_decode_error,
 };
 use crate::peer::{PeerClientError, validate_cid_verifiable};
 
@@ -895,99 +893,6 @@ impl Host {
         walk.telemetry = state.telemetry;
         Ok(walk)
     }
-
-    async fn load_commit_for_walk(
-        &self,
-        depth: usize,
-        reference: &ObjectRef,
-        allow_remote_fetch: bool,
-        cancel: &ReadCancel,
-        state: &mut ReadState,
-    ) -> Result<LoadedCommit, ReadError> {
-        if cancel.is_cancelled() {
-            return Err(ReadError::Cancelled {
-                telemetry: state.telemetry,
-            });
-        }
-        if let Err(source) = validate_cid_verifiable(reference.cid(), self.config.policy) {
-            return Err(ReadError::Object {
-                cid: reference.cid().clone(),
-                source,
-                telemetry: state.telemetry,
-            });
-        }
-
-        if !allow_remote_fetch {
-            let raw_bytes = match select_biased(
-                pin!(cancel.cancelled()),
-                pin!(self.store.get_object(reference.cid())),
-            )
-            .await
-            {
-                Either::First(()) => {
-                    return Err(ReadError::Cancelled {
-                        telemetry: state.telemetry,
-                    });
-                }
-                Either::Second(Ok(bytes)) => {
-                    state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                    bytes
-                }
-                Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                    return Err(ReadError::UnavailableLocally {
-                        cid: reference.cid().clone(),
-                        telemetry: state.telemetry,
-                    });
-                }
-                Either::Second(Err(source)) => {
-                    return Err(ReadError::LocalStore {
-                        cid: reference.cid().clone(),
-                        source,
-                        telemetry: state.telemetry,
-                    });
-                }
-            };
-
-            let (decoded, commit) = decode_commit_object_for_ref(
-                reference,
-                &raw_bytes,
-                &self.config.bounds,
-                &self.config.commit_bounds,
-                self.config.policy,
-            )
-            .map_err(|source| map_local_decode_error(reference.cid(), source, state.telemetry))?;
-            self.record_verified_links(reference.cid().clone(), decoded.links());
-            return Ok(LoadedCommit {
-                encrypted: decoded.codec_header().is_encrypted(),
-                commit,
-            });
-        }
-
-        let bounds = self.config.bounds;
-        let commit_bounds = self.config.commit_bounds;
-        let policy = self.config.policy;
-        let mut step = |_depth: usize, _ref: &ObjectRef, decoded: DecodedObject| {
-            let encrypted = decoded.codec_header().is_encrypted();
-            let commit = decode_commit(decoded.entity_bytes(), &bounds, &commit_bounds, policy)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            verify_commit_codec(&decoded.codec_header(), &commit)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            verify_commit_links(decoded.envelope(), &commit)
-                .map_err(StepError::<std::convert::Infallible>::InvalidObject)?;
-            Ok(LoadedCommit { encrypted, commit })
-        };
-
-        match self
-            .resolve_and_run_step(depth, reference, cancel, state, &mut step)
-            .await
-        {
-            Ok(loaded) => Ok(loaded),
-            Err(
-                DagTraversalError::Read { source, .. } | DagTraversalError::AccessEnvelope(source),
-            ) => Err(source),
-            Err(DagTraversalError::Callback { error, .. }) => match error {},
-        }
-    }
 }
 
 struct HostCommitLoader<'a> {
@@ -1000,20 +905,13 @@ struct HostCommitLoader<'a> {
 impl CommitLoader for HostCommitLoader<'_> {
     fn load_commit<'a>(
         &'a mut self,
-        depth: usize,
+        _depth: usize,
         reference: &'a ObjectRef,
     ) -> BoxFuture<'a, Result<LoadedCommit, ReadError>> {
-        Box::pin(async move {
+        Box::pin(
             self.host
-                .load_commit_for_walk(
-                    depth,
-                    reference,
-                    self.allow_remote_fetch,
-                    self.cancel,
-                    self.state,
-                )
-                .await
-        })
+                .load_commit(reference, self.allow_remote_fetch, self.cancel, self.state),
+        )
     }
 }
 

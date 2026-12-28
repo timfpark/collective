@@ -26,7 +26,8 @@ the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-host
 - **Serialization:** The original entrypoints require `draft-canonical-v1`.
   For [namespaced entities](../../../../spec/formats/draft-entity-v0.md),
   use `encode_object_with_serialization` and `decode_object_with_serialization`
-  with `DRAFT_NAMESPACED_V1`. Applications own the actual entity codecs.
+  with `DRAFT_NAMESPACED_V1`. [`Schema`](../../src/entity.rs) reads and
+  writes the prefix. Applications own field codecs and decoder selection.
 - **Errors:** Use [`ObjectError::fault_attribution`](../../src/error.rs) to
   distinguish invalid peer bytes from an unverifiable CID or a failure after
   verification, such as a missing key.
@@ -35,7 +36,7 @@ the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-host
 
 | Task | Rust module | Byte specification |
 | --- | --- | --- |
-| [Trace edition history](./history.md#commits) | [`commit`](../../src/commit/mod.rs) | [draft-commit-v0](../../../../spec/formats/draft-commit-v0.md) |
+| [Trace edition history](./history.md#commits) | [`commit`](../../src/commit/mod.rs) | [Original](../../../../spec/formats/draft-commit-v0.md), [namespaced commits](../../../../spec/formats/draft-namespaced-commit-v0.md) and [index pages](../../../../spec/formats/draft-namespaced-history-index-v0.md) |
 | [Follow a living collection](./history.md#signed-heads) | [`collection`](../../src/collection/mod.rs) | [draft-collection-v0](../../../../spec/formats/draft-collection-v0.md) |
 | [Check conflicting records](./history.md#conflicts) | [`collection::conflict`](../../src/collection/conflict/mod.rs) | [draft-collection-conflict-v0](../../../../spec/formats/draft-collection-conflict-v0.md) |
 | [Build or verify a shard inventory](./shards.md) | [`shard`](../../src/shard/mod.rs) | [draft-shard-v0](../../../../spec/formats/draft-shard-v0.md) |
