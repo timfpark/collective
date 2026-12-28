@@ -12,6 +12,7 @@ definitions or serialization library defaults
 | Specification | Stability | Scope |
 | --- | --- | --- |
 | [`candidate-public-object-v1.md`](./candidate-public-object-v1.md) | Offline candidate only, no assignments | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
+| [`candidate-public-history-v1.md`](./candidate-public-history-v1.md) | Offline candidate only, no assignments | Public commits with bare parent mentions and separate history indexes with required archive links |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |

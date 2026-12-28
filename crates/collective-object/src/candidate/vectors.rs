@@ -2,6 +2,8 @@
 
 extern crate std;
 
+mod history;
+
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::ToString;
@@ -18,14 +20,14 @@ use crate::{FormatPolicy, ObjectKey, decode_object, encode_envelope, verify_and_
 
 const SUITE: &str = "candidate-public-object-v1";
 
-fn directory() -> PathBuf {
+fn vector_path(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../spec/vectors")
-        .join(SUITE)
+        .join(path)
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    fs::read(directory().join(name)).expect(name)
+    fs::read(vector_path(SUITE).join(name)).expect(name)
 }
 
 fn unhex(hex: &str) -> Vec<u8> {
@@ -37,7 +39,7 @@ fn unhex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-// The two large boundaries use the vector guide's lossless hex shorthand.
+// Large boundaries use the vector guide's lossless hex shorthand.
 fn chunks(value: &Value) -> Vec<Vec<u8>> {
     if let Some(s) = value.as_str() {
         return vec![unhex(s)];
@@ -70,6 +72,10 @@ fn cids(value: &Value) -> Vec<Cid> {
         .collect()
 }
 
+fn identity(s: Schema<'_>) -> Value {
+    json!({"type": s.entity_type, "version": s.schema_version.to_string()})
+}
+
 fn check_table(manifest: &Value) {
     assert_eq!(manifest["format"], SUITE);
     assert_eq!(manifest["status"], "candidate-only");
@@ -99,11 +105,6 @@ fn check_table(manifest: &Value) {
             "not an unused stand-in: {id:02x}"
         );
     }
-    let identity = |s: Schema<'_>| {
-        json!({
-            "type": s.entity_type, "version": s.schema_version.to_string()
-        })
-    };
     assert_eq!(
         table,
         json!({
@@ -132,6 +133,7 @@ fn check_failure(row: &Value, failure: Failure) {
         Error::ResourceLimit { actual, limit } => {
             json!({"code":"ResourceLimit", "actual":actual, "limit":limit})
         }
+        Error::WrongEntityType => json!({"code":"WrongEntityType"}),
         Error::Wire(error) => match error {
             ObjectError::MalformedEncoding { .. } => json!({"code":"MalformedEncoding"}),
             ObjectError::CidMismatch { expected, actual } => {
@@ -190,9 +192,10 @@ fn check_failure(row: &Value, failure: Failure) {
     assert_eq!(row["expected_error"], result, "{}", row["id"]);
 }
 
-fn check_object(row: &Value, raw: &[u8]) -> Result<(), Failure> {
+fn check_host(row: &Value, raw: &[u8]) -> Result<(ObjectRef, usize), Failure> {
     let id = row["id"].as_str().unwrap();
     let cid = text_cid(row["cid"].as_str().unwrap()).map_err(|e| Failure(1, e))?;
+    assert_eq!(row["cid"], cid.to_text(), "{id}");
     if row["expected_error"]["step"] != 1 {
         assert_eq!(hash_object(raw).expect(id), cid, "{id}: must pass step 1");
     }
@@ -214,6 +217,12 @@ fn check_object(row: &Value, raw: &[u8]) -> Result<(), Failure> {
         .map_or(BOUNDS.max_decompressed_bytes, |n| {
             usize::try_from(n.as_u64().unwrap()).unwrap()
         });
+    Ok((reference, limit))
+}
+
+fn check_object(row: &Value, raw: &[u8]) -> Result<(), Failure> {
+    let id = row["id"].as_str().unwrap();
+    let (reference, limit) = check_host(row, raw)?;
     let decoded = Example::read(&reference, raw, limit)?;
     assert!(
         row.get("expected_error").is_none(),
@@ -244,7 +253,7 @@ fn check_object(row: &Value, raw: &[u8]) -> Result<(), Failure> {
     for value in [logical, decoded] {
         let (actual, encoded) = value.write().expect(id);
         assert!(encoded == raw, "{id}: non-identical encoding");
-        assert_eq!(cid, actual, "{id}");
+        assert_eq!(reference.cid(), &actual, "{id}");
     }
     Ok(())
 }
@@ -279,9 +288,18 @@ fn check_vector(row: &Value, raw: &[u8]) -> Result<(), Failure> {
 fn candidate_public_object_v1_vectors() {
     let manifest: Value = serde_json::from_slice(&fixture("manifest.json")).unwrap();
     check_table(&manifest);
+    check_suite(SUITE, &manifest, check_vector);
+}
+
+fn check_suite(
+    suite: &str,
+    manifest: &Value,
+    check: impl Fn(&Value, &[u8]) -> Result<(), Failure>,
+) {
+    let dir = vector_path(suite);
     let mut ids = BTreeSet::new();
     for group in ["valid", "boundary", "malformed"] {
-        let mut files: BTreeSet<_> = fs::read_dir(directory().join(group))
+        let mut files: BTreeSet<_> = fs::read_dir(dir.join(group))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect();
@@ -290,17 +308,14 @@ fn candidate_public_object_v1_vectors() {
         for row in rows {
             let id = row["id"].as_str().unwrap();
             assert!(ids.insert(id), "duplicate vector {id}");
-            let file = row["file"].as_str().unwrap();
-            assert!(
-                files.remove(&directory().join(file)),
-                "unmatched fixture {id}"
-            );
-            let raw = fixture(file);
+            let file = dir.join(row["file"].as_str().unwrap());
+            assert!(files.remove(&file), "unmatched fixture {id}");
+            let raw = fs::read(file).expect(id);
             assert!(
                 chunks(&row["raw_hex"]).concat() == raw,
                 "{id}: hex mismatch"
             );
-            let result = check_vector(row, &raw);
+            let result = check(row, &raw);
             if group == "malformed" {
                 check_failure(row, result.expect_err(id));
             } else {

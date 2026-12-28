@@ -6,8 +6,9 @@ Start at the [crate root](../../src/lib.rs) for re-exports. Follow the Rust
 The public API supports only non-durable drafts. Use
 [`FormatPolicy::AllowDraft`](../../src/id.rs) only for simulation, tests or
 the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md#a-narrow-draft-exception).
-The [public object candidate](../../../../spec/formats/candidate-public-object-v1.md)
-is compiled only into offline tests. Neither format policy enables it.
+The [public object](../../../../spec/formats/candidate-public-object-v1.md)
+and [history](../../../../spec/formats/candidate-public-history-v1.md)
+candidates compile only into offline tests. Neither format policy enables them.
 
 ## Stored objects and access
 

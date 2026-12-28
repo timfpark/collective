@@ -1,0 +1,10 @@
+{
+  "table_version": 1,
+  "status": "test-only",
+  "object_bindings": "../candidate-public-object-v1/bindings.json",
+  "namespace_uuid": "ddc03f6c4575411ba99f9e0804c2d27d",
+  "schemas": {
+    "commit": { "type": "commit", "version": "1" },
+    "history-index": { "type": "history-index", "version": "1" }
+  }
+}

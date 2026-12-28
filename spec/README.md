@@ -20,11 +20,13 @@ and produce identical bytes
 ## Status
 
 The [public object candidate](./formats/candidate-public-object-v1.md)
-and its [isolated examples](./vectors/candidate-public-object-v1/README.md)
-exercise the common public bytes selected in
-[ADR 0027](../docs/adrs/0027-durable-public-object-profile.md). Its
-test table assigns no identifiers. Neither the simulator nor the
-disposable preview uses it.
+and [public history candidate](./formats/candidate-public-history-v1.md)
+exercise the profile selected in
+[ADR 0027](../docs/adrs/0027-durable-public-object-profile.md). Their
+[object](./vectors/candidate-public-object-v1/README.md) and
+[history](./vectors/candidate-public-history-v1/README.md) examples
+use isolated test bindings, not assignments. Neither the simulator nor
+the disposable preview uses them.
 
 Unstable Stage 1–2 simulation draft formats
 [`draft-object-v0`](./formats/draft-object-v0.md),

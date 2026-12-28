@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod example;
+mod history;
 mod vectors;
 
 const CID: CidVersion = CidVersion::from_u8(0xf1);
@@ -36,6 +37,7 @@ enum Error {
     Wire(ObjectError),
     DraftNotAllowed(u8),
     ResourceLimit { actual: usize, limit: usize },
+    WrongEntityType,
 }
 
 impl From<ObjectError> for Error {
@@ -147,12 +149,12 @@ fn verify_envelope<'a>(expected: &Cid, raw: &'a [u8]) -> Result<Envelope<'a>, Fa
     parse_envelope(raw).map_err(|e| Failure(2, e))
 }
 
-fn link_count(count: u64) -> WireResult<usize> {
-    if count > BOUNDS.max_links as u64 {
+fn bounded(count: u64, kind: BoundKind, limit: usize) -> WireResult<usize> {
+    if count > limit as u64 {
         return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::LinkCount,
+            kind,
             actual: usize::try_from(count).unwrap_or(usize::MAX),
-            limit: BOUNDS.max_links,
+            limit,
         }
         .into());
     }
@@ -169,7 +171,7 @@ fn parse_envelope(raw: &[u8]) -> WireResult<Envelope<'_>> {
         .into());
     }
     let (count, mut rest) = decode_uvarint(rest)?;
-    let count = link_count(count)?;
+    let count = bounded(count, BoundKind::LinkCount, BOUNDS.max_links)?;
     if count > rest.len() / MIN_CID_WIRE_LEN {
         return Err(malformed("truncated link list"));
     }
@@ -329,7 +331,7 @@ fn encode(schema: Schema<'_>, fields: &[u8], required: &[ObjectRef]) -> WireResu
         check_public(reference)?;
     }
     let links = canonical_links_from_refs(required);
-    link_count(links.len() as u64)?;
+    bounded(links.len() as u64, BoundKind::LinkCount, BOUNDS.max_links)?;
     let mut raw = Vec::with_capacity(checked_raw_len(&links, len)?);
     append_envelope_prefix(ENVELOPE, &links, &mut raw);
     raw.extend_from_slice(&HEADER.to_bytes());
