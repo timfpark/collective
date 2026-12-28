@@ -173,7 +173,7 @@ pub(super) fn write(store: &mut Objects, value: &impl EncodeEntity) -> Result<Ob
     Ok(reference)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Graph<P = Profile> {
     pub profile: P,
     pub root: ObjectRef,

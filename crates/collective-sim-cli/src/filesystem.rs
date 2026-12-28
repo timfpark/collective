@@ -420,17 +420,44 @@ fn run_seed(
     Ok((sim.trace_fingerprint(), observations))
 }
 
-fn broadband(name: &str, budget: u64) -> Result<(String, SimHostConfig), Error> {
-    let path = Path::new("scenarios/profiles").join(format!("{name}.json"));
-    let profile = LoadedLinkProfile::from_path(&path)?;
-    if profile.config.name != name {
-        return Err(format!("expected profile {name} in '{}'", path.display()).into());
+/// Pin both inputs once for all policies, seeds and replay passes.
+struct Links(BTreeMap<&'static str, LoadedLinkProfile>);
+
+impl Links {
+    fn load() -> Result<Self, Error> {
+        Self::from_dir(Path::new("scenarios/profiles"))
     }
-    let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
-    let config = SimHostConfig::new(budget)
-        .with_network_profile(link)
-        .with_reachability(reachability);
-    Ok((profile.sha256, config))
+
+    fn from_dir(dir: &Path) -> Result<Self, Error> {
+        let mut profiles = BTreeMap::new();
+        for (name, _) in PROFILES {
+            let path = dir.join(format!("{name}.json"));
+            let profile = LoadedLinkProfile::from_path(&path)?;
+            if profile.config.name != name {
+                return Err(format!("expected profile {name} in '{}'", path.display()).into());
+            }
+            profiles.insert(name, profile);
+        }
+        Ok(Self(profiles))
+    }
+
+    fn broadband(&self, name: &str, budget: u64) -> Result<(&str, SimHostConfig), Error> {
+        let profile = self.0.get(name).ok_or("unknown filesystem link profile")?;
+        let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
+        let config = SimHostConfig::new(budget)
+            .with_network_profile(link)
+            .with_reachability(reachability);
+        Ok((&profile.sha256, config))
+    }
+
+    fn hashes(&self) -> Json {
+        Json::Object(
+            self.0
+                .iter()
+                .map(|(&name, profile)| (name.into(), Json::string(&profile.sha256)))
+                .collect(),
+        )
+    }
 }
 
 pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
@@ -441,8 +468,9 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error>
          profile seed operation verified latency_ms objects local remote tx_bytes rx_bytes\n",
         fixture.snapshot.root().cid()
     );
+    let links = Links::load()?;
     for (name, transport) in PROFILES {
-        let (profile_sha256, config) = broadband(name, 1 << 20)?;
+        let (profile_sha256, config) = links.broadband(name, 1 << 20)?;
         let mut runs = Vec::new();
         for &seed in seeds {
             let run = || {

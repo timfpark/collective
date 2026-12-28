@@ -65,8 +65,9 @@ fn a_changed_interior_object_or_an_edit_unrelated_to_the_oracle_fails_the_gate()
     let layout = edited.graph.file_layout(&edited.file).unwrap();
     let interior = layout.levels[0][0].child.cid();
     edited.graph.objects.remove(interior);
-    let error = compare(
+    let error = compare_with_seed(
         Case::Trees,
+        workload.draw.data,
         ("fresh", &clean.graph),
         ("edited", &edited.graph),
     )

@@ -11,7 +11,9 @@ cargo run --locked -q --release -p collective-sim-cli -- filesystem-experiment \
 ```
 
 This is an opt-in [public archive](./filesystem-corpus.md) experiment,
-not a scorecard, preview feature or layout recommendation. The three
+not a scorecard, preview feature or layout recommendation. For
+[Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
+use the combined gate, not a larger `--seeds` range. The three
 policies receive the **same ordered 64 KiB leaves**, including repeats.
 Only the file metadata changes:
 

@@ -152,6 +152,7 @@ pub(super) fn build(rows: impl Iterator<Item = (String, Node)>) -> Result<Graph,
     Graph::reachable(Profile::Flat, root, objects)
 }
 
+#[derive(Clone)]
 pub(super) struct Control {
     pub report: Report,
     pub graphs: Vec<Option<Graph>>,

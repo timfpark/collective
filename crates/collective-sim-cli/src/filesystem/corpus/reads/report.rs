@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,8 +12,8 @@ use collective_transport::DEFAULT_CALL_TIMEOUT;
 
 use super::{Answer, Error, Plan, Profile, RETRIES, Run, Sample, run};
 use crate::experiment::object;
-use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, sizes};
-use crate::filesystem::{COHORT, PROFILES, broadband};
+use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
+use crate::filesystem::{COHORT, Links, PROFILES};
 use crate::json::JsonValue as Json;
 use crate::scorecard::{
     RatioPair, SIMULATOR_VERSION, is_percentile_censored, nanos_to_ms, nearest_rank_u64,
@@ -269,7 +268,7 @@ pub(super) fn profile(
     ]))
 }
 
-fn paired(plan: Plan, seeds: &[u64], text: &mut String) -> Result<Json, Error> {
+fn paired(plan: Plan, seeds: &[u64], links: &Links, text: &mut String) -> Result<Json, Error> {
     let plan = Arc::new(plan);
     let mut profiles = BTreeMap::new();
     writeln!(
@@ -277,7 +276,7 @@ fn paired(plan: Plan, seeds: &[u64], text: &mut String) -> Result<Json, Error> {
         "profile phase operation verified/eligible p50_ms p95_ms (* censored)"
     )?;
     for (name, transport) in PROFILES {
-        let (profile_hash, config) = broadband(name, PUBLISHER_BUDGET)?;
+        let (profile_hash, config) = links.broadband(name, PUBLISHER_BUDGET)?;
         let mut runs = Vec::new();
         for &seed in seeds {
             let replay = || {
@@ -292,19 +291,29 @@ fn paired(plan: Plan, seeds: &[u64], text: &mut String) -> Result<Json, Error> {
         }
         profiles.insert(
             name.to_owned(),
-            profile(name, &profile_hash, &plan, &runs, text)?,
+            profile(name, profile_hash, &plan, &runs, text)?,
         );
     }
     Ok(Json::Object(profiles))
 }
 
 pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
+    let corpus = Corpus::checked(case, Workload::generate(case)?)?;
+    measure(case, seeds, corpus, &Links::load()?)?.finish(output)
+}
+
+pub(in crate::filesystem::corpus) fn measure(
+    case: Case,
+    seeds: &[u64],
+    corpus: Corpus,
+    links: &Links,
+) -> Result<Report, Error> {
     let Corpus {
         inputs,
         fingerprint,
         requests,
         mut controls,
-    } = Corpus::checked(case)?;
+    } = corpus;
     let label = match case {
         Case::Trees => "file trees",
         Case::Sizes => "inline cutoffs and chunk targets",
@@ -327,6 +336,7 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
                 paired(
                     Plan::new(requests.clone(), control.graphs)?,
                     seeds,
+                    links,
                     &mut text,
                 )?
             } else {
@@ -340,40 +350,40 @@ pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Resul
         results.push(("layouts", Json::Array(layouts)));
     } else {
         let control = controls.pop().ok_or("missing flat control")?;
-        let profiles = paired(Plan::new(requests, control.graphs)?, seeds, &mut text)?;
+        let profiles = paired(
+            Plan::new(requests, control.graphs)?,
+            seeds,
+            links,
+            &mut text,
+        )?;
         results.extend([("control", control.report.json), ("profiles", profiles)]);
     }
-    if let Some(path) = output {
-        let common = [
-            ("schema_version", Json::uint(1)),
-            ("kind", Json::string("filesystem_experiment")),
-            ("simulator_version", Json::string(SIMULATOR_VERSION)),
-            ("fixture_sha256", Json::string(fingerprint)),
-            ("workload", inputs),
-            ("cohort", Json::string(COHORT)),
-            ("providers", Json::uint(1)),
-            ("cache_policy", Json::string("opportunistic_durable")),
-            ("max_retries_per_peer", Json::uint(RETRIES.into())),
-            ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
-            (
-                "seeds",
-                Json::Array(seeds.iter().copied().map(Json::uint).collect()),
-            ),
-            ("duplicate_seed_trace_check", Json::Bool(true)),
-        ];
-        let report = Json::Object(
+    let common = [
+        ("schema_version", Json::uint(1)),
+        ("kind", Json::string("filesystem_experiment")),
+        ("simulator_version", Json::string(SIMULATOR_VERSION)),
+        ("fixture_sha256", Json::string(fingerprint)),
+        ("workload", inputs),
+        ("cohort", Json::string(COHORT)),
+        ("providers", Json::uint(1)),
+        ("cache_policy", Json::string("opportunistic_durable")),
+        ("max_retries_per_peer", Json::uint(RETRIES.into())),
+        ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
+        (
+            "seeds",
+            Json::Array(seeds.iter().copied().map(Json::uint).collect()),
+        ),
+        ("duplicate_seed_trace_check", Json::Bool(true)),
+    ];
+    Ok(Report {
+        summary: text,
+        passed,
+        json: Json::Object(
             common
                 .into_iter()
                 .chain(results)
                 .map(|(k, v)| (k.into(), v))
                 .collect(),
-        );
-        fs::write(path, report.to_canonical_pretty()?)
-            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
-    }
-    print!("{text}");
-    if !passed {
-        return Err("filesystem identity gate failed; failing layouts are comparison-only".into());
-    }
-    Ok(())
+        ),
+    })
 }

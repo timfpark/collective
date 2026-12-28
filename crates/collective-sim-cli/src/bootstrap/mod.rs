@@ -29,7 +29,7 @@ use crate::fixture::{
     encode_collection, publish_collection,
 };
 use audit::{Audit, Traffic, Wire};
-pub(crate) use gate::Evidence;
+pub(crate) use gate::execute as execute_evidence;
 use reader::{Hints, Read, Reader};
 pub(crate) use report::execute;
 use session::{CallerProof, Dialer, Gate, Server, contact, identity};

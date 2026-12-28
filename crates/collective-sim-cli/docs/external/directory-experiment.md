@@ -17,6 +17,9 @@ The second run is deliberately large. Use `--seeds 1000` for one pair
 instead of all five (`1000..=1004`). Omit `--output` for the table only.
 This is an [ADR 0018 experiment](../../../../docs/adrs/0018-read-only-filesystem.md#evidence-needed-before-scaling),
 not a scorecard, a new preview format or a layout decision.
+The [Full and protected gate](./filesystem-experiment.md#full-and-protected-runs)
+runs all three layouts, reserving the million-name case for one diagnostic
+per batch.
 
 ## What stays fixed
 

@@ -39,6 +39,7 @@
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
 //! - `experiment`: isolated ADR 0014 paired shard trials over locked DAG suites.
+//! - `evidence`: shared Full freeze, protected seed policy and ordinary suite checks.
 //! - `filesystem`: supplemental verified reads and a layout-independent archive corpus.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
@@ -77,6 +78,7 @@ mod cli;
 mod compare;
 mod config;
 mod dag_workload;
+mod evidence;
 mod experiment;
 mod filesystem;
 mod fixture;
@@ -137,6 +139,9 @@ fn main() -> ExitCode {
             &seeds,
             output.as_deref(),
         )),
+        Ok(CliCommand::FilesystemEvidence(args)) => {
+            finish_experiment(filesystem::corpus::gate::execute(&args))
+        }
         Ok(CliCommand::FilesystemShardExperiment {
             factor,
             seeds,
@@ -160,7 +165,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::BootstrapExperiment { seeds, output }) => {
             finish_experiment(bootstrap::execute(&seeds, output.as_deref()))
         }
-        Ok(CliCommand::BootstrapEvidence(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::BootstrapEvidence(args)) => {
+            finish_experiment(bootstrap::execute_evidence(&args))
+        }
         Ok(CliCommand::ReconnectExperiment {
             seeds,
             output,
