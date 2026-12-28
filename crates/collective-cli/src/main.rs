@@ -43,6 +43,14 @@ Sessions on Linux and macOS:
   unserve                   Withdraw the share without stopping a reader or host
   status                    Show owners, reader cache and what others can fetch
   stop                      End this account's host or standalone sessions
+  stop --recover-stale      Also clear confirmed-dead local control sockets
+
+After a crash, 'collective stop --recover-stale' stops all sessions for
+this account (host, reader and share) without prompting. It leaves any
+uncertain socket in place and reports UNKNOWN. Plain stop never recovers.
+Linux looks in /run/user/<euid>/collective, using /tmp/collective-<euid>
+only if the runtime directory is absent. macOS uses the collective folder
+under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
 
 Already sharing ./town? Edit the original files. In another terminal on
 the same account, run 'collective unserve', then 'collective serve ./town'.
@@ -94,9 +102,8 @@ const OPEN_USAGE: CommandError = CommandError::Usage(
 
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
-fn parse_command(
-    mut args: impl ExactSizeIterator<Item = OsString>,
-) -> Result<Command, CommandError> {
+fn parse_command(args: impl ExactSizeIterator<Item = OsString>) -> Result<Command, CommandError> {
+    let mut args = args.peekable();
     let command = args.next().ok_or(CommandError::Usage("Missing command."))?;
     let action = match command.to_str() {
         Some("help" | "-h" | "--help") => Command::Print(HELP),
@@ -124,7 +131,9 @@ fn parse_command(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("status") => Command::Local(Operation::Status),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("stop") => Command::Local(Operation::Stop),
+        Some("stop") => Command::Local(Operation::Stop {
+            recover_stale: args.next_if(|arg| arg == "--recover-stale").is_some(),
+        }),
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Some("host" | "serve" | "unserve" | "status" | "stop") => return Err(UNAVAILABLE),
         Some("--tor-only") => return Err(TOR_ONLY),

@@ -74,9 +74,18 @@ Other platforms have no control channel or network fallback.
   both ends. Use the same [lease guard](../../src/control/endpoint/lease.rs)
   for the account gate, occupancy probes and owners. It explicitly unlocks
   even on early returns so a forked child cannot prolong the lock. Owners
-  verify and unlink their socket before releasing the lease. Session commands
-  never enable stale socket recovery. Empty lock directories can remain;
-  they contain no session records.
+  verify and unlink their socket before releasing the lease. Binding
+  requires an empty slot. Empty lock directories can remain; they contain
+  no session records.
+- `collective stop --recover-stale` is the only cleanup opt-in. Like plain
+  `stop`, hold the account gate across host, reader and share, even after
+  a failed slot. Stop leased owners normally. Never retry a failed live
+  request as stale cleanup. For an unleased socket, keep the owner lease
+  from inspection through a bounded `ConnectionRefused` and unlink.
+  Recheck both locked directories and the same account-owned, single-link
+  `0600` socket immediately before unlinking relative to the owner handle.
+  Report `UNKNOWN` unless all slots are clear. No prompt, peer request,
+  restart or transfer of consent.
 - Choose one registry per effective account, independent of the working
   directory, `HOME`, `TMPDIR` and `XDG_RUNTIME_DIR`. Check the OS runtime
   directory itself for account ownership and `0700` before using its
