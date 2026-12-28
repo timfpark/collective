@@ -411,8 +411,9 @@ folder metadata.
 | `Another edition was saved first` | Stop. Inspect `history` and compare with the newer edition before reapplying changes. No automatic merge. |
 | Interrupted save or uncertain flush | On restart verify the recorded outcome: old edition with edits pending, or the complete new save with later edits pending. Check `status` and `history` before retrying. If indeterminate, block writes for recovery; never replay blindly. |
 
-This requires a crash-tested persistent store with
-[at-rest protection](./0012-threat-model-and-privacy-goals.md) and
+This requires a
+[crash-tested persistent store](./0024-local-storage-and-crash-consistency.md)
+with [at-rest protection](./0012-threat-model-and-privacy-goals.md) and
 approved durable object, filesystem and commit formats. An in-memory
 flush cannot make data survive a process exit. Apply
 [ADR 0004's release gates](./0004-implementation-language-and-stored-formats.md#when-a-specification-is-ready-for-durable-data),
