@@ -24,8 +24,7 @@ use std::fmt;
 use std::pin::pin;
 
 use collective_object::{
-    Cid, Commit, CommitAuthor, CommitParentRef, CompressionCodec, ObjectError, ObjectKey,
-    ObjectRef, decode_access_envelope_object,
+    Cid, Commit, CommitAuthor, CommitParentRef, CompressionCodec, ObjectError, ObjectKey, ObjectRef,
 };
 use collective_runtime::{Either, select_biased};
 use collective_storage::LocalStoreError;
@@ -571,14 +570,9 @@ impl Host {
             Either::Second(res) => res.map_err(EnrollmentError::LocalStore)?,
         };
 
-        let (_, envelope) = decode_access_envelope_object(
-            envelope_cid,
-            &raw_env,
-            1,
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(|source| map_local_enrollment_decode(envelope_cid, source))?;
+        let envelope = self
+            .decode_access_envelope_bytes(envelope_cid, &raw_env)
+            .map_err(|source| map_local_enrollment_decode(envelope_cid, source))?;
 
         let commit_ref = match resolver.resolve_envelope(&envelope).map_err(|source| {
             EnrollmentError::Object {

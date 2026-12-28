@@ -37,6 +37,11 @@ with the CID and full identity. Neither draft is durable.
 
 ## Conflicts
 
+- [`decode_head_target_object`](../../src/commit/format.rs) verifies a
+  public commit or access envelope without a key. Select supported
+  layouts independently for history and access. `HistoryFormat` is
+  the history API's name for `CoreFormat`. An envelope proves a binding,
+  not permission or availability of the wrapped commit.
 - [Format errors](../../src/collection/error.rs) distinguish unsupported
   formats from encodings that violate the policy. Neither proves a fork.
 - The [classifiers](../../src/collection/conflict/classify.rs) merge verified

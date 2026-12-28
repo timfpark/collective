@@ -4,8 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::{
-    AccessEnvelope, Cid, CommitBounds, DecodedObject, FormatPolicy, HistoryFormat, ObjectBounds,
-    ObjectEnvelope, ObjectError, ObjectRef,
+    AccessEnvelope, Cid, CommitBounds, CoreFormat, DecodedObject, FormatPolicy, HistoryFormat,
+    ObjectBounds, ObjectEnvelope, ObjectError, ObjectRef,
 };
 use collective_runtime::{Clock, DurationNs, RngSource, TaskGroup};
 use collective_storage::{LocalStore, LocalStoreError};
@@ -93,6 +93,8 @@ pub struct HostConfig {
     /// Format for new commits and archive pages and the corresponding reader.
     /// Does not select a format for other entities or change the format policy.
     pub history_format: HistoryFormat,
+    /// Format for new access envelopes and the corresponding reader.
+    pub access_envelope_format: CoreFormat,
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
     /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
@@ -124,6 +126,7 @@ impl HostConfig {
             bounds: ObjectBounds::DRAFT_DEFAULT,
             commit_bounds: CommitBounds::DRAFT_DEFAULT,
             history_format: HistoryFormat::Legacy,
+            access_envelope_format: CoreFormat::Legacy,
             policy: FormatPolicy::AllowDraft,
             replication: None,
             shard_replication: None,
@@ -201,6 +204,14 @@ impl HostConfig {
     #[must_use]
     pub const fn with_history_format(mut self, format: HistoryFormat) -> Self {
         self.history_format = format;
+        self
+    }
+
+    /// Opt into namespaced access envelopes independently of commit history.
+    /// Explicitly supplied envelopes retain their original layout.
+    #[must_use]
+    pub const fn with_access_envelope_format(mut self, format: CoreFormat) -> Self {
+        self.access_envelope_format = format;
         self
     }
 

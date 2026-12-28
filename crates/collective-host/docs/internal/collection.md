@@ -28,9 +28,14 @@ or rollback. Never use a caller's snapshot as the rollback floor.
 - Store the first superseding signed body in `collection.heads` in the same
   flush as the new floor. Retain every original body and signature separately
   from any smaller proof selected for exchange.
+- [Target resolution](../../src/collection/conflict/inputs.rs) uses the
+  [verified object reader](../../../collective-object/src/commit/format.rs)
+  for preparation, audit and predecessor checks. Select by serialization
+  and exact identity before consulting any grants. Keep the binding
+  verifiable even if the old commit key has been retired.
 - [Resolution](../../src/collection/conflict/resolution.rs) checks authenticated
-  [roster changes](../../src/collection/conflict/inputs.rs) and reuses the
-  [enrollment guard](./commit.md). Merge maximal tips in bounded layers.
+  roster changes and reuses the [enrollment guard](./commit.md).
+  Merge maximal tips in bounded layers.
   Withhold old capabilities on revocation, but link new private stages with
   keys inside the encrypted payload. Pin stages separately from the final tip.
 - [Audit](../../src/collection/audit/mod.rs) checks bounded stage paths,

@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use collective_object::{
-    AccessEnvelope, Cid, DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE, ObjectError, ObjectRef,
-    decode_access_envelope, decode_commit, verify_commit_codec, verify_commit_links,
+    AccessEnvelope, Cid, HeadTarget, ObjectError, ObjectRef, decode_head_target_object,
 };
 
 use crate::{
@@ -120,38 +119,26 @@ impl Host {
         target: &Cid,
     ) -> Result<ConflictTarget, ReadError> {
         let telemetry = ReadTelemetry::default();
-        let outer = self
-            .local_collection_object(&ObjectRef::public(target.clone()), telemetry)
-            .await?;
-        let invalid = |err| map_local_decode_error(target, err, telemetry);
-        if outer.entity_bytes().first() == Some(&DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE) {
-            let envelope = decode_access_envelope(
-                outer.entity_bytes(),
-                &self.config.bounds,
-                self.config.policy,
-            )
-            .map_err(invalid)?;
-            envelope.validate_at_depth(1).map_err(invalid)?;
-            outer
-                .verify_required_links(envelope.required_links().iter())
-                .map_err(invalid)?;
-            return Ok(ConflictTarget {
-                commit_cid: envelope.target_cid().clone(),
-                envelope: Some(envelope),
-            });
-        }
-        let commit = decode_commit(
-            outer.entity_bytes(),
+        let raw = self.local_collection_bytes(target, telemetry).await?;
+        let verified = decode_head_target_object(
+            target,
+            &raw,
+            self.config.history_format,
+            self.config.access_envelope_format,
             &self.config.bounds,
             &self.config.commit_bounds,
             self.config.policy,
         )
-        .map_err(invalid)?;
-        verify_commit_codec(&outer.codec_header(), &commit).map_err(invalid)?;
-        verify_commit_links(outer.envelope(), &commit).map_err(invalid)?;
-        Ok(ConflictTarget {
-            commit_cid: target.clone(),
-            envelope: None,
+        .map_err(|err| map_local_decode_error(target, err, telemetry))?;
+        Ok(match verified {
+            HeadTarget::Commit(_) => ConflictTarget {
+                commit_cid: target.clone(),
+                envelope: None,
+            },
+            HeadTarget::AccessEnvelope(envelope) => ConflictTarget {
+                commit_cid: envelope.target_cid().clone(),
+                envelope: Some(envelope),
+            },
         })
     }
 

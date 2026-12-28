@@ -1,10 +1,11 @@
 //! Keep the verified floor and the readable pointer in separate rows. Only
 //! the second operation depends on the availability of any target bytes.
 
+use std::sync::Arc;
+
 use collective_object::{
-    CollectionError, CollectionId, DecodedObject, HeadOrdering, HeadPosition, ObjectRef,
-    SignedHead, VerifiedSignedHead, decode_object_for_ref, decode_signed_head, encode_signed_head,
-    verify_signed_head,
+    Cid, CollectionError, CollectionId, DecodedObject, HeadOrdering, HeadPosition, ObjectRef,
+    SignedHead, VerifiedSignedHead, decode_signed_head, encode_signed_head, verify_signed_head,
 };
 use collective_storage::LocalStoreError;
 
@@ -264,9 +265,21 @@ impl Host {
         reference: &ObjectRef,
         telemetry: ReadTelemetry,
     ) -> Result<DecodedObject, ReadError> {
-        let cid = reference.cid();
         let raw = self
-            .store
+            .local_collection_bytes(reference.cid(), telemetry)
+            .await?;
+        self.config
+            .history_format
+            .decode_data_root(reference, &raw, &self.config.bounds, self.config.policy)
+            .map_err(|err| map_local_decode_error(reference.cid(), err, telemetry))
+    }
+
+    pub(super) async fn local_collection_bytes(
+        &self,
+        cid: &Cid,
+        telemetry: ReadTelemetry,
+    ) -> Result<Arc<[u8]>, ReadError> {
+        self.store
             .get_object(cid)
             .await
             .map_err(|source| match source {
@@ -279,8 +292,6 @@ impl Host {
                     source,
                     telemetry,
                 },
-            })?;
-        decode_object_for_ref(reference, &raw, &self.config.bounds, self.config.policy)
-            .map_err(|err| map_local_decode_error(cid, err, telemetry))
+            })
     }
 }

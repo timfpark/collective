@@ -40,7 +40,9 @@ use crate::codec::PayloadCodecHeader;
 use crate::envelope::{ObjectEnvelope, canonicalize_links};
 use crate::error::{BoundKind, ObjectError};
 
-pub use format::{COMMIT_V1, HISTORY_INDEX_V1, HistoryFormat};
+pub use format::{
+    COMMIT_V1, HISTORY_INDEX_V1, HeadTarget, HistoryFormat, decode_head_target_object,
+};
 pub use wire::{
     COMMIT_AUTHOR_SIGNING_DOMAIN, COMMIT_AUTHOR_TAG_ADVISORY_LABEL, COMMIT_AUTHOR_TAG_NONE,
     COMMIT_AUTHOR_TAG_SIGNED, COMMIT_PARENT_REF_TAG_BARE, COMMIT_PARENT_REF_TAG_KEYED,

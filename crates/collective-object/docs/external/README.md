@@ -18,12 +18,19 @@ the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-host
 - **Reader:** Pass a public or keyed [`ObjectRef`](../../src/access.rs) to
   [`decode_object_for_ref`](../../src/pipeline.rs). Deserialize the entity,
   then call `DecodedObject::verify_required_refs` or `verify_required_links`.
-  For an `AccessEnvelope`, `decode_access_envelope_object` includes that check.
+- **Access envelopes:** `AccessEnvelope::new` and the free-standing
+  `decode_access_envelope_object` keep the original draft. For the
+  [namespaced draft](../../../../spec/formats/draft-namespaced-access-envelope-v0.md),
+  pass `CoreFormat::NamespacedV1` to `AccessEnvelope::new_with_format`.
+  `encode_access_envelope_object` preserves the selected layout. Call
+  `decode_access_envelope_object` on that format to read both layouts,
+  including depth and exact link checks. Opening the target still needs
+  a matching keyed grant.
 - **Writer:** Derive sorted, unique links with
   [`canonical_links_from_refs`](../../src/envelope.rs). Pass them and the
   serialized entity to [`encode_object`](../../src/pipeline.rs). The
   [codec header](../../src/codec.rs) names the stages, not keys or schemas.
-- **Serialization:** The original entrypoints require `draft-canonical-v1`.
+- **Serialization:** The original generic readers require `draft-canonical-v1`.
   For [namespaced entities](../../../../spec/formats/draft-entity-v0.md),
   use `encode_object_with_serialization` and `decode_object_with_serialization`
   with `DRAFT_NAMESPACED_V1`. [`Schema`](../../src/entity.rs) reads and

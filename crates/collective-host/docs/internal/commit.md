@@ -10,7 +10,9 @@ a re-encrypted data root and carries no parent keys into the new commit.
 - `load_history_object` shares the [configured reader](../../src/host/types.rs)
   between direct reads and both walks. Validate the whole object before
   caching peer bytes. Use `decode_commit_bytes` for retained keyed parents
-  too. Keep generic DAG and conflict readers pinned to their own layouts.
+  too. [Envelope reads](../../src/host/access.rs), including offline
+  enrollment, use `decode_access_envelope_bytes` with their own layout
+  setting. Keep the generic DAG reader pinned to its original layout.
   See the [mixed-history tests](../../tests/commit_history/namespaced.rs).
 - [`walk.rs`](../../src/commit/walk.rs) follows payload parents breadth-first
   through `CommitLoader`. Bound the walk and deduplicate by CID. A missing
