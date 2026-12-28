@@ -70,6 +70,7 @@ fn metrics(phase: Phase, m: &Measurement) -> Option<Metrics<u64>> {
     use Metric::*;
     let engine = m.engine;
     let blocks = engine.peak_disk_blocks;
+    let auxiliary = engine.peak_auxiliary_bytes.unwrap_or_default();
     let mut values = BTreeMap::from([
         (ElapsedNs, m.elapsed_ns),
         (CpuNs, m.cpu_ns),
@@ -77,9 +78,12 @@ fn metrics(phase: Phase, m: &Measurement) -> Option<Metrics<u64>> {
         (PeakDiskBytes, blocks.allocated_bytes().ok()?),
         (PeakLogicalBytes, engine.peak_logical_bytes),
         (PeakCacheBytes, engine.peak_cache_bytes),
-        (TemporaryBytes, blocks.temporary * 512),
-        (WalBytes, blocks.wal * 512),
-        (StagingBytes, blocks.staging * 512),
+        (
+            TemporaryBytes,
+            auxiliary.temporary.max(blocks.temporary * 512),
+        ),
+        (WalBytes, auxiliary.wal.max(blocks.wal * 512)),
+        (StagingBytes, auxiliary.staging.max(blocks.staging * 512)),
         (SyncCount, engine.sync_count),
         (SyncNs, engine.sync_ns),
         (ReclaimedBytes, engine.reclaimed_bytes),

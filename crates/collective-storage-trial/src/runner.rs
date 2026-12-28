@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::engine::{CATALOG_CHARGE, Memory, PIN_CHARGE, Records, TIP_CHARGE, TrialEngine};
 use crate::schedule::{Case, Phase};
 use crate::telemetry::{Failure, LIMITS, Measurement, Observation, Result, Timings};
-use crate::workload::{Buffer, FANOUT, Key, LAST, Workload, digest};
+use crate::workload::{Buffer, FANOUT, Key, Workload, digest};
 
 struct Replay<'a> {
     input: &'a Workload,
@@ -29,6 +29,8 @@ impl<'a> Replay<'a> {
     }
 
     fn check_deadline(&self) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::trial::check_interrupt()?;
         if self.start.elapsed() > Duration::from_nanos(LIMITS.phase_ns) {
             Err(Failure::PhaseTimeout)
         } else {
@@ -96,9 +98,8 @@ impl<'a> Replay<'a> {
     }
 
     fn read(&mut self, label: u32) -> Result<()> {
-        let start = Instant::now();
         self.open(label, 0)?;
-        self.times.first_open_ns = Some(elapsed(start)?);
+        self.times.first_open_ns = Some(elapsed(self.start)?);
         for &index in &self.input.paths {
             let start = Instant::now();
             self.open(label, index)?;
@@ -122,12 +123,13 @@ impl<'a> Replay<'a> {
     }
 
     fn edit(&mut self) -> Result<()> {
-        for label in 2..=LAST {
+        let last = self.input.last();
+        for label in 2..=last {
             let start = Instant::now();
             self.save(label)?;
             self.times.operations_ns.push(elapsed(start)?);
         }
-        self.verify_inventory(1..=LAST, &self.input.nodes.keys().copied().collect())?;
+        self.verify_inventory(1..=last, &self.input.nodes.keys().copied().collect())?;
         Ok(())
     }
 
@@ -167,9 +169,10 @@ impl<'a> Replay<'a> {
 
     fn release_gc(&mut self) -> Result<()> {
         let inventory = self.input.nodes.keys().copied().collect::<BTreeSet<_>>();
-        self.engine.release(2..=LAST - 1)?;
+        let last = self.input.last();
+        self.engine.release(2..=last - 1)?;
         self.engine.flush()?;
-        let records = self.verify_inventory([1, LAST], &inventory)?;
+        let records = self.verify_inventory([1, last], &inventory)?;
         let mut pending: Vec<_> = records.pins.into_iter().chain(records.tip).collect();
         let mut marked = BTreeSet::new();
         while let Some(key) = pending.pop() {
@@ -180,7 +183,7 @@ impl<'a> Replay<'a> {
                 pending.extend_from_slice(&raw.as_chunks::<32>().0[..links.len()]);
             }
         }
-        let retained = [1, LAST]
+        let retained = [1, last]
             .into_iter()
             .flat_map(|label| self.input.save(label).puts.iter().copied())
             .collect();
@@ -195,8 +198,8 @@ impl<'a> Replay<'a> {
         self.engine.checkpoint()?;
         self.engine.compact()?;
         self.reopen()?;
-        self.verify_inventory([1, LAST], &retained)?;
-        for label in [1, LAST] {
+        self.verify_inventory([1, last], &retained)?;
+        for label in [1, last] {
             self.open(label, 0)?;
         }
         for key in retained {
@@ -224,7 +227,7 @@ pub fn prime(input: &Workload, engine: &mut dyn TrialEngine, phase: Phase) -> Re
     match phase {
         Phase::Import => Ok(()),
         Phase::Read | Phase::Edit => Replay::new(input, engine).read(1),
-        Phase::ReleaseGc => Replay::new(input, engine).read(LAST),
+        Phase::ReleaseGc => Replay::new(input, engine).read(input.last()),
     }
 }
 
@@ -238,6 +241,7 @@ fn elapsed(start: Instant) -> Result<u64> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn process_usage() -> Result<(u64, u64)> {
+    // rustix 1.1 exposes resource limits but not getrusage.
     use nix::sys::resource::{UsageWho, getrusage};
     use nix::sys::time::TimeValLike;
 
@@ -259,16 +263,16 @@ fn process_usage() -> Result<(u64, u64)> {
 pub fn measure(input: &Workload, engine: &mut dyn TrialEngine, phase: Phase) -> Observation {
     let mut failures = Vec::new();
     let sample = (|| {
-        engine.begin_phase()?;
         let (before, _) = process_usage()?;
         let mut replay = Replay::new(input, engine);
+        replay.engine.begin_phase()?;
         let outcome = match phase {
             Phase::Import => replay.import(),
             Phase::Read => replay.read(1),
             Phase::Edit => replay.edit(),
             Phase::ReleaseGc => replay.release_gc(),
         };
-        failures.extend(outcome.err());
+        failures.extend(outcome.and_then(|()| replay.engine.finish_phase()).err());
         let elapsed_ns = elapsed(replay.start)?;
         let (after, peak_rss_bytes) = process_usage()?;
         Ok(Measurement {
@@ -322,10 +326,7 @@ pub fn self_test(case: Case, seed: u8) -> SelfTest {
             prepare(&input, &mut engine, phase).and_then(|()| prime(&input, &mut engine, phase));
         let observation = match setup {
             Ok(()) => measure(&input, &mut engine, phase),
-            Err(failure) => Observation {
-                measurement: None,
-                failures: vec![failure],
-            },
+            Err(failure) => Observation::failed(failure),
         };
         phases.insert(phase, observation);
     }

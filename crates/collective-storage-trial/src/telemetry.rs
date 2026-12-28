@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod disk;
+
 #[derive(Serialize)]
 pub struct Limits {
     pub logical_bytes: u64,
@@ -47,6 +50,7 @@ pub enum Failure {
     Io,
     CountersUnavailable,
     UnverifiedCache,
+    Interrupted,
 }
 
 impl Failure {
@@ -54,12 +58,18 @@ impl Failure {
     pub fn vetoes(&self) -> bool {
         !matches!(
             self,
-            Self::CountersUnavailable | Self::UnverifiedCache | Self::Io
+            Self::CountersUnavailable | Self::UnverifiedCache | Self::Io | Self::Interrupted
         )
     }
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
+
+impl From<std::io::Error> for Failure {
+    fn from(_: std::io::Error) -> Self {
+        Self::Io
+    }
+}
 
 /// Disjoint `st_blocks` totals at peak allocation. Include directories,
 /// indexes, old generations and other managed allocations in `data`.
@@ -82,12 +92,24 @@ impl DiskBlocks {
     }
 }
 
+/// Independent high-water marks. These need not occur at the same time as
+/// each other or as peak total allocation; never sum them for the disk limit.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuxiliaryBytes {
+    pub temporary: u64,
+    pub wal: u64,
+    pub staging: u64,
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineCounters {
     pub peak_logical_bytes: u64,
     pub peak_cache_bytes: u64,
     pub peak_disk_blocks: DiskBlocks,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_auxiliary_bytes: Option<AuxiliaryBytes>,
     /// Only actual per-process device counters qualify, not bytes requested
     /// from an API. No safe counter on this OS is `null`, not zero.
     pub device_read_bytes: Option<u64>,
@@ -151,6 +173,13 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn failed(failure: Failure) -> Self {
+        Self {
+            measurement: None,
+            failures: vec![failure],
+        }
+    }
+
     /// Recheck imported evidence too; a missing veto flag cannot waive a limit.
     pub fn enforce_limits(&mut self) {
         if let Some(measurement) = &self.measurement {

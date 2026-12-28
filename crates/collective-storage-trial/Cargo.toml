@@ -23,7 +23,15 @@ serde_json = { workspace = true, features = ["std"] }
 sha2 = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-nix = { workspace = true, features = ["resource"] }
+collective-storage = { path = "../collective-storage" }
+collective-storage-fs = { path = "../collective-storage-fs" }
+alkali.workspace = true
+nix = { workspace = true, features = ["fs", "resource"] }
+redb.workspace = true
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["fs", "std", "system"] }
+signal-hook.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

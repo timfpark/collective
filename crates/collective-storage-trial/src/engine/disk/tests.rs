@@ -1,0 +1,215 @@
+use std::fs::{self, File, Permissions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::PermissionsExt;
+
+use collective_storage_fs::{PrivateDirectory, SodiumProtection};
+
+use super::*;
+use crate::runner::{measure, prepare, prime};
+use crate::schedule::Phase;
+use crate::telemetry::LIMITS;
+use crate::workload::Workload;
+
+fn fixture(test: impl FnOnce(&Path)) {
+    let tmp = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let trusted = File::open(&path).unwrap();
+    let opened = PrivateDirectory::anchor(&path, &trusted);
+    #[cfg(target_os = "linux")]
+    if matches!(
+        nix::sys::statfs::fstatfs(&trusted)
+            .unwrap()
+            .filesystem_type(),
+        nix::sys::statfs::OVERLAYFS_SUPER_MAGIC | nix::sys::statfs::TMPFS_MAGIC
+    ) {
+        assert!(opened.is_err_and(|e| e.kind() == ErrorKind::Unsupported));
+        assert!(matches!(
+            Disk::create(&path, Candidate::Files, Protection::Diagnostic),
+            Err(Failure::Protection)
+        ));
+        return;
+    }
+    opened.unwrap();
+    test(&path);
+}
+
+fn protected() -> Protection {
+    Protection::Protected(SodiumProtection::provision(None, |_, _| Ok(()), || Ok(())).unwrap())
+}
+
+#[test]
+fn all_layouts_replay_verified_phases_in_both_arms() {
+    let input = Workload::tiny();
+    for candidate in Candidate::ALL {
+        for secure in [true, false] {
+            for phase in Phase::ALL {
+                fixture(|path| {
+                    let protection = if secure {
+                        protected()
+                    } else {
+                        Protection::Diagnostic
+                    };
+                    let mut disk = Disk::create(path, candidate, protection).unwrap();
+                    prepare(&input, &mut disk, phase).unwrap();
+                    let before = disk.revision;
+                    prime(&input, &mut disk, phase).unwrap();
+                    assert_eq!(disk.revision, before);
+                    let obs = measure(&input, &mut disk, phase);
+                    assert_eq!(
+                        obs.failures,
+                        [],
+                        "{candidate:?}, protected={secure}, {phase:?}"
+                    );
+                    let m = obs.measurement.unwrap();
+                    assert!(m.elapsed_ns > 0 && m.cpu_ns > 0 && m.peak_rss_bytes > 0);
+                    assert!(m.engine.peak_disk_blocks.allocated_bytes().unwrap() > 0);
+                    assert!((1..=LIMITS.cache_bytes).contains(&m.engine.peak_cache_bytes));
+                    assert!(m.engine.peak_logical_bytes > 0);
+                    assert!(m.engine.sync_count > 0 && m.engine.sync_ns > 0);
+                    let auxiliary = m.engine.peak_auxiliary_bytes.unwrap();
+                    if phase == Phase::Import && candidate != Candidate::Redb {
+                        assert!(auxiliary.wal > 0);
+                        assert_eq!(auxiliary.staging > 0, candidate == Candidate::Files);
+                    }
+                    assert_eq!(
+                        m.engine.device_write_bytes.is_some(),
+                        cfg!(target_os = "linux")
+                    );
+                    assert_eq!(
+                        m.engine.device_read_bytes.is_some(),
+                        cfg!(target_os = "linux")
+                    );
+                    match phase {
+                        Phase::Read => {
+                            assert_eq!(m.timings.operations_ns.len(), input.paths.len());
+                            assert!(m.timings.first_open_ns.is_some());
+                        }
+                        Phase::Edit => {
+                            assert_eq!(m.timings.operations_ns.len(), input.saves.len() - 1)
+                        }
+                        Phase::Import | Phase::ReleaseGc => assert!(m.timings.restart_ns.is_some()),
+                    }
+                    if phase == Phase::ReleaseGc {
+                        assert_eq!(disk.durable.pins.len(), 2);
+                        assert_eq!(disk.durable.tip, Some(input.save(input.last()).commit));
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn open_requires_exclusive_private_ownership_and_discards_unpublished_work() {
+    let tmp = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o755))
+        .tempdir()
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::set_permissions(&root, Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        PrivateDirectory::anchor(&root, &File::open(&root).unwrap())
+            .is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+    );
+    assert!(matches!(
+        Disk::create(&root, Candidate::Sqlite, Protection::Diagnostic),
+        Err(Failure::Protection)
+    ));
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    for candidate in Candidate::ALL {
+        fixture(|path| {
+            let mut engine = Disk::create(path, candidate, protected()).unwrap();
+            assert!(Directory::open(path, false).is_err());
+            engine
+                .put(digest(b"staged"), Buffer::from(b"staged".as_slice()))
+                .unwrap();
+            engine.reopen().unwrap();
+            assert!(engine.get(&digest(b"staged")).unwrap().is_none());
+            assert!(Directory::open(path, false).is_err());
+            drop(engine);
+            assert!(Directory::open(path, false).is_ok());
+        });
+    }
+}
+
+#[test]
+fn effective_sqlite_settings_are_not_just_requested() {
+    for candidate in [Candidate::Sqlite, Candidate::Files] {
+        fixture(|path| {
+            let mut engine = Disk::create(path, candidate, Protection::Diagnostic).unwrap();
+            engine.reopen().unwrap();
+            let Backend::Sqlite(conn) = &engine.session().unwrap().db else {
+                unreachable!()
+            };
+            database::verify_sqlite(conn).unwrap();
+            conn.execute_batch("PRAGMA synchronous=NORMAL").unwrap();
+            assert_eq!(engine.flush(), Err(Failure::Durability));
+        });
+    }
+}
+
+#[test]
+fn redb_rejects_an_observed_single_phase_commit() {
+    fixture(|path| {
+        let engine = Disk::create(path, Candidate::Redb, Protection::Diagnostic).unwrap();
+        let Backend::Redb(db) = &engine.session().unwrap().db else {
+            unreachable!()
+        };
+        let mut misconfigured = db.begin_write().unwrap();
+        misconfigured.set_two_phase_commit(false);
+        assert_eq!(
+            database::commit_redb(misconfigured, &engine.meter.syncs),
+            Err(Failure::Durability)
+        );
+    });
+}
+
+#[test]
+fn a_damaged_root_checkpoint_prevents_even_an_empty_reopen() {
+    for candidate in Candidate::ALL {
+        fixture(|path| {
+            let mut engine = Disk::create(path, candidate, protected()).unwrap();
+            engine
+                .session
+                .as_mut()
+                .unwrap()
+                .db
+                .write(&engine.meter.syncs, |tx| {
+                    tx.put(&[], b"not a checkpoint", true)
+                })
+                .unwrap();
+            assert_eq!(engine.reopen(), Err(Failure::Protection));
+        });
+    }
+}
+
+#[test]
+fn blinded_files_are_independent_and_a_changed_page_is_not_a_miss() {
+    let input = Workload::tiny();
+    let key = input.leaf(1, 0);
+    let mut names = BTreeSet::new();
+    for _ in 0..2 {
+        fixture(|path| {
+            let mut disk = Disk::create(path, Candidate::Files, protected()).unwrap();
+            prepare(&input, &mut disk, Phase::Read).unwrap();
+            let name = filename(disk.protection.lookup(&key).unwrap());
+            assert_eq!(name.len(), 64);
+            assert!(names.insert(name.clone()));
+            let file = path.join(&name);
+            assert_ne!(
+                fs::read(&file).unwrap().as_slice(),
+                &*input.nodes[&key].bytes
+            );
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .write_all(b"damage")
+                .unwrap();
+            assert_eq!(disk.get(&key), Err(Failure::Protection));
+        });
+    }
+}

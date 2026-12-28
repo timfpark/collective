@@ -1,0 +1,355 @@
+//! The supervisor owns cleanup. A fresh measurement process per arm isolates
+//! RSS peaks. Cold preparation closes before eviction; warm preparation and
+//! the single untimed read pass run in the measurement process.
+
+mod cache;
+mod environment;
+
+use std::fs::{File, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use collective_storage::{ProtectionError, StoreIdentity};
+use collective_storage_fs::{PrivateDirectory, SodiumProtection};
+use serde::{Deserialize, Serialize};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+
+use crate::engine::{
+    TrialEngine,
+    disk::{Disk, Protection},
+};
+use crate::report::{self, Evidence, Machine, Pair, Series};
+use crate::runner;
+use crate::schedule::{CacheState, Candidate, Condition, Phase, REPETITIONS, Run, repetitions};
+use crate::telemetry::{Failure, LIMITS, Observation, Result};
+use crate::workload::{Key, Workload};
+
+const PREFIX: &str = "collective-storage-trial-";
+const STORE: &str = "sample";
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+pub fn check_interrupt() -> Result<()> {
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err(Failure::Interrupted);
+    }
+    Ok(())
+}
+
+fn disposable<T>(operation: impl FnOnce(&Path, &PrivateDirectory) -> Result<T>) -> Result<T> {
+    check_interrupt()?;
+    let temp = tempfile::Builder::new()
+        .prefix(PREFIX)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize()?)?;
+    let outcome = (|| {
+        let trusted = File::open(temp.path())?;
+        let private =
+            PrivateDirectory::anchor(temp.path(), &trusted).map_err(|_| Failure::Protection)?;
+        operation(temp.path(), &private)
+    })();
+    temp.close()?;
+    outcome
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            check_interrupt()?;
+            return Ok(status);
+        }
+        if check_interrupt().is_err() || start.elapsed() > timeout {
+            let killed = child.kill();
+            child.wait()?;
+            killed?;
+            check_interrupt()?;
+            return Err(Failure::PhaseTimeout);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Job {
+    condition: Condition,
+    candidate: Candidate,
+    seed: u8,
+    input: Key,
+    protected: bool,
+    device: u64,
+    inode: u64,
+}
+
+/// Hand the disposable item directly between
+/// provider callbacks over a private pipe. No key file, argv, environment,
+/// user key service, child pre-exec callback or serialized secret.
+fn provision(pipe: &mut impl Write) -> Result<Protection> {
+    SodiumProtection::provision(
+        None,
+        |id, key| {
+            for bytes in [
+                id.format_version.to_be_bytes().as_slice(),
+                &id.store,
+                &id.generation,
+                key.as_bytes(),
+            ] {
+                pipe.write_all(bytes)
+                    .map_err(|_| ProtectionError::Unavailable)?;
+            }
+            Ok(())
+        },
+        || Ok(()),
+    )
+    .map(Protection::Protected)
+    .map_err(|_| Failure::Protection)
+}
+
+fn unlock(pipe: &mut impl Read) -> Result<Protection> {
+    let mut version = [0; 4];
+    let mut store = [0; 16];
+    let mut generation = [0; 16];
+    pipe.read_exact(&mut version)?;
+    pipe.read_exact(&mut store)?;
+    pipe.read_exact(&mut generation)?;
+    let id = StoreIdentity {
+        format_version: u32::from_be_bytes(version),
+        store,
+        generation,
+    };
+    SodiumProtection::unlock(
+        id,
+        |_, key| {
+            pipe.read_exact(key.as_bytes_mut())
+                .map_err(|_| ProtectionError::MissingKey)
+        },
+        || Ok(()),
+    )
+    .map(Protection::Protected)
+    .map_err(|_| Failure::Protection)
+}
+
+fn measure() -> Result<Observation> {
+    let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    if !pipe.metadata()?.file_type().is_fifo() {
+        return Err(Failure::Protection);
+    }
+    let mut length = [0; 2];
+    pipe.read_exact(&mut length)?;
+    let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+    pipe.read_exact(&mut bytes)?;
+    let job: Job = serde_json::from_slice(&bytes).map_err(|_| Failure::Io)?;
+    let root = std::env::current_dir()?;
+    let trusted = File::open(".")?;
+    let metadata = trusted.metadata()?;
+    if !(1..=REPETITIONS).contains(&job.seed)
+        || root.parent() != Some(&std::env::temp_dir().canonicalize()?)
+        || !root
+            .file_name()
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(PREFIX.as_bytes()))
+        || (metadata.dev(), metadata.ino()) != (job.device, job.inode)
+    {
+        return Err(Failure::Protection);
+    }
+    let private = PrivateDirectory::anchor(&root, &trusted).map_err(|_| Failure::Protection)?;
+    let protection = if job.protected {
+        unlock(&mut pipe)?
+    } else {
+        Protection::Diagnostic
+    };
+    drop(pipe);
+    let input = Workload::generate(job.condition.case, job.seed);
+    if input.input_sha256 != job.input {
+        return Err(Failure::IncorrectBytes);
+    }
+    private.recheck()?;
+    let path = root.join(STORE);
+    let phase = job.condition.phase;
+    let mut disk = match job.condition.cache_state {
+        CacheState::Warm => {
+            let mut disk = Disk::create(&path, job.candidate, protection)?;
+            runner::prepare(&input, &mut disk, phase)?;
+            runner::prime(&input, &mut disk, phase)?;
+            disk
+        }
+        CacheState::Cold => {
+            let revision = match phase {
+                Phase::Import => 0,
+                Phase::Read | Phase::Edit => 1,
+                Phase::ReleaseGc => u64::from(input.last()),
+            };
+            Disk::cold(&path, job.candidate, protection, revision)
+        }
+    };
+    Ok(runner::measure(&input, &mut disk, phase))
+}
+
+pub fn worker() -> Observation {
+    measure().unwrap_or_else(Observation::failed)
+}
+
+fn launch(path: &Path, reader: io::PipeReader) -> Result<Observation> {
+    check_interrupt()?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("__measure")
+        .current_dir(path)
+        .stdin(reader)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let output = child.stdout.take().ok_or(Failure::Io)?;
+    std::thread::scope(|scope| {
+        let result = scope.spawn(move || serde_json::from_reader(output));
+        // A warm worker may also need import, edit and read preparation.
+        let status = wait(&mut child, Duration::from_nanos(LIMITS.phase_ns * 5))?;
+        if !status.success() {
+            return Err(Failure::Io);
+        }
+        result
+            .join()
+            .map_err(|_| Failure::Io)?
+            .map_err(|_| Failure::Io)
+    })
+}
+
+fn arm(
+    run: &Run<'_>,
+    input: &Workload,
+    candidate: Candidate,
+    protected: bool,
+) -> Result<Observation> {
+    disposable(|path, private| {
+        private.create_dir(STORE)?;
+        let meta = path.metadata()?;
+        let job = Job {
+            condition: run.condition,
+            candidate,
+            protected,
+            seed: run.seed,
+            input: input.input_sha256,
+            device: meta.dev(),
+            inode: meta.ino(),
+        };
+        let (reader, mut writer) = io::pipe()?;
+        let header = serde_json::to_vec(&job).map_err(|_| Failure::Io)?;
+        let length = u16::try_from(header.len()).map_err(|_| Failure::Io)?;
+        writer.write_all(&length.to_be_bytes())?;
+        writer.write_all(&header)?;
+        let protection = if protected {
+            provision(&mut writer)?
+        } else {
+            Protection::Diagnostic
+        };
+        drop(writer);
+        if let Some(command) = run.eviction {
+            let mut disk = Disk::create(&path.join(STORE), candidate, protection)?;
+            runner::prepare(input, &mut disk, run.condition.phase)?;
+            disk.finish_phase()?;
+            drop(disk);
+            check_interrupt()?;
+            cache::reset(path, private, command)?;
+        } else {
+            drop(protection);
+        }
+        launch(path, reader)
+    })
+}
+
+fn message(failure: Failure) -> &'static str {
+    match failure {
+        Failure::Interrupted => "storage trial interrupted",
+        Failure::UnverifiedCache => {
+            "cold cache not verified: require a successful eviction and physical directory and data reads"
+        }
+        Failure::Protection => {
+            "storage trial requires private, local ext4 or APFS storage and working protection"
+        }
+        Failure::CountersUnavailable => "cannot collect the required build or host metadata",
+        _ => "storage trial failed; inspect the reported failure codes",
+    }
+}
+
+pub fn run(run: Run<'_>, args: &[String]) -> std::result::Result<(), &'static str> {
+    for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+        signal_hook::flag::register(signal, &INTERRUPTED)
+            .map_err(|_| "cannot supervise trial cleanup")?;
+    }
+    let build = environment::build(args).map_err(message)?;
+    let host = disposable(|path, _| environment::host(run.machine, path)).map_err(message)?;
+    let input = Workload::generate(run.condition.case, run.seed);
+    let mut series = Vec::new();
+    let mut failure = None;
+    for candidate in repetitions()[usize::from(run.seed - 1)].order {
+        let mut observe = |protected| {
+            let obs = arm(&run, &input, candidate, protected).unwrap_or_else(Observation::failed);
+            if let Some(&error) = obs.failures.first() {
+                failure.get_or_insert(error);
+            }
+            obs
+        };
+        let pair = Pair {
+            seed: run.seed,
+            input_sha256: input.input_sha256,
+            protected: observe(true),
+            diagnostic_control: observe(false),
+        };
+        series.push(Series {
+            condition: run.condition,
+            candidate,
+            pairs: vec![pair],
+        });
+        check_interrupt().map_err(message)?;
+    }
+    let evidence = Evidence {
+        schema_version: 1,
+        build,
+        machines: vec![Machine {
+            host,
+            safety: vec![],
+            series,
+        }],
+    };
+    crate::emit(&report::companion(evidence)?)?;
+    match failure {
+        Some(error) => Err(message(error)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_uses_the_original_disposable_key_and_errors_remove_all_files() {
+        let mut location = None;
+        let result = disposable(|root, private| {
+            location = Some(root.to_owned());
+            private.create_dir(STORE)?;
+            let input = Workload::tiny();
+            let (mut read, mut write) = io::pipe()?;
+            let path = root.join(STORE);
+            let mut disk = Disk::create(&path, Candidate::Sqlite, provision(&mut write)?)?;
+            drop(write);
+            runner::prepare(&input, &mut disk, Phase::Read)?;
+            disk.finish_phase()?;
+            drop(disk);
+            let mut reopened = Disk::cold(&path, Candidate::Sqlite, unlock(&mut read)?, 1);
+            assert_eq!(
+                runner::measure(&input, &mut reopened, Phase::Read).failures,
+                []
+            );
+            Err::<(), _>(Failure::UnverifiedCache)
+        });
+        if let Some(path) = location {
+            assert_eq!(result, Err(Failure::UnverifiedCache));
+            assert!(!path.exists());
+        } else {
+            assert_eq!(result, Err(Failure::Protection));
+        }
+    }
+}

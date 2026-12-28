@@ -96,6 +96,7 @@ fn evidence(machines: Vec<Machine>) -> Evidence {
             release: true,
             rustc_version: [1, 100, 0],
             sqlite_version: [3, 1, 0],
+            rusqlite_version: None,
             redb_version: [1, 0, 0],
             libsodium_version: [1, 0, 1],
             commands: vec![vec!["collective-storage-trial".into(), "schedule".into()]],

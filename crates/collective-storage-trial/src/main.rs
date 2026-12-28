@@ -1,4 +1,4 @@
-//! Non-shipping ADR 0025 harness. Only synthetic in-memory work runs here.
+//! Non-shipping ADR 0025 harness. Only generated synthetic workloads.
 
 mod analysis;
 mod engine;
@@ -7,16 +7,19 @@ mod runner;
 mod schedule;
 mod stats;
 mod telemetry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod trial;
 mod workload;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use schedule::{Case, Condition, REPETITIONS, repetitions};
+use schedule::{Case, Condition, repetitions};
 use serde::Serialize;
 use serde_json::json;
 
-const USAGE: &str = "collective-storage-trial schedule | self-test <blog|small|media> <1..30> | analyze < measurements.json";
+const USAGE: &str = "collective-storage-trial schedule | self-test <blog|small|media> <1..30> | analyze < measurements.json
+collective-storage-trial run <machine> <blog|small|media> <1..30> <import|read|edit|release_gc> (warm | cold --cold-cache-cmd <linux-drop-caches|macos-purge|executable>)";
 
 fn main() -> ExitCode {
     match run() {
@@ -29,30 +32,21 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), &'static str> {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    match args
-        .iter()
-        .map(|arg| arg.to_str())
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [Some("schedule")] => emit(&json!({
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| USAGE))
+        .collect::<Result<Vec<_>, _>>()?;
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match words.as_slice() {
+        ["schedule"] => emit(&json!({
             "schema_version": 1,
             "conditions": Condition::all().collect::<Vec<_>>(),
             "repetitions": repetitions(),
             "pair": ["protected", "diagnostic_control"],
         })),
-        [Some("self-test"), Some(case), Some(seed)] => {
-            let case = match *case {
-                "blog" => Case::Blog,
-                "small" => Case::Small,
-                "media" => Case::Media,
-                _ => return Err(USAGE),
-            };
-            let seed = seed.parse::<u8>().map_err(|_| USAGE)?;
-            if !(1..=REPETITIONS).contains(&seed) {
-                return Err(USAGE);
-            }
+        ["self-test", case, seed] => {
+            let case = Case::parse(case).ok_or(USAGE)?;
+            let seed = schedule::seed(seed).ok_or(USAGE)?;
             let result = runner::self_test(case, seed);
             emit(&result)?;
             if !result.passed() {
@@ -60,13 +54,17 @@ fn run() -> Result<(), &'static str> {
             }
             Ok(())
         }
-        [Some("analyze")] => {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ["run", ..] => trial::run(schedule::Run::parse(&words).ok_or(USAGE)?, &args),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ["__measure"] => emit(&trial::worker()),
+        ["analyze"] => {
             let input = serde_json::from_reader(io::stdin().lock()).map_err(
                 |_| "invalid trial evidence; expected the version 1 measurements schema",
             )?;
             emit(&report::companion(input)?)
         }
-        [Some("--help")] => {
+        ["--help"] => {
             println!("{USAGE}");
             Ok(())
         }

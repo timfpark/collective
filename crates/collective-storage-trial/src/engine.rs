@@ -8,6 +8,8 @@ use std::ops::RangeInclusive;
 use crate::telemetry::{EngineCounters, Failure, LIMITS, Result};
 use crate::workload::{Buffer, Entry, Key, digest};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod disk;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +19,7 @@ pub const PIN_CHARGE: u64 = size_of::<Key>() as u64;
 pub const TIP_CHARGE: u64 =
     (b"collection.local_commits".len() + b"trial".len() + size_of::<Key>()) as u64;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct Records {
     pub catalog: BTreeMap<u32, Entry>,
     pub pins: BTreeSet<Key>,
@@ -27,8 +29,12 @@ pub struct Records {
 }
 
 pub trait TrialEngine {
-    /// Reset per-phase counters, counting the existing allocation toward peaks.
+    /// Reset counters and include any cold open in the measured interval.
     fn begin_phase(&mut self) -> Result<()>;
+    /// Charge any remaining checkpoint and close work to this phase.
+    fn finish_phase(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn counters(&self) -> Result<EngineCounters>;
     fn put(&mut self, key: Key, bytes: Buffer) -> Result<()>;
     fn get(&mut self, key: &Key) -> Result<Option<Buffer>>;
@@ -60,18 +66,60 @@ pub struct Memory {
     peak: u64,
 }
 
-impl Memory {
-    fn reserve(&mut self, growth: u64) -> Result<()> {
-        let records = &self.live.records;
-        let total = records
+impl Records {
+    fn reserve(&self, growth: u64, peak: &mut u64) -> Result<()> {
+        let total = self
             .object_bytes
-            .checked_add(records.metadata_bytes)
+            .checked_add(self.metadata_bytes)
             .and_then(|n| n.checked_add(growth))
             .ok_or(Failure::AccountingOverflow)?;
         if total > LIMITS.logical_bytes {
             return Err(Failure::LogicalLimit);
         }
-        self.peak = self.peak.max(total);
+        *peak = (*peak).max(total);
+        Ok(())
+    }
+
+    fn save(
+        &mut self,
+        label: u32,
+        entry: Entry,
+        commit: Key,
+        present: bool,
+        peak: &mut u64,
+    ) -> Result<()> {
+        if self.catalog.contains_key(&label) || self.pins.contains(&commit) {
+            return Err(Failure::DuplicateSave);
+        }
+        if !present || entry[..32] != commit || entry[32..36] != label.to_be_bytes() {
+            return Err(Failure::IncorrectMetadata);
+        }
+        let growth = CATALOG_CHARGE + PIN_CHARGE + if self.tip.is_none() { TIP_CHARGE } else { 0 };
+        self.reserve(growth, peak)?;
+        self.catalog.insert(label, entry);
+        self.pins.insert(commit);
+        self.tip = Some(commit);
+        self.metadata_bytes += growth;
+        Ok(())
+    }
+
+    fn release(&mut self, labels: RangeInclusive<u32>) -> Result<()> {
+        let mut remaining = self.metadata_bytes;
+        for label in labels.clone() {
+            let entry = self.catalog.get(&label).ok_or(Failure::IncorrectMetadata)?;
+            let key = entry.as_chunks::<32>().0[0];
+            if !self.pins.contains(&key) || self.tip == Some(key) {
+                return Err(Failure::IncorrectMetadata);
+            }
+            remaining = remaining
+                .checked_sub(CATALOG_CHARGE + PIN_CHARGE)
+                .ok_or(Failure::IncorrectCharge)?;
+        }
+        for label in labels {
+            let entry = self.catalog.remove(&label).unwrap();
+            self.pins.remove(&entry.as_chunks::<32>().0[0]);
+        }
+        self.metadata_bytes = remaining;
         Ok(())
     }
 }
@@ -79,7 +127,7 @@ impl Memory {
 impl TrialEngine for Memory {
     fn begin_phase(&mut self) -> Result<()> {
         self.peak = 0;
-        self.reserve(0)
+        self.live.records.reserve(0, &mut self.peak)
     }
 
     fn counters(&self) -> Result<EngineCounters> {
@@ -100,7 +148,9 @@ impl TrialEngine for Memory {
                 Err(Failure::IncorrectBytes)
             };
         }
-        self.reserve(bytes.len() as u64)?;
+        self.live
+            .records
+            .reserve(bytes.len() as u64, &mut self.peak)?;
         self.live.records.object_bytes += bytes.len() as u64;
         self.live.objects.insert(key, bytes);
         Ok(())
@@ -123,49 +173,17 @@ impl TrialEngine for Memory {
     }
 
     fn save(&mut self, label: u32, entry: Entry, commit: Key) -> Result<()> {
-        let records = &self.live.records;
-        if records.catalog.contains_key(&label) || records.pins.contains(&commit) {
-            return Err(Failure::DuplicateSave);
-        }
-        if !self.live.objects.contains_key(&commit)
-            || entry[..32] != commit
-            || entry[32..36] != label.to_be_bytes()
-        {
-            return Err(Failure::IncorrectMetadata);
-        }
-        let growth =
-            CATALOG_CHARGE + PIN_CHARGE + if records.tip.is_none() { TIP_CHARGE } else { 0 };
-        self.reserve(growth)?;
-        let records = &mut self.live.records;
-        records.catalog.insert(label, entry);
-        records.pins.insert(commit);
-        records.tip = Some(commit);
-        records.metadata_bytes += growth;
-        Ok(())
+        self.live.records.save(
+            label,
+            entry,
+            commit,
+            self.live.objects.contains_key(&commit),
+            &mut self.peak,
+        )
     }
 
     fn release(&mut self, labels: RangeInclusive<u32>) -> Result<()> {
-        let records = &mut self.live.records;
-        let mut remaining = records.metadata_bytes;
-        for label in labels.clone() {
-            let entry = records
-                .catalog
-                .get(&label)
-                .ok_or(Failure::IncorrectMetadata)?;
-            let key = entry.as_chunks::<32>().0[0];
-            if !records.pins.contains(&key) || records.tip == Some(key) {
-                return Err(Failure::IncorrectMetadata);
-            }
-            remaining = remaining
-                .checked_sub(CATALOG_CHARGE + PIN_CHARGE)
-                .ok_or(Failure::IncorrectCharge)?;
-        }
-        for label in labels {
-            let entry = records.catalog.remove(&label).unwrap();
-            records.pins.remove(&entry.as_chunks::<32>().0[0]);
-        }
-        records.metadata_bytes = remaining;
-        Ok(())
+        self.live.records.release(labels)
     }
 
     fn delete(&mut self, key: &Key) -> Result<()> {
