@@ -44,6 +44,7 @@ Unstable Stage 1–2 simulation draft formats
 [`draft-namespaced-access-envelope-v0`](./formats/draft-namespaced-access-envelope-v0.md),
 [`draft-namespaced-dag-node-v0`](./formats/draft-namespaced-dag-node-v0.md),
 [`draft-collection-v0`](./formats/draft-collection-v0.md),
+[`draft-namespaced-policy-record-v0`](./formats/draft-namespaced-policy-record-v0.md),
 [`draft-collection-conflict-v0`](./formats/draft-collection-conflict-v0.md),
 [`draft-shard-v0`](./formats/draft-shard-v0.md),
 and [`draft-recovery-v0`](./formats/draft-recovery-v0.md) along with their
@@ -63,6 +64,7 @@ language-neutral test vectors
 [`vectors/draft-namespaced-access-envelope-v0/`](./vectors/draft-namespaced-access-envelope-v0/README.md),
 [`vectors/draft-namespaced-dag-node-v0/`](./vectors/draft-namespaced-dag-node-v0/README.md),
 [`vectors/draft-collection-v0/`](./vectors/draft-collection-v0/README.md),
+[`vectors/draft-namespaced-policy-record-v0/`](./vectors/draft-namespaced-policy-record-v0/README.md),
 [`vectors/draft-collection-conflict-v0/`](./vectors/draft-collection-conflict-v0/README.md),
 [`vectors/draft-shard-v0/`](./vectors/draft-shard-v0/README.md),
 [`vectors/draft-recovery-v0/`](./vectors/draft-recovery-v0/README.md)) are

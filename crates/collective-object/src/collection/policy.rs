@@ -12,10 +12,10 @@ use crate::collection::error::{
     CollectionKeyListField, ThresholdRole,
 };
 use crate::collection::id::{
-    CollectionId, GenesisCidFormat, PolicyFormatSpec, PolicyVersion,
-    check_policy_version_supported, check_version_id,
+    CollectionId, GenesisCidFormat, PolicyFormatSpec, PolicyVersion, check_version_id,
 };
 use crate::collection::wire::policy_endorsement_encoded_len;
+use crate::entity::CoreFormat;
 use crate::error::LinkOrderViolation;
 use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
 
@@ -188,6 +188,7 @@ pub enum PolicyLinkage {
 /// Parameters for constructing a [`PolicyRecord`].
 #[derive(Clone, Debug)]
 pub struct PolicyRecordParams {
+    /// Selects both the record prefix and the layout of `next_policy_format`.
     pub policy_version: PolicyVersion,
     pub policy_seq: u64,
     pub linkage: PolicyLinkage,
@@ -256,7 +257,7 @@ impl PolicyRecord {
         policy: FormatPolicy,
     ) -> Result<(), CollectionError> {
         bounds.validate()?;
-        check_policy_version_supported(self.policy_version, policy)?;
+        self.policy_version.validate_supported(policy)?;
 
         match (&self.linkage, self.policy_seq) {
             (
@@ -281,6 +282,11 @@ impl PolicyRecord {
             (PolicyLinkage::Successor { .. }, _) => unreachable!(),
         }
 
+        if self.format() != self.next_policy_format.policy_version.format() {
+            return Err(CollectionError::MalformedEncoding {
+                detail: "next_policy_format must use the enclosing policy's identity layout",
+            });
+        }
         self.next_policy_format.validate_scheduled(policy)?;
 
         validate_key_list(
@@ -312,10 +318,16 @@ impl PolicyRecord {
         Ok(())
     }
 
-    /// Returns the entity schema version of this policy record.
+    /// Returns the identity layout of this policy chain.
     #[must_use]
-    pub const fn policy_version(&self) -> PolicyVersion {
-        self.policy_version
+    pub const fn format(&self) -> CoreFormat {
+        self.policy_version.format()
+    }
+
+    /// Returns the legacy version or the complete namespaced identity.
+    #[must_use]
+    pub const fn policy_version(&self) -> &PolicyVersion {
+        &self.policy_version
     }
 
     /// Returns the strictly monotonic `+1` epoch sequence (`0` for genesis).
@@ -378,8 +390,8 @@ impl PolicyRecord {
 
     /// Returns the authenticated format specification governing `PolicyRecord(k + 1)`.
     #[must_use]
-    pub const fn next_policy_format(&self) -> PolicyFormatSpec {
-        self.next_policy_format
+    pub const fn next_policy_format(&self) -> &PolicyFormatSpec {
+        &self.next_policy_format
     }
 
     /// Returns the `t`-of-`n` governance quorum threshold (`>= 1`).

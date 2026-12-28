@@ -5,6 +5,13 @@ A `CollectionId` names a collection across editions. Supply a
 governance and publisher signatures. Assign local names explicitly with
 `set_collection_petname`; peer suggestions never change them.
 
+In simulation, use `HostConfig::with_policy_record_format` with
+`collective_object::CoreFormat::NamespacedV1` to accept
+[namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md)
+as well as original chains. Use the same setting on reload. The default
+is original-only, independently of history and access envelopes. A chain
+cannot change layouts.
+
 1. [Accept a policy chain](../../src/collection/policy.rs) from genesis.
    `collection_state` restores and rechecks it after a restart.
 2. [Accept a signed head](../../src/collection/head.rs). This immediately

@@ -2,6 +2,9 @@
 //! independently generated language-neutral fixtures under
 //! `spec/vectors/draft-collection-v0/` (ADR 0004, ADR 0009, ADR 0010, ADR 0013).
 
+#[path = "collection/namespaced.rs"]
+mod namespaced;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -503,7 +506,7 @@ fn verify_positive_vector(entry: &Json) {
             };
             assert_eq!(spec, expected, "`{id}`");
             assert_eq!(
-                encode_policy_format_spec(spec).as_slice(),
+                encode_policy_format_spec(&spec).as_slice(),
                 raw_bytes.as_slice()
             );
             spec.validate_supported(FormatPolicy::AllowDraft)

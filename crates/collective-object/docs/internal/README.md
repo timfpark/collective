@@ -15,9 +15,14 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   prefix, core UUID and `CoreFormat` layout gate, not a schema registry.
   [Head targets](../../src/commit/format.rs) check supported layouts at
   step 3 and the complete identity at step 6. Reuse the access and commit
-  field decoders. Namespaced envelopes and archive pages use the same
+  field decoders. Namespaced envelopes, archive pages and policies use the same
   keyless reference framing. The [commit codec](../../src/commit/wire.rs)
   shares the prefix and field writer with signing.
+- For [policies](../../src/collection/wire.rs), the verified serialization
+  frames both the record and its next pin. Never select the pin layout by
+  its scheduled codec. Check syntax now and support before reading the
+  successor. [Chain and proof verification](../../src/collection/verify.rs)
+  share the same pre-classification checks.
 - Keep [format policy](../../src/id.rs) separate from framing. `DurableOnly`
   rejects simulation IDs (`0x80..=0xFE`). Never promote them in place.
   Durable IDs (`0x01..=0x7F`) require the
@@ -43,7 +48,7 @@ Preserve the [pipeline](../../src/pipeline.rs) order from
 3. Validate the [codec header](../../src/codec.rs) before checking keys.
    Pin the serialization to the reader's explicit set of layouts in
    `decode_object_with_serializations`. Recognizing a new serialization
-   must not extend the one-byte tag or policy decoders.
+   must not extend the legacy one-byte decoders.
 4. Check that the [`ObjectRef`](../../src/access.rs) agrees with the codec.
    Reject keyed references to plaintext. For encrypted payloads, require a
    key and authenticate before releasing plaintext.
@@ -70,6 +75,7 @@ boundary cases, and errors with fault attribution.
 | [Commits](../../../../spec/vectors/draft-commit-v0/README.md) | [Link and codec validators](../../src/commit/mod.rs) and [object wrappers](../../src/commit/wire.rs) | [Commit vectors](../../tests/draft_commit_v0_vectors.rs) |
 | [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [History layouts](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Mixed citations and transcript vectors](../../tests/commit/namespaced.rs) |
 | [Collections](../../../../spec/vectors/draft-collection-v0/README.md) | [Policy records](../../src/collection/policy.rs), [signing transcripts](../../src/collection/wire.rs), and [chain verification](../../src/collection/verify.rs) | [Collection vectors](../../tests/draft_collection_v0_vectors.rs) |
+| [Namespaced policies](../../../../spec/vectors/draft-namespaced-policy-record-v0/README.md) | [Schema pins](../../src/collection/id.rs) and [faults](../../src/collection/error.rs) | [Epoch, signature and failure vectors](../../tests/collection/namespaced.rs) |
 | [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
 | [Shards](../../../../spec/vectors/draft-shard-v0/README.md) | [Tree layout](../../src/shard/types.rs) and [bounded traversal](../../src/shard/manifest.rs) | [Shard vectors](../../tests/draft_shard_v0_vectors.rs) |
 | [Recovery](../../../../spec/vectors/draft-recovery-v0/README.md) | [External record](../../src/recovery/record.rs), [framing](../../src/recovery/frame.rs) and [systematic interpolation](../../src/recovery/reed_solomon.rs) | [Recovery vectors](../../tests/recovery/vectors.rs) |

@@ -1,6 +1,7 @@
 //! Pure `#![no_std]` + `alloc` ADR 0013 living-collection identity,
 //! two-tier governance policy chain, detached endorsement, bounded signed-head,
-//! and soft freshness contract (`spec/formats/draft-collection-v0.md`).
+//! and soft freshness contract (`spec/formats/draft-collection-v0.md` and
+//! `spec/formats/draft-namespaced-policy-record-v0.md`).
 //!
 //! Governs the policy-chain and signed-head half of ADR 0013 without a host
 //! state machine, wall-clock reads, ambient randomness, or production
@@ -11,8 +12,8 @@
 //! - [`PolicyFormatSpec`] & [`GenesisCidFormat`]: authenticated per-position
 //!   format rules pinning canonical `policy_cid` independent of endorsement
 //!   signature subsets and host-local writer defaults, supporting two-epoch
-//!   `H1 -> H2` migrations and distinguishing `NonCanonicalFormat` from
-//!   `UnsupportedFormat`.
+//!   `H1 -> H2` migrations and distinguishing unsupported schedules from
+//!   violations of supported pins.
 //! - [`PolicyRecord`]: signature-free, uncompressed, unencrypted immutable
 //!   governance object with strictly `+1` `policy_seq`, sorted distinct keys,
 //!   valid thresholds, and epoch-local `min_head_seq >= 1`.
@@ -21,7 +22,8 @@
 //! - [`SignedHead`]: bounded mutable record carrying strictly bare [`crate::Cid`]
 //!   values (zero `ObjectKey` bytes), epoch-pinned `prev_head_hash`, and
 //!   lexicographic `(policy_seq, seq)` ordering.
-//! - [`verify_policy_chain`], [`verify_signed_head`], and
+//! - [`verify_policy_chain`] (legacy), [`crate::CoreFormat::verify_policy_chain`]
+//!   (opt-in namespaced policies), [`verify_signed_head`], and
 //!   [`evaluate_head_freshness`]: pure clock-free verifiers with explicit
 //!   role-separated verifier callbacks plus separate injected-timestamp soft
 //!   staleness reporting.
@@ -55,7 +57,7 @@ pub use conflict::{
 pub use error::{
     COLLECTION_RECORD_HEADER_LEN, CollectionBoundKind, CollectionBounds, CollectionError,
     CollectionFaultAttribution, CollectionFormatField, CollectionKeyListField,
-    CollectionRecordKind, ThresholdRole, UnsupportedFormatReason,
+    CollectionRecordKind, PolicySchemaMismatch, ThresholdRole, UnsupportedFormatReason,
 };
 pub use head::{
     HEAD_HASH_HEADER_LEN, HeadFreshness, HeadHash, HeadPosition, HeadVersion,
@@ -65,7 +67,7 @@ pub use head::{
 pub use id::{
     COLLECTION_ID_HASH_DOMAIN, COLLECTION_ID_HEADER_LEN, COLLECTION_ID_TEXT_PREFIX, CollectionId,
     CollectionIdVersion, GENESIS_CID_FORMAT_WIRE_LEN, GenesisCidFormat, MIN_COLLECTION_ID_WIRE_LEN,
-    POLICY_FORMAT_SPEC_WIRE_LEN, PolicyFormatSpec, PolicyVersion,
+    POLICY_FORMAT_SPEC_WIRE_LEN, POLICY_RECORD_V1, PolicyFormatSpec, PolicySchema, PolicyVersion,
 };
 pub use policy::{
     EndorsementVersion, GENESIS_SALT_LEN, GovernancePublicKey, GovernanceSignature,

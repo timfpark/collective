@@ -40,6 +40,17 @@ only an optional archive page requires its listed commits.
 - Check [head freshness](../../src/collection/head.rs) separately with
   `evaluate_head_freshness`. A stale head warrants a warning, not rejection.
 
+For [namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md),
+set `PolicyRecordParams.policy_version` to `PolicyVersion::NAMESPACED_V1`
+and start with `PolicyFormatSpec::NAMESPACED_V1_SHA256` or
+`NAMESPACED_V1_SHA512` for the next epoch. Use
+`CoreFormat::NamespacedV1.verify_policy_chain` to read either chain.
+The free function remains legacy-only. Never switch layouts within a
+chain. A valid future [schema pin](../../src/collection/id.rs) affects
+only the next epoch: `UnsupportedSchema` means the reader needs a decoder;
+`NonCanonicalSchema` means the successor violated a supported pin.
+Endorsements and heads remain separate messages.
+
 ## Conflicts
 
 - [`decode_head_target_object`](../../src/commit/format.rs) verifies a
