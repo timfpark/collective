@@ -1,21 +1,26 @@
-//! ADR 0022 isolated binding, not a published wire format. Both sides know
+//! ADR 0022 test binding, not a published wire format. Both sides know
 //! the test identities locally. The only setup records inside TLS are the
 //! server signature, explicit caller response and acceptance byte, in order.
 
-use std::sync::Arc;
+use std::io;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use collective_runtime::{CancellationToken, Clock, DropGuard, InstantNs, select_biased};
 use collective_transport::{
     AcceptedStream, BoxAsyncStream, Bytes, ChannelBinding, ClientIdentity, ClientRole,
-    ContactScope, PeerContext, Permission, ProofDirection, ScopedPeer, ServingRole,
+    ContactScope, EndpointDescriptor, Permission, ProofDirection, ScopedPeer, ServingRole,
     SessionAcceptor, SessionBinding, SessionProofs, SessionTarget, SessionValidity,
     SessionVerifier, TransportError, TransportKind, box_async_stream,
 };
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_rustls::TlsStream;
 use tokio_rustls::rustls::ClientConfig;
-use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
+use super::fixture::{Credential, Sign};
 use super::tls;
 use ProofDirection::{ClientToServer, ServerToClient};
 use TransportError::Rejected;
@@ -23,13 +28,6 @@ use TransportError::Rejected;
 const ANONYMOUS: u8 = 0;
 const NAMED: u8 = 1;
 const ACCEPTED: u8 = 2;
-pub type Sign = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
-
-#[derive(Clone)]
-pub struct Credential {
-    pub public: Bytes,
-    pub permission: Permission,
-}
 
 /// The identity policy double pins the key for each role, independently
 /// of the adapter certificate. Absence of a caller key is an explicit
@@ -37,6 +35,7 @@ pub struct Credential {
 #[derive(Clone)]
 pub struct Identities {
     pub server: ScopedPeer,
+    pub descriptor: EndpointDescriptor,
     pub serving: Credential,
     pub client: ClientIdentity,
     pub caller: Option<Credential>,
@@ -47,7 +46,8 @@ impl Identities {
         if target.server != self.server
             || target.server.scope != ContactScope::PublicDirect
             || target.server.role != ServingRole::Server
-            || target.endpoint.descriptor != tls::ENDPOINT
+            || target.endpoint.descriptor != self.descriptor
+            || self.descriptor.kind() != TransportKind::DirectTcp
             || target.endpoint.adapter_id.is_none()
             || client != &self.client
             || client.role != ClientRole::Reader
@@ -143,32 +143,43 @@ pub struct Client {
     pub sign: Option<Sign>,
 }
 
-pub struct Outgoing {
-    pub io: tls::Stream,
+pub struct Outgoing<S> {
+    pub io: TlsStream<S>,
     pub channel: ChannelBinding,
     pub proofs: SessionProofs,
     pub close: DropGuard,
 }
 
 impl Client {
-    /// `TransportRouter::open_session` bounds the whole dial and verifies
-    /// both proofs again against its own selection before exposing a call.
-    pub async fn connect(
+    pub fn check(
         &self,
-        io: DuplexStream,
         target: &SessionTarget,
         client: &ClientIdentity,
-        route: &SessionValidity,
-        cancel: CancellationToken,
-    ) -> Result<Outgoing, TransportError> {
+    ) -> Result<(), TransportError> {
         self.identities.check(target, client)?;
         if self.sign.is_some() != self.identities.caller.is_some() {
             return Err(Rejected);
         }
+        Ok(())
+    }
+
+    /// `TransportRouter::open_session` bounds the whole dial and verifies
+    /// both proofs again against its own selection before exposing a call.
+    pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        io: S,
+        target: &SessionTarget,
+        client: &ClientIdentity,
+        route: &SessionValidity,
+        cancel: CancellationToken,
+    ) -> Result<Outgoing<S>, TransportError> {
+        self.check(target, client)?;
         let lease = self.identities.lease(route, cancel);
         lease
             .guard(async {
-                let (mut io, channel) = tls::connect(&self.tls, io, &target.endpoint).await?;
+                let (mut io, channel) =
+                    tls::connect(&self.tls, io, &self.identities.descriptor, &target.endpoint)
+                        .await?;
                 let close = channel.disconnected.drop_guard();
                 let binding = SessionBinding {
                     target: target.clone(),
@@ -218,15 +229,14 @@ pub struct Server {
 }
 
 pub struct Incoming {
-    pub io: Compat<BoxAsyncStream>,
-    pub context: PeerContext,
+    pub accepted: AcceptedStream,
     _close: DropGuard,
 }
 
 impl Server {
-    pub async fn accept(
+    pub async fn accept<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         &self,
-        io: DuplexStream,
+        io: S,
         clock: &dyn Clock,
         deadline: InstantNs,
         cancel: CancellationToken,
@@ -262,18 +272,20 @@ impl Server {
                 server_proof: Bytes::copy_from_slice(&proof),
                 caller_proof,
             };
+            let io = Confirming(Arc::new(Mutex::new(box_async_stream(io.compat()))));
             let accepted =
-                AcceptedStream::new(box_async_stream(io.compat()), TransportKind::DirectTcp)
+                AcceptedStream::new(box_async_stream(io.clone()), TransportKind::DirectTcp)
                     .authenticate(&self.listener, client.clone(), &channel, &proofs)?;
             let context = accepted.peer_context(cancel);
             let session = context.admitted_by(&self.listener)?;
-            let mut io = accepted.into_stream().compat();
             // Don't let the dialer write a request while the caller's
             // evidence is still unverified, including on an anonymous path.
-            session.validity().guard(send(&mut io, &[ACCEPTED])).await?;
+            session
+                .validity()
+                .guard(send(&mut io.compat(), &[ACCEPTED]))
+                .await?;
             Ok(Incoming {
-                io,
-                context,
+                accepted,
                 _close: close,
             })
         });
@@ -285,5 +297,38 @@ impl Server {
             return Err(TransportError::TimedOut);
         }
         result
+    }
+}
+
+// Authentication consumes the stream. Keep a writer just long enough to
+// confirm acceptance, then hand the original authenticated stream to framing.
+#[derive(Clone)]
+struct Confirming(Arc<Mutex<BoxAsyncStream>>);
+
+impl collective_transport::AsyncRead for Confirming {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        self.0.lock().unwrap().as_mut().poll_read(cx, buf)
+    }
+}
+
+impl collective_transport::AsyncWrite for Confirming {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.0.lock().unwrap().as_mut().poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.0.lock().unwrap().as_mut().poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.0.lock().unwrap().as_mut().poll_close(cx)
     }
 }
