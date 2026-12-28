@@ -8,7 +8,7 @@ use collective_object::{
     Cid, CollectionError, CollectionId, PolicyAnchor, PolicyChainInput, PolicyChainStep,
     PolicyConflictClassification, PolicyEndorsement, PolicyRecord, SignedHead, VerifiedPolicyChain,
     classify_policy_conflict, decode_policy_endorsement, decode_uvarint, encode_policy_endorsement,
-    encode_uvarint, verify_and_decode_envelope, verify_policy_chain,
+    encode_uvarint, verify_and_decode_envelope,
 };
 
 use crate::{Host, PublishError, host::MetadataMutation};
@@ -352,7 +352,7 @@ impl Host {
         anchor: Option<&PolicyAnchor>,
         verifier: &dyn CollectionVerifier,
     ) -> Result<VerifiedPolicyChain, CollectionError> {
-        verify_policy_chain(
+        self.config.policy_record_format.verify_policy_chain(
             id,
             input,
             anchor,

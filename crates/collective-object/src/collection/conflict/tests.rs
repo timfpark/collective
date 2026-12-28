@@ -172,7 +172,7 @@ fn make_successor(
 ) -> (EncodedPolicyRecord, PolicyEndorsement) {
     let record = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: mandated.policy_version,
+            policy_version: mandated.policy_version.clone(),
             policy_seq,
             linkage: PolicyLinkage::Successor {
                 collection_id: collection_id.clone(),

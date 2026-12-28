@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 
+use crate::CoreFormat;
 use crate::cid::{Cid, CidVersion, HashAlgorithm, SHA256_DIGEST_LEN, SHA512_DIGEST_LEN};
 use crate::codec::{CompressionCodec, EncryptionCodec, PayloadCodecVersion, SerializationCodec};
 use crate::collection::{
@@ -572,6 +573,76 @@ fn two_epoch_h1_to_h2_migration_and_noncanonical_vs_unsupported_format() {
     assert_eq!(
         unsup_err.fault_attribution(),
         CollectionFaultAttribution::PolicyGap
+    );
+}
+
+#[test]
+fn namespaced_successor_cannot_replace_a_legacy_pin_even_with_valid_endorsements() {
+    let objects = ObjectBounds::DRAFT_DEFAULT;
+    let bounds = CollectionBounds::DRAFT_DEFAULT;
+    let draft = FormatPolicy::AllowDraft;
+    let parent = sample_genesis_policy(PolicyFormatSpec::DRAFT_V1_SHA256);
+    let genesis = encode_genesis_policy_object(
+        &parent,
+        CollectionIdVersion::DRAFT_V1,
+        &objects,
+        &bounds,
+        draft,
+    )
+    .unwrap();
+    let mut params = PolicyRecordParams {
+        policy_version: PolicyVersion::NAMESPACED_V1,
+        policy_seq: 1,
+        linkage: PolicyLinkage::Successor {
+            collection_id: genesis.collection_id.clone(),
+            prev_policy_cid: genesis.policy_cid,
+        },
+        next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+        governance_threshold: parent.governance_threshold(),
+        governance_keys: parent.governance_keys().to_vec(),
+        publisher_threshold: parent.publisher_threshold(),
+        publisher_keys: parent.publisher_keys().to_vec(),
+        min_head_seq: 1,
+    };
+    assert!(matches!(
+        PolicyRecord::new(params.clone(), &bounds, draft),
+        Err(CollectionError::MalformedEncoding { .. })
+    ));
+    params.next_policy_format = PolicyFormatSpec::NAMESPACED_V1_SHA512;
+    let record = PolicyRecord::new(params, &bounds, draft).unwrap();
+    let encoded = encode_successor_policy_object(
+        &record,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
+        &objects,
+        &bounds,
+        draft,
+    )
+    .unwrap();
+    let cert = sign_endorsement(
+        &genesis.collection_id,
+        1,
+        &encoded.policy_cid,
+        parent.governance_keys(),
+    );
+    let steps = [PolicyChainStep {
+        raw_policy_bytes: &encoded.raw_bytes,
+        endorsement: &cert,
+    }];
+    assert_eq!(
+        CoreFormat::NamespacedV1.verify_policy_chain(
+            &genesis.collection_id,
+            PolicyChainInput::new(&genesis.raw_bytes, &steps),
+            None,
+            &objects,
+            &bounds,
+            draft,
+            |_, _, _| panic!("pin must precede signature checks"),
+        ),
+        Err(CollectionError::NonCanonicalFormat {
+            field: CollectionFormatField::SerializationCodec,
+            expected: 0x81,
+            actual: 0x82,
+        })
     );
 }
 

@@ -2,12 +2,13 @@
 //! living collection identifiers, policy chains, endorsements, and signed heads
 //! (`spec/formats/draft-collection-v0.md`).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
 use crate::cid::Cid;
 use crate::collection::head::HeadPosition;
-use crate::collection::id::CollectionId;
+use crate::collection::id::{CollectionId, PolicySchema};
 use crate::error::LinkOrderViolation;
 
 /// Minimum wire byte length of a domain-separated collection protocol record
@@ -65,7 +66,7 @@ pub enum CollectionFormatField {
     CompressionCodec,
     /// Outer `PayloadCodecHeader` encryption stage byte (must be `0x00` on `PolicyRecord`).
     EncryptionCodec,
-    /// `PolicyRecord` entity `policy_version` byte.
+    /// Legacy `PolicyRecord` entity `policy_version` byte.
     PolicyVersion,
     /// `PolicyEndorsement` `endorsement_version` byte.
     EndorsementVersion,
@@ -369,6 +370,13 @@ impl CollectionBounds {
     }
 }
 
+/// Both complete identities for a violation of a supported predecessor pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicySchemaMismatch {
+    pub expected: PolicySchema,
+    pub actual: PolicySchema,
+}
+
 /// Typed errors across `CollectionId`, `PolicyFormatSpec`, `PolicyRecord`,
 /// `PolicyEndorsement`, `SignedHead`, and pure chain/head verifiers (ADR 0013).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,6 +406,9 @@ pub enum CollectionError {
         reason: UnsupportedFormatReason,
     },
 
+    /// Well-formed but unknown genesis schema or activated schedule.
+    UnsupportedSchema(Box<PolicySchema>),
+
     /// Hard-rejected before any fork classification (ADR 0013): a `PolicyRecord`,
     /// `PolicyEndorsement`, or `SignedHead` violated the mandated
     /// `PolicyFormatSpec`, `GenesisCidFormat`, uncompressed/unencrypted policy
@@ -407,6 +418,9 @@ pub enum CollectionError {
         expected: u8,
         actual: u8,
     },
+
+    /// The verified successor's schema differs from the supported pin.
+    NonCanonicalSchema(Box<PolicySchemaMismatch>),
 
     /// Canonical wire encoding, framing, timestamp consistency, or invariant
     /// violation.
@@ -554,8 +568,11 @@ impl CollectionError {
             Self::RawRecordTooLarge { .. }
             | Self::CidMismatch { .. }
             | Self::GenesisBindingMismatch { .. } => CollectionFaultAttribution::Peer,
-            Self::UnsupportedFormat { .. } => CollectionFaultAttribution::PolicyGap,
+            Self::UnsupportedFormat { .. } | Self::UnsupportedSchema(_) => {
+                CollectionFaultAttribution::PolicyGap
+            }
             Self::NonCanonicalFormat { .. }
+            | Self::NonCanonicalSchema(_)
             | Self::MalformedEncoding { .. }
             | Self::BoundsExceeded { .. }
             | Self::UnexpectedRecordKind { .. }
@@ -588,8 +605,7 @@ impl CollectionError {
         matches!(self.fault_attribution(), CollectionFaultAttribution::Peer)
     }
 
-    /// Returns `true` if this error indicates an un-upgraded host or policy gap
-    /// (`UnsupportedFormat`).
+    /// Returns `true` for unsupported formats and schemas.
     #[must_use]
     pub const fn is_policy_gap(&self) -> bool {
         matches!(
@@ -598,10 +614,13 @@ impl CollectionError {
         )
     }
 
-    /// Returns `true` if this error is a [`Self::NonCanonicalFormat`] rejection.
+    /// Returns `true` for violations of a supported format or schema pin.
     #[must_use]
     pub const fn is_non_canonical_format(&self) -> bool {
-        matches!(self, Self::NonCanonicalFormat { .. })
+        matches!(
+            self,
+            Self::NonCanonicalFormat { .. } | Self::NonCanonicalSchema(_)
+        )
     }
 
     /// Returns `true` if this error is a policy or head rollback rejection.
@@ -643,6 +662,12 @@ impl fmt::Display for CollectionError {
                     )
                 }
             },
+            Self::UnsupportedSchema(schema) => write!(f, "unsupported policy schema: {schema}"),
+            Self::NonCanonicalSchema(mismatch) => write!(
+                f,
+                "non-canonical policy schema: mandated {}, found {}",
+                mismatch.expected, mismatch.actual
+            ),
             Self::NonCanonicalFormat {
                 field,
                 expected,

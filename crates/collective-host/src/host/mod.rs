@@ -164,6 +164,7 @@ impl Host {
         let peer_client = PeerClient::new(Arc::clone(&transport))
             .with_bounds(config.bounds)
             .with_shard_bounds(shard_bounds)
+            .with_policy_record_format(config.policy_record_format)
             .with_policy(config.policy)
             .with_default_timeout(config.request_timeout);
 
