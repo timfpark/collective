@@ -19,6 +19,7 @@ use serde::Serialize;
 use serde_json::json;
 
 const USAGE: &str = "collective-storage-trial schedule | self-test <blog|small|media> <1..30> | analyze < measurements.json
+collective-storage-trial safety <machine> [--self-test]
 collective-storage-trial run <machine> <blog|small|media> <1..30> <import|read|edit|release_gc> (warm | cold --cold-cache-cmd <linux-drop-caches|macos-purge|executable>)";
 
 fn main() -> ExitCode {
@@ -58,6 +59,13 @@ fn run() -> Result<(), &'static str> {
         ["run", ..] => trial::run(schedule::Run::parse(&words).ok_or(USAGE)?, &args),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ["__measure"] => emit(&trial::worker()),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ["safety", machine] | ["safety", machine, "--self-test"] => {
+            let id = machine.parse().ok().filter(|&n| n > 0).ok_or(USAGE)?;
+            trial::safety(id, &args)
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ["__safety"] => engine::disk::safety::worker().map_err(|_| "safety worker failed"),
         ["analyze"] => {
             let input = serde_json::from_reader(io::stdin().lock()).map_err(
                 |_| "invalid trial evidence; expected the version 1 measurements schema",

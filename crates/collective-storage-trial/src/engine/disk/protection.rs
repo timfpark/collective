@@ -187,13 +187,19 @@ impl Protection {
         let [index_token, catalog_token] = self.selectors()?;
         let mut rows = SealedInventory::new();
         for token in [index_token, catalog_token] {
-            let row = db.get(&token.0)?.ok_or(Failure::IncorrectInventory)?;
-            if rows.insert(token, row).is_some() {
+            if let Some(row) = db.get(&token.0)?
+                && rows.insert(token, row).is_some()
+            {
                 return Err(Failure::Protection);
             }
         }
+        // Wrong keys select absent tokens. Authenticate even a partial set;
+        // a failed unlock must never look like two ordinary misses.
         let proof = db.get(&[])?.ok_or(Failure::IncorrectInventory)?;
         self.verify(revision, &rows, &proof)?;
+        if rows.len() != 2 {
+            return Err(Failure::IncorrectInventory);
+        }
         let [index, catalog] = controls();
         let index = self.open(revision, index, index_token, rows[&index_token].clone())?;
         let catalog = self.open(

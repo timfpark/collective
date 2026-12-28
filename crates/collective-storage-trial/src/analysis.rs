@@ -320,9 +320,10 @@ fn screening(machines: &mut [Machine]) -> (BTreeSet<Candidate>, usize) {
     machines.sort_by_key(|m| m.host.machine);
     for machine in machines {
         machine.safety.sort_by_key(|s| s.candidate);
-        for s in &machine.safety {
+        for s in &mut machine.safety {
+            s.screen();
             count += s.failures.len();
-            if s.failures.iter().any(Failure::vetoes) {
+            if !s.failures.is_empty() {
                 eligible.remove(&s.candidate);
             }
         }
@@ -359,7 +360,14 @@ pub fn analyze(evidence: &mut Evidence) -> Analysis {
             .map(|s| s.candidate)
             .eq(Candidate::ALL)
             && machine.safety.iter().all(|s| {
-                (s.complete && s.failures.is_empty()) || s.failures.iter().any(Failure::vetoes)
+                // The synthetic suite can disqualify a candidate on its
+                // own, but cannot certify a device's power-loss behavior.
+                (s.complete
+                    && s.failures.is_empty()
+                    && s.trials
+                        .as_ref()
+                        .is_none_or(|t| t.hardware_power_loss_tested))
+                    || s.failures.iter().any(Failure::vetoes)
             });
         let expected = Condition::all().flat_map(|c| Candidate::ALL.map(|a| (c, a)));
         complete &= machine

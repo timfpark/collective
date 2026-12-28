@@ -72,6 +72,7 @@ fn machine(machine: u32, platform: Platform, prices: [u64; 3]) -> Machine {
                 candidate,
                 complete: true,
                 failures: vec![],
+                trials: None,
             })
             .into(),
         series: Condition::all()
@@ -199,6 +200,34 @@ fn one_breach_vetoes_everywhere_and_failures_never_become_shorter_percentiles() 
         analyze(&mut input).verdict,
         abstain(Reason::NoEligibleCandidate)
     );
+}
+
+#[test]
+fn nested_scanner_failure_overrides_a_clean_aggregate_before_speed_comparison() {
+    use crate::report::safety::{Check, Exercise, Trials};
+
+    let mut linux = machine(1, Platform::LinuxExt4, [30, 45, 60]);
+    linux.safety[0].trials = Some(Trials {
+        boundary: Sqlite.into(),
+        input_sha256: [1; 32],
+        hardware_power_loss_tested: false,
+        checks: BTreeMap::from([(
+            Exercise::ColdImages,
+            Check {
+                cases: 2,
+                failures: vec![Failure::ColdImageLeak],
+            },
+        )]),
+        flush_order: vec![],
+    });
+    let mac = machine(2, Platform::MacosApfs, [30, 45, 60]);
+    let report = companion(evidence(vec![linux, mac])).unwrap();
+    assert_eq!(report.analysis.failure_count, 1);
+    assert_eq!(report.analysis.verdict, Verdict::Speed { candidate: Redb });
+    assert!(!report.analysis.not_vetoed.contains(&Sqlite));
+    let mut roundtrip =
+        serde_json::from_value(serde_json::to_value(report.evidence).unwrap()).unwrap();
+    assert_eq!(analyze(&mut roundtrip).failure_count, 1);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use crate::schedule::{Case, Phase};
 use crate::telemetry::{Failure, LIMITS, Measurement, Observation, Result, Timings};
 use crate::workload::{Buffer, FANOUT, Key, Workload, digest};
 
-struct Replay<'a> {
+pub(crate) struct Replay<'a> {
     input: &'a Workload,
     engine: &'a mut dyn TrialEngine,
     start: Instant,
@@ -19,7 +19,7 @@ struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    fn new(input: &'a Workload, engine: &'a mut dyn TrialEngine) -> Self {
+    pub fn new(input: &'a Workload, engine: &'a mut dyn TrialEngine) -> Self {
         Self {
             input,
             engine,
@@ -38,7 +38,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    fn save(&mut self, label: u32) -> Result<()> {
+    pub fn save(&mut self, label: u32) -> Result<()> {
         let save = self.input.save(label);
         for (i, &key) in save.puts.iter().enumerate() {
             self.check_deadline()?;
@@ -133,7 +133,7 @@ impl<'a> Replay<'a> {
         Ok(())
     }
 
-    fn verify_inventory(
+    pub fn verify_inventory(
         &mut self,
         labels: impl IntoIterator<Item = u32>,
         keys: &BTreeSet<Key>,
@@ -173,28 +173,11 @@ impl<'a> Replay<'a> {
         self.engine.release(2..=last - 1)?;
         self.engine.flush()?;
         let records = self.verify_inventory([1, last], &inventory)?;
-        let mut pending: Vec<_> = records.pins.into_iter().chain(records.tip).collect();
-        let mut marked = BTreeSet::new();
-        while let Some(key) = pending.pop() {
-            if marked.insert(key) {
-                let raw = self.checked(&key)?;
-                // Follow only required links, never a commit's parent mention.
-                let links = &self.input.nodes[&key].links;
-                pending.extend_from_slice(&raw.as_chunks::<32>().0[..links.len()]);
-            }
-        }
         let retained = [1, last]
             .into_iter()
             .flat_map(|label| self.input.save(label).puts.iter().copied())
             .collect();
-        if marked != retained {
-            return Err(Failure::IncorrectInventory);
-        }
-        for key in inventory.difference(&marked) {
-            self.check_deadline()?;
-            self.engine.delete(key)?;
-        }
-        self.engine.flush()?;
+        self.sweep(records, &inventory, &retained)?;
         self.engine.checkpoint()?;
         self.engine.compact()?;
         self.reopen()?;
@@ -206,6 +189,32 @@ impl<'a> Replay<'a> {
             self.checked(&key)?;
         }
         Ok(())
+    }
+
+    pub fn sweep(
+        &mut self,
+        records: Records,
+        inventory: &BTreeSet<Key>,
+        retained: &BTreeSet<Key>,
+    ) -> Result<()> {
+        let mut pending: Vec<_> = records.pins.into_iter().chain(records.tip).collect();
+        let mut marked = BTreeSet::new();
+        while let Some(key) = pending.pop() {
+            if marked.insert(key) {
+                let raw = self.checked(&key)?;
+                // Follow only required links, never a commit's parent mention.
+                let links = &self.input.nodes[&key].links;
+                pending.extend_from_slice(&raw.as_chunks::<32>().0[..links.len()]);
+            }
+        }
+        if &marked != retained {
+            return Err(Failure::IncorrectInventory);
+        }
+        for key in inventory.difference(&marked) {
+            self.check_deadline()?;
+            self.engine.delete(key)?;
+        }
+        self.engine.flush()
     }
 }
 

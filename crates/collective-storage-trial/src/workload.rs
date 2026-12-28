@@ -60,6 +60,12 @@ impl Workload {
         Self::build("test", 7, 8, 4096, 5, 12, 4)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn recovery() -> Self {
+        // ADR 0025: one changing post and one shared photo, three editions.
+        Self::build("recovery", 1, 2, 4096, 3, 0, 1)
+    }
+
     fn build(
         name: &str,
         seed: u8,
@@ -132,6 +138,10 @@ impl Workload {
             let mut entry: Entry = data.fill_array();
             entry[..32].copy_from_slice(&commit);
             entry[32..36].copy_from_slice(&label.to_be_bytes());
+            if name == "recovery" {
+                let note = b"trial-folder/post.txt\0trial correction note";
+                entry[36..36 + note.len()].copy_from_slice(note);
+            }
             fingerprint.update(entry);
             saves.push(Save {
                 label,

@@ -179,7 +179,7 @@ fn a_damaged_root_checkpoint_prevents_even_an_empty_reopen() {
                 .as_mut()
                 .unwrap()
                 .db
-                .write(&engine.meter.syncs, |tx| {
+                .write(&engine.meter.syncs, &probe::Probe::default(), |tx| {
                     tx.put(&[], b"not a checkpoint", true)
                 })
                 .unwrap();

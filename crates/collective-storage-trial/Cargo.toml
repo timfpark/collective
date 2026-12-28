@@ -26,12 +26,14 @@ sha2 = { workspace = true }
 collective-storage = { path = "../collective-storage" }
 collective-storage-fs = { path = "../collective-storage-fs" }
 alkali.workspace = true
+guarded-memory.workspace = true
 nix = { workspace = true, features = ["fs", "resource"] }
 redb.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["fs", "std", "system"] }
 signal-hook.workspace = true
 tempfile.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
