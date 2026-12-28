@@ -25,8 +25,7 @@ use std::pin::pin;
 
 use collective_object::{
     Cid, Commit, CommitAuthor, CommitParentRef, CompressionCodec, ObjectError, ObjectKey,
-    ObjectRef, decode_access_envelope_object, decode_commit_object_for_parent_ref,
-    decode_commit_object_for_ref, decode_object_for_ref,
+    ObjectRef, decode_access_envelope_object,
 };
 use collective_runtime::{Either, select_biased};
 use collective_storage::LocalStoreError;
@@ -658,14 +657,9 @@ impl Host {
             Either::First(()) => return Err(EnrollmentError::ShutDown),
             Either::Second(res) => res.map_err(EnrollmentError::LocalStore)?,
         };
-        let (_decoded_commit, commit) = decode_commit_object_for_ref(
-            commit_ref,
-            &raw_commit,
-            &self.config.bounds,
-            &self.config.commit_bounds,
-            self.config.policy,
-        )
-        .map_err(|source| map_local_enrollment_decode(commit_ref.cid(), source))?;
+        let (_, commit) = self
+            .decode_commit_bytes(commit_ref.cid(), &raw_commit, commit_ref.key())
+            .map_err(|source| map_local_enrollment_decode(commit_ref.cid(), source))?;
 
         // Verify data_root R_k is locally retained and passes Step 1-5 decode
         // (including confidentiality-downgrade rejection).
@@ -684,13 +678,15 @@ impl Host {
             Either::First(()) => return Err(EnrollmentError::ShutDown),
             Either::Second(res) => res.map_err(EnrollmentError::LocalStore)?,
         };
-        decode_object_for_ref(
-            commit.data_root(),
-            &raw_data_root,
-            &self.config.bounds,
-            self.config.policy,
-        )
-        .map_err(|source| map_local_enrollment_decode(commit.data_root().cid(), source))?;
+        self.config
+            .history_format
+            .decode_data_root(
+                commit.data_root(),
+                &raw_data_root,
+                &self.config.bounds,
+                self.config.policy,
+            )
+            .map_err(|source| map_local_enrollment_decode(commit.data_root().cid(), source))?;
 
         // 2. Validate locally retained keyed ancestors (including
         //    confidentiality-downgrade checks under GrantAllReachableKeyedHistory)
@@ -750,7 +746,8 @@ impl Host {
             unreachable!("Reject returned early above");
         };
 
-        let fresh_commit = Commit::new(
+        let fresh_commit = Commit::new_with_format(
+            self.config.history_format,
             commit.data_root().clone(),
             vec![CommitParentRef::bare(commit_ref.cid().clone())],
             *committed_at,
@@ -949,14 +946,9 @@ impl Host {
 
             match lookup {
                 Ok(raw) => {
-                    let (_, ancestor_commit) = decode_commit_object_for_parent_ref(
-                        &parent_ref,
-                        &raw,
-                        &self.config.bounds,
-                        &self.config.commit_bounds,
-                        self.config.policy,
-                    )
-                    .map_err(|source| map_local_enrollment_decode(&parent_cid, source))?;
+                    let (_, ancestor_commit) = self
+                        .decode_commit_bytes(&parent_cid, &raw, parent_ref.key())
+                        .map_err(|source| map_local_enrollment_decode(&parent_cid, source))?;
                     if is_authorized(&parent_cid) {
                         for grandparent in ancestor_commit.parents() {
                             if grandparent.is_keyed() {

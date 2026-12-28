@@ -4,7 +4,7 @@ use std::io;
 /// Closing a directory descriptor alone leaves its lock held if a concurrent
 /// fork inherited a copy. Explicitly unlock only leases we acquired.
 pub(crate) struct Lease {
-    file: File,
+    pub(super) file: File,
     held: bool,
 }
 

@@ -63,8 +63,9 @@ Status: Accepted; amended 2026-12-22 by
 ## Why Collective simulates first
 
 Collective aims to let small community hosts preserve a 50 TB
-[library collection](../../README.md#vision) across hundreds or thousands of
-ordinary machines with slow home uploads, sleeping laptops, Tor circuits,
+[library collection](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline)
+across hundreds or thousands of ordinary machines with slow home uploads,
+sleeping laptops, Tor circuits,
 temporary outages, permanent departures, and dishonest peers. Testing those
 conditions only on real machines is too slow to iterate on, too expensive to
 scale to thousands of hosts, and too noisy to debug when a rare ordering bug

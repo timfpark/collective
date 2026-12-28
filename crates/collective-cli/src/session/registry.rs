@@ -12,7 +12,7 @@ use super::{
     Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
     UNSERVE, reader, share, status,
 };
-use crate::control::{self, Attachment, Lease, Rejection, Server};
+use crate::control::{self, Attachment, Endpoint, Lease, Rejection, Server};
 
 const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
 const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
@@ -125,7 +125,7 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             Operation::Reader(_) => Err(Rejection::NotJoined.into()),
             Operation::Unserve => Ok(Selection::Output(NOT_SERVING.into())),
             Operation::Status => Ok(Selection::Output(Status::default().display().into_bytes())),
-            Operation::Stop => Ok(Selection::Output(STOPPED.into())),
+            Operation::Stop { .. } => Ok(Selection::Output(STOPPED.into())),
             _ => Err(Error::Unknown),
         };
     };
@@ -133,14 +133,23 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
     if matches!(operation, Operation::Unserve) {
         return unserve(root).await;
     }
-    if matches!(operation, Operation::Stop) {
+    if let Operation::Stop { recover_stale } = operation {
         // A stale reader must not prevent withdrawal of a reachable share.
         // Keep the gate until all releases; never report partial success.
+        let recovery = recover_stale.then_some(&gate);
         let mut result = Ok(());
         for owner in Owner::ALL {
-            result = result.and(stop(&root.join(owner.directory()), owner).await.map(|_| ()));
+            gate.verify(root)?;
+            let stopped = stop(&root.join(owner.directory()), owner, recovery).await;
+            result = result.and(stopped.map(|_| ()));
         }
         result?;
+        gate.verify(root)?;
+        for owner in Owner::ALL {
+            if control::occupied(&root.join(owner.directory()))? {
+                return Err(Error::Unknown);
+            }
+        }
         return Ok(Selection::Output(STOPPED.into()));
     }
 
@@ -203,7 +212,7 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             return Ok(Selection::Output(reply));
         }
         Operation::Status => return Ok(Selection::Output(status.display().into_bytes())),
-        Operation::Stop | Operation::Unserve => unreachable!(),
+        Operation::Stop { .. } | Operation::Unserve => unreachable!(),
     };
     if let Owner::Standalone(role) = owner
         && status.host
@@ -222,13 +231,20 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
     if conflict {
         return Err(Rejection::Conflict.into());
     }
-    let server = Server::bind(&root.join(owner.directory()), false).await?;
+    let server = Server::bind(&root.join(owner.directory()))?;
     Ok(Selection::Own(server, owner, input))
 }
 
-async fn stop(dir: &Path, owner: Owner) -> Result<bool, Error> {
-    if !control::occupied(dir)? {
-        return Ok(false);
+async fn stop(dir: &Path, owner: Owner, recovery: Option<&Lease>) -> Result<bool, Error> {
+    match control::probe(dir)? {
+        Endpoint::Absent => return Ok(false),
+        Endpoint::Unleased(socket) => {
+            socket
+                .recover_stale(recovery.ok_or(Error::Unknown)?)
+                .await?;
+            return Ok(false);
+        }
+        Endpoint::Leased => {}
     }
     let ack = control::request(dir, STOP, &[owner.tag()]).await?;
     if !matches!(ack, Ok(bytes) if bytes.is_empty()) || control::occupied(dir)? {
@@ -266,7 +282,7 @@ async fn unserve(root: &Path) -> Result<Selection, Error> {
         // A standalone share is the entire owner. Require its normal shutdown
         // acknowledgement and endpoint release, without probing the reader.
         let owner = Owner::Standalone(Role::Share);
-        if !stop(&root.join(owner.directory()), owner).await? {
+        if !stop(&root.join(owner.directory()), owner, None).await? {
             return Ok(Selection::Output(NOT_SERVING.into()));
         }
         "Standalone serve ended."

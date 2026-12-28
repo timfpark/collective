@@ -1,5 +1,6 @@
 //! Typed error hierarchy, fault attribution, and normative format bounds.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -144,6 +145,15 @@ pub enum UnsupportedCodecReason {
     DraftNotAllowed,
 }
 
+/// The verified object and complete identity that a reader could not interpret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedSchema {
+    pub cid: Cid,
+    pub namespace_uuid: [u8; 16],
+    pub entity_type: Box<str>,
+    pub schema_version: u64,
+}
+
 /// Typed errors across CID verification, envelope validation, codec checking,
 /// access control, and link verification (ADRs 0002, 0003, 0009, 0010).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +216,9 @@ pub enum ObjectError {
     /// Canonical encoding or structural invariant violation on intact bytes.
     MalformedEncoding { detail: &'static str },
 
+    /// Step 6: intact namespaced entity with no matching decoder (ADR 0016).
+    UnsupportedSchema(Box<UnsupportedSchema>),
+
     /// Step 6 post-CID fault: decoded entity's required child references disagree
     /// with the object envelope's visible `links`.
     LinkMismatch { missing: Vec<Cid>, extra: Vec<Cid> },
@@ -246,6 +259,7 @@ impl ObjectError {
             | Self::DecryptionFailed
             | Self::DecompressionFailed
             | Self::MalformedEncoding { .. }
+            | Self::UnsupportedSchema(_)
             | Self::LinkMismatch { .. }
             | Self::KeyInPlaintext
             | Self::InvalidSignature => FaultAttribution::PostCid,
@@ -323,6 +337,14 @@ impl fmt::Display for ObjectError {
             }
             Self::DecompressionFailed => f.write_str("decompression failed on compressed payload"),
             Self::MalformedEncoding { detail } => write!(f, "malformed encoding: {detail}"),
+            Self::UnsupportedSchema(schema) => write!(
+                f,
+                "unsupported schema for {}: {:032x}/{} v{}",
+                schema.cid,
+                u128::from_be_bytes(schema.namespace_uuid),
+                schema.entity_type,
+                schema.schema_version,
+            ),
             Self::LinkMismatch { missing, extra } => {
                 write!(
                     f,

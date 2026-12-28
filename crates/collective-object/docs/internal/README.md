@@ -11,6 +11,12 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   [`Cid::decode_prefix`](../../src/cid.rs) consumes one self-delimiting
   child CID even when its hash is unfamiliar. Standalone records must reject
   trailing bytes.
+- [`entity.rs`](../../src/entity.rs) owns the shared `draft-entity-v0`
+  prefix and core UUID, not an application registry.
+  [`HistoryFormat`](../../src/commit/format.rs) gates accepted layouts at
+  step 3. The [commit codec](../../src/commit/wire.rs) checks the exact
+  triple at step 6 and shares the prefix and field writer with signing.
+  Only namespaced archive pages tag each required CID as public.
 - Keep [format policy](../../src/id.rs) separate from framing. `DurableOnly`
   rejects simulation IDs (`0x80..=0xFE`). Never promote them in place.
   Durable IDs (`0x01..=0x7F`) require the
@@ -50,6 +56,7 @@ boundary cases, and errors with fault attribution.
 | --- | --- | --- |
 | [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
 | [Commits](../../../../spec/vectors/draft-commit-v0/README.md) | [Link and codec validators](../../src/commit/mod.rs) and [object wrappers](../../src/commit/wire.rs) | [Commit vectors](../../tests/draft_commit_v0_vectors.rs) |
+| [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [History layouts](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Mixed citations and transcript vectors](../../tests/commit/namespaced.rs) |
 | [Collections](../../../../spec/vectors/draft-collection-v0/README.md) | [Policy records](../../src/collection/policy.rs), [signing transcripts](../../src/collection/wire.rs), and [chain verification](../../src/collection/verify.rs) | [Collection vectors](../../tests/draft_collection_v0_vectors.rs) |
 | [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
 | [Shards](../../../../spec/vectors/draft-shard-v0/README.md) | [Tree layout](../../src/shard/types.rs) and [bounded traversal](../../src/shard/manifest.rs) | [Shard vectors](../../tests/draft_shard_v0_vectors.rs) |

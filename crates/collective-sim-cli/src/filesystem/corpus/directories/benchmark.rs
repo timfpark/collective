@@ -6,10 +6,10 @@ use sha2::{Digest, Sha256};
 
 use super::super::benchmark::disk::{self, Proxies};
 use super::super::benchmark::measure::{repeat, time};
-use super::super::benchmark::{hash, require_match};
+use super::super::benchmark::require_match;
 use super::{
     Answer, Case, Catalog, Cid, DRAFT, Error, Goal, Json, Layout, Probe, Profile, Publication,
-    Reader, Reply, Work, Workload, catalogs, flat, history, object, ready,
+    Reader, Reply, Work, Workload, catalogs, flat, hash, history, object, ready,
 };
 
 async fn query(data: &Publication, probe: &Probe) -> Result<(Reply, Work, Vec<Cid>), Error> {

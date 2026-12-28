@@ -29,12 +29,16 @@ fn repeated_text(text: &str, copies: usize) -> Json {
 
 impl Source {
     pub fn node(self) -> Node {
+        self.node_with_seed(DATA_SEED)
+    }
+
+    pub fn node_with_seed(self, seed: u64) -> Node {
         match self {
             Self::Directory => Node::Directory,
             Self::Text(text, copies) => Node::file(text.as_bytes().repeat(copies)),
             Self::Binary(length) => {
                 let mut bytes = vec![0; length];
-                ChaCha20Rng::from_seed_u64(DATA_SEED).fill_bytes(&mut bytes);
+                ChaCha20Rng::from_seed_u64(seed).fill_bytes(&mut bytes);
                 Node::file(bytes)
             }
             Self::Fill(byte, length) => Node::File(Content::Fill(byte, length)),
@@ -175,9 +179,16 @@ pub(super) fn hash_name(hash: &mut Sha256, name: &str, directory: bool) {
 
 impl Image {
     pub fn import(inputs: &[(&str, Source)]) -> Result<Self, Error> {
+        Self::import_with_seed(inputs, DATA_SEED)
+    }
+
+    pub fn import_with_seed(inputs: &[(&str, Source)], seed: u64) -> Result<Self, Error> {
         let mut rows = BTreeMap::new();
         for &(path, source) in inputs {
-            if rows.insert(path.to_owned(), source.node()).is_some() {
+            if rows
+                .insert(path.to_owned(), source.node_with_seed(seed))
+                .is_some()
+            {
                 return Err(format!("duplicate corpus path {path}").into());
             }
         }

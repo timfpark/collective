@@ -1,31 +1,69 @@
 # Collective
 
-Collective is a local-first, peer-to-peer storage project. Our goal is to help
-communities use, improve, and preserve datasets larger than any one member
-can store, without depending on a single host.
+Collective is a local-first, peer-to-peer storage project. Our goal is to
+help people and communities share and preserve a directory of files even
+when it grows too large for any one computer.
 
 ## Vision
 
-Imagine a group of libraries collectively preserving a 50 TB collection of
-public-domain books. A small branch can spare 500 GB. It chooses to keep the
-local history collection available offline and contributes the rest of that
-space to help preserve books held by other branches.
+Here's the experience we're working toward, beyond
+[today's preview](#project-status).
 
-Readers can use these collections like they use filesystems on their computer,
-allowing them to utilize tools they already know. They can also donate a portion
-of their storage to the service.
+### A blog on one laptop
 
-These collections are also meant to be living. A volunteer, utilizing
-simpler git-like tools can correct an archived transcription or share
-a new edition.
+Sam's personal web starts with a directory on his laptop, `web/blog/`.
+It holds `index.html` and a handful of posts he writes in HTML. He uses
+his usual editor and previews the blog in a browser. Each commit saves a
+snapshot of the directory, even offline. For now, Sam is the only reader.
 
-The collections are also version controlled. A researcher can still retrieve and
-verify the exact edition cited in a paper years earlier.
+### One directory across the house
 
-The collections are also durable beyond the lifetime of a specific entity.
-If the library that started the archive can no longer host it, the others
-can keep it available from the copies they maintain. The data structures it uses
-are built to allow them to evolve.
+Over the years, Sam adds vacation videos in `web/vacations/` and music
+he records himself in `web/music/`. Eventually `web/` no longer fits on
+any one computer in the house.
+
+Sam runs Collective on his laptop, desktop, and home server. They connect
+directly to each other over Tailscale. Even on this trusted network,
+Collective authenticates both ends of each connection and checks
+permissions on every request.
+
+Sam chooses how much space to use on each computer and keeps each part of
+`web/` on two different machines. If one fails, he can restore its files
+from the others. He keeps the blog on his laptop for offline writing and
+can open a video by name without knowing which computer holds it.
+
+### Sharing one trip with friends
+
+After a trip to the coast, Sam selects the friends who went with him and
+generates an invitation URL. Collective checks each friend's identity
+before accepting a connection. A forwarded URL alone won't let anyone
+else in.
+
+Sam trusts those friends to connect directly to his computer, but the
+invitation doesn't put them on his home network. As in Iroh, a relay can
+help the peers reach each other and carry encrypted traffic if a direct
+path isn't available. Either way, Sam gives his friends read-only access
+to `web/vacations/coast/`, not the rest of `web/`.
+
+### Backups in two homes
+
+All three of Sam's computers are under one roof. He and his friend Maya
+agree to keep backups for each other. Sam sets aside space on his machines
+for Maya's mountain biking videos. She does the same for his vacation
+videos. The backups are encrypted, so Maya can help Sam restore every
+trip but can watch only the one he shared with her.
+
+### A blog anyone can follow
+
+Sam writes about the trip and makes just `web/blog/` public. Anyone can
+download the blog and read it in a browser. The videos and music stay
+private.
+
+Readers can follow the blog to get notified when Sam publishes a new
+commit. They can fetch just what changed and verify the new snapshot.
+A link to a particular commit still identifies the exact version they
+read. Readers who choose to host a copy can keep the blog available even
+when Sam's computers are offline.
 
 ## Our goals
 
@@ -36,7 +74,8 @@ are built to allow them to evolve.
   and directories and fetch only the parts their applications need.
 - **Keep local work independent of the network.** Make it possible to read
   retained data and stage changes offline, then share updates when connected.
-- **Keep access under the owner's control.**
+- **Keep access under the owner's control.** Let people decide who can
+  connect and which files each person can read.
   Helping store someone's data should not require permission to read it.
   People should be able to move their data to another host without losing
   access to it.
@@ -47,6 +86,11 @@ are built to allow them to evolve.
   when too few copies remain and restore coverage before data is lost.
 
 ## Project status
+
+Today's preview shares public snapshots on one computer. Tailscale and
+Iroh illustrate the connections in the story, not integrations we've
+adopted. Direct connections for private groups would require revisiting
+our [current routing rules](./docs/adrs/0022-peer-session-authentication.md#from-a-referral-to-a-decision).
 
 Collective is in active workspace implementation. The foundational Rust
 workspace crates — deterministic execution primitives, `#![no_std]` stored

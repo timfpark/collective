@@ -72,6 +72,8 @@ These commands produce separate reports, never inputs to `compare`:
   `filesystem-corpus` to compare inline cutoffs and chunk targets.
   Pass [`--case trees`](./filesystem-trees.md) here or to
   `filesystem-corpus` to compare file indexes over identical data leaves.
+  The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
+  cover both sweeps, directories and all five filesystem shard factors.
 - [`directory-experiment`](./directory-experiment.md) pairs directory
   proofs, listing windows and edits on flat and ordered public catalogs.
   Add `--layout all` to compare a hash-prefix index on the same inputs.

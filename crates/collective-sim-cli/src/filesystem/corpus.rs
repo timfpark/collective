@@ -6,6 +6,7 @@ mod chunks;
 pub(crate) mod directories;
 mod fill;
 mod flat;
+pub(crate) mod gate;
 mod graph;
 mod history;
 mod hybrid;
@@ -39,6 +40,22 @@ const PUBLISHER_BUDGET: u64 = 1 << 30;
 const READER_BUDGET: u64 = 64 << 20;
 const SCAN: &str = "scan.bin";
 const PATCH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+struct Draw {
+    data: u64,
+    request: u64,
+    paired: Vec<u64>,
+}
+
+impl Default for Draw {
+    fn default() -> Self {
+        Self {
+            data: DATA_SEED,
+            request: REQUEST_SEED,
+            paired: DEFAULT_PR_SMOKE_SEEDS.to_vec(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Case {
@@ -105,6 +122,7 @@ struct Request {
 
 #[derive(Default)]
 struct Workload {
+    draw: Draw,
     checkpoints: Vec<Checkpoint>,
     requests: Vec<Request>,
 }
@@ -112,7 +130,7 @@ struct Workload {
 impl Workload {
     fn add(&mut self, id: &'static str, origin: Origin) -> Result<usize, Error> {
         let image = match &origin {
-            Origin::Import(inputs) => Image::import(inputs)?,
+            Origin::Import(inputs) => Image::import_with_seed(inputs, self.draw.data)?,
             Origin::Catalog(count) => Image::Catalog(*count),
             Origin::Change(parent, edit) => self.checkpoints[*parent].image.edit(*edit)?,
         };
@@ -135,11 +153,18 @@ impl Workload {
     }
 
     fn generate(case: Case) -> Result<Self, Error> {
+        Self::generate_with(case, Draw::default())
+    }
+
+    fn generate_with(case: Case, draw: Draw) -> Result<Self, Error> {
         use Edit::{Create, Remove, Rename};
         use Origin::{Catalog, Change, Import};
         use Source::{Binary, Directory, Fill, Text};
 
-        let mut w = Self::default();
+        let mut w = Self {
+            draw,
+            ..Self::default()
+        };
         match case {
             Case::Quick => {
                 let town = INPUTS.map(|(path, text, copies)| (path, Text(text, copies)));
@@ -222,7 +247,7 @@ impl Workload {
     }
 
     fn schedule(&mut self, case: Case) -> Result<(), Error> {
-        let mut rng = ChaCha20Rng::from_seed_u64(REQUEST_SEED);
+        let mut rng = ChaCha20Rng::from_seed_u64(self.draw.request);
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
             let mut ask = |path: &str, op: Op| -> Result<(), Error> {
                 let expected = checkpoint.image.answer(path, &op)?;
@@ -347,11 +372,11 @@ impl Workload {
         object([
             ("corpus", Json::string(VERSION)),
             ("case", Json::string(case.name())),
-            ("data_seed", Json::uint(DATA_SEED)),
-            ("request_seed", Json::uint(REQUEST_SEED)),
+            ("data_seed", Json::uint(self.draw.data)),
+            ("request_seed", Json::uint(self.draw.request)),
             (
                 "paired_seeds",
-                Json::Array(DEFAULT_PR_SMOKE_SEEDS.map(Json::uint).into()),
+                Json::Array(self.draw.paired.iter().copied().map(Json::uint).collect()),
             ),
             (
                 "host_budgets_bytes",
@@ -367,10 +392,31 @@ impl Workload {
     }
 }
 
+#[derive(Clone)]
 struct Report {
     summary: String,
     json: Json,
     passed: bool,
+}
+
+impl Report {
+    fn finish(self, output: Option<&Path>) -> Result<(), Error> {
+        if let Some(path) = output {
+            fs::write(path, self.json.to_canonical_pretty()?)
+                .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+        }
+        print!("{}", self.summary);
+        if !self.passed {
+            return Err(
+                "filesystem identity gate failed; failing layouts are comparison-only".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn hash(value: &Json) -> Result<String, Error> {
+    Ok(sha256_hex(value.to_canonical_compact()?.as_bytes()))
 }
 
 fn ready<T>(run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -380,6 +426,7 @@ fn ready<T>(run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     result
 }
 
+#[derive(Clone)]
 struct Corpus {
     inputs: Json,
     fingerprint: String,
@@ -388,7 +435,7 @@ struct Corpus {
 }
 
 impl Corpus {
-    fn checked(case: Case) -> Result<Self, Error> {
+    fn checked(case: Case, workload: Workload) -> Result<Self, Error> {
         if matches!(
             case,
             Case::History | Case::Fill | Case::Chunks | Case::Hybrid
@@ -400,9 +447,8 @@ impl Corpus {
             )
             .into());
         }
-        let workload = Workload::generate(case)?;
         let inputs = workload.json(case);
-        let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+        let fingerprint = hash(&inputs)?;
         let controls = match case {
             Case::Trees => ready(trees::check(&workload))?,
             Case::Sizes => ready(sizes::check(&workload))?,
@@ -431,7 +477,7 @@ fn layout_report(controls: Vec<flat::Control>) -> Report {
 pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
     let workload = Workload::generate(case)?;
     let inputs = workload.json(case);
-    let fingerprint = sha256_hex(inputs.to_canonical_compact()?.as_bytes());
+    let fingerprint = hash(&inputs)?;
     let (section, control) = match case {
         Case::History => ("history_independence", ready(history::check(&workload))?),
         Case::Fill => ("fill_factors", ready(fill::check(&workload))?),

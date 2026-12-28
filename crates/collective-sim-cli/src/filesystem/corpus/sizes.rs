@@ -13,8 +13,8 @@ use super::fill::measure::scan;
 use super::flat::Control;
 use super::graph::{Graph, Profile};
 use super::{
-    DATA_SEED, Edit, Error, Json, MIB, Op, Origin, PATCH, SCAN, Source, WINDOW, Workload, history,
-    object, splice,
+    Edit, Error, Json, MIB, Op, Origin, PATCH, SCAN, Source, WINDOW, Workload, history, object,
+    splice,
 };
 
 pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
@@ -188,7 +188,7 @@ pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {
 pub(super) async fn evaluate(profile: Profile, workload: &Workload) -> Result<Control, Error> {
     let (trial, report) = chunks::evaluate(profile, workload)
         .await
-        .map_err(|e| format!("sizes seed {DATA_SEED} {}: {e}", profile.id()))?;
+        .map_err(|e| format!("sizes seed {} {}: {e}", workload.draw.data, profile.id()))?;
     let graphs = trial.into_iter().flatten().map(|e| e.graph.ok()).collect();
     Ok(Control { report, graphs })
 }

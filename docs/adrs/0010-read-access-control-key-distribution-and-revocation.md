@@ -157,8 +157,10 @@ Status: Accepted
 
 ## Problem and constraints
 
-In the [library collection](../../README.md#vision), a community library
-maintains both **public-domain collections** (readable by anyone without keys)
+In the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline),
+a community library maintains both **public-domain collections** (readable
+by anyone without keys)
 and **private collections** (such as restricted local manuscripts or patron
 drafts) replicated across volunteer branches that must not be able to read
 them.

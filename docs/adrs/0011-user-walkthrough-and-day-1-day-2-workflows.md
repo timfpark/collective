@@ -151,7 +151,8 @@ threat-model proofs are separate decisions.
 Status: Accepted; amended 2026-12-23 by
 [ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
 [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
-amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
+amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md)
 
 *ADR 0019 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
@@ -159,11 +160,16 @@ Commands attach to an explicitly started foreground `collective host` or
 run standalone without starting a service. Keep consent separate and
 diagnostics on stderr. The ADR 0012 and ADR 0013 amendments remain in force.*
 
+*ADR 0023 replaces the everyday Day-2 `checkout`, `status <alias>` and
+`commit <alias> --from` examples with commands run inside a working folder.
+The folder is the draft. Saving locally and publishing remain separate.*
+
 ## Problem and constraints
 
-In Collective's [library vision](../../README.md#vision), ordinary branch
-librarians, volunteers, and researchers must accomplish four everyday jobs on
-modest Linux, macOS, and Windows machines:
+In the
+[library example](./0001-decentralized-local-first-storage.md#when-a-branch-goes-offline),
+ordinary branch librarians, volunteers, and researchers must accomplish
+four everyday jobs on modest Linux, macOS, and Windows machines:
 
 1. Install Collective on a clean computer and verify page 7 of the town history
    without downloading a 50 TB collection.

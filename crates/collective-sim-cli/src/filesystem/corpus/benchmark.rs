@@ -20,10 +20,10 @@ use tempfile::NamedTempFile;
 use super::graph::{Graph, Profile};
 use super::{
     Case, DATA_SEED, Error, Json, PUBLISHER_BUDGET, REQUEST_SEED, VERSION, Workload, directories,
-    identity, object, sha256_hex, sizes,
+    hash, identity, object, sizes,
 };
 use crate::cli::{CliCommand, CliError, take_flag_value};
-use crate::filesystem::{COHORT, PROFILES, broadband};
+use crate::filesystem::{COHORT, Links, PROFILES};
 use crate::scorecard::SIMULATOR_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +163,9 @@ impl Benchmark {
 
     pub(crate) fn execute(&self) -> Result<(), Error> {
         let mut profiles = BTreeMap::new();
+        let links = Links::load()?;
         for (name, _) in PROFILES {
-            let (hash, _) = broadband(name, PUBLISHER_BUDGET)?;
+            let (hash, _) = links.broadband(name, PUBLISHER_BUDGET)?;
             profiles.insert(
                 name.into(),
                 object([("link_profile_sha256", Json::string(hash))]),
@@ -248,10 +249,6 @@ impl Benchmark {
         }
         Ok(())
     }
-}
-
-pub(super) fn hash(value: &Json) -> Result<String, Error> {
-    Ok(sha256_hex(value.to_canonical_compact()?.as_bytes()))
 }
 
 pub(super) fn require_match<P: PartialEq>(

@@ -1,9 +1,9 @@
 //! Explicit canonical binary wire codecs, signing transcript encoder, and
-//! six-step object encode/decode helpers for `draft-commit-v0`
-//! (`spec/formats/draft-commit-v0.md`, ADR 0004, ADR 0009, ADR 0010, ADR 0013).
+//! six-step helpers for `draft-commit-v0`, `draft-namespaced-commit-v0`
+//! and `draft-namespaced-history-index-v0` (ADRs 0009, 0013 and 0016).
 //!
-//! All identifiers live strictly in the unstable draft namespace (`0x80..=0xFE`)
-//! and are rejected under [`FormatPolicy::DurableOnly`].
+//! The original decoders stay pinned to serialization `0x81`. Use
+//! [`HistoryFormat::NamespacedV1`] to also read `0x82`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -14,17 +14,19 @@ use crate::access::{ObjectKey, ObjectRef};
 use crate::cid::{Cid, CidVersion, MIN_CID_WIRE_LEN};
 use crate::codec::{CompressionCodec, SerializationCodec};
 use crate::commit::{
-    Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryIndex, verify_commit_codec,
-    verify_commit_links, verify_history_index_codec, verify_history_index_links,
+    COMMIT_V1, Commit, CommitAuthor, CommitBounds, CommitParentRef, HISTORY_INDEX_V1,
+    HistoryFormat, HistoryIndex, verify_commit_codec, verify_commit_links,
+    verify_history_index_codec, verify_history_index_links,
 };
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
 use crate::pipeline::{
-    DecodedObject, EncodedObject, WriteEncryption, decode_object, decompress_stage, encode_object,
+    DecodedObject, EncodedObject, WriteEncryption, decode_object_with_serializations,
+    decompress_stage, encode_object_with_serialization, verify_and_decode_envelope,
 };
 use crate::wire::{
-    decode_envelope_with_offset, decode_object_ref_prefix, decode_payload_codec_header,
-    decode_uvarint, encode_object_ref_into, encode_uvarint, uvarint_encoded_len,
+    OBJECT_REF_TAG_PUBLIC, decode_object_ref_prefix, decode_payload_codec_header, decode_uvarint,
+    encode_object_ref_into, encode_uvarint, uvarint_encoded_len,
 };
 
 /// Unstable draft entity-type identifier for ADR 0013 [`Commit`] payloads
@@ -79,6 +81,10 @@ pub const MIN_COMMIT_PARENT_REF_LEN: usize = 1 + MIN_CID_WIRE_LEN;
 /// Domain-separation prefix (ASCII + trailing NUL) for the canonical
 /// [`CommitAuthor::Signed`] transcript (`spec/formats/draft-commit-v0.md`).
 pub const COMMIT_AUTHOR_SIGNING_DOMAIN: &[u8] = b"collective-draft-commit-author-v1\x00";
+
+/// Domain for `draft-namespaced-commit-v0`, distinct from the legacy transcript.
+pub const NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN: &[u8] =
+    b"collective-draft-namespaced-commit-author-v1\x00";
 
 /// Appends the canonical `draft-commit-v0` binary encoding of a
 /// [`CommitParentRef`] to `out`:
@@ -181,8 +187,13 @@ pub fn decode_commit_parent_ref(bytes: &[u8]) -> Result<CommitParentRef, ObjectE
 }
 
 fn append_commit_fields_before_author(commit: &Commit, out: &mut Vec<u8>) {
-    out.push(DRAFT_COMMIT_ENTITY_TYPE);
-    out.push(DRAFT_COMMIT_SCHEMA_VERSION_V1);
+    match commit.format() {
+        HistoryFormat::Legacy => {
+            out.push(DRAFT_COMMIT_ENTITY_TYPE);
+            out.push(DRAFT_COMMIT_SCHEMA_VERSION_V1);
+        }
+        HistoryFormat::NamespacedV1 => COMMIT_V1.encode_prefix(out).expect("valid commit schema"),
+    }
     encode_object_ref_into(commit.data_root(), out);
 
     encode_uvarint(commit.parents().len() as u64, out);
@@ -204,8 +215,8 @@ fn append_commit_fields_before_author(commit: &Commit, out: &mut Vec<u8>) {
 }
 
 /// Builds the canonical domain-separated [`CommitAuthor::Signed`] transcript
-/// covering `(entity_type, schema_version, data_root, parents, committed_at,
-/// message, public_key)` per ADR 0013 and `spec/formats/draft-commit-v0.md`.
+/// covering the commit's exact schema prefix, data root, ordered parents,
+/// committed time, message and length-prefixed public key.
 ///
 /// # Errors
 ///
@@ -219,18 +230,20 @@ pub fn commit_author_signing_transcript(
             detail: "commit author public key must not be empty",
         });
     }
-    let mut out = Vec::with_capacity(
-        COMMIT_AUTHOR_SIGNING_DOMAIN.len() + 64 + commit.message().len() + public_key.len(),
-    );
-    out.extend_from_slice(COMMIT_AUTHOR_SIGNING_DOMAIN);
+    let domain = match commit.format() {
+        HistoryFormat::Legacy => COMMIT_AUTHOR_SIGNING_DOMAIN,
+        HistoryFormat::NamespacedV1 => NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN,
+    };
+    let mut out = Vec::with_capacity(domain.len() + 64 + commit.message().len() + public_key.len());
+    out.extend_from_slice(domain);
     append_commit_fields_before_author(commit, &mut out);
     encode_uvarint(public_key.len() as u64, &mut out);
     out.extend_from_slice(public_key);
     Ok(out)
 }
 
-/// Encodes a validated [`Commit`] into its canonical `draft-commit-v0`
-/// serialized entity payload bytes.
+/// Encode the canonical entity for [`Commit::format`]. Use
+/// [`encode_commit_object`] to enforce the outer encryption and link rules.
 #[must_use]
 pub fn encode_commit(commit: &Commit) -> Vec<u8> {
     let mut out = Vec::new();
@@ -308,7 +321,15 @@ pub fn decode_commit(
         });
     }
 
-    let (data_root, rest) = decode_object_ref_prefix(&bytes[2..])?;
+    decode_commit_fields(HistoryFormat::Legacy, &bytes[2..], commit_bounds)
+}
+
+fn decode_commit_fields(
+    format: HistoryFormat,
+    fields: &[u8],
+    commit_bounds: &CommitBounds,
+) -> Result<Commit, ObjectError> {
+    let (data_root, rest) = decode_object_ref_prefix(fields)?;
 
     let (parent_count_u64, mut remaining) = decode_uvarint(rest)?;
     if parent_count_u64 > commit_bounds.max_commit_parents as u64 {
@@ -476,7 +497,8 @@ pub fn decode_commit(
         });
     }
 
-    Commit::new(
+    Commit::new_with_format(
+        format,
         data_root,
         parents,
         committed_at,
@@ -520,9 +542,10 @@ pub fn encode_commit_object(
 
     let links = commit.required_links();
     let mut entity_bytes = encode_commit(commit);
-    let result = encode_object(
+    let result = encode_object_with_serialization(
         &links,
         &entity_bytes,
+        commit.format().serialization(),
         compression,
         encryption,
         object_bounds,
@@ -534,9 +557,9 @@ pub fn encode_commit_object(
     result
 }
 
-/// Executes all six ADR 0009 steps plus ADR 0013 commit invariants:
+/// Executes all six ADR 0009 steps for the original commit layout:
 ///
-/// - Steps 1–5 via [`decode_object`] (raw-byte CID verification, envelope
+/// - Steps 1–5 via the [object pipeline](crate::pipeline) (raw-byte CID verification, envelope
 ///   parse, codec validation, reference/codec agreement + AEAD decryption,
 ///   bounded decompression).
 /// - Step 6: decode canonical [`Commit`], enforce hard key-in-plaintext
@@ -557,12 +580,14 @@ pub fn decode_commit_object(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, Commit), ObjectError> {
-    commit_bounds.validate()?;
-    let decoded = decode_object(expected_cid, raw_bytes, key, object_bounds, policy)?;
-    let commit = decode_commit(decoded.entity_bytes(), object_bounds, commit_bounds, policy)?;
-    verify_commit_codec(&decoded.codec_header(), &commit)?;
-    verify_commit_links(decoded.envelope(), &commit)?;
-    Ok((decoded, commit))
+    HistoryFormat::Legacy.decode_commit_object(
+        expected_cid,
+        raw_bytes,
+        key,
+        object_bounds,
+        commit_bounds,
+        policy,
+    )
 }
 
 /// Convenience wrapper around [`decode_commit_object`] taking a tagged
@@ -614,24 +639,37 @@ pub fn decode_commit_object_for_parent_ref(
     )
 }
 
-/// Encodes a validated [`HistoryIndex`] into its canonical `draft-commit-v0`
-/// serialized entity payload bytes.
+/// Encode the canonical entity for [`HistoryIndex::format`]. Namespaced
+/// pages carry a public reference tag for every required child.
 #[must_use]
 pub fn encode_history_index(index: &HistoryIndex) -> Vec<u8> {
     let mut out = Vec::new();
-    out.push(DRAFT_HISTORY_INDEX_ENTITY_TYPE);
-    out.push(DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1);
+    match index.format() {
+        HistoryFormat::Legacy => {
+            out.push(DRAFT_HISTORY_INDEX_ENTITY_TYPE);
+            out.push(DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1);
+        }
+        HistoryFormat::NamespacedV1 => HISTORY_INDEX_V1
+            .encode_prefix(&mut out)
+            .expect("valid history-index schema"),
+    }
 
+    let append_ref = |cid: &Cid, out: &mut Vec<u8>| {
+        if index.format() == HistoryFormat::NamespacedV1 {
+            out.push(OBJECT_REF_TAG_PUBLIC);
+        }
+        out.extend_from_slice(cid.as_canonical_bytes());
+    };
     encode_uvarint(index.entries().len() as u64, &mut out);
     for cid in index.entries() {
-        out.extend_from_slice(cid.as_canonical_bytes());
+        append_ref(cid, &mut out);
     }
 
     match index.prev_index() {
         None => out.push(HISTORY_INDEX_PREV_ABSENT),
         Some(prev_cid) => {
             out.push(HISTORY_INDEX_PREV_PRESENT);
-            out.extend_from_slice(prev_cid.as_canonical_bytes());
+            append_ref(prev_cid, &mut out);
         }
     }
 
@@ -686,7 +724,31 @@ pub fn decode_history_index(
         });
     }
 
-    let (entry_count_u64, mut remaining) = decode_uvarint(&bytes[2..])?;
+    decode_history_index_fields(
+        HistoryFormat::Legacy,
+        &bytes[2..],
+        object_bounds,
+        commit_bounds,
+    )
+}
+
+fn decode_history_ref(format: HistoryFormat, bytes: &[u8]) -> Result<(Cid, &[u8]), ObjectError> {
+    match format {
+        HistoryFormat::Legacy => Cid::decode_prefix(bytes),
+        HistoryFormat::NamespacedV1 => match decode_object_ref_prefix(bytes)? {
+            (ObjectRef::Public { cid }, rest) => Ok((cid, rest)),
+            (ObjectRef::Keyed { .. }, _) => Err(ObjectError::KeyInPlaintext),
+        },
+    }
+}
+
+fn decode_history_index_fields(
+    format: HistoryFormat,
+    fields: &[u8],
+    object_bounds: &ObjectBounds,
+    commit_bounds: &CommitBounds,
+) -> Result<HistoryIndex, ObjectError> {
+    let (entry_count_u64, mut remaining) = decode_uvarint(fields)?;
     if entry_count_u64 == 0 {
         return Err(ObjectError::MalformedEncoding {
             detail: "HistoryIndex must contain at least one entry",
@@ -707,10 +769,11 @@ pub fn decode_history_index(
         });
     }
     let entry_count = entry_count_u64 as usize;
-    let safe_entry_cap = entry_count.min(remaining.len() / MIN_CID_WIRE_LEN);
+    let min_entry_len = MIN_CID_WIRE_LEN + usize::from(format == HistoryFormat::NamespacedV1);
+    let safe_entry_cap = entry_count.min(remaining.len() / min_entry_len);
     let mut entries = Vec::with_capacity(safe_entry_cap);
     for _ in 0..entry_count {
-        let (cid, after_cid) = Cid::decode_prefix(remaining)?;
+        let (cid, after_cid) = decode_history_ref(format, remaining)?;
         entries.push(cid);
         remaining = after_cid;
     }
@@ -738,7 +801,7 @@ pub fn decode_history_index(
                     limit: object_bounds.max_links,
                 });
             }
-            let (prev_cid, after_prev) = Cid::decode_prefix(remaining)?;
+            let (prev_cid, after_prev) = decode_history_ref(format, remaining)?;
             (Some(prev_cid), after_prev)
         }
         _ => {
@@ -754,7 +817,7 @@ pub fn decode_history_index(
         });
     }
 
-    HistoryIndex::new(entries, prev_index, commit_bounds)
+    HistoryIndex::new_with_format(format, entries, prev_index, commit_bounds)
 }
 
 /// Encodes a [`HistoryIndex`] as an unencrypted (`encryption = none`) stored
@@ -775,9 +838,10 @@ pub fn encode_history_index_object(
     index.validate(commit_bounds)?;
     let links = index.required_links();
     let entity_bytes = encode_history_index(index);
-    encode_object(
+    encode_object_with_serialization(
         &links,
         &entity_bytes,
+        index.format().serialization(),
         compression,
         WriteEncryption::None,
         object_bounds,
@@ -785,7 +849,7 @@ pub fn encode_history_index_object(
     )
 }
 
-/// Executes all six ADR 0009 steps plus ADR 0013 `HistoryIndex` invariants:
+/// Executes all six ADR 0009 steps for the original `HistoryIndex` layout:
 ///
 /// - Step 1: raw-byte CID verification within `object_bounds.max_raw_object_bytes`.
 /// - Step 2: host-readable `ObjectEnvelope` parse.
@@ -807,31 +871,87 @@ pub fn decode_history_index_object(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, HistoryIndex), ObjectError> {
-    commit_bounds.validate()?;
+    HistoryFormat::Legacy.decode_history_index_object(
+        expected_cid,
+        raw_bytes,
+        object_bounds,
+        commit_bounds,
+        policy,
+    )
+}
 
-    // Step 1: Raw-byte CID verification within normative bounds.
-    expected_cid.verify_raw_bytes_within_bounds(raw_bytes, object_bounds, policy)?;
+impl HistoryFormat {
+    /// Verify one commit using its declared serialization and exact identity.
+    /// Call [`Commit::verify_author_signature`] on the returned value to check
+    /// a signed assertion with the corresponding transcript, never a fallback.
+    pub fn decode_commit_object(
+        self,
+        expected_cid: &Cid,
+        raw_bytes: &[u8],
+        key: Option<&ObjectKey>,
+        object_bounds: &ObjectBounds,
+        commit_bounds: &CommitBounds,
+        policy: FormatPolicy,
+    ) -> Result<(DecodedObject, Commit), ObjectError> {
+        commit_bounds.validate()?;
+        let decoded = decode_object_with_serializations(
+            expected_cid,
+            raw_bytes,
+            key,
+            self.supported(),
+            object_bounds,
+            policy,
+        )?;
+        let bytes = decoded.entity_bytes();
+        let commit = match decoded.codec_header().serialization() {
+            SerializationCodec::DRAFT_CANONICAL_V1 => {
+                decode_commit(bytes, object_bounds, commit_bounds, policy)?
+            }
+            SerializationCodec::DRAFT_NAMESPACED_V1 => decode_commit_fields(
+                Self::NamespacedV1,
+                COMMIT_V1.fields(expected_cid, bytes)?,
+                commit_bounds,
+            )?,
+            _ => unreachable!("serialization checked at step 3"),
+        };
+        verify_commit_codec(&decoded.codec_header(), &commit)?;
+        verify_commit_links(decoded.envelope(), &commit)?;
+        Ok((decoded, commit))
+    }
 
-    // Step 2: Host-readable ObjectEnvelope parse.
-    let (envelope, _) = decode_envelope_with_offset(raw_bytes, object_bounds, policy)?;
-
-    // Step 3: PayloadCodecHeader parse and policy/support validation.
-    let (codec_header, payload_bytes) = decode_payload_codec_header(envelope.payload_section())?;
-    codec_header.validate_for_serialization(SerializationCodec::DRAFT_CANONICAL_V1, policy)?;
-
-    // ADR 0013 outer-codec invariant: HistoryIndex must declare encryption = none.
-    verify_history_index_codec(&codec_header)?;
-
-    // Step 5: Bounded decompression (Step 4 decryption is a no-op since encryption == none).
-    let entity_bytes = decompress_stage(
-        codec_header.compression(),
-        payload_bytes,
-        object_bounds.max_decompressed_bytes,
-    )?;
-    let decoded = DecodedObject::from_parts(envelope, codec_header, entity_bytes);
-
-    // Step 6: Deserialize HistoryIndex entity and cross-check exact visible links.
-    let index = decode_history_index(decoded.entity_bytes(), object_bounds, commit_bounds, policy)?;
-    verify_history_index_links(decoded.envelope(), &index)?;
-    Ok((decoded, index))
+    /// Verify one page and all its visible links without fetching any entries.
+    /// Reject encrypted pages immediately after the codec check, before keys.
+    pub fn decode_history_index_object(
+        self,
+        expected_cid: &Cid,
+        raw_bytes: &[u8],
+        object_bounds: &ObjectBounds,
+        commit_bounds: &CommitBounds,
+        policy: FormatPolicy,
+    ) -> Result<(DecodedObject, HistoryIndex), ObjectError> {
+        commit_bounds.validate()?;
+        let envelope = verify_and_decode_envelope(expected_cid, raw_bytes, object_bounds, policy)?;
+        let (header, payload) = decode_payload_codec_header(envelope.payload_section())?;
+        header.validate_for_serializations(self.supported(), policy)?;
+        verify_history_index_codec(&header)?;
+        let bytes = decompress_stage(
+            header.compression(),
+            payload,
+            object_bounds.max_decompressed_bytes,
+        )?;
+        let index = match header.serialization() {
+            SerializationCodec::DRAFT_CANONICAL_V1 => {
+                decode_history_index(&bytes, object_bounds, commit_bounds, policy)?
+            }
+            SerializationCodec::DRAFT_NAMESPACED_V1 => decode_history_index_fields(
+                Self::NamespacedV1,
+                HISTORY_INDEX_V1.fields(expected_cid, &bytes)?,
+                object_bounds,
+                commit_bounds,
+            )?,
+            _ => unreachable!("serialization checked at step 3"),
+        };
+        verify_history_index_links(&envelope, &index)?;
+        Ok((DecodedObject::from_parts(envelope, header, bytes), index))
+    }
 }

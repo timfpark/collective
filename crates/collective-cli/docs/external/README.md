@@ -8,6 +8,9 @@ changing the snapshot.
 
 You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
+The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
+are a design, not part of the preview. `status` reports sessions only.
+`serve` doesn't apply working-folder exclusions or Git ignore rules.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 keeps snapshots and the temporary reader cache in memory only. Reading
@@ -135,6 +138,8 @@ mkdir "$HOME/collective-preview" &&
 - `unserve` (Linux and macOS): withdraw the share, not the reader or host.
 - `status` (Linux and macOS): see who owns each session and what is shared.
 - `stop` (Linux and macOS): close this account's sessions.
+- `stop --recover-stale` (Linux and macOS): close all sessions and
+  [clear confirmed-dead control sockets](#after-a-crash).
 
 Shell help, version, listings, status, leave, unserve and stop write
 results to standard output. `serve` writes only the public link there,
@@ -195,6 +200,29 @@ will not take over a stale socket or replay a request.
 
 Stopping requires no uninstall. It does not remove source files, redirected
 output or copies held by others. Other accounts keep their sessions.
+
+### After a crash
+
+If a process dies abruptly, its local control socket can remain even
+though the session is gone. Ordinary commands, including `stop`, leave
+it alone. Run **`collective stop --recover-stale`** only when you want
+to stop **all** of this account's sessions. There's no second prompt.
+
+The command checks the host, reader and share. It waits for reachable
+owners to shut down and removes only private sockets it can prove are
+stale. If any check is uncertain, you still get
+`UNKNOWN: check the owning terminal` (exit `1`), even if other sessions
+stopped. Only an all-clear prints
+`Stopped. No peer listener. No automatic start.` (exit `0`).
+Repeating the command is safe. It doesn't restore sharing permission,
+contact peers or change your files or editions.
+
+Collective finds the control directory for you. On Linux it's
+`/run/user/<euid>/collective` (`<euid>` is your effective user ID), or
+`/tmp/collective-<euid>` only if the runtime directory is absent. On macOS
+it's `collective` under the directory reported by
+`/usr/bin/getconf DARWIN_USER_TEMP_DIR`. An unsafe directory is an error,
+not a reason to try another location.
 
 ## Share a directory and withdraw it
 

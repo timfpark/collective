@@ -18,6 +18,8 @@ Use `--seeds 1000` for a single pair per network instead of all five
 per-seed reports temporary. These are single-factor measurements for
 [issue 217](https://github.com/timfpark/collective/issues/217), not a
 combined shortlist, a scorecard or a recommendation.
+The [Full and protected gate](./filesystem-experiment.md#full-and-protected-runs)
+runs all five factors on the same fixed fixtures.
 
 | `--vary` | Control | Candidate | Shared input |
 | --- | --- | --- | --- |

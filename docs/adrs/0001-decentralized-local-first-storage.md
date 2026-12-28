@@ -32,8 +32,8 @@ Status: Accepted
 
 ## When a branch goes offline
 
-In the [library example](../../README.md#vision), a branch contributes
-500 GB to a 50 TB collection. Requiring a full copy would exclude it.
+Imagine a group of libraries preserving 50 TB of public-domain books.
+One branch can contribute 500 GB. Requiring a full copy would exclude it.
 The branch keeps local history books for its readers and offers the rest
 of its space to preserve other titles. Storing a book for someone else
 does not grant permission to read it.

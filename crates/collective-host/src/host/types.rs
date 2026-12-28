@@ -4,8 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::{
-    AccessEnvelope, Cid, CommitBounds, DecodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope,
-    ObjectError, ObjectRef,
+    AccessEnvelope, Cid, CommitBounds, DecodedObject, FormatPolicy, HistoryFormat, ObjectBounds,
+    ObjectEnvelope, ObjectError, ObjectRef,
 };
 use collective_runtime::{Clock, DurationNs, RngSource, TaskGroup};
 use collective_storage::{LocalStore, LocalStoreError};
@@ -90,6 +90,9 @@ pub struct HostConfig {
     /// Normative [`CommitBounds`] enforced across ADR 0013 `Commit` and
     /// `HistoryIndex` operations.
     pub commit_bounds: CommitBounds,
+    /// Format for new commits and archive pages and the corresponding reader.
+    /// Does not select a format for other entities or change the format policy.
+    pub history_format: HistoryFormat,
     /// Active [`FormatPolicy`] (`AllowDraft` during simulation milestones;
     /// `DurableOnly` for frozen durable formats).
     pub policy: FormatPolicy,
@@ -120,6 +123,7 @@ impl HostConfig {
             pin_published_roots: true,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             commit_bounds: CommitBounds::DRAFT_DEFAULT,
+            history_format: HistoryFormat::Legacy,
             policy: FormatPolicy::AllowDraft,
             replication: None,
             shard_replication: None,
@@ -188,6 +192,15 @@ impl HostConfig {
     #[must_use]
     pub const fn with_commit_bounds(mut self, commit_bounds: CommitBounds) -> Self {
         self.commit_bounds = commit_bounds;
+        self
+    }
+
+    /// Opt into namespaced history while retaining original citations.
+    /// Convenience writers use `format`; explicitly supplied commits and
+    /// pages keep the layout selected at construction, including for signing.
+    #[must_use]
+    pub const fn with_history_format(mut self, format: HistoryFormat) -> Self {
+        self.history_format = format;
         self
     }
 

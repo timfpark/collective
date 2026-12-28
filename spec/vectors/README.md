@@ -19,6 +19,8 @@ crates and independent decoders verify against these vectors
 | [`draft-ordered-directory-v0/`](./draft-ordered-directory-v0/README.md) | [`draft-ordered-directory-v0.md`](../formats/draft-ordered-directory-v0.md) | Ordered leaf and index bytes, height and range proofs, cross-page collisions and conflicting aliases |
 | [`draft-prefix-directory-v0/`](./draft-prefix-directory-v0/README.md) | [`draft-prefix-directory-v0.md`](../formats/draft-prefix-directory-v0.md) | Sparse slots, routing collisions, terminal capacity, malformed proofs and cross-bucket conflicts |
 | [`draft-commit-v0/`](./draft-commit-v0/README.md) | [`draft-commit-v0.md`](../formats/draft-commit-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` transcripts, and `HistoryIndex` |
+| [`draft-namespaced-commit-v0/`](./draft-namespaced-commit-v0/README.md) | [`draft-namespaced-commit-v0.md`](../formats/draft-namespaced-commit-v0.md) | Core commit identity, author transcripts, private parents, link differences and legacy replay |
+| [`draft-namespaced-history-index-v0/`](./draft-namespaced-history-index-v0/README.md) | [`draft-namespaced-history-index-v0.md`](../formats/draft-namespaced-history-index-v0.md) | Core archive pages, mixed citations, tagged references and exact links |
 | [`draft-collection-v0/`](./draft-collection-v0/README.md) | [`draft-collection-v0.md`](../formats/draft-collection-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `CollectionId`, `PolicyFormatSpec`, `PolicyRecord`, `PolicyEndorsement`, `SignedHead`, two-epoch migrations, and rollback/recovery |
 | [`draft-collection-conflict-v0/`](./draft-collection-conflict-v0/README.md) | [`draft-collection-conflict-v0.md`](../formats/draft-collection-conflict-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, pre-classification `PolicyFormatSpec`, and order-independent escalation |
 | [`draft-shard-v0/`](./draft-shard-v0/README.md) | [`draft-shard-v0.md`](../formats/draft-shard-v0.md) | Valid, boundary, and malformed shard descriptor and paged Merkle manifest `.bin` fixtures plus `manifest.json` metadata |
@@ -29,6 +31,7 @@ crates and independent decoders verify against these vectors
 `draft-object-v0`, `draft-entity-v0`, `draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
 `draft-prefix-directory-v0`, `draft-commit-v0`,
+`draft-namespaced-commit-v0`, `draft-namespaced-history-index-v0`,
 `draft-collection-v0`, `draft-collection-conflict-v0`,
 `draft-shard-v0`, and `draft-recovery-v0` simulation test vectors are committed
 and verified in CI. No frozen durable format vectors are committed yet.

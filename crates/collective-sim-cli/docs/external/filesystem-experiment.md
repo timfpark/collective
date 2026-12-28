@@ -88,3 +88,58 @@ because the archive runs other requests first.
 | `cold_list` | 43.630 / 45.456 | 960.291 / 973.400 | 72 / 399 |
 | `after_listing` | 46.992 / 48.176 | 534.039 / 538.519 | 72 / 5,255 |
 | `repeat` | 0 / 0 | 0 / 0 | 0 / 0 |
+
+## Full and protected runs
+
+To collect evidence for a layout decision, freeze the [sizes](./filesystem-sizes.md),
+[trees](./filesystem-trees.md), [directory](./directory-experiment.md) and
+[single-factor shard](./filesystem-shards.md) trials together. This does
+not choose a winner or enable sharding. Use a clean, committed checkout
+and unused output paths:
+
+```sh
+cargo build --locked --release -p collective-sim-cli
+target/release/collective-sim-cli filesystem-experiment full \
+  --output "$TMPDIR/fs-full.json" --raw-dir "$TMPDIR"
+```
+
+Full uses `10000..=10019` with the original data and request seeds
+`205` and `285`. Keep the executable and frozen JSON. **Only at a
+protected acceptance gate**, have CI supply `new_seeds`: 20 fresh,
+distinct comma-separated integers outside the Smoke and Full tuning
+ranges and `90000..=90019`. Do not tune against either protected batch.
+
+```sh
+target/release/collective-sim-cli filesystem-experiment holdout \
+  --frozen-full "$TMPDIR/fs-full.json" --extra-seeds "$new_seeds" \
+  --output "$TMPDIR/fs-held.json" --raw-dir "$TMPDIR" --jobs 4
+```
+
+- The gate reproduces Full byte for byte before checking the ordinary
+  Smoke, Full and Holdout suites against their own floors. `--jobs`
+  applies only to those suites, including `dual` where defined.
+- `holdout` (`90000..=90019`) and `holdout_unseen` are separate. For
+  each network seed `s`, sizes and trees use `2*s` for generated data
+  and `2*s+1` for requests. Both must fit in `u64` without reusing an
+  earlier corpus draw. Every layout and both broadband profiles share
+  the draw. Catalogs, shard fixtures and edit scripts stay fixed.
+- Supplemental trials run serially. Allow space for the
+  [million-name check](./directory-experiment.md#process-memory):
+  **one diagnostic**, on the lowest seed in each batch. No paired
+  statistics for it. `--raw-dir` is optional; it saves temporary
+  `filesystem-<seed_set_id>-<trial>-<seed>.json` observations, not
+  objects. Budget for 161 reports per batch (128 MiB limit per report).
+  No file is overwritten. Discard raw reports after inspection.
+
+Match the recorded build, profile hashes and `trials.<name>.runs[]`
+inputs. `checkpoints_sha256` and `requests_sha256` hash the corresponding
+compact `workload` arrays, including logical digests and expected answers.
+`output_sha256` covers the complete canonical raw report, even when not
+saved. Check `failures` and `unsupported` before reading timings.
+
+Read `profiles.direct` and `profiles.tor` separately. Each cell uses one
+value per network seed, never another pair for a path, edit or replay.
+The [paired intervals and signed-rank tests](../internal/scoring.md#compare-paired-seeds)
+describe candidate minus control, not a verdict. Missing completions leave
+the affected comparison `null`. Raw reports retain the other operations
+and costs, including repair failures after successful edits.

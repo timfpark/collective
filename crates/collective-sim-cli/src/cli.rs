@@ -11,11 +11,11 @@ use std::path::PathBuf;
 
 use collective_fs::draft::catalog::Layout;
 
-use crate::bootstrap::Evidence;
+use crate::evidence::Evidence;
 use crate::experiment::ExperimentArgs;
-use crate::filesystem::corpus::Case;
 use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
+use crate::filesystem::corpus::{Case, directories, gate};
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
@@ -47,6 +47,7 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    FilesystemEvidence(Evidence),
     FilesystemShardExperiment {
         factor: Factor,
         seeds: Vec<u64>,
@@ -209,6 +210,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
+     collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered|prefix|all>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
@@ -258,10 +261,12 @@ pub fn usage_text() -> &'static str {
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
-     Bootstrap evidence (all profiles, fixed policies, no seed subsets):\n  \
+     Bootstrap and filesystem evidence (fixed policies, no seed subsets):\n  \
+       filesystem-experiment      Sizes, trees, all directories and shard factors; million diagnostic on lowest seed only\n  \
        full                       Freeze 20 paired seeds in a compact --output record\n  \
        holdout                    Dedicated acceptance gate only; replay --frozen-full before protected runs\n  \
        --extra-seeds <list>       Holdout only: 20 new disjoint seeds, scored separately\n  \
+       --jobs <n>                 Holdout only: ordinary suite workers; supplemental trials are serial\n  \
        --raw-dir <dir>            Existing directory for temporary paired observations\n\n\
      Shard experiments (paired direct and tor, outside the scorecard):\n  \
        --vary <factor>            implicit, multi-root, content-defined, target=N, overlap=N, paged, bloom, or prefix\n  \
@@ -321,10 +326,21 @@ where
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
-        "bootstrap-experiment"
+        cmd @ ("bootstrap-experiment" | "filesystem-experiment")
             if matches!(items.get(1).map(String::as_str), Some("full" | "holdout")) =>
         {
-            Evidence::parse(&items[1..])
+            if items.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
+                return Ok(CliCommand::Help);
+            }
+            let args = Evidence::parse(&items[1..])?;
+            if cmd == "filesystem-experiment" {
+                if let Some(protected) = &args.protected {
+                    gate::validate_draws(&protected.extra)?;
+                }
+                Ok(CliCommand::FilesystemEvidence(args))
+            } else {
+                Ok(CliCommand::BootstrapEvidence(args))
+            }
         }
         cmd @ ("filesystem-read"
         | "filesystem-corpus"
@@ -403,7 +419,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                         "flat" => &[Layout::Flat],
                         "ordered" => &[Layout::Ordered],
                         "prefix" => &[Layout::Prefix],
-                        "all" => &[Layout::Flat, Layout::Ordered, Layout::Prefix],
+                        "all" => directories::ALL_LAYOUTS,
                         name => {
                             return Err(CliError::new(format!(
                                 "unknown directory layout '{name}'"
@@ -1239,6 +1255,14 @@ pub fn parse_seed_list(raw: &str) -> Result<Vec<u64>, CliError> {
 }
 
 fn parse_seed_list_for_flag(raw: &str, flag_name: &str) -> Result<Vec<u64>, CliError> {
+    parse_bounded_seeds(raw, flag_name, usize::MAX)
+}
+
+pub(crate) fn parse_bounded_seeds(
+    raw: &str,
+    flag_name: &str,
+    limit: usize,
+) -> Result<Vec<u64>, CliError> {
     let mut seeds = Vec::new();
     let mut seen = BTreeSet::new();
 
@@ -1249,7 +1273,7 @@ fn parse_seed_list_for_flag(raw: &str, flag_name: &str) -> Result<Vec<u64>, CliE
                 "invalid empty seed entry in {flag_name} '{raw}'"
             )));
         }
-        if let Some((start_str, end_str)) = token.split_once("..=") {
+        let range = if let Some((start_str, end_str)) = token.split_once("..=") {
             let start = start_str
                 .trim()
                 .parse::<u64>()
@@ -1269,18 +1293,17 @@ fn parse_seed_list_for_flag(raw: &str, flag_name: &str) -> Result<Vec<u64>, CliE
                     "seed range '{token}' exceeds maximum {MAX_RANGE_SEEDS} seeds per range"
                 )));
             }
-            for seed in start..=end {
-                if !seen.insert(seed) {
-                    return Err(CliError::new(format!(
-                        "duplicate seed {seed} in {flag_name}"
-                    )));
-                }
-                seeds.push(seed);
-            }
+            start..=end
         } else {
             let seed = token
                 .parse::<u64>()
                 .map_err(|_| CliError::new(format!("invalid u64 seed '{token}'")))?;
+            seed..=seed
+        };
+        for seed in range {
+            if seeds.len() == limit {
+                return Err(CliError::new(format!("{flag_name} exceeds {limit} seeds")));
+            }
             if !seen.insert(seed) {
                 return Err(CliError::new(format!(
                     "duplicate seed {seed} in {flag_name}"

@@ -194,6 +194,17 @@ name sort to the first window, including when all pages are cached.
 The [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) compare
 the paired controls against the unchanged default run.
 
+## Freeze the filesystem trials
+
+The [opt-in gate](../../src/filesystem/corpus/gate.rs) shares [evidence
+checks](../../src/evidence.rs) with bootstrap. Load both broadband profiles
+once. Keep `Draw` identical for the logical image, independent writer
+imports and request schedule. Reuse immutable fixtures, not simulators.
+The [paired summaries](./scoring.md#compare-paired-seeds) consume the same
+reports that are hashed and optionally saved. See the [commands](../external/filesystem-experiment.md#full-and-protected-runs)
+and [miniature tests](../../src/filesystem/corpus/gate/tests.rs); do not
+run the protected gate in everyday CI.
+
 ## Check costs outside the virtual clock
 
 The opt-in [local benchmark](../external/filesystem-benchmark.md) runs

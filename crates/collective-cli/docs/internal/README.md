@@ -18,6 +18,26 @@ exit codes and the two output streams separately. Follow
 [ADR 0019](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 when adding commands.
 
+## Working folders
+
+The [working-folder registry](../../src/working_folder.rs) models
+[ADR 0023](../../../../docs/adrs/0023-working-folders-and-local-editions.md#which-folder-and-which-changes)
+on Linux and macOS. It's an injected, in-memory registry, not the session
+registry. No command, folder scan or saved history yet.
+
+- Capture `Directory::current()` in the caller. Keep a directory handle
+  and recheck the device and inode at the resolved location without following
+  links. Even an empty replacement is a different folder. Reject overlap
+  with other roots or the supplied account-state directory.
+- Only `Ok(None)` means outside. Stop on an ambiguous or inaccessible
+  registry. The caller's subdirectory is relative to the selected root;
+  it never narrows the collection or changes where edition paths start.
+- Set exact exclusions once. Check names from the root, stopping at an
+  excluded component. Don't read ignore files or configuration from the
+  tree. A scope check doesn't authorize a later open: keep using checked
+  names and directory handles. The [fixtures](../../src/working_folder/tests.rs)
+  exercise moves, replacements, link swaps and fixed boundaries.
+
 ## Local directory import
 
 On Linux and macOS the [importer](../../src/import.rs) passes relative
@@ -54,9 +74,18 @@ Other platforms have no control channel or network fallback.
   both ends. Use the same [lease guard](../../src/control/endpoint/lease.rs)
   for the account gate, occupancy probes and owners. It explicitly unlocks
   even on early returns so a forked child cannot prolong the lock. Owners
-  verify and unlink their socket before releasing the lease. Session commands
-  never enable stale socket recovery. Empty lock directories can remain;
-  they contain no session records.
+  verify and unlink their socket before releasing the lease. Binding
+  requires an empty slot. Empty lock directories can remain; they contain
+  no session records.
+- `collective stop --recover-stale` is the only cleanup opt-in. Like plain
+  `stop`, hold the account gate across host, reader and share, even after
+  a failed slot. Stop leased owners normally. Never retry a failed live
+  request as stale cleanup. For an unleased socket, keep the owner lease
+  from inspection through a bounded `ConnectionRefused` and unlink.
+  Recheck both locked directories and the same account-owned, single-link
+  `0600` socket immediately before unlinking relative to the owner handle.
+  Report `UNKNOWN` unless all slots are clear. No prompt, peer request,
+  restart or transfer of consent.
 - Choose one registry per effective account, independent of the working
   directory, `HOME`, `TMPDIR` and `XDG_RUNTIME_DIR`. Check the OS runtime
   directory itself for account ownership and `0700` before using its

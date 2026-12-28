@@ -1070,6 +1070,7 @@ pub(crate) fn map_cid_err(err: ObjectError) -> ShardError {
         | ObjectError::UnknownEnvelopeVersion { .. }
         | ObjectError::UnsortedOrDuplicateLinks { .. }
         | ObjectError::UnsupportedCodec { .. }
+        | ObjectError::UnsupportedSchema(_)
         | ObjectError::MissingPermission
         | ObjectError::ReferenceCodecMismatch
         | ObjectError::DecryptionFailed

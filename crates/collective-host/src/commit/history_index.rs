@@ -8,19 +8,18 @@
 
 use std::collections::BTreeSet;
 use std::pin::pin;
-use std::sync::Arc;
 
 use collective_object::{
     BoundKind, Cid, CompressionCodec, EncodedObject, HistoryIndex, ObjectError,
-    decode_history_index_object, encode_history_index_object,
+    encode_history_index_object,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::LocalStoreError;
 
 use crate::commit::walk::HistoryParentStopReason;
 use crate::host::{
-    Host, PublishError, RawSource, ReadCancel, ReadError, ReadState, ReadTelemetry, dedup_cids,
-    map_local_decode_error, sum_object_bytes,
+    Host, PublishError, ReadCancel, ReadError, ReadState, ReadTelemetry, dedup_cids,
+    sum_object_bytes,
 };
 use crate::peer::validate_cid_verifiable;
 
@@ -217,6 +216,7 @@ impl Host {
         index: &HistoryIndex,
         compression: CompressionCodec,
     ) -> Result<EncodedObject, ObjectError> {
+        self.config.history_format.check_supported(index.format())?;
         encode_history_index_object(
             index,
             compression,
@@ -335,7 +335,12 @@ impl Host {
             }
         }
         let truncated_entries: Vec<Cid> = entries.into_iter().take(window_size).collect();
-        let index = HistoryIndex::rolling_window(truncated_entries, &self.config.commit_bounds)?;
+        let index = HistoryIndex::new_with_format(
+            self.config.history_format,
+            truncated_entries,
+            None,
+            &self.config.commit_bounds,
+        )?;
         self.write_history_index(index, options).await
     }
 
@@ -455,7 +460,12 @@ impl Host {
         let mut objects = Vec::new();
         let mut pages = Vec::new();
         for chunk in entries.chunks(page_size).rev() {
-            let index = HistoryIndex::new(chunk.to_vec(), prev, &self.config.commit_bounds)?;
+            let index = HistoryIndex::new_with_format(
+                self.config.history_format,
+                chunk.to_vec(),
+                prev,
+                &self.config.commit_bounds,
+            )?;
             let encoded = self.encode_history_index(&index, compression)?;
             let cid = encoded.cid().clone();
             prev = Some(cid.clone());
@@ -578,101 +588,18 @@ impl Host {
         cancel: &ReadCancel,
         state: &mut ReadState,
     ) -> Result<HistoryIndex, ReadError> {
-        if cancel.is_cancelled() {
-            return Err(ReadError::Cancelled {
-                telemetry: state.telemetry,
-            });
-        }
-        if let Err(source) = self.config.commit_bounds.validate() {
-            return Err(ReadError::Object {
-                cid: cid.clone(),
-                source,
-                telemetry: state.telemetry,
-            });
-        }
-        if let Err(source) = validate_cid_verifiable(cid, self.config.policy) {
-            return Err(ReadError::Object {
-                cid: cid.clone(),
-                source,
-                telemetry: state.telemetry,
-            });
-        }
-
-        if !allow_remote_fetch {
-            let raw_bytes =
-                match select_biased(pin!(cancel.cancelled()), pin!(self.store.get_object(cid)))
-                    .await
-                {
-                    Either::First(()) => {
-                        return Err(ReadError::Cancelled {
-                            telemetry: state.telemetry,
-                        });
-                    }
-                    Either::Second(Ok(bytes)) => {
-                        state.telemetry.local_hits = state.telemetry.local_hits.saturating_add(1);
-                        bytes
-                    }
-                    Either::Second(Err(LocalStoreError::UnavailableLocally)) => {
-                        return Err(ReadError::UnavailableLocally {
-                            cid: cid.clone(),
-                            telemetry: state.telemetry,
-                        });
-                    }
-                    Either::Second(Err(source)) => {
-                        return Err(ReadError::LocalStore {
-                            cid: cid.clone(),
-                            source,
-                            telemetry: state.telemetry,
-                        });
-                    }
-                };
-            let (decoded, index) = decode_history_index_object(
-                cid,
-                &raw_bytes,
-                &self.config.bounds,
-                &self.config.commit_bounds,
-                self.config.policy,
-            )
-            .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
-            self.record_verified_links(cid.clone(), decoded.links());
-            return Ok(index);
-        }
-
-        match self.resolve_raw_object(cid, cancel, state).await? {
-            RawSource::Local(raw_bytes) => {
-                let (decoded, index) = decode_history_index_object(
+        let (_, index) = self
+            .load_history_object(cid, allow_remote_fetch, cancel, state, |raw| {
+                self.config.history_format.decode_history_index_object(
                     cid,
-                    &raw_bytes,
+                    raw,
                     &self.config.bounds,
                     &self.config.commit_bounds,
                     self.config.policy,
                 )
-                .map_err(|source| map_local_decode_error(cid, source, state.telemetry))?;
-                self.record_verified_links(cid.clone(), decoded.links());
-                Ok(index)
-            }
-            RawSource::Remote(raw_bytes) => {
-                // Validate full ADR 0013 outer-codec (`encryption == none`),
-                // payload decode, and exact visible links BEFORE caching so
-                // writer-fault HistoryIndex objects are never cached locally.
-                let (decoded, index) = decode_history_index_object(
-                    cid,
-                    &raw_bytes,
-                    &self.config.bounds,
-                    &self.config.commit_bounds,
-                    self.config.policy,
-                )
-                .map_err(|source| ReadError::Object {
-                    cid: cid.clone(),
-                    source,
-                    telemetry: state.telemetry,
-                })?;
-                self.record_verified_links(cid.clone(), decoded.links());
-                let raw_arc: Arc<[u8]> = Arc::from(raw_bytes.as_ref());
-                self.cache_remote_arc(cid, raw_arc, cancel, state).await?;
-                Ok(index)
-            }
-        }
+            })
+            .await?;
+        Ok(index)
     }
 
     async fn walk_history_index_inner(

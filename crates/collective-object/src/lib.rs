@@ -21,7 +21,9 @@
 //!   [`DecodedObject::verify_required_refs`] or [`DecodedObject::verify_required_links`].
 //! - [`Commit`], [`CommitParentRef`], [`CommitAuthor`], and [`HistoryIndex`]:
 //!   schema-agnostic immutable commit history and opt-in blind archival index
-//!   entities with draft canonical codecs and pure validators (ADR 0013).
+//!   entities with original and opt-in namespaced layouts (ADRs 0013 and 0016).
+//! - [`Schema`]: shared namespaced prefix framing. The reader selects the
+//!   exact field decoder after checking the serialization and prefix.
 //! - [`CollectionId`], [`PolicyFormatSpec`], [`PolicyRecord`],
 //!   [`PolicyEndorsement`], [`SignedHead`], [`EquivocationProof`],
 //!   [`ConcurrentHeadConflict`], [`PolicyEquivocationProof`], and
@@ -46,6 +48,7 @@ pub mod cid;
 pub mod codec;
 pub mod collection;
 pub mod commit;
+pub mod entity;
 pub mod envelope;
 pub mod error;
 pub mod id;
@@ -99,25 +102,27 @@ pub use collection::{
 pub use commit::{
     AuthorVerificationStatus, COMMIT_AUTHOR_SIGNING_DOMAIN, COMMIT_AUTHOR_TAG_ADVISORY_LABEL,
     COMMIT_AUTHOR_TAG_NONE, COMMIT_AUTHOR_TAG_SIGNED, COMMIT_PARENT_REF_TAG_BARE,
-    COMMIT_PARENT_REF_TAG_KEYED, COMMITTED_AT_ABSENT, COMMITTED_AT_PRESENT, Commit, CommitAuthor,
-    CommitBounds, CommitParentRef, DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1,
-    DRAFT_HISTORY_INDEX_ENTITY_TYPE, DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1,
-    HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT, HistoryIndex, MIN_COMMIT_PARENT_REF_LEN,
-    commit_author_signing_transcript, decode_commit, decode_commit_object,
-    decode_commit_object_for_parent_ref, decode_commit_object_for_ref, decode_commit_parent_ref,
-    decode_commit_parent_ref_prefix, decode_history_index, decode_history_index_object,
-    encode_commit, encode_commit_object, encode_commit_parent_ref, encode_commit_parent_ref_into,
-    encode_history_index, encode_history_index_object, verify_commit_author_signature,
-    verify_commit_codec, verify_commit_links, verify_history_index_codec,
-    verify_history_index_links,
+    COMMIT_PARENT_REF_TAG_KEYED, COMMIT_V1, COMMITTED_AT_ABSENT, COMMITTED_AT_PRESENT, Commit,
+    CommitAuthor, CommitBounds, CommitParentRef, DRAFT_COMMIT_ENTITY_TYPE,
+    DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_HISTORY_INDEX_ENTITY_TYPE,
+    DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1, HISTORY_INDEX_PREV_ABSENT, HISTORY_INDEX_PREV_PRESENT,
+    HISTORY_INDEX_V1, HistoryFormat, HistoryIndex, MIN_COMMIT_PARENT_REF_LEN,
+    NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN, commit_author_signing_transcript, decode_commit,
+    decode_commit_object, decode_commit_object_for_parent_ref, decode_commit_object_for_ref,
+    decode_commit_parent_ref, decode_commit_parent_ref_prefix, decode_history_index,
+    decode_history_index_object, encode_commit, encode_commit_object, encode_commit_parent_ref,
+    encode_commit_parent_ref_into, encode_history_index, encode_history_index_object,
+    verify_commit_author_signature, verify_commit_codec, verify_commit_links,
+    verify_history_index_codec, verify_history_index_links,
 };
+pub use entity::{CORE_NAMESPACE_UUID, Schema};
 pub use envelope::{
     ENVELOPE_VERSION_LEN, EnvelopeVersion, MIN_LINK_COUNT_FRAMING_LEN, ObjectEnvelope,
     canonical_links_from_refs, canonicalize_links, validate_canonical_links,
 };
 pub use error::{
     BoundKind, CodecStage, FaultAttribution, LinkOrderViolation, ObjectBounds, ObjectError,
-    UnsupportedCodecReason,
+    UnsupportedCodecReason, UnsupportedSchema,
 };
 pub use id::{
     DRAFT_ID_MAX, DRAFT_ID_MIN, DURABLE_ID_MAX, DURABLE_ID_MIN, FormatPolicy, RESERVED_MAX,
