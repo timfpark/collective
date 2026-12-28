@@ -7,15 +7,13 @@ envelope, pins, and pending tip changes (`collection.local_commits`) in one
 flush. Only bare CIDs go into tip records. `commit_eager_revocation` accepts
 a re-encrypted data root and carries no parent keys into the new commit.
 
-- `load_history_object` shares the [configured reader](../../src/host/types.rs)
-  between direct reads and both walks. Validate the whole object before
+- `load_history_object` shares the same checks between direct reads
+  and both walks. Validate the whole object before
   caching peer bytes. Use `decode_commit_bytes` for retained keyed parents
   too. [Envelope reads](../../src/host/access.rs), including offline
-  enrollment, use `decode_access_envelope_bytes` with their own layout
-  setting. `decode_commit_data_root` accepts the layouts enabled by history
-  or [DAG nodes](./edit.md) without selecting an entity decoder. Enabling
-  history alone does not switch the DAG reader or writer.
-  See the [mixed-history tests](../../tests/commit_history/namespaced.rs).
+  enrollment, use `decode_access_envelope_bytes`. `decode_dag_object`
+  checks the data root through step 5 without selecting an application
+  decoder. See the [history tests](../../tests/commit_history/namespaced.rs).
 - [`walk.rs`](../../src/commit/walk.rs) follows payload parents breadth-first
   through `CommitLoader`. Bound the walk and deduplicate by CID. A missing
   ancestor is a stop reason; a wrong key or link mismatch is a hard error.

@@ -71,15 +71,11 @@ titles may name the same book and need not equal its internal title.
    received bytes **before parsing**. Only oversize input and a hash
    mismatch blame the serving peer. Hosts stop after checking the
    envelope, including its 4,096 distinct link limit.
-2. Check supported serializations before key agreement, authentication
-   and bounded decompression (16 MiB including the prefix). The original
-   reader accepts only `0x81` and reports `UnsupportedCodec` for `0x82`.
-   The expanded reader accepts both. Durable readers and writers reject
-   both drafts. Never promote either in place.
-3. Select the layout independently for **each object**. In `0x81` only,
-   the original two-octet headers `82 81`, `83 81` and `84 81` precede
-   the page, book and collection fields respectively. Other pairs are
-   `MalformedEncoding`. In `0x82` only, parse the namespaced prefix and
+2. Require `0x82` before key agreement, authentication and bounded
+   decompression (16 MiB including the prefix). Retired serialization
+   `0x81` is `UnsupportedCodec` (`Unknown`). Durable readers and writers
+   reject drafts. Never promote a draft in place.
+3. For **each object**, parse the namespaced prefix and
    match the full UUID, type and version. Report a well-formed unknown
    triple as `UnsupportedSchema` with the CID and triple **without**
    interpreting its fields. Never sniff a UUID, retry another layout or

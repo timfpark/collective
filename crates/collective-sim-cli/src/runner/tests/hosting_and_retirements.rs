@@ -1246,7 +1246,7 @@ fn host_gc_over_sim_local_store_is_crash_durable_and_preserves_pins_with_zero_pe
 
     let build_host = |ctx: &collective_sim::HostContext| {
         Arc::new(Host::new(
-            workload_host_config(PeerId::from_static(b"gc-sim-host")),
+            CoreHostConfig::new(PeerId::from_static(b"gc-sim-host")),
             HostCapabilities::new(
                 ctx.clock_arc(),
                 ctx.rng_source_arc(),

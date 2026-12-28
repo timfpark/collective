@@ -1,20 +1,21 @@
 //! Conformance tests locking `collective-object` against the committed
-//! language-neutral fixtures under `spec/vectors/draft-object-v0/`
-//! (ADR 0004, ADR 0009, ADR 0010).
+//! object, access envelope and history fixtures (ADRs 0004, 0009, 0010,
+//! 0013 and 0016).
+
+#[path = "commit/namespaced.rs"]
+mod namespaced;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use collective_object::{
-    AccessEnvelope, AccessSlot, BoundKind, Cid, CidVersion, CodecStage, CompressionCodec,
-    DRAFT_AEAD_NONCE_LEN, EncryptionCodec, EnvelopeVersion, FaultAttribution, FormatPolicy,
-    HashAlgorithm, LinkOrderViolation, ObjectBounds, ObjectError, ObjectKey, ObjectRef,
-    PayloadCodecHeader, PayloadCodecVersion, SerializationCodec, UnsupportedCodecReason,
-    WriteEncryption, decode_access_envelope, decode_access_envelope_object, decode_object,
-    decode_object_for_ref, decode_object_ref, decode_object_ref_prefix, decode_uvarint,
-    encode_access_envelope, encode_access_envelope_object, encode_envelope, encode_object,
-    encode_object_ref, verify_and_decode_envelope,
+    BoundKind, Cid, CidVersion, CodecStage, CompressionCodec, DRAFT_AEAD_NONCE_LEN,
+    EncryptionCodec, EnvelopeVersion, FaultAttribution, FormatPolicy, HashAlgorithm,
+    LinkOrderViolation, ObjectBounds, ObjectError, ObjectKey, ObjectRef, PayloadCodecHeader,
+    PayloadCodecVersion, SerializationCodec, UnsupportedCodecReason, WriteEncryption,
+    decode_object, decode_object_for_ref, decode_object_ref, decode_object_ref_prefix,
+    decode_uvarint, encode_envelope, encode_object, encode_object_ref, verify_and_decode_envelope,
 };
 
 fn vectors_dir() -> PathBuf {
@@ -587,138 +588,8 @@ fn verify_positive_vector(entry: &Json) {
             assert_eq!(decoded, expected_ref, "`{id}`");
             assert_eq!(encode_object_ref(&decoded), raw_bytes, "`{id}` round-trip");
         }
-        "access_envelope_payload" => {
-            let ae = build_expected_access_envelope(entry);
-            let encoded = encode_access_envelope(&ae);
-            assert_eq!(
-                encoded, raw_bytes,
-                "vector `{id}` encode_access_envelope drifted"
-            );
-
-            let decoded = decode_access_envelope(
-                &raw_bytes,
-                &ObjectBounds::DRAFT_DEFAULT,
-                FormatPolicy::AllowDraft,
-            )
-            .unwrap_or_else(|e| panic!("vector `{id}` decode_access_envelope failed: {e}"));
-            assert_eq!(decoded, ae, "`{id}`");
-            assert_eq!(
-                decoded.validate_at_depth(entry.field("depth").as_usize()),
-                Ok(()),
-                "`{id}` depth"
-            );
-            assert_eq!(
-                encode_access_envelope(&decoded),
-                raw_bytes,
-                "`{id}` round-trip"
-            );
-
-            // Standalone decoder accepts exact max_decompressed_bytes limit and rejects 1 byte over.
-            let exact_bounds = ObjectBounds {
-                max_decompressed_bytes: raw_bytes.len(),
-                ..ObjectBounds::DRAFT_DEFAULT
-            };
-            assert_eq!(
-                decode_access_envelope(&raw_bytes, &exact_bounds, FormatPolicy::AllowDraft),
-                Ok(ae),
-                "`{id}` exact max_decompressed_bytes"
-            );
-            let tight_bounds = ObjectBounds {
-                max_decompressed_bytes: raw_bytes.len() - 1,
-                ..ObjectBounds::DRAFT_DEFAULT
-            };
-            assert_eq!(
-                decode_access_envelope(&raw_bytes, &tight_bounds, FormatPolicy::AllowDraft),
-                Err(ObjectError::BoundsExceeded {
-                    kind: BoundKind::DecompressedBytes,
-                    actual: raw_bytes.len(),
-                    limit: raw_bytes.len() - 1,
-                }),
-                "`{id}` over max_decompressed_bytes"
-            );
-
-            // DurableOnly rejects draft AccessEnvelope payload
-            assert!(matches!(
-                decode_access_envelope(
-                    &raw_bytes,
-                    &ObjectBounds::DRAFT_DEFAULT,
-                    FormatPolicy::DurableOnly,
-                ),
-                Err(ObjectError::MalformedEncoding { .. })
-            ));
-        }
-        "access_envelope_object" => {
-            let expected_cid = Cid::from_text(entry.field("cid").as_str()).expect("valid cid");
-            let expected_links: Vec<Cid> = entry
-                .field("links")
-                .as_array()
-                .iter()
-                .map(|c| Cid::from_text(c.as_str()).expect("valid link cid"))
-                .collect();
-            let depth = entry.field("depth").as_usize();
-            let ae = build_expected_access_envelope(entry);
-
-            // Encode to exact bytes and CID
-            let encoded = encode_access_envelope_object(
-                &ae,
-                CompressionCodec::NONE,
-                &ObjectBounds::DRAFT_DEFAULT,
-                FormatPolicy::AllowDraft,
-            )
-            .unwrap_or_else(|e| panic!("vector `{id}` encode_access_envelope_object failed: {e}"));
-            assert_eq!(encoded.raw_bytes(), raw_bytes.as_slice(), "`{id}` bytes");
-            assert_eq!(encoded.cid(), &expected_cid, "`{id}` CID");
-
-            // Full 6-step decode + outer codec + depth + Step 6 link verification
-            let (decoded_obj, decoded_ae) = decode_access_envelope_object(
-                &expected_cid,
-                &raw_bytes,
-                depth,
-                &ObjectBounds::DRAFT_DEFAULT,
-                FormatPolicy::AllowDraft,
-            )
-            .unwrap_or_else(|e| panic!("vector `{id}` decode_access_envelope_object failed: {e}"));
-            assert_eq!(decoded_obj.links(), expected_links.as_slice(), "`{id}`");
-            assert!(!decoded_obj.codec_header().is_encrypted(), "`{id}`");
-            assert_eq!(decoded_ae, ae, "`{id}`");
-
-            // Round-trip
-            let reencoded = encode_access_envelope_object(
-                &decoded_ae,
-                decoded_obj.codec_header().compression(),
-                &ObjectBounds::DRAFT_DEFAULT,
-                FormatPolicy::AllowDraft,
-            )
-            .expect("round-trip access envelope object");
-            assert_eq!(
-                reencoded.raw_bytes(),
-                raw_bytes.as_slice(),
-                "`{id}` round-trip"
-            );
-            assert_eq!(reencoded.cid(), &expected_cid, "`{id}` round-trip CID");
-        }
         other => panic!("unknown positive vector kind `{other}` in `{id}`"),
     }
-}
-
-fn build_expected_access_envelope(entry: &Json) -> AccessEnvelope {
-    let target_cid = Cid::from_text(entry.field("target_cid").as_str()).expect("valid target_cid");
-    let slots: Vec<AccessSlot> = entry
-        .field("slots_hex")
-        .as_array()
-        .iter()
-        .map(|s| AccessSlot::new(decode_hex(s.as_str())).expect("valid slot"))
-        .collect();
-    let subgroup_links: Vec<Cid> = entry
-        .field("subgroup_links")
-        .as_array()
-        .iter()
-        .map(|c| Cid::from_text(c.as_str()).expect("valid subgroup cid"))
-        .collect();
-    let roster = entry
-        .opt_field("roster_hex")
-        .map(|r| decode_hex(r.as_str()));
-    AccessEnvelope::new(target_cid, slots, subgroup_links, roster).expect("valid AccessEnvelope")
 }
 
 fn assert_expected_error(id: &str, actual_err: &ObjectError, expected: &Json) {
@@ -807,6 +678,12 @@ fn assert_expected_error(id: &str, actual_err: &ObjectError, expected: &Json) {
                 "AccessEnvelopeDepth" => BoundKind::AccessEnvelopeDepth,
                 "DigestBytes" => BoundKind::DigestBytes,
                 "KeyBytes" => BoundKind::KeyBytes,
+                "CommitParents" => BoundKind::CommitParents,
+                "CommitMessageBytes" => BoundKind::CommitMessageBytes,
+                "CommitAuthorLabelBytes" => BoundKind::CommitAuthorLabelBytes,
+                "CommitAuthorPublicKeyBytes" => BoundKind::CommitAuthorPublicKeyBytes,
+                "CommitAuthorSignatureBytes" => BoundKind::CommitAuthorSignatureBytes,
+                "HistoryIndexEntries" => BoundKind::HistoryIndexEntries,
                 other => panic!("unknown BoundKind `{other}`"),
             };
             assert_eq!(
@@ -845,6 +722,8 @@ fn assert_expected_error(id: &str, actual_err: &ObjectError, expected: &Json) {
         "MissingPermission" => {
             assert_eq!(actual_err, &ObjectError::MissingPermission, "vector `{id}`");
         }
+        "KeyInPlaintext" => assert_eq!(actual_err, &ObjectError::KeyInPlaintext, "{id}"),
+        "InvalidSignature" => assert_eq!(actual_err, &ObjectError::InvalidSignature, "{id}"),
         "ReferenceCodecMismatch" => {
             assert_eq!(
                 actual_err,
@@ -1003,15 +882,6 @@ fn malformed_vectors_reject_with_exact_error_variant_and_fault_attribution() {
             }
             "object_ref" => decode_object_ref(&raw_bytes)
                 .expect_err(&format!("vector `{id}` must fail decode_object_ref")),
-            "access_envelope_payload" => decode_access_envelope(&raw_bytes, &bounds, policy)
-                .expect_err(&format!("vector `{id}` must fail decode_access_envelope")),
-            "access_envelope_object" => {
-                let cid = Cid::from_text(entry.field("expected_cid").as_str()).expect("cid");
-                let depth = entry.field("depth").as_usize();
-                decode_access_envelope_object(&cid, &raw_bytes, depth, &bounds, policy).expect_err(
-                    &format!("vector `{id}` must fail decode_access_envelope_object"),
-                )
-            }
             other => panic!("unknown malformed target `{other}` in `{id}`"),
         };
 
@@ -1031,7 +901,7 @@ fn end_to_end_merkle_dag_traversal_over_committed_public_and_encrypted_fixtures(
     for entry in manifest.field("valid").as_array() {
         let id = entry.field("id").as_str().to_string();
         let kind = entry.field("kind").as_str();
-        if kind == "object" || kind == "access_envelope_object" {
+        if kind == "object" {
             let cid = Cid::from_text(entry.field("cid").as_str()).expect("cid");
             let raw = load_and_verify_fixture_bytes(entry);
             store.insert(cid.clone(), raw);
@@ -1043,20 +913,8 @@ fn end_to_end_merkle_dag_traversal_over_committed_public_and_encrypted_fixtures(
         }
     }
 
-    // 1. Walk public DAG: E1 -> R1 -> [A, B1] -> B1 -> [P1 ("1890"), Q ("page 8 text")].
-    let e1_cid = &ids_to_cids["access-envelope-object"];
-    let (_, e1) = decode_access_envelope_object(
-        e1_cid,
-        &store[e1_cid],
-        1,
-        &ObjectBounds::DRAFT_DEFAULT,
-        FormatPolicy::AllowDraft,
-    )
-    .expect("valid E1");
-    assert_eq!(e1.child_envelope_depth(1), Ok(Some(2)));
-
-    let r1_ref = ObjectRef::public(e1.target_cid().clone());
-    assert_eq!(r1_ref.cid(), &ids_to_cids["object-r1-collection"]);
+    // Walk R1 -> [A, B1] -> [P1, Q].
+    let r1_ref = ObjectRef::public(ids_to_cids["object-r1-collection"].clone());
     let r1_dec = decode_object_for_ref(
         &r1_ref,
         &store[r1_ref.cid()],

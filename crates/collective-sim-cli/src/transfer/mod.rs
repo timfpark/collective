@@ -11,8 +11,8 @@ mod tests;
 use std::sync::Arc;
 
 use collective_host::{
-    Host, HostCapabilities, PeerShardFetchSource, ShardAdmissionError, ShardAdmissionOptions,
-    ShardFetchSource, ShardIntakeCaps, ShardRetentionStatus,
+    Host, HostCapabilities, HostConfig, PeerShardFetchSource, ShardAdmissionError,
+    ShardAdmissionOptions, ShardFetchSource, ShardIntakeCaps, ShardRetentionStatus,
 };
 use collective_object::FormatPolicy;
 use collective_runtime::{Clock, DurationNs};
@@ -24,7 +24,6 @@ use collective_transport::{ReachabilityMode, TransportError, TransportKind};
 
 use crate::config::LoadedLinkProfile;
 use crate::experiment::PointPull;
-use crate::runner::workload_host_config;
 use audit::{Calls, Meter, Traffic};
 use fixture::Fixture;
 pub(crate) use report::execute;
@@ -114,7 +113,7 @@ impl Link {
 
 fn prepare(sim: &mut Simulator, ctx: HostContext, fixture: Arc<Fixture>) -> Result<Host, Error> {
     let host = Host::new(
-        workload_host_config(ctx.peer_id().clone()).with_request_timeout(TIMEOUT),
+        HostConfig::new(ctx.peer_id().clone()).with_request_timeout(TIMEOUT),
         HostCapabilities::new(
             ctx.clock_arc(),
             ctx.rng_source_arc(),

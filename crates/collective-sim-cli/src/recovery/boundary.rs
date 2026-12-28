@@ -46,8 +46,7 @@ impl Boundary {
             .crypto_stream(&format!("boundary-{}", edition.edition_index));
         let key = ObjectKey::from_array(rng.fill_array());
         let recipient = ObjectKey::from_array(rng.fill_array());
-        let commit = Commit::new_with_format(
-            host.config().history_format,
+        let commit = Commit::new(
             edition.root_ref.clone(),
             vec![],
             None,
@@ -72,14 +71,8 @@ impl Boundary {
         let slots = DraftAccessGrantBuilder::new([recipient])
             .build_slots(&target, &mut rng)
             .map_err(invalid)?;
-        let envelope = AccessEnvelope::new_with_format(
-            host.config().access_envelope_format,
-            target.cid().clone(),
-            slots,
-            vec![],
-            None,
-        )
-        .map_err(invalid)?;
+        let envelope =
+            AccessEnvelope::new(target.cid().clone(), slots, vec![], None).map_err(invalid)?;
         let outer = encode_access_envelope_object(&envelope, CompressionCodec::NONE, bounds, draft)
             .map_err(invalid)?;
         let entry = outer.cid().clone();

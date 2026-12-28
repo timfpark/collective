@@ -14,7 +14,7 @@ use collective_host::{
 use collective_object::{
     Cid, CollectionBounds, CollectionIdVersion, CompressionCodec, EnvelopeVersion, FormatPolicy,
     GenesisCidFormat, GovernancePublicKey, ManifestEntry, ObjectBounds, ObjectRef,
-    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion,
+    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicySchema,
     PublisherPublicKey, ShardBounds, ShardFormat, build_shard, canonicalize_links,
     encode_genesis_policy_object, encode_successor_policy_object, verify_and_decode_envelope,
 };
@@ -449,13 +449,13 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
         PublisherPublicKey::from_slice(&[0x22; 32], &CollectionBounds::DRAFT_DEFAULT).unwrap();
     let p0 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 0,
             linkage: PolicyLinkage::Genesis {
                 genesis_salt: [0xAA; 32],
                 genesis_cid_format: GenesisCidFormat::DRAFT_V1_SHA256,
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 1,
             governance_keys: vec![gov_key.clone()],
             publisher_threshold: 1,
@@ -476,13 +476,13 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
     .unwrap();
     let p1 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 1,
             linkage: PolicyLinkage::Successor {
                 collection_id: p0_enc.collection_id.clone(),
                 prev_policy_cid: p0_enc.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 1,
             governance_keys: vec![gov_key.clone()],
             publisher_threshold: 1,
@@ -495,7 +495,7 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
     .unwrap();
     let p1_enc = encode_successor_policy_object(
         &p1,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         &ObjectBounds::DRAFT_DEFAULT,
         &CollectionBounds::DRAFT_DEFAULT,
         FormatPolicy::AllowDraft,
@@ -503,13 +503,13 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
     .unwrap();
     let p2 = PolicyRecord::new(
         PolicyRecordParams {
-            policy_version: PolicyVersion::DRAFT_V1,
+            policy_schema: PolicySchema::V1,
             policy_seq: 2,
             linkage: PolicyLinkage::Successor {
                 collection_id: p0_enc.collection_id.clone(),
                 prev_policy_cid: p1_enc.policy_cid.clone(),
             },
-            next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA256,
+            next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA256,
             governance_threshold: 1,
             governance_keys: vec![gov_key],
             publisher_threshold: 1,
@@ -522,7 +522,7 @@ fn full_sweep_finds_stray_orphans_and_preserves_pins_tips_policy_chains_subtrees
     .unwrap();
     let p2_enc = encode_successor_policy_object(
         &p2,
-        PolicyFormatSpec::DRAFT_V1_SHA256,
+        PolicyFormatSpec::NAMESPACED_V1_SHA256,
         &ObjectBounds::DRAFT_DEFAULT,
         &CollectionBounds::DRAFT_DEFAULT,
         FormatPolicy::AllowDraft,

@@ -7,8 +7,8 @@ use collective_host::{
     HistoryIndexWalkOptions, HistoryWalkOptions, ReaderRoster, ResolutionOptions, RosterResolver,
 };
 use collective_object::{
-    AccessEnvelope, CoreFormat, DRAFT_AEAD_NONCE_LEN, FaultAttribution, ObjectError,
-    decrypt_draft_aead_v1, encrypt_draft_aead_v1,
+    AccessEnvelope, DRAFT_AEAD_NONCE_LEN, FaultAttribution, ObjectError,
+    decode_access_envelope_object, decrypt_draft_aead_v1, encrypt_draft_aead_v1,
 };
 
 use super::*;
@@ -456,30 +456,19 @@ async fn wrap(host: &Host, reference: &ObjectRef, spec: PublishAccessEnvelope) -
     published.cid
 }
 
-fn mixed_host(f: &Fixture) -> Host {
-    Host::new(
-        HostConfig::new(PeerId::new("editor"))
-            .with_known_peers([PeerId::new("unscoped")])
-            .with_history_format(CoreFormat::NamespacedV1)
-            .with_access_envelope_format(CoreFormat::NamespacedV1),
-        f.capabilities(),
-    )
-}
-
 #[test]
-fn resolves_and_audits_mixed_commits_and_independently_versioned_envelopes() {
+fn resolves_and_audits_public_and_wrapped_commits_with_distinct_data_roots() {
     run(async {
         for private in [false, true] {
             let f = Fixture::new();
-            let legacy = f.join().await;
-            let host = mixed_host(&f);
+            let host = f.join().await;
             let p = &f.genesis;
             let options = if private {
                 CommitOptions::new().with_encryption(ObjectEncryption::Keyed)
             } else {
                 CommitOptions::new()
             };
-            let old = save(&legacy, None, "original", &options).await;
+            let old = save(&host, None, "original", &options).await;
             let raw =
                 include_bytes!("../../../../spec/vectors/draft-entity-v0/valid/address-v1.bin");
             let root = ObjectRef::public(Cid::from_draft_sha256(raw));
@@ -493,9 +482,8 @@ fn resolves_and_audits_mixed_commits_and_independently_versioned_envelopes() {
                 .unwrap();
             let grants = DraftAccessGrantResolver::new(key(1));
             let (targets, access) = if private {
-                // Each envelope wraps a commit in the opposite layout.
                 let a = wrap(&host, &old.commit_ref, membership(1, &[1, 2], &[]).1).await;
-                let b = wrap(&legacy, &new.commit_ref, membership(2, &[1, 3], &[]).1).await;
+                let b = wrap(&host, &new.commit_ref, membership(2, &[1, 3], &[]).1).await;
                 ([a, b], editor(&grants))
             } else {
                 (
@@ -536,7 +524,6 @@ fn resolves_and_audits_mixed_commits_and_independently_versioned_envelopes() {
                     .resolve_access_envelope(head.target_cid(), &grants)
                     .await
                     .unwrap();
-                assert_eq!(resolved.envelope.format(), CoreFormat::NamespacedV1);
                 assert_eq!(resolved.envelope.target_cid(), plan.commit_cid());
                 host.read_commit_via_envelope(head.target_cid(), &grants)
                     .await
@@ -547,7 +534,6 @@ fn resolves_and_audits_mixed_commits_and_independently_versioned_envelopes() {
                     .unwrap()
             };
             assert_eq!(read.encrypted, private);
-            assert_eq!(read.commit.format(), CoreFormat::NamespacedV1);
             assert_eq!(read.commit.data_root(), &root);
             let parents: BTreeSet<_> = read
                 .commit
@@ -574,6 +560,9 @@ async fn metadata_conflict(host: &Host, p: &Epoch, cid: &Cid) {
 fn conflict_targets_reject_unrecognized_identities_and_invalid_fields_before_grants() {
     run(async {
         let cases: &[&[u8]] = &[
+            include_bytes!(
+                "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/namespaced-in-legacy.bin"
+            ),
             include_bytes!(
                 "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/tag-shaped-uuid.bin"
             ),
@@ -605,7 +594,7 @@ fn conflict_targets_reject_unrecognized_identities_and_invalid_fields_before_gra
                     .as_ref(),
                 raw
             );
-            let host = mixed_host(&f);
+            let host = f.host();
             metadata_conflict(&host, &f.genesis, &cid).await;
             let error = host
                 .prepare_head_resolution(
@@ -627,9 +616,8 @@ fn conflict_targets_reject_unrecognized_identities_and_invalid_fields_before_gra
             assert_eq!(failed, cid);
             assert_eq!(source.fault_attribution(), FaultAttribution::PostCid);
             // The standalone reader is checked against each vector's exact error.
-            let expected = CoreFormat::NamespacedV1
-                .decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DRAFT)
-                .unwrap_err();
+            let expected =
+                decode_access_envelope_object(&cid, raw, 1, &OBJECTS, DRAFT).unwrap_err();
             assert_eq!(source, expected);
             assert!(f.network.recorded_calls().is_empty());
         }
@@ -640,9 +628,8 @@ fn conflict_targets_reject_unrecognized_identities_and_invalid_fields_before_gra
 fn a_namespaced_envelope_cannot_turn_a_plaintext_commit_into_a_private_one() {
     run(async {
         let f = Fixture::new();
-        let legacy = f.join().await;
-        let host = mixed_host(&f);
-        let public = save(&legacy, None, "public", &CommitOptions::new()).await;
+        let host = f.join().await;
+        let public = save(&host, None, "public", &CommitOptions::new()).await;
         let false_grant = ObjectRef::keyed(public.target_cid().clone(), key(7));
         let wrapped = wrap(&host, &false_grant, membership(1, &[1], &[]).1).await;
         metadata_conflict(&host, &f.genesis, &wrapped).await;

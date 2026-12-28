@@ -2,7 +2,7 @@
 title: Namespaced entity types, versions, and reader compatibility
 description: How applications define schemas independently and readers reopen cited editions without requiring storage hosts to understand them.
 author: Collective contributors
-ms.date: 2026-12-26
+ms.date: 2026-12-28
 ms.topic: reference
 keywords:
   - adr
@@ -39,9 +39,11 @@ still keep and relay the exact objects without installing the application.
 [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)'s last
 decoding step for immutable editions. It defines the namespace-qualified
 type in [ADR 0003](./0003-storage-objects-and-application-entities.md),
-not a filesystem model. It assigns no durable identifiers and changes no
-existing draft bytes. Local working drafts, host records and detached
-protocol messages are outside this contract.
+not a filesystem model. It assigns no durable identifiers. The simulation
+draft uses [namespaced serialization](../../spec/formats/draft-entity-v0.md)
+(`0x82`); the one-byte draft is retired, not upgraded in place. Local
+working drafts, host records and detached protocol messages are outside
+this contract.
 
 Status: Accepted; amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)
 and [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md)
@@ -120,8 +122,8 @@ unchanged where allowed, but must refuse edits that require decoding it.
 
 ## Distinguishing drafts from durable data
 
-The declared **serialization format** selects the layout. Use a new
-serialization for namespaced entities, shared across applications. Adding
+The declared **serialization format** selects the layout. Use one
+serialization for namespaced entities across applications. Adding
 a namespace, type or schema version does not require a new codec ID.
 Never guess the layout from the first byte of a UUID or retry a failed
 decode as another format.
@@ -134,18 +136,25 @@ durable schemas after the publication checks below. The split does **not**
 apply to UUID bytes, names or version integers: version 128 encodes as
 `80 01` and does not imply a draft.
 
-The existing simulation formats still start each entity with a one-byte
-type and a one-byte version. Their draft assignments remain reserved for
-those formats, not aliases for namespaced types:
+**Retired simulation identifiers.** Serialization `0x81`
+(`draft-canonical-v1`) and its one-byte entity tags `0x81..=0x89` are
+retired and unassigned. Never reuse them or treat them as aliases for
+namespaced types. The same numbers in other registries, including the
+CID version and hash algorithm, are unaffected.
 
-| Type | Existing use |
+| Retired tag | Former use |
 | --- | --- |
-| `0x81` | [`AccessEnvelope`](../../spec/formats/draft-object-v0.md) |
-| `0x82`, `0x83`, `0x84` | [`Page`, `Book`, `Collection`](../../crates/collective-sim-cli/src/fixture.rs), respectively |
-| `0x85` | [Generic `DagNode`](../../crates/collective-host/src/dag.rs) |
-| `0x86` | [Retired host commit](../../spec/formats/draft-commit-v0.md#2-draft-identifier-registry), not an alias for `0x87` |
-| `0x87`, `0x88` | [`Commit`, `HistoryIndex`](../../spec/formats/draft-commit-v0.md), respectively |
-| `0x89` | [`PolicyRecord`](../../spec/formats/draft-collection-v0.md), whose version field is `policy_version` |
+| `0x81` | `AccessEnvelope` |
+| `0x82`, `0x83`, `0x84` | `Page`, `Book`, `Collection`, respectively |
+| `0x85` | Generic `DagNode` |
+| `0x86` | Temporary host commit |
+| `0x87`, `0x88` | `Commit`, `HistoryIndex`, respectively |
+| `0x89` | `PolicyRecord` |
+
+No durable citations used this draft. Rebuild test data from its inputs
+instead of converting it on read. A new prefix changes the CID, every
+reference to it and any signatures over those fields. The requirement to
+keep decoders for **durable** citations is unchanged.
 
 ## Reading and checking one object
 
@@ -176,10 +185,10 @@ Do not inspect the entity to decide whether to verify the bytes.
    canonical fields and exact end of input. A malformed body is a writer
    error. Check required links before converting to the current view.
 
-These are application diagnostics. The draft library fixture currently
-rejects unexpected tags as `MalformedEncoding`; this decision does not
-change its error types. No failure after a successful CID check warrants
-penalizing the peer that supplied those bytes.
+Readers reject retired serialization at step 3 as `UnsupportedCodec`
+(`UnsupportedFormat` for policies), reason `Unknown`. This is distinct
+from an unsupported schema at step 6. No failure after a successful CID
+check warrants penalizing the peer that supplied those bytes.
 
 ### Which children count?
 
@@ -265,20 +274,19 @@ written from the specification alone in another language before freezing
 a durable schema
 ([ADR 0004](./0004-implementation-language-and-stored-formats.md)).
 
-## Implementation follow-up
+## Draft implementation
 
-Specify and test the new serialization separately from the existing
-[draft formats](../../spec/formats/README.md). Replace one-byte assumptions
-in the following writers and readers when adding support:
+The [draft formats](../../spec/formats/README.md) and their
+[test vectors](../../spec/vectors/README.md) cover the following readers
+and writers:
 
 - `collective-object`: [access envelopes](../../crates/collective-object/src/wire.rs),
   [commits, author signing transcripts and history indexes](../../crates/collective-object/src/commit/wire.rs),
   [policy records and format pins](../../crates/collective-object/src/collection/wire.rs),
   and [policy verification](../../crates/collective-object/src/collection/verify.rs).
 - `collective-host`: [DAG nodes](../../crates/collective-host/src/dag.rs)
-  and the [first-byte check for access envelopes](../../crates/collective-host/src/collection/conflict/inputs.rs).
+  and [conflict targets](../../crates/collective-host/src/collection/conflict/inputs.rs).
 - `collective-sim-cli`: [library fixture encoding and dispatch](../../crates/collective-sim-cli/src/fixture.rs).
 
-Add separate vectors and conformance tests for the new bytes, CIDs and
-signing transcripts. Keep the old draft vectors intact. Changing the
-prefix changes an object's CID; it is not an in-place upgrade.
+Keep rejection examples for the retired serialization. Do not add a
+second decoding path to reopen a simulation fixture.

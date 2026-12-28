@@ -1,4 +1,4 @@
-//! Self-certifying [`CollectionId`], [`GenesisCidFormat`], [`PolicyVersion`],
+//! Self-certifying [`CollectionId`], [`GenesisCidFormat`], [`PolicySchema`],
 //! [`PolicyFormatSpec`], and format/version policy validators (ADR 0009,
 //! ADR 0013, ADR 0016).
 
@@ -21,7 +21,7 @@ use crate::collection::error::{
 };
 use crate::envelope::EnvelopeVersion;
 use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
-use crate::{CORE_NAMESPACE_UUID, CoreFormat, ObjectError, Schema};
+use crate::{CORE_NAMESPACE_UUID, ObjectError, Schema};
 
 /// Fixed length in bytes of the `CollectionId` binary header
 /// (`collection_id_version || hash_algorithm || digest_len`).
@@ -40,9 +40,6 @@ pub const COLLECTION_ID_HASH_DOMAIN: &[u8] = b"collective-draft-collection-id-v1
 /// Fixed canonical binary length of [`GenesisCidFormat`]
 /// (`cid_version || hash_algorithm`).
 pub const GENESIS_CID_FORMAT_WIRE_LEN: usize = 2;
-
-/// Fixed length of the legacy [`PolicyFormatSpec`]. Namespaced pins vary in length.
-pub const POLICY_FORMAT_SPEC_WIRE_LEN: usize = 6;
 
 /// The only supported namespaced policy decoder.
 pub const POLICY_RECORD_V1: Schema<'static> = Schema {
@@ -492,7 +489,8 @@ pub struct PolicySchema {
 }
 
 impl PolicySchema {
-    const V1: Self = Self {
+    /// Core `policy-record` v1 in the draft namespace.
+    pub const V1: Self = Self {
         namespace_uuid: POLICY_RECORD_V1.namespace_uuid,
         entity_type: Cow::Borrowed(POLICY_RECORD_V1.entity_type),
         schema_version: POLICY_RECORD_V1.schema_version,
@@ -519,6 +517,26 @@ impl PolicySchema {
             schema_version: self.schema_version,
         }
     }
+
+    pub(super) fn validate_supported(&self, policy: FormatPolicy) -> Result<(), CollectionError> {
+        check_serialization_codec_supported(SerializationCodec::DRAFT_NAMESPACED_V1, policy)?;
+        if self != &Self::V1 {
+            return Err(CollectionError::UnsupportedSchema(Box::new(self.clone())));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_actual(&self, actual: &Self) -> Result<(), CollectionError> {
+        if self == actual {
+            return Ok(());
+        }
+        Err(CollectionError::NonCanonicalSchema(Box::new(
+            PolicySchemaMismatch {
+                expected: self.clone(),
+                actual: actual.clone(),
+            },
+        )))
+    }
 }
 
 impl fmt::Display for PolicySchema {
@@ -542,101 +560,6 @@ pub(super) fn map_schema_error(err: ObjectError) -> CollectionError {
     }
 }
 
-/// Policy identity in the enclosing record's layout. A legacy byte can
-/// never stand in for a namespaced version or select a different layout.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PolicyVersion {
-    Legacy(u8),
-    Namespaced(PolicySchema),
-}
-
-impl PolicyVersion {
-    /// Original one-byte policy version.
-    pub const DRAFT_V1: Self = Self::Legacy(0x81);
-
-    /// Explicit opt-in to the core `policy-record` v1 schema.
-    pub const NAMESPACED_V1: Self = Self::Namespaced(PolicySchema::V1);
-
-    /// Wraps a legacy version byte, regardless of its numeric value.
-    #[must_use]
-    pub const fn from_u8(raw: u8) -> Self {
-        Self::Legacy(raw)
-    }
-
-    #[must_use]
-    pub const fn format(&self) -> CoreFormat {
-        match self {
-            Self::Legacy(_) => CoreFormat::Legacy,
-            Self::Namespaced(_) => CoreFormat::NamespacedV1,
-        }
-    }
-
-    /// Only legacy version bytes are format identifiers. The draft range
-    /// for a namespaced policy applies to its serialization, not its version.
-    #[must_use]
-    pub const fn is_draft(&self) -> bool {
-        matches!(self, Self::Legacy(id) if is_draft_id(*id))
-    }
-
-    #[must_use]
-    pub const fn is_durable(&self) -> bool {
-        matches!(self, Self::Legacy(id) if is_durable_id(*id))
-    }
-
-    #[must_use]
-    pub fn is_supported(&self) -> bool {
-        self == &Self::DRAFT_V1 || self == &Self::NAMESPACED_V1
-    }
-
-    pub(super) fn validate_supported(&self, policy: FormatPolicy) -> Result<(), CollectionError> {
-        match self {
-            Self::Legacy(id) => check_version_id(
-                CollectionFormatField::PolicyVersion,
-                *id,
-                self.is_supported(),
-                self.is_draft(),
-                "policy_version 0x00 or 0xFF is reserved",
-                policy,
-            ),
-            Self::Namespaced(schema) => {
-                check_scheduled_id(
-                    CollectionFormatField::SerializationCodec,
-                    self.format().serialization().as_u8(),
-                    policy,
-                )?;
-                if !self.is_supported() {
-                    return Err(CollectionError::UnsupportedSchema(Box::new(schema.clone())));
-                }
-                Ok(())
-            }
-        }
-    }
-
-    pub(super) fn check_actual(&self, actual: &Self) -> Result<(), CollectionError> {
-        if self == actual {
-            return Ok(());
-        }
-        Err(match (self, actual) {
-            (Self::Legacy(expected), Self::Legacy(actual)) => CollectionError::NonCanonicalFormat {
-                field: CollectionFormatField::PolicyVersion,
-                expected: *expected,
-                actual: *actual,
-            },
-            (Self::Namespaced(expected), Self::Namespaced(actual)) => {
-                CollectionError::NonCanonicalSchema(Box::new(PolicySchemaMismatch {
-                    expected: expected.clone(),
-                    actual: actual.clone(),
-                }))
-            }
-            _ => CollectionError::NonCanonicalFormat {
-                field: CollectionFormatField::SerializationCodec,
-                expected: self.format().serialization().as_u8(),
-                actual: actual.format().serialization().as_u8(),
-            },
-        })
-    }
-}
-
 /// Authenticated per-position format specification stored in
 /// `PolicyRecord(k).next_policy_format` governing the exact canonical encoding
 /// and CID of `PolicyRecord(k + 1)` (ADR 0013).
@@ -650,36 +573,18 @@ pub struct PolicyFormatSpec {
     pub envelope_version: EnvelopeVersion,
     pub payload_codec_version: PayloadCodecVersion,
     pub serialization_codec: SerializationCodec,
-    pub policy_version: PolicyVersion,
+    pub policy_schema: PolicySchema,
 }
 
 impl PolicyFormatSpec {
-    /// Draft v1 policy format using `draft-sha256` (`0x81`, 32-byte digest).
-    pub const DRAFT_V1_SHA256: Self = Self {
+    /// Namespaced core `policy-record` v1 with draft SHA-256.
+    pub const NAMESPACED_V1_SHA256: Self = Self {
         cid_version: CidVersion::DRAFT_V1,
         hash_algorithm: HashAlgorithm::DRAFT_SHA256,
         envelope_version: EnvelopeVersion::DRAFT_V1,
         payload_codec_version: PayloadCodecVersion::DRAFT_V1,
-        serialization_codec: SerializationCodec::DRAFT_CANONICAL_V1,
-        policy_version: PolicyVersion::DRAFT_V1,
-    };
-
-    /// Draft v1 policy format using `draft-sha512` (`0x84`, 64-byte digest) for
-    /// two-epoch `H1 -> H2` hash migration (ADR 0013).
-    pub const DRAFT_V1_SHA512: Self = Self {
-        cid_version: CidVersion::DRAFT_V1,
-        hash_algorithm: HashAlgorithm::DRAFT_SHA512,
-        envelope_version: EnvelopeVersion::DRAFT_V1,
-        payload_codec_version: PayloadCodecVersion::DRAFT_V1,
-        serialization_codec: SerializationCodec::DRAFT_CANONICAL_V1,
-        policy_version: PolicyVersion::DRAFT_V1,
-    };
-
-    /// Namespaced core `policy-record` v1 with draft SHA-256.
-    pub const NAMESPACED_V1_SHA256: Self = Self {
         serialization_codec: SerializationCodec::DRAFT_NAMESPACED_V1,
-        policy_version: PolicyVersion::NAMESPACED_V1,
-        ..Self::DRAFT_V1_SHA256
+        policy_schema: PolicySchema::V1,
     };
 
     /// Namespaced core `policy-record` v1 with draft SHA-512.
@@ -688,7 +593,7 @@ impl PolicyFormatSpec {
         ..Self::NAMESPACED_V1_SHA256
     };
 
-    /// Encodes the pin in its enclosing record's layout.
+    /// Encodes the five format identifiers and complete schema prefix.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -696,24 +601,14 @@ impl PolicyFormatSpec {
         out
     }
 
-    /// Decodes a legacy 6-byte pin without checking runtime support.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; POLICY_FORMAT_SPEC_WIRE_LEN]) -> Self {
-        let [cid, hash, envelope, codec, serialization, version] = bytes;
-        Self::from_parts(
-            [cid, hash, envelope, codec, serialization],
-            PolicyVersion::from_u8(version),
-        )
-    }
-
-    pub(super) const fn from_parts(bytes: [u8; 5], policy_version: PolicyVersion) -> Self {
+    pub(super) const fn from_parts(bytes: [u8; 5], policy_schema: PolicySchema) -> Self {
         Self {
             cid_version: CidVersion::from_u8(bytes[0]),
             hash_algorithm: HashAlgorithm::from_u8(bytes[1]),
             envelope_version: EnvelopeVersion::from_u8(bytes[2]),
             payload_codec_version: PayloadCodecVersion::from_u8(bytes[3]),
             serialization_codec: SerializationCodec::from_u8(bytes[4]),
-            policy_version,
+            policy_schema,
         }
     }
 
@@ -725,7 +620,6 @@ impl PolicyFormatSpec {
             || self.envelope_version.is_draft()
             || self.payload_codec_version.is_draft()
             || self.serialization_codec.is_draft()
-            || self.policy_version.is_draft()
     }
 
     /// Validates a scheduled `next_policy_format` inside `PolicyRecord(k)`:
@@ -762,31 +656,18 @@ impl PolicyFormatSpec {
             CollectionFormatField::SerializationCodec,
             self.serialization_codec.as_u8(),
             policy,
-        )?;
-        match &self.policy_version {
-            PolicyVersion::Legacy(id) => {
-                check_scheduled_id(CollectionFormatField::PolicyVersion, *id, policy)
-            }
-            PolicyVersion::Namespaced(schema) => {
-                schema.as_schema().validate().map_err(map_schema_error)
-            }
-        }
+        )
     }
 
     /// Check the authenticated schedule before inspecting the next record.
-    /// Neither chain can switch serializations, even on an upgraded reader.
     pub fn validate_supported(&self, policy: FormatPolicy) -> Result<(), CollectionError> {
         self.validate_scheduled(policy)?;
         check_cid_version_supported(self.cid_version, policy)?;
         check_hash_algorithm_supported(self.hash_algorithm, policy)?;
         check_envelope_version_supported(self.envelope_version, policy)?;
         check_payload_codec_version_supported(self.payload_codec_version, policy)?;
-        check_serialization_codec_supported(
-            self.serialization_codec,
-            &[self.policy_version.format().serialization()],
-            policy,
-        )?;
-        self.policy_version.validate_supported(policy)
+        check_serialization_codec_supported(self.serialization_codec, policy)?;
+        self.policy_schema.validate_supported(policy)
     }
 }
 
@@ -922,15 +803,14 @@ pub(crate) const fn check_payload_codec_version_supported(
     )
 }
 
-pub(crate) fn check_serialization_codec_supported(
+pub(crate) const fn check_serialization_codec_supported(
     codec: SerializationCodec,
-    allowed: &[SerializationCodec],
     policy: FormatPolicy,
 ) -> Result<(), CollectionError> {
     check_version_id(
         CollectionFormatField::SerializationCodec,
         codec.as_u8(),
-        allowed.contains(&codec),
+        codec.is_supported(),
         codec.is_draft(),
         "serialization codec 0x00 or 0xFF is reserved",
         policy,

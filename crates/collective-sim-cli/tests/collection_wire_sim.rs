@@ -181,6 +181,13 @@ async fn pull_head(
         .await
 }
 
+fn endorsement_for<'a>(fork: &'a GovernanceForkConflict, raw: &[u8]) -> &'a PolicyEndorsement {
+    fork.endorsements()
+        .iter()
+        .find(|cert| cert.policy_cid().verify_raw_bytes(raw).is_ok())
+        .expect("fork must include the supplied policy")
+}
+
 async fn install_successor(host: &Host, raw: &[u8], endorsement: &PolicyEndorsement) {
     host.accept_policy_chain(
         endorsement.collection_id(),
@@ -205,13 +212,14 @@ async fn propagate_fork(
     chain: &VerifiedPolicyChain,
     fork: &GovernanceForkConflict,
 ) {
-    install_successor(rival, POLICY_B, &fork.endorsements()[1]).await;
+    let rival_cert = endorsement_for(fork, POLICY_B);
+    install_successor(rival, POLICY_B, rival_cert).await;
     let id = chain.collection_id();
     for overlap in [false, true] {
         if overlap {
             // A later signature on B from A's steward escalates the same fork.
-            let key = &fork.endorsements()[0].governance_signatures()[0].public_key;
-            let cid = fork.endorsements()[1].policy_cid();
+            let key = &endorsement_for(fork, POLICY_A).governance_signatures()[0].public_key;
+            let cid = rival_cert.policy_cid();
             let transcript = policy_endorsement_signing_transcript(id, 1, cid);
             let cert = PolicyEndorsement::new(
                 EndorsementVersion::DRAFT_V1,
@@ -385,11 +393,11 @@ async fn exercise(
         Err(CollectionStateError::Head(HeadRejection::EpochFrozen))
     );
 
-    // The vector's first successor removes the third (equivocating) publisher.
+    // Policy A removes the third (equivocating) publisher.
     let fork =
         decode_governance_fork_conflict(FORK, &BOUNDS, &ConflictBounds::DRAFT_DEFAULT, DRAFT)
             .unwrap();
-    install_successor(&origin, POLICY_A, &fork.endorsements()[0]).await;
+    install_successor(&origin, POLICY_A, endorsement_for(&fork, POLICY_A)).await;
     let rotated = pull_policy(&relay, &origin).await;
     let clean = head(&rotated, 1, target, 103);
     origin.accept_head(&id, &clean, &Verify).await.unwrap();

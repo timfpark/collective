@@ -18,12 +18,12 @@
 
 ## 1. Purpose and scope
 
-This document is the sole byte-level source of truth for the policy-chain and
-signed-head half of ADR 0013's pure format contract, building directly on the
-primitive encodings, `Cid`, `ObjectEnvelope`, and `PayloadCodecHeader` rules in
-[`draft-object-v0.md`](./draft-object-v0.md) and complementing the immutable
-commit and history-index entities in
-[`draft-commit-v0.md`](./draft-commit-v0.md). Conflict and equivocation proof
+This document defines collection identifiers, detached messages and
+policy-chain verification. Use [draft-namespaced-policy-record-v0](./draft-namespaced-policy-record-v0.md)
+for the stored policy and its next format pin. The
+[commit](./draft-namespaced-commit-v0.md) and
+[history index](./draft-namespaced-history-index-v0.md) are separate
+immutable entities. Conflict and equivocation proof
 codecs (`EquivocationProof`, `ConcurrentHeadConflict`,
 `PolicyEquivocationProof`, `GovernanceForkConflict`) are specified in
 [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) (using
@@ -72,17 +72,15 @@ partition:
 | Registry | Name | Byte | Status |
 | --- | --- | --- | --- |
 | Collection ID version (`collection_id_version`) | `draft-collection-id-v1` | `0x81` | Unstable draft |
-| Entity type (`entity_type`) | `draft-policy-record` | `0x89` | Unstable draft |
-| Policy version (`policy_version`) | `draft-policy-v1` | `0x81` | Unstable draft |
+| One-byte entity type | `draft-policy-record` | `0x89` | Retired; never reuse |
+| One-byte policy version (`policy_version`) | `draft-policy-v1` | `0x81` | Retired; never reuse |
 | Collection record kind (`record_kind`) | `draft-policy-endorsement` | `0x81` | Unstable draft |
 | Collection record kind (`record_kind`) | `draft-signed-head` | `0x82` | Unstable draft |
 | Endorsement version (`endorsement_version`) | `draft-endorsement-v1` | `0x81` | Unstable draft |
 | Head version (`head_version`) | `draft-head-v1` | `0x81` | Unstable draft |
 
-Draft entity types `0x81..=0x88` are occupied by `draft-object-v0` (`0x81`),
-Stage 1 fixtures (`0x82..=0x84`), `draft-dag-node` (`0x85`), legacy host
-commit (`0x86`), and `draft-commit-v0` (`0x87`, `0x88`); `0x89` is assigned to
-`draft-policy-record` without collision. Supported draft hash algorithms are
+Retiring the [one-byte entity tags](./draft-object-v0.md#2-identifier-namespaces-and-draft-registry)
+does not change detached record kinds or versions. Supported draft hashes are
 `draft-sha256` (`0x81`, 32-byte digest) and `draft-sha512` (`0x84`, 64-byte
 digest) from [`draft-object-v0.md`](./draft-object-v0.md); `0x82` and `0x83`
 remain unassigned for foreign-hash and un-upgraded-host conformance tests.
@@ -181,16 +179,13 @@ genesis_cid_format := cid_version (u8)
   `genesis_cid_format.cid_version` must be supported and allowed under active
   `FormatPolicy` (else `UnsupportedFormat`).
 
-### 4.2 `PolicyFormatSpec` (6 octets, every `PolicyRecord`)
+### 4.2 `PolicyFormatSpec` (every `PolicyRecord`)
 
-```text
-policy_format_spec := cid_version (u8)
-                   || hash_algorithm (u8)
-                   || envelope_version (u8)
-                   || payload_codec_version (u8)
-                   || serialization_codec (u8)
-                   || policy_version (u8)
-```
+The six-byte `PolicyFormatSpec` is **retired**. Its replacement is the
+[namespaced `next_policy_format`](./draft-namespaced-policy-record-v0.md#stored-bytes)
+(24 to 96 octets): five single-octet identifiers followed by the complete
+schema prefix. Never use the scheduled serialization to select a shorter
+pin layout.
 
 Compression and encryption for every `PolicyRecord` are unconditionally fixed
 to `compression = 0x00` (`none`) and `encryption = 0x00` (`none`) and therefore
@@ -199,20 +194,21 @@ do not vary in `PolicyFormatSpec`.
 Normative validation splits cleanly into two modes:
 
 1. **Scheduled validation (`PolicyRecord(k).next_policy_format`):**
-   - Reject `0x00` or `0xFF` in any field (`MalformedEncoding`).
+   - Reject `0x00` or `0xFF` in any of the five identifiers (`MalformedEncoding`).
    - Under `FormatPolicy::DurableOnly`, reject any draft ID (`0x80..=0xFE`) in
-     any field (`UnsupportedFormat`, `DraftNotAllowed`).
-   - Permit unrecognized future IDs so an un-upgraded host can still accept
+     those identifiers (`UnsupportedFormat`, `DraftNotAllowed`).
+   - Validate the schema prefix separately. Permit well-formed unknown
+     schemas and identifiers so an un-upgraded host can still accept
      `PolicyRecord(k)` and verify epoch-`k` heads when stewards schedule a
      future migration for epoch `k + 1`.
 2. **Active support validation (when verifying `PolicyRecord(k + 1)` under
    `PolicyRecord(k).next_policy_format`):**
-   - Run scheduled validation first, then verify every one of the six fields is
-     supported by the reader and permitted under active `FormatPolicy`.
-   - Any unrecognized or policy-disallowed field returns `UnsupportedFormat`
-     (`PolicyGap`) **before** inspecting `PolicyRecord(k + 1)`'s bytes, so
-     un-upgraded hosts never misclassify a scheduled migration as
-     `NonCanonicalFormat` or a governance fork.
+   - Run scheduled validation first, then require support for all five
+     identifiers and the exact schema **before** inspecting the next
+     record or certificate.
+   - An unsupported identifier returns `UnsupportedFormat`; an unknown
+     schema returns `UnsupportedSchema`. Both mean `PolicyGap`, not a
+     non-canonical encoding or governance fork.
 
 ## 5. Immutable `PolicyRecord` object
 
@@ -225,61 +221,34 @@ immutable stored object conforming to [`draft-object-v0.md`](./draft-object-v0.m
 - Outer `PayloadCodecHeader`:
   - `compression == 0x00` (`none`) and `encryption == 0x00` (`none`) always;
     any non-zero compression or encryption is rejected as `NonCanonicalFormat`.
-  - For `policy_seq >= 1`, `envelope_version`, `payload_codec_version`,
-    `serialization_codec`, and `policy_version` must match
-    `PolicyRecord(k - 1).next_policy_format` exactly (any mismatch ->
-    `NonCanonicalFormat`).
+  - Require serialization `0x82`. Reject retired serialization `0x81` as
+    `UnsupportedFormat` (`SerializationCodec`, `Unknown`).
+  - For `policy_seq >= 1`, enforce the previous record's pin as in
+    [Section 9.1](#91-verify_policy_chain).
 
 ### 5.1 Entity payload binary encoding
 
-```text
-policy_record_payload := entity_type (u8 = 0x89)
-                      || policy_version (u8 = 0x81)
-                      || policy_seq (uvarint)
-                      || linkage_fields
-                      || next_policy_format (6 octets)
-                      || governance_threshold (uvarint, 1..=u16::MAX)
-                      || governance_key_count (uvarint, 1..=max_governance_keys)
-                      || governance_keys[0..governance_key_count] (key_bytes)
-                      || publisher_threshold (uvarint, 1..=u16::MAX)
-                      || publisher_key_count (uvarint, 1..=max_publisher_keys)
-                      || publisher_keys[0..publisher_key_count] (key_bytes)
-                      || min_head_seq (uvarint, >= 1)
-
-linkage_fields (policy_seq == 0):
-    genesis_salt (32 fixed octets)
- || genesis_cid_format (2 octets)
-
-linkage_fields (policy_seq >= 1):
-    collection_id (collection_id_bytes)
- || prev_policy_cid (cid_bytes)
-
-key_bytes := key_len (uvarint, 1..=max_public_key_bytes)
-          || key_octets (key_len octets)
-```
-
-Normative rules:
+Follow the [stored byte layout](./draft-namespaced-policy-record-v0.md#stored-bytes)
+for `policy-record` v1. The successor's predecessor reference is tagged
+`00 || prev_policy_cid` inside the payload, but the visible link is bare.
 
 1. `len(policy_record_payload) <= max_decompressed_bytes` (checked before
    parsing).
-2. `entity_type` must equal `0x89` (`MalformedEncoding` otherwise).
-3. `policy_version` must not be `0x00` or `0xFF` (`MalformedEncoding`), must be
-   supported and allowed under active `FormatPolicy` (`UnsupportedFormat`), and
-   for `policy_seq >= 1` must equal `prev.next_policy_format.policy_version`
-   (`NonCanonicalFormat`).
-4. `governance_key_count` must satisfy `1 <= count <= max_governance_keys`
+2. Check the exact schema before decoding fields. `policy_version` is
+   the positive schema version, not an additional format identifier.
+3. `governance_key_count` must satisfy `1 <= count <= max_governance_keys`
    (`0` -> `InvalidThreshold`; over limit -> `BoundsExceeded(GovernanceKeys)`).
    `governance_threshold` must satisfy `1 <= t <= governance_key_count`
    (`InvalidThreshold` otherwise).
-5. `governance_keys` must be **strictly ascending** in unsigned-byte
+4. `governance_keys` must be **strictly ascending** in unsigned-byte
    lexicographic order of `key_octets` (unsorted or duplicate keys ->
    `UnsortedOrDuplicateKeys`). Each key length must lie in
    `1..=max_public_key_bytes`.
-6. `publisher_key_count`, `publisher_threshold`, and `publisher_keys` obey the
+5. `publisher_key_count`, `publisher_threshold`, and `publisher_keys` obey the
    exact same rules with `max_publisher_keys` (`BoundsExceeded(PublisherKeys)`,
    `InvalidThreshold`, `UnsortedOrDuplicateKeys`).
-7. `min_head_seq` must be `>= 1` (`0` -> `MalformedEncoding`).
-8. Zero trailing bytes are permitted after `min_head_seq` (`MalformedEncoding`).
+6. `min_head_seq` must be `>= 1` (`0` -> `MalformedEncoding`).
+7. Zero trailing bytes are permitted after `min_head_seq` (`MalformedEncoding`).
 
 ## 6. Domain-separated protocol records (`PolicyEndorsement` and `SignedHead`)
 
@@ -483,18 +452,17 @@ accepted_policy_cid)`, bounds, `FormatPolicy`, and `verify_governance`:
      (`RawRecordTooLarge`, `Peer` fault) and constant-time
      `H_col(genesis_raw_bytes) == expected_collection_id`
      (`GenesisBindingMismatch`, `Peer` fault).
-   - Validate outer `envelope_version`, `PayloadCodecHeader` (`compression ==
-     none`, `encryption == none` -> else `NonCanonicalFormat`), `entity_type ==
-     0x89`, `policy_version`, `PolicyRecord` payload with `policy_seq == 0`,
-     and `ObjectEnvelope.links == []` (`LinkMismatch`).
+   - Validate the envelope and codec, then require the exact `policy-record`
+     v1 schema (`UnsupportedSchema` on a well-formed nonmatch).
+     Check the payload with `policy_seq == 0` and require
+     `ObjectEnvelope.links == []` (`LinkMismatch`).
    - Enforce `genesis_cid_format.hash_algorithm ==
      expected_collection_id.hash_algorithm` (`NonCanonicalFormat`) and
      `genesis_cid_format.cid_version` support (`UnsupportedFormat`).
    - Compute canonical `Cid(P_0)` under `genesis_cid_format`.
 3. **Each successor (`policy_seq = k` for `k = 1..=m`):**
-   - **Check `P_{k-1}.next_policy_format` support FIRST:** if any of its six
-     fields is unsupported or disallowed by `FormatPolicy`, stop immediately
-     with `UnsupportedFormat` (`PolicyGap`).
+   - **Check `P_{k-1}.next_policy_format` support FIRST:** stop immediately
+     on an unsupported format or schema (`PolicyGap`, Section 4.2).
    - Validate `endorsement` version, `collection_id == expected_collection_id`,
      `endorsement.policy_seq == k` (`PolicySequenceMismatch`), and
      `endorsement.policy_cid`'s `(cid_version, hash_algorithm)` against
@@ -504,9 +472,10 @@ accepted_policy_cid)`, bounds, `FormatPolicy`, and `verify_governance`:
      `endorsement.policy_cid.verify(raw_policy_bytes)` (`CidMismatch`).
    - **Mandated format canonicality checks:** verify outer `envelope_version`,
      `payload_codec_version`, `serialization_codec`, `compression == none`,
-     `encryption == none`, and `policy_version` match
-     `P_{k-1}.next_policy_format` exactly (any mismatch ->
-     `NonCanonicalFormat`).
+     `encryption == none` and the full schema against the pin. Reject
+     unsupported serialization as in Section 5. Report a well-formed but
+     different schema as `NonCanonicalSchema` with both triples before
+     reading the fields. Other format mismatches are `NonCanonicalFormat`.
    - Decode `PolicyRecord`, verify `policy_seq == k`, `collection_id`,
      `prev_policy_cid == Cid(P_{k-1})`, and `ObjectEnvelope.links ==
      [Cid(P_{k-1})]`.
@@ -603,10 +572,11 @@ Fault attribution:
 
 - **`Peer`:** `RawRecordTooLarge`, `CidMismatch`, `GenesisBindingMismatch`
   (raw-byte failures before parsing).
-- **`PolicyGap`:** `UnsupportedFormat` (un-upgraded host or
+- **`PolicyGap`:** `UnsupportedFormat`, `UnsupportedSchema` (un-upgraded host or
   `FormatPolicy::DurableOnly`; never penalize honest peers and never classify
   as a fork).
-- **`Protocol`:** `NonCanonicalFormat`, `MalformedEncoding`, `BoundsExceeded`,
+- **`Protocol`:** `NonCanonicalFormat`, `NonCanonicalSchema`,
+  `MalformedEncoding`, `BoundsExceeded`,
   `UnexpectedRecordKind`, `UnsortedOrDuplicateKeys`, `InvalidThreshold`,
   `LinkMismatch`, `CollectionIdMismatch`, `PolicySequenceMismatch`,
   `PrevPolicyCidMismatch`, `PolicyCidMismatch`, `UnauthorizedSigner`,

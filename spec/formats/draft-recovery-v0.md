@@ -112,11 +112,11 @@ For example, the [mixed 3+2 vector](../vectors/draft-recovery-v0/README.md)
 has a 19-octet frame, two padding zeroes and these five symbols in order:
 
 ```text
-08 81 00 81 81 00 00
-de ad 09 81 00 81 81
+08 81 00 81 82 00 00
+de ad 09 81 00 81 82
 00 00 00 ff 7f 00 00
-00 b4 7e e6 1c 5d 5d
-be 2a 2f 67 94 f2 f2
+00 b4 7e e6 04 5d 4f
+be 2a 2f 67 dc f2 94
 ```
 
 ## 4. Ordered verification and fault attribution

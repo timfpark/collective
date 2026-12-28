@@ -12,6 +12,13 @@
 
 ## Layout
 
+Stored policies and `PolicyFormatSpec` use the
+[namespaced layout](../../formats/draft-namespaced-policy-record-v0.md).
+Read the five format identifiers and full schema, not six bytes.
+`policy-genesis-retired-serialization` has a matching collection ID but
+fails with `UnsupportedFormat` (`SerializationCodec`, `0x81`, `Unknown`).
+Detached record kinds are unchanged.
+
 - `manifest.json` — structured language-neutral metadata pairing every binary
   fixture with its lowercase hexadecimal bytes, logical fields, expected
   `CollectionId` / `Cid` / `HeadHash`, canonical signing transcript hex, soft

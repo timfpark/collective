@@ -243,7 +243,7 @@ fn shared_dag_parent_loss_breaks_only_affected_path_and_separates_surviving_logi
         }
 
         let pub_host = Host::new(
-            workload_host_config(host_ctxs[0].peer_id().clone()),
+            CoreHostConfig::new(host_ctxs[0].peer_id().clone()),
             HostCapabilities::new(
                 host_ctxs[0].clock_arc(),
                 host_ctxs[0].rng_source_arc(),
@@ -422,7 +422,7 @@ fn shared_dag_parent_loss_breaks_only_affected_path_and_separates_surviving_logi
         }
 
         let pub_host = Host::new(
-            workload_host_config(host_ctxs[0].peer_id().clone()),
+            CoreHostConfig::new(host_ctxs[0].peer_id().clone()),
             HostCapabilities::new(
                 host_ctxs[0].clock_arc(),
                 host_ctxs[0].rng_source_arc(),
@@ -912,7 +912,7 @@ fn public_short_leaf_sharing_enforces_cid_branch_uniqueness_and_max_fan_in_while
             .add_host_with_id(HostId::new(0), SimHostConfig::new(64 * 1024 * 1024))
             .expect("add host");
         let pub_host = Host::new(
-            workload_host_config(ctx.peer_id().clone()),
+            CoreHostConfig::new(ctx.peer_id().clone()),
             HostCapabilities::new(
                 ctx.clock_arc(),
                 ctx.rng_source_arc(),

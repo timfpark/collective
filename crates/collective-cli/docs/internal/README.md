@@ -65,7 +65,7 @@ No working-folder commands or persistent history yet.
 
 Pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
 instead of the network-capable host. The [in-memory example](../../tests/local_editions.rs)
-uses `HistoryFormat::NamespacedV1` for draft filesystem roots.
+opens namespaced draft commits and their filesystem roots offline.
 
 - `history`: call `local.walk_commit_history` from the folder's tip
   with explicit commit and depth limits. Report gaps and

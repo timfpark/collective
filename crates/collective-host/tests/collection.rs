@@ -23,7 +23,7 @@ use collective_object::{
     EndorsementVersion, FormatPolicy, GenesisCidFormat, GovernancePublicKey, GovernanceSignature,
     HeadConflictClassification, HeadHash, HeadOrdering, HeadPosition, HeadVersion, ObjectBounds,
     ObjectKey, ObjectRef, PolicyAnchor, PolicyChainInput, PolicyChainStep, PolicyEndorsement,
-    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicyVersion,
+    PolicyFormatSpec, PolicyLinkage, PolicyRecord, PolicyRecordParams, PolicySchema,
     PublisherPublicKey, PublisherSignature, SignatureBytes, SignedHead, SignedHeadParams,
     ThresholdRole, compute_signed_head_hash, encode_genesis_policy_object,
     encode_successor_policy_object, policy_endorsement_signing_transcript,
@@ -175,10 +175,10 @@ impl Epoch {
         };
         let policy = PolicyRecord::new(
             PolicyRecordParams {
-                policy_version: PolicyVersion::DRAFT_V1,
+                policy_schema: PolicySchema::V1,
                 policy_seq: seq,
                 linkage,
-                next_policy_format: PolicyFormatSpec::DRAFT_V1_SHA512,
+                next_policy_format: PolicyFormatSpec::NAMESPACED_V1_SHA512,
                 governance_threshold,
                 governance_keys: vec![steward(1), steward(2), steward(3)],
                 publisher_threshold: 1,
@@ -209,7 +209,7 @@ impl Epoch {
             Some(p) => {
                 let step = encode_successor_policy_object(
                     &policy,
-                    PolicyFormatSpec::DRAFT_V1_SHA512,
+                    PolicyFormatSpec::NAMESPACED_V1_SHA512,
                     &OBJECTS,
                     &BOUNDS,
                     DRAFT,

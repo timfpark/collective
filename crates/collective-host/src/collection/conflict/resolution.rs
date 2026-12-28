@@ -125,8 +125,7 @@ impl Merge {
         parents: Vec<CommitParentRef>,
         message: &str,
     ) -> Result<ObjectRef, CollectionStateError> {
-        let commit = Commit::new_with_format(
-            host.config.history_format,
+        let commit = Commit::new(
             self.root.clone(),
             parents,
             None,

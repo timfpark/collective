@@ -591,7 +591,7 @@ fn object_envelope_verifies_required_refs_and_reports_link_mismatch() {
     let env = ObjectEnvelope::new(
         EnvelopeVersion::DRAFT_V1,
         links,
-        vec![0x81, 0x81, 0x00, 0x00],
+        vec![0x81, 0x82, 0x00, 0x00],
     )
     .expect("valid envelope");
 
@@ -614,7 +614,7 @@ fn object_envelope_verifies_required_refs_and_reports_link_mismatch() {
 fn payload_codec_header_validates_stages_policies_and_key_agreement() {
     let plain = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::NONE,
     )
@@ -626,7 +626,7 @@ fn payload_codec_header_validates_stages_policies_and_key_agreement() {
 
     let encrypted = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::DRAFT_V1,
         EncryptionCodec::DRAFT_AEAD_V1,
     )
@@ -659,7 +659,7 @@ fn payload_codec_header_validates_stages_policies_and_key_agreement() {
     // Unfamiliar compression stage reports UnsupportedCodec BEFORE asking for a key (ADR 0009).
     let future_comp = PayloadCodecHeader::from_raw_parts(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::from_u8(0x02),
         EncryptionCodec::DRAFT_AEAD_V1,
     );
@@ -925,14 +925,14 @@ fn access_envelope_enforces_canonical_slots_links_and_depth_cap() {
     // Outer codec must declare encryption = none.
     let plain_header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::NONE,
     )
     .expect("plain header");
     let enc_header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::DRAFT_AEAD_V1,
     )
@@ -1222,33 +1222,42 @@ fn draft_aead_v1_detects_key_commit_auth_ad_and_ciphertext_tampering() {
 }
 
 #[test]
-fn one_byte_entity_readers_do_not_accept_a_namespaced_serialization() {
+fn retired_serialization_is_rejected_before_permissions_or_entity_dispatch() {
     use crate::{
-        CommitBounds, WriteEncryption, decode_access_envelope_object, decode_history_index_object,
-        decode_object_for_ref, encode_object_with_serialization,
+        CommitBounds, WriteEncryption, decode_access_envelope_object, decode_commit_object,
+        decode_head_target_object, decode_history_index_object, decode_object_for_ref,
+        encode_object_with_serialization,
     };
 
     let bounds = ObjectBounds::DRAFT_DEFAULT;
     let policy = FormatPolicy::AllowDraft;
-    let object = encode_object_with_serialization(
-        &[],
-        &[0x81, 0x81],
-        SerializationCodec::DRAFT_NAMESPACED_V1,
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &bounds,
-        policy,
-    )
-    .unwrap();
-    let raw = object.raw_bytes();
-    let cid = object.cid();
+    let history = CommitBounds::DRAFT_DEFAULT;
+    let raw = &[0x81, 0, 0x81, 0x81, 0, 0x81];
+    let cid = &Cid::from_draft_sha256(raw);
     let expected = ObjectError::UnsupportedCodec {
         stage: CodecStage::Serialization,
-        id: 0x82,
+        id: 0x81,
         reason: UnsupportedCodecReason::Unknown,
     };
     assert_eq!(
-        decode_object_for_ref(&object.public_ref(), raw, &bounds, policy).unwrap_err(),
+        encode_object_with_serialization(
+            &[],
+            &[],
+            SerializationCodec::from_u8(0x81),
+            CompressionCodec::NONE,
+            WriteEncryption::None,
+            &bounds,
+            policy
+        )
+        .unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        decode_object_for_ref(&ObjectRef::public(cid.clone()), raw, &bounds, policy).unwrap_err(),
+        expected
+    );
+    assert_eq!(
+        decode_commit_object(cid, raw, None, &bounds, &history, policy).unwrap_err(),
         expected
     );
     assert_eq!(
@@ -1256,10 +1265,13 @@ fn one_byte_entity_readers_do_not_accept_a_namespaced_serialization() {
         expected
     );
     assert_eq!(
-        decode_history_index_object(cid, raw, &bounds, &CommitBounds::DRAFT_DEFAULT, policy)
-            .unwrap_err(),
+        decode_history_index_object(cid, raw, &bounds, &history, policy).unwrap_err(),
         expected
     );
+    assert!(matches!(
+        decode_head_target_object(cid, raw, &bounds, &history, policy),
+        Err(error) if error == expected
+    ));
 }
 
 #[test]
@@ -1337,6 +1349,7 @@ fn decode_access_envelope_enforces_max_decompressed_bytes_bound() {
     )
     .expect("valid AccessEnvelope");
     let encoded = encode_access_envelope(&envelope);
+    let cid = cid_for(&encoded);
 
     // Exact ceiling is accepted.
     let exact_bounds = ObjectBounds {
@@ -1344,7 +1357,7 @@ fn decode_access_envelope_enforces_max_decompressed_bytes_bound() {
         ..ObjectBounds::DRAFT_DEFAULT
     };
     assert_eq!(
-        decode_access_envelope(&encoded, &exact_bounds, FormatPolicy::AllowDraft),
+        decode_access_envelope(&cid, &encoded, &exact_bounds, FormatPolicy::AllowDraft),
         Ok(envelope)
     );
 
@@ -1353,7 +1366,7 @@ fn decode_access_envelope_enforces_max_decompressed_bytes_bound() {
         max_decompressed_bytes: encoded.len() - 1,
         ..ObjectBounds::DRAFT_DEFAULT
     };
-    let err = decode_access_envelope(&encoded, &under_bounds, FormatPolicy::AllowDraft)
+    let err = decode_access_envelope(&cid, &encoded, &under_bounds, FormatPolicy::AllowDraft)
         .expect_err("payload 1 byte above max_decompressed_bytes must fail");
     assert_eq!(
         err,
@@ -1372,7 +1385,12 @@ fn decode_access_envelope_enforces_max_decompressed_bytes_bound() {
         ..ObjectBounds::DRAFT_DEFAULT
     };
     assert_eq!(
-        decode_access_envelope(&malformed_oversized, &tiny_bounds, FormatPolicy::AllowDraft),
+        decode_access_envelope(
+            &cid,
+            &malformed_oversized,
+            &tiny_bounds,
+            FormatPolicy::AllowDraft
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::DecompressedBytes,
             actual: 64,

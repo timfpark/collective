@@ -6,13 +6,12 @@ use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AuthorVerificationStatus, BoundKind, COMMIT_AUTHOR_SIGNING_DOMAIN, Cid, CidVersion, Commit,
-    CommitAuthor, CommitBounds, CommitParentRef, CompressionCodec, DRAFT_COMMIT_ENTITY_TYPE,
-    DRAFT_COMMIT_SCHEMA_VERSION_V1, DRAFT_HISTORY_INDEX_ENTITY_TYPE,
-    DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1, EncryptionCodec, EnvelopeVersion, FaultAttribution,
-    FormatPolicy, HistoryIndex, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef,
-    PayloadCodecHeader, PayloadCodecVersion, SerializationCodec, WriteEncryption,
-    commit_author_signing_transcript, decode_commit, decode_commit_object,
+    AuthorVerificationStatus, BoundKind, COMMIT_V1, Cid, CidVersion, Commit, CommitAuthor,
+    CommitBounds, CommitParentRef, CompressionCodec, EncryptionCodec, EnvelopeVersion,
+    FaultAttribution, FormatPolicy, HISTORY_INDEX_V1, HistoryIndex,
+    NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey,
+    ObjectRef, PayloadCodecHeader, PayloadCodecVersion, Schema, SerializationCodec,
+    WriteEncryption, commit_author_signing_transcript, decode_commit, decode_commit_object,
     decode_commit_object_for_parent_ref, decode_commit_object_for_ref, decode_commit_parent_ref,
     decode_history_index, decode_history_index_object, encode_commit, encode_commit_object,
     encode_commit_parent_ref, encode_history_index, encode_history_index_object, encode_object,
@@ -303,14 +302,14 @@ fn unencrypted_commit_hard_rejects_keyed_data_root_and_keyed_parents_on_write_an
 
     let plaintext_header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::NONE,
     )
     .expect("valid header");
     let encrypted_header = PayloadCodecHeader::new(
         PayloadCodecVersion::DRAFT_V1,
-        SerializationCodec::DRAFT_CANONICAL_V1,
+        SerializationCodec::DRAFT_NAMESPACED_V1,
         CompressionCodec::NONE,
         EncryptionCodec::DRAFT_AEAD_V1,
     )
@@ -448,6 +447,7 @@ fn commit_preserves_writer_parent_order_and_rejects_duplicate_parents() {
     .expect("valid multi-parent commit");
     let bytes = encode_commit(&merge);
     let parsed = decode_commit(
+        &cid_for(&bytes),
         &bytes,
         &ObjectBounds::DRAFT_DEFAULT,
         &CommitBounds::DRAFT_DEFAULT,
@@ -547,7 +547,8 @@ fn commit_rejects_parent_cid_aliasing_data_root_across_all_variants() {
 
     // Craft raw unencrypted commit payload & object (links = [aliased], data_root = Public(aliased),
     // parents = [Bare(aliased)]) bypassing Commit::new to verify decode_commit and decode_commit_object.
-    let mut plain_payload = vec![DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1];
+    let mut plain_payload = Vec::new();
+    COMMIT_V1.encode_prefix(&mut plain_payload).unwrap();
     crate::encode_object_ref_into(&ObjectRef::public(aliased.clone()), &mut plain_payload);
     plain_payload.push(1); // parent_count = 1
     crate::encode_commit_parent_ref_into(
@@ -559,6 +560,7 @@ fn commit_rejects_parent_cid_aliasing_data_root_across_all_variants() {
     plain_payload.push(0); // author = None
 
     let payload_err = decode_commit(
+        &cid_for(&plain_payload),
         &plain_payload,
         &ObjectBounds::DRAFT_DEFAULT,
         &CommitBounds::DRAFT_DEFAULT,
@@ -591,7 +593,8 @@ fn commit_rejects_parent_cid_aliasing_data_root_across_all_variants() {
 
     // Craft encrypted commit payload & object (links = [aliased], data_root = Keyed(aliased, root_key),
     // parents = [Keyed(aliased, parent_key)]) to verify Step 6 rejection after AEAD decryption.
-    let mut keyed_payload = vec![DRAFT_COMMIT_ENTITY_TYPE, DRAFT_COMMIT_SCHEMA_VERSION_V1];
+    let mut keyed_payload = Vec::new();
+    COMMIT_V1.encode_prefix(&mut keyed_payload).unwrap();
     crate::encode_object_ref_into(
         &ObjectRef::keyed(aliased.clone(), root_key),
         &mut keyed_payload,
@@ -606,6 +609,7 @@ fn commit_rejects_parent_cid_aliasing_data_root_across_all_variants() {
     keyed_payload.push(0); // author = None
 
     let keyed_payload_err = decode_commit(
+        &cid_for(&keyed_payload),
         &keyed_payload,
         &ObjectBounds::DRAFT_DEFAULT,
         &CommitBounds::DRAFT_DEFAULT,
@@ -675,15 +679,10 @@ fn commit_author_signing_transcript_binds_every_payload_field() {
     let transcript = base
         .signed_author_transcript()
         .expect("signed commit has transcript");
-    assert!(transcript.starts_with(COMMIT_AUTHOR_SIGNING_DOMAIN));
-    assert_eq!(
-        transcript[COMMIT_AUTHOR_SIGNING_DOMAIN.len()],
-        DRAFT_COMMIT_ENTITY_TYPE
-    );
-    assert_eq!(
-        transcript[COMMIT_AUTHOR_SIGNING_DOMAIN.len() + 1],
-        DRAFT_COMMIT_SCHEMA_VERSION_V1
-    );
+    let signed = transcript
+        .strip_prefix(NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN)
+        .unwrap();
+    assert_eq!(Schema::decode_prefix(signed).unwrap().0, COMMIT_V1);
     assert_eq!(
         verify_commit_author_signature(&base, fixture_verify),
         Ok(AuthorVerificationStatus::SignedVerified)
@@ -859,8 +858,10 @@ fn history_index_rolling_window_and_paged_invariants_and_durable_rejection() {
     )
     .expect("paged");
     let paged_bytes = encode_history_index(&paged);
-    assert_eq!(paged_bytes[0], DRAFT_HISTORY_INDEX_ENTITY_TYPE);
-    assert_eq!(paged_bytes[1], DRAFT_HISTORY_INDEX_SCHEMA_VERSION_V1);
+    assert_eq!(
+        Schema::decode_prefix(&paged_bytes).unwrap().0,
+        HISTORY_INDEX_V1
+    );
 
     let paged_obj = encode_history_index_object(
         &paged,
@@ -885,6 +886,7 @@ fn history_index_rolling_window_and_paged_invariants_and_durable_rejection() {
     // DurableOnly rejects both standalone payload and full object.
     assert!(matches!(
         decode_history_index(
+            paged_obj.cid(),
             &paged_bytes,
             &ObjectBounds::DRAFT_DEFAULT,
             &CommitBounds::DRAFT_DEFAULT,
@@ -1071,7 +1073,13 @@ fn commit_and_history_index_enforce_every_normative_bound_kind() {
         ..ObjectBounds::DRAFT_DEFAULT
     };
     assert_eq!(
-        decode_commit(&raw_commit, &tight_obj, &bounds, FormatPolicy::AllowDraft),
+        decode_commit(
+            &cid_for(&raw_commit),
+            &raw_commit,
+            &tight_obj,
+            &bounds,
+            FormatPolicy::AllowDraft
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::DecompressedBytes,
             actual: raw_commit.len(),
@@ -1092,7 +1100,13 @@ fn commit_and_history_index_enforce_every_normative_bound_kind() {
         ..ObjectBounds::DRAFT_DEFAULT
     };
     assert_eq!(
-        decode_history_index(&raw_idx, &link_capped, &bounds, FormatPolicy::AllowDraft),
+        decode_history_index(
+            &cid_for(&raw_idx),
+            &raw_idx,
+            &link_capped,
+            &bounds,
+            FormatPolicy::AllowDraft
+        ),
         Err(ObjectError::BoundsExceeded {
             kind: BoundKind::LinkCount,
             actual: 3,

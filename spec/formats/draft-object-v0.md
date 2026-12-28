@@ -18,9 +18,9 @@ This document is the sole byte-level source of truth for `draft-object-v0`
 stored objects, **content identifiers (CIDs)** (cryptographic hashes naming
 exact stored object bytes), **object envelopes** (the host-readable header
 carrying visible child links), **payload codec headers** (the three-stage
-reader decoding descriptor), **object references** (tagged payload
-capabilities), and **access envelopes** (recipient-anonymous lockboxes wrapping
-private edition roots).
+reader decoding descriptor) and **object references** (tagged payload
+capabilities). [Access envelopes](./draft-namespaced-access-envelope-v0.md)
+use this framing to wrap private edition roots.
 
 Governing architecture decisions:
 
@@ -41,7 +41,7 @@ this document live in
 
 ## 2. Identifier namespaces and draft registry
 
-All single-byte format, version, algorithm, and entity identifiers share one
+All single-byte format, version and algorithm identifiers share one
 namespace partitioning rule:
 
 | Range | Meaning | Durable reader behavior |
@@ -51,7 +51,7 @@ namespace partitioning rule:
 | `0x80..=0xFE` | Unstable/draft identifier namespace (Stage 1–2 simulation) | **Must reject** under durable policy; never promoted in place |
 | `0xFF` | Reserved upper sentinel | Rejected as unsupported or malformed |
 
-### Assigned `draft-object-v0` identifiers
+### `draft-object-v0` identifiers
 
 | Registry | Name | Byte | Status |
 | --- | --- | --- | --- |
@@ -60,14 +60,19 @@ namespace partitioning rule:
 | Hash algorithm (`hash_algorithm`) | `draft-sha512` (SHA-512, 64-byte digest) | `0x84` | Unstable draft |
 | Envelope version (`envelope_version`) | `draft-envelope-v1` | `0x81` | Unstable draft |
 | Payload codec version (`payload_codec_version`) | `draft-codec-v1` | `0x81` | Unstable draft |
-| Serialization (`serialization`) | `draft-canonical-v1` | `0x81` | Unstable draft |
+| Serialization (`serialization`) | `draft-canonical-v1` | `0x81` | Retired, unassigned; never reuse |
 | Serialization (`serialization`) | [`draft-namespaced-v1`](./draft-entity-v0.md) | `0x82` | Unstable draft |
 | Compression (`compression`) | `none` (Stage 1 default) | `0x00` | Universal |
 | Compression (`compression`) | `draft-rle-v1` (bounded RLE simulation codec) | `0x81` | Unstable draft |
 | Encryption (`encryption`) | `none` | `0x00` | Universal |
 | Encryption (`encryption`) | `draft-aead-v1` (simulation stand-in AEAD) | `0x81` | Unstable draft |
-| Entity type (`entity_type`) | `draft-access-envelope` | `0x81` | Unstable draft |
-| Entity schema version (`schema_version`) | `draft-access-envelope-v1` | `0x81` | Unstable draft |
+| One-byte entity tags | [Former assignments](../../docs/adrs/0016-application-entity-schemas.md#distinguishing-drafts-from-durable-data) | `0x81..=0x89` | Retired, unassigned; never reuse |
+| One-byte entity schema version | Former draft version | `0x81` | Retired; never reuse |
+
+Retirement applies only to the indicated registries. The draft
+serialization is now `0x82`. Its entity prefix contains a namespace UUID,
+local type name and positive version, not a pair of one-byte tags.
+Do not interpret any UUID octet or version integer as a retired tag.
 
 ## 3. Primitive canonical encodings
 
@@ -228,7 +233,10 @@ Normative rules:
    (`MalformedEncoding`).
 3. Every field must be supported by the reader and permitted under the active
    format policy (durable readers reject draft IDs in `0x80..=0xFE` with
-   `UnsupportedCodec` / `DraftNotAllowed`).
+   `UnsupportedCodec` / `DraftNotAllowed`). For a verified draft object,
+   reject `serialization = 0x81` as `UnsupportedCodec` at step 3
+   (`Serialization`, `Unknown`), before checking permissions. Never retry
+   a different serialization. Writers must not emit the retired ID.
 4. **Stage order (fixed in `draft-codec-v1`):**
    - Writers apply `serialize -> compress -> encrypt`.
    - Readers apply `decrypt -> decompress -> deserialize`.
@@ -405,53 +413,10 @@ Normative rules:
 
 ## 10. Access envelope (`AccessEnvelope`)
 
-An `AccessEnvelope` is stored as an ordinary object whose outer `payload_codec`
-**must** declare `serialization = 0x81` and `encryption = 0x00` (`none`).
-Its visible object `links` **must** equal the canonical sorted unique union
-`{ target_cid } ∪ subgroup_links`.
-
-### 10.1 Entity payload encoding
-
-```text
-access_envelope_payload := entity_type (u8 = 0x81)
-                        || schema_version (u8 = 0x81)
-                        || target_cid (cid_bytes)
-                        || slot_count (uvarint)
-                        || slots[0] (bytes)
-                        || ...
-                        || slots[slot_count - 1] (bytes)
-                        || subgroup_count (uvarint)
-                        || subgroup_links[0] (cid_bytes)
-                        || ...
-                        || subgroup_links[subgroup_count - 1] (cid_bytes)
-                        || roster_present (u8: 0x00 or 0x01)
-                        || [if roster_present == 0x01: roster (bytes)]
-```
-
-Normative rules:
-
-1. `access_envelope_payload` byte length must not exceed
-   `max_decompressed_bytes` (`BoundsExceeded(DecompressedBytes)`, checked
-   before parsing or allocating variable-length fields).
-2. `entity_type` must be `0x81` and `schema_version` must be `0x81` (rejected
-   under durable policy).
-3. `target_cid` must be a valid self-delimiting `cid_bytes`.
-4. `slot_count` must be a canonical `uvarint`. Each slot is a definite-length
-   `bytes` value with `len >= 1` (`len == 0` rejected as `MalformedEncoding`).
-   `slots` must be **strictly ascending** in unsigned-byte lexicographic order
-   of slot contents with no duplicates.
-5. `subgroup_count` must be a canonical `uvarint`, and `1 + subgroup_count`
-   must not exceed `max_links` (`BoundsExceeded(LinkCount)`). `subgroup_links`
-   must be strictly ascending and duplicate-free in canonical `cid_bytes`
-   order, and must **not** contain `target_cid`.
-6. `roster_present` must be `0x00` (absent; zero bytes follow) or `0x01`
-   (present; followed by definite-length `bytes` with `len >= 1`). Any other
-   flag byte or `len == 0` when present is rejected (`MalformedEncoding`).
-7. No trailing bytes are permitted after the roster field.
-8. **Nesting depth cap (ADR 0010):** 1-based nesting depth must satisfy
-   `1 <= depth <= 2`. An envelope at `depth == 2` (a subgroup/role envelope)
-   must have `subgroup_count == 0`; traversing further subgroup links would
-   reach depth 3 and is rejected with `BoundsExceeded(AccessEnvelopeDepth)`.
+**Superseded by [draft-namespaced-access-envelope-v0](./draft-namespaced-access-envelope-v0.md).**
+Use that specification for `access-envelope` v1, including its keyless
+target and subgroup references, slot ordering, roster and depth checks.
+The former `81 81` entity prefix is retired, not an alternative encoding.
 
 ## 11. Six-step verification and decoding pipeline
 

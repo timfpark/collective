@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use collective_host::contact::{ContactBounds, Pool, SearchLimits};
-use collective_host::{CachePolicy, Host, HostCapabilities, PeerOrder};
+use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig, PeerOrder};
 use collective_object::{
     Cid, CompressionCodec, SerializationCodec, WriteEncryption, encode_object_with_serialization,
 };
@@ -28,7 +28,6 @@ use crate::fixture::{
     BookDraft, Collection, CollectionDraft, CollectionPublishOptions, LibraryEntity,
     PublishedCollection, publish_collection,
 };
-use crate::runner::workload_host_config;
 use audit::{Audit, Traffic, Wire};
 pub(crate) use gate::execute as execute_evidence;
 use reader::{Hints, Read, Reader};
@@ -204,7 +203,7 @@ fn schedule(case: Case, pool: Pool) -> Vec<Visit> {
 
 fn host(ctx: &HostContext, transport: Arc<dyn PeerTransport>) -> Result<Host, Error> {
     let host = Host::new(
-        workload_host_config(ctx.peer_id().clone())
+        HostConfig::new(ctx.peer_id().clone())
             .with_peer_order(PeerOrder::Configured)
             .with_cache_policy(CachePolicy::OpportunisticDurable)
             .with_request_timeout(REQUEST_TIMEOUT)

@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use collective_object::{
     Cid, CompressionCodec, DecodedObject, EncodedObject, ObjectError, ObjectKey, ObjectRef,
-    encode_commit_object,
+    decode_commit_object, encode_commit_object,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
 use collective_storage::{LocalStoreError, MetadataNamespace};
@@ -48,8 +48,7 @@ use crate::host::{
 use crate::peer::validate_cid_verifiable;
 
 pub use collective_object::{
-    AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryFormat,
-    HistoryIndex,
+    AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryIndex,
 };
 pub use enrollment::{
     EnrollmentError, EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome,
@@ -442,9 +441,6 @@ impl Host {
         compression: CompressionCodec,
         encryption: ObjectEncryption,
     ) -> Result<(EncodedObject, ObjectRef), ObjectError> {
-        self.config
-            .history_format
-            .check_supported(commit.format())?;
         self.encode_with_mode(encryption == ObjectEncryption::Keyed, |enc| {
             encode_commit_object(
                 commit,
@@ -538,7 +534,7 @@ impl Host {
             Either::First(()) => return Err(PublishError::ShutDown),
             Either::Second(res) => res?,
         };
-        self.decode_commit_data_root(commit.data_root(), &existing_root_bytes)
+        self.decode_dag_object(commit.data_root(), &existing_root_bytes)
             .map_err(map_local_publish_decode_error)?;
 
         // If any CommitParentRef::Keyed parent is locally retained, verify it
@@ -648,8 +644,7 @@ impl Host {
         if self.is_shut_down() {
             return Err(PublishError::ShutDown);
         }
-        let commit = Commit::new_with_format(
-            self.config.history_format,
+        let commit = Commit::new(
             data_root,
             parents,
             None,
@@ -696,8 +691,7 @@ impl Host {
             .into_iter()
             .map(CommitParentRef::bare)
             .collect();
-        let commit = Commit::new_with_format(
-            self.config.history_format,
+        let commit = Commit::new(
             reencrypted_data_root,
             parents,
             committed_at,
@@ -931,32 +925,13 @@ impl Host {
         })
     }
 
-    // A legacy commit can cite a namespaced DAG. Keep accepting namespaced
-    // application roots for the history reader without enabling DagNode writes.
-    pub(crate) fn decode_commit_data_root(
-        &self,
-        reference: &ObjectRef,
-        raw_bytes: &[u8],
-    ) -> Result<DecodedObject, ObjectError> {
-        let format = match self.config.history_format {
-            HistoryFormat::Legacy => self.config.dag_node_format,
-            HistoryFormat::NamespacedV1 => HistoryFormat::NamespacedV1,
-        };
-        format.decode_data_root(
-            reference,
-            raw_bytes,
-            &self.config.bounds,
-            self.config.policy,
-        )
-    }
-
     fn decode_commit_bytes(
         &self,
         cid: &Cid,
         raw_bytes: &[u8],
         key: Option<&ObjectKey>,
     ) -> Result<(DecodedObject, Commit), ObjectError> {
-        self.config.history_format.decode_commit_object(
+        decode_commit_object(
             cid,
             raw_bytes,
             key,

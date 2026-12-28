@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use collective_host::{DagNode, Host, HostCapabilities, OP_GET_OBJECT, PeerOrder};
+use collective_host::{DagNode, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, PeerOrder};
 use collective_object::{Cid, ObjectRef, WriteEncryption};
 use collective_runtime::Semaphore;
 use collective_sim::{HostConfig as SimHostConfig, HostId, NetworkProfile, SimConfig, Simulator};
@@ -12,7 +12,6 @@ use super::transfer::Node;
 use super::wire::{GET_INDEX, peer};
 use super::{Arm, Trial};
 use crate::dag_workload::encode_fixture_node;
-use crate::runner::workload_host_config;
 
 #[test]
 fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
@@ -58,7 +57,7 @@ fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
             .add_host_with_id(HostId::new(i), SimHostConfig::new(1 << 20))
             .unwrap();
         let host = Host::new(
-            workload_host_config(ctx.peer_id().clone())
+            HostConfig::new(ctx.peer_id().clone())
                 .with_known_peers([peer(0), peer(1)])
                 .with_peer_order(PeerOrder::Configured),
             HostCapabilities::new(

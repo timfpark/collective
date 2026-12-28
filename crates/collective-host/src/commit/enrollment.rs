@@ -672,7 +672,7 @@ impl Host {
             Either::First(()) => return Err(EnrollmentError::ShutDown),
             Either::Second(res) => res.map_err(EnrollmentError::LocalStore)?,
         };
-        self.decode_commit_data_root(commit.data_root(), &raw_data_root)
+        self.decode_dag_object(commit.data_root(), &raw_data_root)
             .map_err(|source| map_local_enrollment_decode(commit.data_root().cid(), source))?;
 
         // 2. Validate locally retained keyed ancestors (including
@@ -733,8 +733,7 @@ impl Host {
             unreachable!("Reject returned early above");
         };
 
-        let fresh_commit = Commit::new_with_format(
-            self.config.history_format,
+        let fresh_commit = Commit::new(
             commit.data_root().clone(),
             vec![CommitParentRef::bare(commit_ref.cid().clone())],
             *committed_at,

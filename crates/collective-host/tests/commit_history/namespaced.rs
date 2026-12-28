@@ -1,14 +1,16 @@
-//! Mixed citations and opt-in ADR 0016 history operations.
+//! Verified ADR 0016 history, archive pages and envelope operations.
 
 use std::sync::Arc;
 
 use collective_host::{
     AuthorVerificationStatus, Commit, CommitBounds, CommitOptions, CommitParentRef,
-    DraftAccessGrantResolver, EnrollmentHistoryPolicy, EnrollmentOptions, HistoryFormat,
-    HistoryIndexOptions, HistoryIndexWalkOptions, HistoryWalkOptions, HostConfig, ObjectEncryption,
+    DraftAccessGrantResolver, EnrollmentHistoryPolicy, EnrollmentOptions, HistoryIndexOptions,
+    HistoryIndexWalkOptions, HistoryWalkOptions, HostConfig, ObjectEncryption,
     PublishAccessEnvelope, ReadError,
 };
-use collective_object::{Cid, CodecStage, CompressionCodec, ObjectError, ObjectRef};
+use collective_object::{
+    Cid, CodecStage, CompressionCodec, ObjectError, ObjectRef, UnsupportedCodecReason,
+};
 use collective_storage::{LocalStore, MemoryLocalStore};
 use collective_transport::PeerId;
 
@@ -16,15 +18,14 @@ use crate::harness::{
     TestNet, block_on_ready, key_from_byte, test_sign, test_verify, write_sample_tree,
 };
 
-const NEW: HistoryFormat = HistoryFormat::NamespacedV1;
-
 #[test]
-fn mixed_walks_resolve_each_citation_and_keep_original_bytes() {
+fn walks_resolve_each_citation_and_keep_original_bytes() {
     let net = TestNet::new();
     let store = Arc::new(MemoryLocalStore::unlimited());
-    let legacy = net.host(HostConfig::new(PeerId::new("legacy")), 1, store.clone());
-    let root = write_sample_tree(&legacy, ObjectEncryption::Public, b"original").root_ref;
-    let old = block_on_ready(legacy.commit_edition(
+    let id = PeerId::new("editor");
+    let editor = net.register_host(HostConfig::new(id.clone()), 1, store.clone());
+    let root = write_sample_tree(&editor, ObjectEncryption::Public, b"original").root_ref;
+    let old = block_on_ready(editor.commit_edition(
         vec![],
         root.clone(),
         "original",
@@ -33,22 +34,15 @@ fn mixed_walks_resolve_each_citation_and_keep_original_bytes() {
     .unwrap();
     let old_cid = old.commit_ref.cid();
     let old_raw = store.get_durable_object(old_cid).unwrap();
-    let old_page = block_on_ready(legacy.write_rolling_history_index(
+    let old_page = block_on_ready(editor.write_rolling_history_index(
         vec![old_cid.clone()],
         1,
         &HistoryIndexOptions::new(),
     ))
     .unwrap();
 
-    let id = PeerId::new("editor");
-    let editor = net.register_host(
-        HostConfig::new(id.clone()).with_history_format(NEW),
-        2,
-        store.clone(),
-    );
     let key = b"fixture author";
-    let signed = Commit::new_with_format(
-        NEW,
+    let signed = Commit::new(
         root,
         vec![CommitParentRef::bare(old_cid.clone())],
         Some(7),
@@ -77,35 +71,10 @@ fn mixed_walks_resolve_each_citation_and_keep_original_bytes() {
     ))
     .unwrap();
     assert_eq!(net.total_peer_calls(), 0);
-    assert!(matches!(
-        legacy.encode_commit(
-            &tip.commit,
-            CompressionCodec::NONE,
-            ObjectEncryption::Public
-        ),
-        Err(ObjectError::UnsupportedCodec {
-            stage: CodecStage::Serialization,
-            id: 0x82,
-            ..
-        })
-    ));
-    assert!(matches!(
-        block_on_ready(legacy.read_commit(&tip.commit_ref)),
-        Err(ReadError::Object {
-            source: ObjectError::UnsupportedCodec {
-                stage: CodecStage::Serialization,
-                id: 0x82,
-                ..
-            },
-            ..
-        })
-    ));
 
     let cache = Arc::new(MemoryLocalStore::unlimited());
     let reader = net.host(
-        HostConfig::new(PeerId::new("reader"))
-            .with_known_peers([id])
-            .with_history_format(NEW),
+        HostConfig::new(PeerId::new("reader")).with_known_peers([id]),
         3,
         cache.clone(),
     );
@@ -129,9 +98,7 @@ fn mixed_walks_resolve_each_citation_and_keep_original_bytes() {
         ))
         .unwrap();
         assert_eq!(pages.entries, expected); // Repeated across pages, not within a page.
-        assert_eq!(pages.pages[0].index.format(), NEW);
         assert_eq!(pages.pages[1].index, old_page.index);
-        assert_eq!(pages.pages[1].index.format(), HistoryFormat::Legacy);
     }
     assert_eq!(block_on_ready(cache.get_object(old_cid)).unwrap(), old_raw);
     assert_eq!(store.get_durable_object(old_cid).unwrap(), old_raw);
@@ -154,11 +121,7 @@ fn mixed_walks_resolve_each_citation_and_keep_original_bytes() {
 fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes() {
     let net = TestNet::new();
     let store = Arc::new(MemoryLocalStore::unlimited());
-    let host = net.host(
-        HostConfig::new(PeerId::new("private")).with_history_format(NEW),
-        4,
-        store.clone(),
-    );
+    let host = net.host(HostConfig::new(PeerId::new("private")), 4, store.clone());
     let raw = include_bytes!("../../../../spec/vectors/draft-entity-v0/valid/encrypted-leaf.bin");
     let root = ObjectRef::keyed(Cid::from_draft_sha256(raw), key_from_byte(0));
     block_on_ready(store.put_object(root.cid(), Arc::from(raw.as_slice()))).unwrap();
@@ -166,7 +129,6 @@ fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes
     let first =
         block_on_ready(host.commit_edition(vec![], root.clone(), "one", &CommitOptions::new()))
             .unwrap();
-    assert_eq!(first.commit.format(), NEW);
     let parent = CommitParentRef::keyed(
         first.commit_ref.cid().clone(),
         first.commit_ref.key().unwrap().clone(),
@@ -181,10 +143,6 @@ fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes
         &EnrollmentOptions::new(EnrollmentHistoryPolicy::grant_all_reachable_keyed_history()),
     ))
     .unwrap();
-    assert_eq!(
-        grant.access_envelope().envelope.format(),
-        HistoryFormat::Legacy
-    );
     let walk = block_on_ready(host.walk_commit_history_via_envelope(
         grant.target_cid(),
         &DraftAccessGrantResolver::new(reader),
@@ -200,11 +158,11 @@ fn keyed_history_checks_the_root_and_retained_parents_without_changing_envelopes
 }
 
 #[test]
-fn envelope_opt_in_preserves_legacy_commits_through_enrollment_and_peer_reads() {
+fn enrollment_preserves_the_commit_and_peer_reads_reject_retired_envelopes() {
     let net = TestNet::new();
     let writer_id = PeerId::new("writer");
     let writer = net.register_host(
-        HostConfig::new(writer_id.clone()).with_access_envelope_format(NEW),
+        HostConfig::new(writer_id.clone()),
         1,
         Arc::new(MemoryLocalStore::unlimited()),
     );
@@ -218,7 +176,6 @@ fn envelope_opt_in_preserves_legacy_commits_through_enrollment_and_peer_reads() 
         ])),
     ))
     .unwrap();
-    assert_eq!(saved.commit.format(), HistoryFormat::Legacy);
     let rewrapped = block_on_ready(writer.enroll_commit_readers_via_envelope(
         saved.target_cid(),
         &DraftAccessGrantResolver::new(key_from_byte(1)),
@@ -227,27 +184,36 @@ fn envelope_opt_in_preserves_legacy_commits_through_enrollment_and_peer_reads() 
     ))
     .unwrap();
     assert_eq!(rewrapped.commit_ref(), &saved.commit_ref);
-    assert_eq!(rewrapped.access_envelope().envelope.format(), NEW);
     assert_eq!(net.total_peer_calls(), 0);
 
     let cid = rewrapped.target_cid();
     let grants = DraftAccessGrantResolver::new(key_from_byte(2));
     let cache = Arc::new(MemoryLocalStore::unlimited());
     let config = HostConfig::new(PeerId::new("reader")).with_known_peers([writer_id]);
-    let old = net.host(config.clone().with_history_format(NEW), 2, cache.clone());
+    let reader = net.host(config, 2, cache.clone());
+    let raw = include_bytes!(
+        "../../../../spec/vectors/draft-namespaced-access-envelope-v0/malformed/namespaced-in-legacy.bin"
+    );
+    let retired = Cid::from_draft_sha256(raw);
+    block_on_ready(
+        writer
+            .store()
+            .put_object(&retired, Arc::from(raw.as_slice())),
+    )
+    .unwrap();
+    block_on_ready(writer.store().flush()).unwrap();
     assert!(matches!(
-        block_on_ready(old.read_commit_via_envelope(cid, &grants)),
+        block_on_ready(reader.read_commit_via_envelope(&retired, &grants)),
         Err(ReadError::Object {
             source: ObjectError::UnsupportedCodec {
                 stage: CodecStage::Serialization,
-                id: 0x82,
-                ..
+                id: 0x81,
+                reason: UnsupportedCodecReason::Unknown,
             },
             ..
         })
     ));
-    assert!(!block_on_ready(cache.contains_object(cid)).unwrap());
-    let reader = net.host(config.with_access_envelope_format(NEW), 3, cache.clone());
+    assert!(!block_on_ready(cache.contains_object(&retired)).unwrap());
     let opened = block_on_ready(reader.read_commit_via_envelope(cid, &grants)).unwrap();
     assert_eq!(opened.commit, saved.commit);
     assert!(opened.encrypted);

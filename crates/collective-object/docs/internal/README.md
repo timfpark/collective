@@ -12,8 +12,8 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   child CID even when its hash is unfamiliar. Standalone records must reject
   trailing bytes.
 - [`entity.rs`](../../src/entity.rs) owns the shared `draft-entity-v0`
-  prefix, core UUID and `CoreFormat` layout gate, not a schema registry.
-  [Head targets](../../src/commit/format.rs) check supported layouts at
+  prefix and core UUID, not a schema registry.
+  [Head targets](../../src/commit/format.rs) check serialization at
   step 3 and the complete identity at step 6. Reuse the access and commit
   field decoders. Namespaced envelopes, archive pages and policies use the same
   keyless reference framing. The [commit codec](../../src/commit/wire.rs)
@@ -46,9 +46,8 @@ Preserve the [pipeline](../../src/pipeline.rs) order from
 2. Parse the [envelope](../../src/envelope.rs) and reject unsorted or
    duplicate links. Hosts stop here; unknown versions mean unknown children.
 3. Validate the [codec header](../../src/codec.rs) before checking keys.
-   Pin the serialization to the reader's explicit set of layouts in
-   `decode_object_with_serializations`. Recognizing a new serialization
-   must not extend the legacy one-byte decoders.
+   Only `0x82` is a supported serialization. Never retry a failed decode
+   with another schema or infer a layout from the first payload byte.
 4. Check that the [`ObjectRef`](../../src/access.rs) agrees with the codec.
    Reject keyed references to plaintext. For encrypted payloads, require a
    key and authenticate before releasing plaintext.
@@ -72,8 +71,7 @@ boundary cases, and errors with fault attribution.
 | [Public history candidate](../../../../spec/vectors/candidate-public-history-v1/README.md) | [Test-only commits and pages](../../src/candidate/history.rs) | [Exact vectors and retention walks](../../src/candidate/vectors/history.rs) |
 | [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
 | [Namespaced envelopes](../../../../spec/vectors/draft-namespaced-access-envelope-v0/README.md) | [Access invariants](../../src/access.rs), [fields](../../src/wire.rs) and [verified reader](../../src/pipeline.rs) | [Access and target vectors](../../tests/commit/namespaced.rs) |
-| [Commits](../../../../spec/vectors/draft-commit-v0/README.md) | [Link and codec validators](../../src/commit/mod.rs) and [object wrappers](../../src/commit/wire.rs) | [Commit vectors](../../tests/draft_commit_v0_vectors.rs) |
-| [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [History layouts](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Mixed citations and transcript vectors](../../tests/commit/namespaced.rs) |
+| [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [Schema identities](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Citations and transcript vectors](../../tests/commit/namespaced.rs) |
 | [Collections](../../../../spec/vectors/draft-collection-v0/README.md) | [Policy records](../../src/collection/policy.rs), [signing transcripts](../../src/collection/wire.rs), and [chain verification](../../src/collection/verify.rs) | [Collection vectors](../../tests/draft_collection_v0_vectors.rs) |
 | [Namespaced policies](../../../../spec/vectors/draft-namespaced-policy-record-v0/README.md) | [Schema pins](../../src/collection/id.rs) and [faults](../../src/collection/error.rs) | [Epoch, signature and failure vectors](../../tests/collection/namespaced.rs) |
 | [Conflicts](../../../../spec/vectors/draft-collection-conflict-v0/README.md) | [Classification](../../src/collection/conflict/classify.rs) and [signature evidence selection](../../src/collection/conflict/evidence.rs) | [Conflict vectors](../../tests/draft_collection_conflict_v0_vectors.rs) |
@@ -84,7 +82,7 @@ For shards, `CanonicalTreePlan` drives both construction and verification.
 Use its ranges and per-page minima for simulator layouts too: greedy splits
 reserve two children per remaining internal page, and count fields can have
 different widths within a level. Keep the [layout tests](../../src/shard/tests.rs)
-separate from the fixed `0x81` vectors.
+separate from the fixed shard descriptor v1 vectors.
 
 [`RecoveryInventory`](../../src/recovery/mod.rs) binds the verified pages
 to their descriptor and shard ID. Keep the coding primitive private:

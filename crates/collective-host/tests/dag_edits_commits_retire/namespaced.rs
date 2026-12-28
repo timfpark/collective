@@ -1,4 +1,4 @@
-//! Mixed DagNode citations, edits and blind retention (ADR 0016).
+//! DagNode citations, edits and blind retention (ADR 0016).
 
 use std::sync::Arc;
 
@@ -9,8 +9,8 @@ use collective_host::{
     encode_dag_node_object,
 };
 use collective_object::{
-    Cid, CodecStage, CompressionCodec, CoreFormat, FormatPolicy, ObjectBounds, ObjectError,
-    ObjectRef, WriteEncryption,
+    Cid, CompressionCodec, FormatPolicy, ObjectBounds, ObjectError, ObjectRef, SerializationCodec,
+    WriteEncryption,
 };
 use collective_storage::{CompletenessStatus, LocalStore, MemoryLocalStore};
 use collective_transport::PeerId;
@@ -19,21 +19,15 @@ use crate::harness::{
     TestNet, block_on_ready, check_completeness, key_from_byte, publish_sample_dag_node_tree,
 };
 
-const NEW: CoreFormat = CoreFormat::NamespacedV1;
-
 #[test]
-fn mixed_edits_keep_original_citations_and_history_readable_offline() {
+fn edits_keep_original_citations_and_history_readable_offline() {
     let net = TestNet::new();
     let store = Arc::new(MemoryLocalStore::unlimited());
     let original = net.host(HostConfig::new(PeerId::new("original")), 1, store.clone());
     let tree =
         publish_sample_dag_node_tree(&original, ObjectEncryption::Public, &PublishOptions::new());
     let r1 = &tree.published.root_ref;
-    let editor = net.host(
-        HostConfig::new(PeerId::new("editor")).with_dag_node_format(NEW),
-        2,
-        store.clone(),
-    );
+    let editor = net.host(HostConfig::new(PeerId::new("editor")), 2, store.clone());
     block_on_ready(async {
         let first = original
             .commit_edition(vec![], r1.clone(), "one", &CommitOptions::new())
@@ -58,21 +52,8 @@ fn mixed_edits_keep_original_citations_and_history_readable_offline() {
             )
             .await
             .unwrap();
-        assert_eq!(second.commit.format(), CoreFormat::Legacy);
-        assert!(matches!(
-            original.read_dag_node(r2).await,
-            Err(ReadError::Object {
-                source: ObjectError::UnsupportedCodec {
-                    stage: CodecStage::Serialization,
-                    id: 0x82,
-                    ..
-                },
-                ..
-            })
-        ));
-
-        let mixed = editor.read_dag_node(r2).await.unwrap().node;
-        assert_eq!(mixed.child("branch-b"), Some(&tree.branch_b));
+        let revised_root = original.read_dag_node(r2).await.unwrap().node;
+        assert_eq!(revised_root.child("branch-b"), Some(&tree.branch_b));
         let next = editor
             .edit_dag_nodes(
                 r2,
@@ -93,7 +74,7 @@ fn mixed_edits_keep_original_citations_and_history_readable_offline() {
         assert_eq!(next.objects_written, 4);
         let r3 = &next.root_ref;
         let updated = editor.read_dag_node(r3).await.unwrap().node;
-        assert_eq!(updated.child("branch-a"), mixed.child("branch-a"));
+        assert_eq!(updated.child("branch-a"), revised_root.child("branch-a"));
         let alias = editor
             .resolve_dag_node_path(r3, &["alias", "copy"])
             .await
@@ -112,7 +93,7 @@ fn mixed_edits_keep_original_citations_and_history_readable_offline() {
                 .unwrap();
             assert_eq!(
                 read.object.codec_header().serialization(),
-                NEW.serialization()
+                SerializationCodec::DRAFT_NAMESPACED_V1
             );
         }
 
@@ -160,15 +141,11 @@ fn mixed_edits_keep_original_citations_and_history_readable_offline() {
 }
 
 #[test]
-fn a_legacy_host_retains_and_relays_a_keyed_mixed_tree_without_decoding_it() {
+fn a_blind_host_retains_and_relays_a_keyed_tree_without_decoding_it() {
     let net = TestNet::new();
     let origin = PeerId::new("origin");
     let source = Arc::new(MemoryLocalStore::unlimited());
-    let writer = net.register_host(
-        HostConfig::new(origin.clone()).with_dag_node_format(NEW),
-        3,
-        source.clone(),
-    );
+    let writer = net.register_host(HostConfig::new(origin.clone()), 3, source.clone());
     let old = encode_dag_node_object(
         &DagNode::leaf(b"public"),
         CompressionCodec::NONE,
@@ -206,9 +183,7 @@ fn a_legacy_host_retains_and_relays_a_keyed_mixed_tree_without_decoding_it() {
         replica.clone(),
     );
     let reader = net.host(
-        HostConfig::new(PeerId::new("reader"))
-            .with_dag_node_format(NEW)
-            .with_known_peers([holder]),
+        HostConfig::new(PeerId::new("reader")).with_known_peers([holder]),
         5,
         Arc::new(MemoryLocalStore::unlimited()),
     );
@@ -225,7 +200,6 @@ fn a_legacy_host_retains_and_relays_a_keyed_mixed_tree_without_decoding_it() {
             .await
             .unwrap();
         let grant = published.access_envelope.unwrap();
-        assert_eq!(grant.envelope.format(), CoreFormat::Legacy);
         let copy = blind
             .fetch_dag_subtree_bytes(&grant.cid, None)
             .await
@@ -300,9 +274,7 @@ fn an_unknown_child_stops_only_its_path_before_caching_or_transforming() {
     let writer = net.register_host(HostConfig::new(origin.clone()), 1, store.clone());
     let cache = Arc::new(MemoryLocalStore::unlimited());
     let reader = net.host(
-        HostConfig::new(PeerId::new("reader"))
-            .with_known_peers([origin])
-            .with_dag_node_format(NEW),
+        HostConfig::new(PeerId::new("reader")).with_known_peers([origin]),
         2,
         cache.clone(),
     );
@@ -373,10 +345,10 @@ fn an_unknown_child_stops_only_its_path_before_caching_or_transforming() {
 }
 
 #[test]
-fn keyed_replacement_does_not_reuse_identical_bytes_in_a_different_serialization() {
+fn opaque_and_dag_writers_agree_on_keyed_no_op_edits() {
     let net = TestNet::new();
     let host = net.host(
-        HostConfig::new(PeerId::new("editor")).with_dag_node_format(NEW),
+        HostConfig::new(PeerId::new("editor")),
         1,
         Arc::new(MemoryLocalStore::unlimited()),
     );
@@ -384,7 +356,6 @@ fn keyed_replacement_does_not_reuse_identical_bytes_in_a_different_serialization
     DAG_NODE_V1.encode_prefix(&mut payload).unwrap();
     payload.extend_from_slice(&[0, 0]);
     block_on_ready(async {
-        // The opaque writer still labels this payload as the original layout.
         let old = host
             .write_object(
                 &[],
@@ -395,16 +366,13 @@ fn keyed_replacement_does_not_reuse_identical_bytes_in_a_different_serialization
             )
             .await
             .unwrap();
-        let edited = host
+        let result = host
             .edit_dag_node(
                 &old.object_ref,
                 DagNodeEdit::set_leaf(std::iter::empty::<&str>(), b""),
                 &EditOptions::new(),
             )
-            .await
-            .unwrap();
-        let saved = host.read_object(&edited.root_ref).await.unwrap().object;
-        assert_eq!(saved.codec_header().serialization(), NEW.serialization());
-        assert_eq!(saved.entity_bytes(), payload);
+            .await;
+        assert!(matches!(result, Err(EditError::NoOpEdit { .. })));
     });
 }

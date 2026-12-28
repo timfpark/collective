@@ -1,7 +1,5 @@
 //! Fixed ADR 0016 citations, separate from the Stage 1 runner and its RNG streams.
 
-mod format;
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -14,11 +12,9 @@ use collective_object::{
 use collective_sim::{HostConfig as SimHostConfig, Simulator, TraceFingerprint};
 
 use crate::experiment::object;
-use crate::fixture::{Book, Collection, LibraryEntity, Page};
+use crate::fixture::{Book, Collection, LibraryEntity, Page, decode_library_entity_object};
 use crate::json::JsonValue as Json;
 use crate::read_sim::{Links, PROFILES, host};
-use format::LibraryFormat;
-use format::LibraryFormat::{Legacy, NamespacedV1};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Paths = BTreeMap<&'static str, Vec<Cid>>;
@@ -26,21 +22,20 @@ type Paths = BTreeMap<&'static str, Vec<Cid>>;
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const TITLE: &str = "Town History";
-const ATLAS: &str = "8181208470efaa487166b26a2b18b6152f524103c0afd3783c2b8d8cdc202aea5def0a";
+const ATLAS: &str = "81812023e9ed6afd6925fcbc8dc9833778ef2362815282e14bbe1d92b5bff1f8239a2c";
 const P: &[u8] = b"1890";
 const Q: &[u8] = b"page 8 text";
 
 struct Library {
     objects: Vec<EncodedObject>,
-    roots: [(&'static str, ObjectRef); 4],
+    roots: [(&'static str, ObjectRef); 2],
 }
 
 fn build() -> Result<Library, ObjectError> {
     let mut objects = Vec::new();
     // Public test inputs from the vector suite, never real credentials.
-    let mut add = |format: LibraryFormat, entity, marker: Option<u8>| {
-        let write =
-            |mode| format.encode_object(&entity, CompressionCodec::NONE, mode, &BOUNDS, DRAFT);
+    let mut add = |entity: LibraryEntity, marker: Option<u8>| {
+        let write = |mode| entity.encode_object(CompressionCodec::NONE, mode, &BOUNDS, DRAFT);
         let (encoded, reference) = if let Some(byte) = marker {
             let key = ObjectKey::from_array([byte; 32]);
             let encoded = write(WriteEncryption::DraftAeadV1 {
@@ -58,21 +53,17 @@ fn build() -> Result<Library, ObjectError> {
         Ok::<_, ObjectError>(reference)
     };
     let page = |bytes: &[u8]| LibraryEntity::Page(Page::new(bytes));
-    let old_p = add(Legacy, page(P), None)?;
-    let old_q = add(Legacy, page(Q), None)?;
-    let p = add(NamespacedV1, page(P), None)?;
-    let q = add(NamespacedV1, page(Q), None)?;
-    let private_p = add(NamespacedV1, page(P), Some(0x11))?;
+    let p = add(page(P), None)?;
+    let q = add(page(Q), None)?;
+    let private_p = add(page(P), Some(0x11))?;
 
     let atlas = Cid::from_text(ATLAS)?;
     let book = |p: &ObjectRef, q: &ObjectRef| {
         let pages = BTreeMap::from([(7, p.clone()), (8, q.clone()), (9, p.clone())]);
         LibraryEntity::Book(Book::new(TITLE, pages).with_mentions([atlas.clone()]))
     };
-    let old = add(Legacy, book(&old_p, &old_q), None)?;
-    let public = add(NamespacedV1, book(&p, &q), None)?;
-    let mixed = add(NamespacedV1, book(&old_p, &q), None)?;
-    let keyed = add(NamespacedV1, book(&private_p, &q), Some(0x22))?;
+    let public = add(book(&p, &q), None)?;
+    let keyed = add(book(&private_p, &q), Some(0x22))?;
     let catalog = |book: ObjectRef| {
         LibraryEntity::Collection(Collection::new(BTreeMap::from([
             ("History".into(), book.clone()),
@@ -80,10 +71,8 @@ fn build() -> Result<Library, ObjectError> {
         ])))
     };
     let roots = [
-        ("legacy", add(Legacy, catalog(old), None)?),
-        ("public", add(NamespacedV1, catalog(public), None)?),
-        ("mixed", add(Legacy, catalog(mixed), None)?),
-        ("keyed", add(NamespacedV1, catalog(keyed), Some(0x33))?),
+        ("public", add(catalog(public), None)?),
+        ("keyed", add(catalog(keyed), Some(0x33))?),
     ];
     Ok(Library { objects, roots })
 }
@@ -92,7 +81,7 @@ async fn read(reader: &Host, root: &ObjectRef) -> Result<Vec<Cid>, Error> {
     let open = async |reference: &ObjectRef| -> Result<LibraryEntity, Error> {
         let fetched = reader.fetch_object_bytes(reference.cid()).await?;
         let config = reader.config();
-        let (_, entity) = LibraryEntity::decode_object(
+        let (_, entity) = decode_library_entity_object(
             reference,
             &fetched.raw_bytes,
             &config.bounds,

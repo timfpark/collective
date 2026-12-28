@@ -5,12 +5,10 @@ A `CollectionId` names a collection across editions. Supply a
 governance and publisher signatures. Assign local names explicitly with
 `set_collection_petname`; peer suggestions never change them.
 
-In simulation, use `HostConfig::with_policy_record_format` with
-`collective_object::CoreFormat::NamespacedV1` to accept
-[namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md)
-as well as original chains. Use the same setting on reload. The default
-is original-only, independently of history and access envelopes. A chain
-cannot change layouts.
+[Namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md)
+pin the next record's format and complete schema. An unsupported pin
+stops verification before the next certificate or competing record;
+it does not invalidate the current epoch.
 
 1. [Accept a policy chain](../../src/collection/policy.rs) from genesis.
    `collection_state` restores and rechecks it after a restart.
@@ -35,10 +33,9 @@ or whole-edition coverage. The local API does not broadcast to known peers.
 `collection_state` rather than picking a winner. The last readable edition
 remains available offline.
 
-In simulation, opt into [namespaced history](./commit.md) and
-[access envelopes](./host.md#save-or-publish) independently. A candidate
-can wrap an older commit in a new envelope or the reverse. An unsupported
-schema stops preparation; it is not a missing grant or a public commit.
+A candidate targets a [public commit](./commit.md) or an
+[access envelope](./host.md#save-or-publish). An unsupported schema
+stops preparation; it is not a missing grant or a public commit.
 
 - **A publisher signed different bodies at the same position.** The host
   quarantines the overlapping keys and freezes that epoch. Recover with an

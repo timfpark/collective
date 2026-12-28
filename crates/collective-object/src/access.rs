@@ -15,7 +15,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::cid::Cid;
 use crate::codec::PayloadCodecHeader;
-use crate::entity::{CORE_NAMESPACE_UUID, CoreFormat, Schema};
+use crate::entity::{CORE_NAMESPACE_UUID, Schema};
 use crate::envelope::{canonicalize_links, validate_canonical_links};
 use crate::error::{BoundKind, ObjectError};
 
@@ -353,7 +353,6 @@ pub fn validate_canonical_slots(slots: &[AccessSlot]) -> Result<(), ObjectError>
 /// reader key).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessEnvelope {
-    format: CoreFormat,
     target_cid: Cid,
     slots: Vec<AccessSlot>,
     subgroup_links: Vec<Cid>,
@@ -365,7 +364,7 @@ impl AccessEnvelope {
     /// level 1 (edition/delegation envelope) -> level 2 (subgroup/role envelope).
     pub const MAX_NESTING_DEPTH: usize = 2;
 
-    /// Constructs and validates an [`AccessEnvelope`] in the original layout.
+    /// Constructs and validates an [`AccessEnvelope`].
     ///
     /// Enforces:
     /// - `slots` are strictly sorted and duplicate-free in unsigned-byte order.
@@ -384,24 +383,6 @@ impl AccessEnvelope {
         subgroup_links: Vec<Cid>,
         roster: Option<Vec<u8>>,
     ) -> Result<Self, ObjectError> {
-        Self::new_with_format(
-            CoreFormat::Legacy,
-            target_cid,
-            slots,
-            subgroup_links,
-            roster,
-        )
-    }
-
-    /// Like [`Self::new`], selecting the envelope layout independently of the
-    /// wrapped object and any subgroup envelopes.
-    pub fn new_with_format(
-        format: CoreFormat,
-        target_cid: Cid,
-        slots: Vec<AccessSlot>,
-        subgroup_links: Vec<Cid>,
-        roster: Option<Vec<u8>>,
-    ) -> Result<Self, ObjectError> {
         validate_canonical_slots(&slots)?;
         validate_canonical_links(&subgroup_links)?;
         if subgroup_links.binary_search(&target_cid).is_ok() {
@@ -415,18 +396,11 @@ impl AccessEnvelope {
             });
         }
         Ok(Self {
-            format,
             target_cid,
             slots,
             subgroup_links,
             roster,
         })
-    }
-
-    /// The original layout of this envelope, preserved on re-encoding.
-    #[must_use]
-    pub const fn format(&self) -> CoreFormat {
-        self.format
     }
 
     /// Sorts and deduplicates opaque anonymous [`AccessSlot`] entries in

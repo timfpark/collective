@@ -46,7 +46,8 @@ namespace_uuid[16] || uvarint(type_len) || entity_type[type_len]
 Only the serialization ID goes in the codec header. The application owns
 the triple and the field codecs. Changing a field, its meaning, validation
 or required references needs a new version. Never reuse a retired triple.
-The original `0x81` serialization and its one-byte tags are not aliases.
+The [retired serialization `0x81` and one-byte tags](./draft-object-v0.md#2-identifier-namespaces-and-draft-registry)
+are not aliases. Reject `0x81` at the codec check, not as a schema error.
 
 ## Reading one object
 

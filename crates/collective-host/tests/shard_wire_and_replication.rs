@@ -924,13 +924,20 @@ fn peer_integrity_unsolicited_and_duplicate_faults_fail_over_and_resume_missing_
         .insert(root_page_cid, Bytes::from(bad_page_bytes));
     transport.register_peer(peer("bad-page"), Arc::new(bad_page_mut));
 
-    // Malicious Peer 2: valid descriptor & manifest, streams valid l1, then corrupt l2!
-    let mut flipped_l2 = l2.raw_bytes().to_vec();
-    *flipped_l2.last_mut().unwrap() ^= 0x01;
+    // Retries rotate peers by the first pending CID. Accept the first
+    // manifest entry, then corrupt the next, independent of payload hashes.
+    let mut ordered = [&root, &l1, &l2, &l3];
+    ordered.sort_unstable_by_key(|obj| obj.cid());
+    let [first, second, ..] = ordered;
+    let mut flipped = second.raw_bytes().to_vec();
+    *flipped.last_mut().unwrap() ^= 0x01;
     let bad_obj_peer = Arc::new(ScriptedShardPeer::new(&built, &[]));
     bad_obj_peer.set_stream_chunks(vec![
-        Ok(encode_shard_object_stream_frame(l1.cid(), l1.raw_bytes())),
-        Ok(encode_shard_object_stream_frame(l2.cid(), &flipped_l2)),
+        Ok(encode_shard_object_stream_frame(
+            first.cid(),
+            first.raw_bytes(),
+        )),
+        Ok(encode_shard_object_stream_frame(second.cid(), &flipped)),
     ]);
     transport.register_peer(
         peer("bad-obj"),
@@ -944,8 +951,8 @@ fn peer_integrity_unsolicited_and_duplicate_faults_fail_over_and_resume_missing_
         Arc::clone(&bad_unsol_peer) as Arc<dyn PeerHandler>,
     );
 
-    // Malicious Peer 4: serves already-accepted duplicate l1!
-    let bad_dup_peer = Arc::new(ScriptedShardPeer::new(&built, &[&l1]));
+    // Malicious Peer 4: repeats the already accepted first object.
+    let bad_dup_peer = Arc::new(ScriptedShardPeer::new(&built, &[first]));
     transport.register_peer(
         peer("bad-dup"),
         Arc::clone(&bad_dup_peer) as Arc<dyn PeerHandler>,
@@ -993,14 +1000,17 @@ fn peer_integrity_unsolicited_and_duplicate_faults_fail_over_and_resume_missing_
     }
     assert!(!outcome.telemetry.penalized_peers.contains(&peer("honest")));
 
-    // Verify resumable transfer: bad-unsol and bad-dup were NOT asked for l1
-    // again once l1 was verified and stored from bad-obj's first chunk!
-    let unsol_reqs = bad_unsol_peer.seen_requests();
-    assert_eq!(unsol_reqs.len(), 1);
-    assert!(
-        !unsol_reqs[0].cids().contains(l1.cid()),
-        "already-verified l1 must not be re-requested on failover"
-    );
+    for source in [bad_unsol_peer, bad_dup_peer] {
+        let requests = source.seen_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].cids(),
+            ordered[1..]
+                .iter()
+                .map(|obj| obj.cid().clone())
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 // ===========================================================================

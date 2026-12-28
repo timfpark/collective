@@ -4,27 +4,18 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use collective_host::{
-    DAG_NODE_V1, DagNode, decode_dag_node_for_ref, decode_dag_node_object,
-    encode_dag_node_object_with_format,
-};
+use collective_host::{DAG_NODE_V1, DagNode, decode_dag_node_for_ref, encode_dag_node_object};
 use collective_object::{
-    BoundKind, Cid, CidVersion, CodecStage, CoreFormat, DecodedObject, FormatPolicy, ObjectBounds,
-    ObjectError, ObjectKey, ObjectRef, UnsupportedCodecReason, WriteEncryption,
+    BoundKind, Cid, CidVersion, CodecStage, DecodedObject, FormatPolicy, ObjectBounds, ObjectError,
+    ObjectKey, ObjectRef, UnsupportedCodecReason, WriteEncryption, decode_object_for_ref,
 };
 use serde_json::Value;
 
 use crate::harness::key_from_byte;
 
 const SUITE: &str = "draft-namespaced-dag-node-v0";
-const NEW: CoreFormat = CoreFormat::NamespacedV1;
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
-const REJECT_NEW: ObjectError = ObjectError::UnsupportedCodec {
-    stage: CodecStage::Serialization,
-    id: 0x82,
-    reason: UnsupportedCodecReason::Unknown,
-};
 
 fn bytes(value: &Value) -> Vec<u8> {
     let hex = value.as_str().unwrap();
@@ -81,6 +72,16 @@ fn check_failure(row: &Value, error: &ObjectError) {
             assert_eq!(actual, &cid(&expected["actual"]));
             (1, "CidMismatch")
         }
+        ObjectError::UnsupportedCodec {
+            stage: CodecStage::Serialization,
+            id: 0x81,
+            reason: UnsupportedCodecReason::Unknown,
+        } => {
+            assert_eq!(expected["stage"], "Serialization");
+            assert_eq!(expected["id"], row["serialization"]);
+            assert_eq!(expected["reason"], "Unknown");
+            (3, "UnsupportedCodec")
+        }
         ObjectError::UnsupportedSchema(schema) => {
             assert_eq!(schema.cid, cid(&row["cid"]));
             assert_eq!(
@@ -123,11 +124,6 @@ fn check_writer(
     bounds: &ObjectBounds,
 ) {
     let id = row["id"].as_str().unwrap();
-    let format = match row["serialization"].as_u64() {
-        Some(0x81) => CoreFormat::Legacy,
-        Some(0x82) => NEW,
-        _ => panic!("{id}: unknown serialization"),
-    };
     let mode = match object_ref.key() {
         Some(key) => WriteEncryption::DraftAeadV1 {
             key,
@@ -136,8 +132,7 @@ fn check_writer(
         None => WriteEncryption::None,
     };
     let write = |mode, bounds: &ObjectBounds, policy| {
-        encode_dag_node_object_with_format(
-            format,
+        encode_dag_node_object(
             node,
             decoded.codec_header().compression(),
             mode,
@@ -169,7 +164,7 @@ fn check_writer(
     };
     assert_eq!(write(mode, &tight, DRAFT).unwrap_err(), error);
     assert_eq!(
-        decode_dag_node_for_ref(NEW, object_ref, raw, &tight, DRAFT).unwrap_err(),
+        decode_dag_node_for_ref(object_ref, raw, &tight, DRAFT).unwrap_err(),
         error
     );
 }
@@ -207,24 +202,21 @@ fn dag_node_bytes_cids_fields_and_faults() {
             if let Some(limit) = row.get("max_links") {
                 bounds.max_links = limit.as_u64().unwrap().try_into().unwrap();
             }
-            let read = |format, r: &ObjectRef, policy| {
-                decode_dag_node_for_ref(format, r, &raw, &bounds, policy)
-            };
+            let read = |r: &ObjectRef, policy| decode_dag_node_for_ref(r, &raw, &bounds, policy);
             assert_eq!(
-                read(NEW, &object_ref, DURABLE),
+                read(&object_ref, DURABLE),
                 Err(ObjectError::UnsupportedCidVersion {
                     version: CidVersion::DRAFT_V1,
                 })
             );
-            let result = read(NEW, &object_ref, DRAFT);
+            let result = read(&object_ref, DRAFT);
             let decoded = if group == "malformed" {
                 let error = result.expect_err(id);
                 check_failure(row, &error);
-                if error.is_peer_fault() {
+                if error.is_peer_fault() || matches!(error, ObjectError::UnsupportedCodec { .. }) {
                     continue;
                 }
-                NEW.decode_data_root(&object_ref, &raw, &bounds, DRAFT)
-                    .expect(id)
+                decode_object_for_ref(&object_ref, &raw, &bounds, DRAFT).expect(id)
             } else {
                 let (decoded, node) = result.expect(id);
                 let expected = logical_node(row);
@@ -233,21 +225,13 @@ fn dag_node_bytes_cids_fields_and_faults() {
                 let wrong = ObjectRef::keyed(object_ref.cid().clone(), key_from_byte(0xff));
                 let public = ObjectRef::public(object_ref.cid().clone());
                 if object_ref.is_keyed() {
-                    assert_eq!(
-                        read(NEW, &public, DRAFT),
-                        Err(ObjectError::MissingPermission)
-                    );
-                    assert_eq!(read(NEW, &wrong, DRAFT), Err(ObjectError::DecryptionFailed));
+                    assert_eq!(read(&public, DRAFT), Err(ObjectError::MissingPermission));
+                    assert_eq!(read(&wrong, DRAFT), Err(ObjectError::DecryptionFailed));
                 } else {
                     assert_eq!(
-                        read(NEW, &wrong, DRAFT),
+                        read(&wrong, DRAFT),
                         Err(ObjectError::ReferenceCodecMismatch)
                     );
-                }
-                if row["serialization"] == 0x82 {
-                    assert_eq!(read(CoreFormat::Legacy, &public, DRAFT), Err(REJECT_NEW));
-                } else {
-                    assert_eq!(read(CoreFormat::Legacy, &public, DRAFT).unwrap().1, node);
                 }
                 decoded
             };
@@ -262,13 +246,6 @@ fn dag_node_bytes_cids_fields_and_faults() {
                 row["compression"],
                 decoded.codec_header().compression().as_u8()
             );
-            if row["serialization"] == 0x82 {
-                assert_eq!(
-                    decode_dag_node_object(&decoded, &bounds, DRAFT),
-                    Err(REJECT_NEW),
-                    "{id}"
-                );
-            }
         }
         assert!(files.is_empty(), "unlisted fixtures: {files:?}");
     }

@@ -8,7 +8,8 @@ use collective_object::{
     PolicyEndorsement, PolicyEquivocationProof, SignedHead, VerifiedPolicyChain,
     decode_equivocation_proof, decode_governance_fork_conflict, decode_policy_endorsement,
     decode_policy_equivocation_proof, decode_signed_head, verify_equivocation_proof,
-    verify_governance_fork_conflict, verify_policy_equivocation_proof, verify_signed_head,
+    verify_governance_fork_conflict, verify_policy_chain, verify_policy_equivocation_proof,
+    verify_signed_head,
 };
 use collective_transport::{Bytes, CallOptions, PeerId, PeerTransport, TransportError};
 
@@ -214,7 +215,7 @@ impl<T: PeerTransport> PeerClient<T> {
         let mut rest = frame.as_ref();
         let mut count = policy_count(&mut rest, 0)?;
         let genesis = take_bytes(&mut rest, MAX_POLICY_RECORD_BYTES)?;
-        let mut verified = self.policy_record_format.verify_policy_chain(
+        let mut verified = verify_policy_chain(
             &access.id,
             PolicyChainInput::genesis_only(genesis),
             None,
@@ -337,8 +338,6 @@ impl<T: PeerTransport> PeerClient<T> {
             .checked_sub(1)
             .and_then(|seq| chain.entry_at(seq))
             .ok_or(TransportError::Rejected)?;
-        self.policy_record_format
-            .check_policy_serialization(parent.record.format().serialization(), self.policy)?;
         parent
             .record
             .next_policy_format()

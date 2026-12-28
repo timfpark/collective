@@ -342,12 +342,12 @@ fn candidate_and_draft_readers_do_not_enable_each_other() {
         verify_and_decode_envelope(&Cid::from_draft_sha256(&raw), &raw, &bounds, draft),
         Err(ObjectError::UnknownEnvelopeVersion { version: ENVELOPE })
     );
-    let old = include_bytes!("../../../../spec/vectors/draft-object-v0/valid/object-p1-leaf.bin");
-    let old_cid = Cid::from_draft_sha256(old);
-    let decoded = decode_object(&old_cid, old, None, &bounds, draft).unwrap();
+    let leaf = include_bytes!("../../../../spec/vectors/draft-object-v0/valid/object-p1-leaf.bin");
+    let draft_cid = Cid::from_draft_sha256(leaf);
+    let decoded = decode_object(&draft_cid, leaf, None, &bounds, draft).unwrap();
     assert_eq!(decoded.entity_bytes(), b"1890");
-    assert_eq!(encode_envelope(decoded.envelope()), old);
-    assert_eq!(verify(&old_cid, old), Err(Error::DraftNotAllowed(0x81)));
+    assert_eq!(encode_envelope(decoded.envelope()), leaf);
+    assert_eq!(verify(&draft_cid, leaf), Err(Error::DraftNotAllowed(0x81)));
 }
 
 #[test]

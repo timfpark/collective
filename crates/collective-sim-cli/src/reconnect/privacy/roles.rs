@@ -11,8 +11,8 @@ use collective_host::{
     encode_shard_object_stream_frame,
 };
 use collective_object::{
-    AccessEnvelope, Cid, CompressionCodec, CoreFormat, FormatPolicy, ManifestEntry, ObjectBounds,
-    ObjectKey, ObjectRef, ShardBounds, ShardFormat, ShardId, WriteEncryption, build_shard,
+    AccessEnvelope, Cid, CompressionCodec, FormatPolicy, ManifestEntry, ObjectBounds, ObjectKey,
+    ObjectRef, ShardBounds, ShardFormat, ShardId, WriteEncryption, build_shard,
     encode_access_envelope_object,
 };
 use collective_runtime::{
@@ -86,13 +86,7 @@ fn edition(
         let recipient = ObjectKey::from_array(rng.fill_array());
         keys.push(recipient.clone());
         let slots = DraftAccessGrantBuilder::new([recipient]).build_slots(&root, rng)?;
-        let envelope = AccessEnvelope::new_with_format(
-            CoreFormat::NamespacedV1,
-            root.cid().clone(),
-            slots,
-            vec![],
-            None,
-        )?;
+        let envelope = AccessEnvelope::new(root.cid().clone(), slots, vec![], None)?;
         let (cid, raw) =
             encode_access_envelope_object(&envelope, CompressionCodec::NONE, bounds, DRAFT)?
                 .into_parts();

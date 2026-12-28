@@ -13,7 +13,7 @@ definitions or serialization library defaults
 | --- | --- | --- |
 | [`candidate-public-object-v1.md`](./candidate-public-object-v1.md) | Offline candidate only, no assignments | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
 | [`candidate-public-history-v1.md`](./candidate-public-history-v1.md) | Offline candidate only, no assignments | Public commits with bare parent mentions and separate history indexes with required archive links |
-| [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, `AccessEnvelope`, draft codec stages, and six-step pipeline |
+| [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |
 | [`draft-file-v0.md`](./draft-file-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Inline files, ordered file parts and bounded data leaves |
@@ -22,12 +22,11 @@ definitions or serialization library defaults
 | [`draft-directory-v0.md`](./draft-directory-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Bounded directories, portable names, entry order and required child references |
 | [`draft-ordered-directory-v0.md`](./draft-ordered-directory-v0.md) | Simulation only (`0x82` serialization) | Ordered directory leaves, authenticated ranges and canonical index levels |
 | [`draft-prefix-directory-v0.md`](./draft-prefix-directory-v0.md) | Simulation only (`0x82` serialization) | Hash-prefix directory indexes, collision leaves and checked name routes |
-| [`draft-commit-v0.md`](./draft-commit-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `Commit`, `CommitParentRef`, `CommitAuthor` (including canonical domain-separated signing transcript), and opt-in blind archival `HistoryIndex` |
-| [`draft-namespaced-commit-v0.md`](./draft-namespaced-commit-v0.md) | Simulation only (`0x82` serialization) | Core `commit` v1 and its schema-bound author transcript |
+| [`draft-namespaced-commit-v0.md`](./draft-namespaced-commit-v0.md) | Simulation only (`0x82` serialization) | Core `commit` v1, `CommitParentRef`, `CommitAuthor`, bounds and schema-bound author transcript |
 | [`draft-namespaced-history-index-v0.md`](./draft-namespaced-history-index-v0.md) | Simulation only (`0x82` serialization) | Core `history-index` v1 rolling windows and paged archives |
 | [`draft-namespaced-access-envelope-v0.md`](./draft-namespaced-access-envelope-v0.md) | Simulation only (`0x82` serialization) | Core `access-envelope` v1, grant bindings and head target selection |
 | [`draft-namespaced-dag-node-v0.md`](./draft-namespaced-dag-node-v0.md) | Simulation only (`0x82` serialization) | Core `dag-node` v1 opaque leaves, ordered branches and required children |
-| [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `PolicyFormatSpec`, signature-free `PolicyRecord`, detached `PolicyEndorsement`, bare-CID `SignedHead`, clock-free verifiers, and soft freshness |
+| [`draft-collection-v0.md`](./draft-collection-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `CollectionId`, `GenesisCidFormat`, policy verification, detached `PolicyEndorsement`, bare-CID `SignedHead` and soft freshness |
 | [`draft-namespaced-policy-record-v0.md`](./draft-namespaced-policy-record-v0.md) | Simulation only (`0x82` serialization) | Core `policy-record` v1, authenticated schema pins and epoch transitions |
 | [`draft-collection-conflict-v0.md`](./draft-collection-conflict-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 ADR 0013 `EquivocationProof`, `ConcurrentHeadConflict`, `PolicyEquivocationProof`, `GovernanceForkConflict`, direct proof verifiers, and order-independent conflict classifiers |
 | [`draft-shard-v0.md`](./draft-shard-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 simulation host-layer `ShardDescriptor`, `ShardId`, domain-separated canonical paged Merkle manifest pages, traversal bounds, and fault attribution |
@@ -38,7 +37,7 @@ definitions or serialization library defaults
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
-`draft-prefix-directory-v0`, `draft-commit-v0`,
+`draft-prefix-directory-v0`,
 `draft-namespaced-commit-v0`, `draft-namespaced-history-index-v0`,
 `draft-namespaced-access-envelope-v0`, `draft-namespaced-dag-node-v0`,
 `draft-collection-v0`, `draft-namespaced-policy-record-v0`, `draft-collection-conflict-v0`,

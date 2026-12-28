@@ -9,7 +9,9 @@ The [manifest](./manifest.json) pairs each record `file` with its exact
 For each named shard, build a canonical
 [draft shard](../../formats/draft-shard-v0.md) from `entries` using **all**
 listed CIDs as entry roots and no stop boundaries. `raw_hex` in an entry
-is the opaque object, not the item length prefix. Check `shard_id` before
+is the opaque object, not the item length prefix. The mixed and wide
+inputs carry `0x82` serialization headers; recovery treats their test
+payloads as opaque. Check `shard_id` before
 using the record. Where present, `frame_hex` excludes padding. Split
 `symbols_file` (also `symbols_hex`) every `symbol_len` bytes in index order
 to obtain all source and parity fragments. Their commitments are in `file`.

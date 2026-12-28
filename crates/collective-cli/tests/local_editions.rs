@@ -8,8 +8,7 @@ use collective_fs::draft::file::MAX_INLINE_BYTES;
 use collective_fs::draft::reader::{ReadError as PathError, Reader};
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_host::{
-    CommitOptions, HistoryFormat, Host, HostCapabilities, HostConfig, LocalReader, ReadError,
-    ReadTelemetry,
+    CommitOptions, Host, HostCapabilities, HostConfig, LocalReader, ReadError, ReadTelemetry,
 };
 use collective_object::{Cid, FormatPolicy, ObjectError, ObjectKey, ObjectRef};
 use collective_runtime::{ChaCha20RngSource, ManualClock, TaskGroup};
@@ -43,7 +42,7 @@ async fn every_hop_from_a_saved_commit_stays_local_even_on_a_miss() {
     let transport = Arc::new(LoopbackPeerTransport::new(clock.clone()));
     let host = |config: HostConfig, store: Arc<MemoryLocalStore>| {
         Host::new(
-            config.with_history_format(HistoryFormat::NamespacedV1),
+            config,
             HostCapabilities::new(
                 clock.clone(),
                 Arc::new(ChaCha20RngSource::new(1)),

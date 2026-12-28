@@ -1,10 +1,10 @@
 # Namespaced draft access envelopes (`draft-namespaced-access-envelope-v0`)
 
-**Opt-in simulation draft, not durable.** This assigns `access-envelope`
+**Simulation draft, not durable.** This assigns `access-envelope`
 version 1 in the [core draft namespace](./draft-entity-v0.md#entity-bytes).
-Use serialization `0x82`. The [original envelope](./draft-object-v0.md#10-access-envelope-accessenvelope)
-in serialization `0x81` keeps its own bytes and content identifier (CID).
-Durable readers and writers reject both. See the
+Use serialization `0x82`. This supersedes the
+[retired one-byte envelope](./draft-object-v0.md#10-access-envelope-accessenvelope).
+Durable readers and writers reject drafts. See the
 [conformance vectors](../vectors/draft-namespaced-access-envelope-v0/README.md).
 
 ## Entity bytes
@@ -85,13 +85,12 @@ A head names a public commit or an access envelope. Verify and decode
 the outer object without a key before selecting the entity. An encrypted
 object at this point gives `MissingPermission`, not evidence of either kind.
 
-- In serialization `0x81`, require the original pair `81 81` (access
-  envelope) or `87 81` ([commit](./draft-commit-v0.md)).
-- In `0x82`, match the complete core `access-envelope` v1 or
-  [`commit` v1](./draft-namespaced-commit-v0.md) identity. A UUID beginning
-  with `81` has no special meaning. Report unsupported identities without
-  trying another decoder.
+Require serialization `0x82` before checking permissions. Match the
+complete core `access-envelope` v1 or
+[`commit` v1](./draft-namespaced-commit-v0.md) identity. A UUID beginning
+with `81` has no special meaning. Report unsupported identities without
+trying another decoder.
 
 Apply the selected decoder's field, confidentiality and exact link checks.
-Choose the layout independently again for a wrapped commit. Never infer it
+Check the schema independently again for a wrapped commit. Never infer it
 from the wrapper or rewrite a citation while reading it.

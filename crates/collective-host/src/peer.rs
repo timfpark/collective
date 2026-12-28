@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CoreFormat, EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectError, ShardBounds,
+    Cid, EnvelopeVersion, FormatPolicy, ObjectBounds, ObjectError, ShardBounds,
     verify_and_decode_envelope,
 };
 use collective_runtime::{BoxFuture, DurationNs, Semaphore};
@@ -368,7 +368,6 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
     pub(crate) transport: T,
     pub(crate) collection: Option<CollectionAccess>,
-    pub(crate) policy_record_format: CoreFormat,
     pub(crate) bounds: ObjectBounds,
     pub(crate) shard_bounds: ShardBounds,
     pub(crate) policy: FormatPolicy,
@@ -395,7 +394,6 @@ impl<T: PeerTransport> PeerClient<T> {
         Self {
             transport,
             collection: None,
-            policy_record_format: CoreFormat::Legacy,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
@@ -418,13 +416,6 @@ impl<T: PeerTransport> PeerClient<T> {
     #[must_use]
     pub const fn with_shard_bounds(mut self, shard_bounds: ShardBounds) -> Self {
         self.shard_bounds = shard_bounds;
-        self
-    }
-
-    /// Opt into namespaced policy chains for a standalone collection client.
-    #[must_use]
-    pub const fn with_policy_record_format(mut self, format: CoreFormat) -> Self {
-        self.policy_record_format = format;
         self
     }
 

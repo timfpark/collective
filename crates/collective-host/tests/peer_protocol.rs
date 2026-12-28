@@ -871,7 +871,7 @@ fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_pe
     encode_uvarint(2, &mut dup_raw);
     dup_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
     dup_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
-    dup_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    dup_raw.extend_from_slice(&[0x81, 0x82, 0x00, 0x00]);
     let dup_cid = Cid::from_draft_sha256(&dup_raw);
 
     // 2. CID-matching known-version envelope with unsorted links.
@@ -879,7 +879,7 @@ fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_pe
     encode_uvarint(2, &mut unsorted_raw);
     unsorted_raw.extend_from_slice(sorted_three[1].as_canonical_bytes());
     unsorted_raw.extend_from_slice(sorted_three[0].as_canonical_bytes());
-    unsorted_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    unsorted_raw.extend_from_slice(&[0x81, 0x82, 0x00, 0x00]);
     let unsorted_cid = Cid::from_draft_sha256(&unsorted_raw);
 
     // 3. CID-matching known-version envelope exceeding max_links (3 > 2).
@@ -888,7 +888,7 @@ fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_pe
     for link in &sorted_three {
         over_links_raw.extend_from_slice(link.as_canonical_bytes());
     }
-    over_links_raw.extend_from_slice(&[0x81, 0x81, 0x00, 0x00]);
+    over_links_raw.extend_from_slice(&[0x81, 0x82, 0x00, 0x00]);
     let over_links_cid = Cid::from_draft_sha256(&over_links_raw);
 
     // 4. CID-matching known-version envelope with truncated link list / empty object.
@@ -899,7 +899,7 @@ fn post_cid_envelope_validation_rejects_malformed_and_over_limit_without_peer_pe
 
     // 5. CID-matching object with unfamiliar envelope version (0x82).
     let future_ver = EnvelopeVersion::from_u8(0x82);
-    let future_raw = vec![future_ver.as_u8(), 0x00, 0x81, 0x81, 0x00, 0x00];
+    let future_raw = vec![future_ver.as_u8(), 0x00, 0x81, 0x82, 0x00, 0x00];
     let future_cid = Cid::from_draft_sha256(&future_raw);
 
     // 6. CID-matching valid DRAFT_V1 envelope with unfamiliar / malformed opaque

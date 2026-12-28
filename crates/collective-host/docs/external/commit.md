@@ -7,15 +7,10 @@ Use [explicit publication](./collection.md) to advance a living collection.
 `Host::read_commit` reads a commit directly; `read_commit_via_envelope`
 opens a wrapped commit. Both can contact peers on a local miss.
 
-The default host keeps the original draft. For simulations, opt into
-`HostConfig::with_history_format(HistoryFormat::NamespacedV1)` to write
-namespaced editions and archive pages and read both formats in one walk.
-`write_commit` and `write_history_index` preserve the supplied format:
-use [`new_with_format` before signing](../../../collective-object/docs/external/history.md#commits).
-Select [access envelopes](./host.md#save-or-publish) separately.
-[Conflict resolution](./collection.md#resolving-competing-heads) uses both
-settings without switching policy records or application schemas.
-Neither draft is for durable data.
+[Commits and archive pages](../../../collective-object/docs/external/history.md#commits)
+use the namespaced simulation draft. Verify each object's own identity,
+including an [access envelope](./host.md#save-or-publish) and its wrapped
+commit. Never retry a retired serialization or rewrite a citation.
 
 - **Follow parents:** [`walk_commit_history`](../../src/commit/walk.rs)
   follows parent references in the payload, not visible links. A retired

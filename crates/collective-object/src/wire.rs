@@ -13,7 +13,6 @@ use alloc::vec::Vec;
 use crate::access::{ACCESS_ENVELOPE_V1, AccessEnvelope, AccessSlot, ObjectKey, ObjectRef};
 use crate::cid::{Cid, MIN_CID_WIRE_LEN};
 use crate::codec::PayloadCodecHeader;
-use crate::entity::CoreFormat;
 use crate::envelope::{ENVELOPE_VERSION_LEN, EnvelopeVersion, ObjectEnvelope};
 use crate::error::{BoundKind, ObjectBounds, ObjectError};
 use crate::id::FormatPolicy;
@@ -27,14 +26,6 @@ pub const OBJECT_REF_TAG_PUBLIC: u8 = 0x00;
 
 /// Canonical wire tag for [`ObjectRef::Keyed`] (`cid || uvarint(key_len) || key`).
 pub const OBJECT_REF_TAG_KEYED: u8 = 0x01;
-
-/// Unstable draft entity-type identifier for [`AccessEnvelope`] payloads
-/// (`0x80..=0xFE` draft namespace).
-pub const DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE: u8 = 0x81;
-
-/// Unstable draft schema-version identifier for [`AccessEnvelope`] payloads
-/// (`0x80..=0xFE` draft namespace).
-pub const DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION: u8 = 0x81;
 
 /// Canonical presence flag indicating an absent optional encrypted roster.
 pub const ROSTER_ABSENT: u8 = 0x00;
@@ -375,42 +366,28 @@ pub fn decode_object_ref(bytes: &[u8]) -> Result<ObjectRef, ObjectError> {
     Ok(reference)
 }
 
-impl CoreFormat {
-    // Plaintext envelopes, archive pages and policies carry no inline capabilities.
-    pub(crate) fn append_keyless_ref(self, cid: &Cid, out: &mut Vec<u8>) {
-        if self == Self::NamespacedV1 {
-            out.push(OBJECT_REF_TAG_PUBLIC);
-        }
-        out.extend_from_slice(cid.as_canonical_bytes());
-    }
+// Plaintext envelopes, archive pages and policies carry no inline capabilities.
+pub(crate) fn append_keyless_ref(cid: &Cid, out: &mut Vec<u8>) {
+    out.push(OBJECT_REF_TAG_PUBLIC);
+    out.extend_from_slice(cid.as_canonical_bytes());
+}
 
-    pub(crate) fn decode_keyless_ref(self, bytes: &[u8]) -> Result<(Cid, &[u8]), ObjectError> {
-        match self {
-            Self::Legacy => Cid::decode_prefix(bytes),
-            Self::NamespacedV1 => match decode_object_ref_prefix(bytes)? {
-                (ObjectRef::Public { cid }, rest) => Ok((cid, rest)),
-                (ObjectRef::Keyed { .. }, _) => Err(ObjectError::KeyInPlaintext),
-            },
-        }
+pub(crate) fn decode_keyless_ref(bytes: &[u8]) -> Result<(Cid, &[u8]), ObjectError> {
+    match decode_object_ref_prefix(bytes)? {
+        (ObjectRef::Public { cid }, rest) => Ok((cid, rest)),
+        (ObjectRef::Keyed { .. }, _) => Err(ObjectError::KeyInPlaintext),
     }
 }
 
-/// Encode the canonical entity for [`AccessEnvelope::format`]. The target
+/// Encode the canonical [`AccessEnvelope`] entity. The target
 /// binding is keyless; only a wrapped grant can supply a read capability.
 #[must_use]
 pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
     let mut out = Vec::new();
-    let format = envelope.format();
-    match format {
-        CoreFormat::Legacy => {
-            out.push(DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE);
-            out.push(DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION);
-        }
-        CoreFormat::NamespacedV1 => ACCESS_ENVELOPE_V1
-            .encode_prefix(&mut out)
-            .expect("valid access-envelope schema"),
-    }
-    format.append_keyless_ref(envelope.target_cid(), &mut out);
+    ACCESS_ENVELOPE_V1
+        .encode_prefix(&mut out)
+        .expect("valid access-envelope schema");
+    append_keyless_ref(envelope.target_cid(), &mut out);
 
     encode_uvarint(envelope.slots().len() as u64, &mut out);
     for slot in envelope.slots() {
@@ -420,7 +397,7 @@ pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
 
     encode_uvarint(envelope.subgroup_links().len() as u64, &mut out);
     for cid in envelope.subgroup_links() {
-        format.append_keyless_ref(cid, &mut out);
+        append_keyless_ref(cid, &mut out);
     }
 
     match envelope.roster() {
@@ -435,10 +412,9 @@ pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
     out
 }
 
-/// Decodes and validates an [`AccessEnvelope`] entity from its canonical
-/// `draft-object-v0` serialized entity bytes, enforcing `bounds`, `policy`,
-/// canonical slot and subgroup ordering, unambiguous roster presence, and zero
-/// trailing bytes.
+/// Decodes an [`AccessEnvelope`] from the verified object's namespaced
+/// entity bytes, enforcing `bounds`, `policy`, canonical slot and subgroup
+/// ordering, unambiguous roster presence, and zero trailing bytes.
 ///
 /// # Errors
 ///
@@ -447,13 +423,15 @@ pub fn encode_access_envelope(envelope: &AccessEnvelope) -> Vec<u8> {
 ///   parsing or allocating variable-length fields), or with
 ///   [`BoundKind::LinkCount`] if `subgroup_links` plus `target_cid` exceeds
 ///   `bounds.max_links`.
+/// - [`ObjectError::UnsupportedSchema`] on a well-formed but unknown identity.
 /// - [`ObjectError::MalformedEncoding`] on truncated input, trailing bytes,
-///   unexpected/disallowed draft entity type or schema version, non-canonical
-///   integers, empty/unsorted/duplicate slots, self-referencing
+///   a disallowed draft, non-canonical integers, empty/unsorted/duplicate
+///   slots, self-referencing
 ///   `subgroup_links`, invalid roster flag, or empty present roster.
 /// - [`ObjectError::UnsortedOrDuplicateLinks`] if `subgroup_links` is not
 ///   strictly sorted and duplicate-free.
 pub fn decode_access_envelope(
+    cid: &Cid,
     bytes: &[u8],
     bounds: &ObjectBounds,
     policy: FormatPolicy,
@@ -465,38 +443,20 @@ pub fn decode_access_envelope(
             limit: bounds.max_decompressed_bytes,
         });
     }
-    if bytes.len() < 2 {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "AccessEnvelope payload shorter than entity type and schema version header",
-        });
-    }
-    let entity_type = bytes[0];
-    let schema_version = bytes[1];
-    if entity_type != DRAFT_ACCESS_ENVELOPE_ENTITY_TYPE {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "unexpected AccessEnvelope entity type identifier",
-        });
-    }
-    if schema_version != DRAFT_ACCESS_ENVELOPE_SCHEMA_VERSION {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "unsupported AccessEnvelope schema version identifier",
-        });
-    }
     if !policy.allows_draft() {
         return Err(ObjectError::MalformedEncoding {
             detail: "draft AccessEnvelope entity rejected under durable format policy",
         });
     }
 
-    decode_access_envelope_fields(CoreFormat::Legacy, &bytes[2..], bounds)
+    decode_access_envelope_fields(ACCESS_ENVELOPE_V1.fields(cid, bytes)?, bounds)
 }
 
 pub(crate) fn decode_access_envelope_fields(
-    format: CoreFormat,
     fields: &[u8],
     bounds: &ObjectBounds,
 ) -> Result<AccessEnvelope, ObjectError> {
-    let (target_cid, rest) = format.decode_keyless_ref(fields)?;
+    let (target_cid, rest) = decode_keyless_ref(fields)?;
 
     let (slot_count_u64, mut remaining) = decode_uvarint(rest)?;
     // Each non-empty slot takes at least 2 bytes (1-byte length >= 1 plus >= 1 data byte).
@@ -549,11 +509,10 @@ pub(crate) fn decode_access_envelope_fields(
         });
     }
     let subgroup_count = subgroup_count_u64 as usize;
-    let min_ref_len = MIN_CID_WIRE_LEN + usize::from(format == CoreFormat::NamespacedV1);
-    let safe_subgroup_cap = subgroup_count.min(remaining.len() / min_ref_len);
+    let safe_subgroup_cap = subgroup_count.min(remaining.len() / (1 + MIN_CID_WIRE_LEN));
     let mut subgroup_links = Vec::with_capacity(safe_subgroup_cap);
     for _ in 0..subgroup_count {
-        let (cid, after_cid) = format.decode_keyless_ref(remaining)?;
+        let (cid, after_cid) = decode_keyless_ref(remaining)?;
         subgroup_links.push(cid);
         remaining = after_cid;
     }
@@ -597,5 +556,5 @@ pub(crate) fn decode_access_envelope_fields(
         });
     }
 
-    AccessEnvelope::new_with_format(format, target_cid, slots, subgroup_links, roster)
+    AccessEnvelope::new(target_cid, slots, subgroup_links, roster)
 }
