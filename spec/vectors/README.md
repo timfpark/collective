@@ -10,6 +10,7 @@ crates and independent decoders verify against these vectors
 
 | Suite | Specification | Coverage |
 | --- | --- | --- |
+| [`candidate-public-object-v1/`](./candidate-public-object-v1/README.md) | [`candidate-public-object-v1.md`](../formats/candidate-public-object-v1.md) | Isolated test bindings, exact public bytes, blind relay, mixed schemas, limits and ordered failures; not durable or preview data |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | Valid, boundary, and malformed `.bin` fixtures plus structured `manifest.json` metadata for CIDs, envelopes, codecs, `ObjectRef`, and `AccessEnvelope` |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public, keyed and mixed library paths, one-byte controls, repeated pages, mentions and exact dispatch errors |

@@ -23,6 +23,11 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   Durable IDs (`0x01..=0x7F`) require the
   [ADR 0004](../../../../docs/adrs/0004-implementation-language-and-stored-formats.md)
   publication and independent verification checks.
+- The [public candidate](../../src/candidate/mod.rs) is `#[cfg(test)]`,
+  not a third policy. Keep its [stand-ins](../../../../spec/vectors/candidate-public-object-v1/bindings.json)
+  out of the registries. Share framing, bounds and link comparison, not
+  draft algorithm selection. The [example schemas](../../src/candidate/example.rs)
+  belong only to the fixtures.
 
 ## Object verification order
 
@@ -54,8 +59,9 @@ Keep the [byte specs](../../../../spec/formats/README.md) and
 each suite's `manifest.json` and `.bin` fixtures to check exact bytes,
 boundary cases, and errors with fault attribution.
 
-| Vector suite | Implementation | Integration test |
+| Vector suite | Implementation | Conformance test |
 | --- | --- | --- |
+| [Public candidate](../../../../spec/vectors/candidate-public-object-v1/README.md) | [Test-only wire codec](../../src/candidate/mod.rs) | [Offline unit suite](../../src/candidate/vectors.rs) |
 | [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
 | [Namespaced envelopes](../../../../spec/vectors/draft-namespaced-access-envelope-v0/README.md) | [Access invariants](../../src/access.rs), [fields](../../src/wire.rs) and [verified reader](../../src/pipeline.rs) | [Access and target vectors](../../tests/commit/namespaced.rs) |
 | [Commits](../../../../spec/vectors/draft-commit-v0/README.md) | [Link and codec validators](../../src/commit/mod.rs) and [object wrappers](../../src/commit/wire.rs) | [Commit vectors](../../tests/draft_commit_v0_vectors.rs) |

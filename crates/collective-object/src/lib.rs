@@ -176,4 +176,6 @@ pub use wire::{
 };
 
 #[cfg(test)]
+mod candidate;
+#[cfg(test)]
 mod tests;
