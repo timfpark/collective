@@ -312,23 +312,7 @@ impl ObjectEnvelope {
         &self,
         required_cids: impl IntoIterator<Item = &'a Cid>,
     ) -> Result<(), ObjectError> {
-        let required: BTreeSet<&Cid> = required_cids.into_iter().collect();
-        let visible: BTreeSet<&Cid> = self.links.iter().collect();
-
-        let missing: Vec<Cid> = required
-            .difference(&visible)
-            .map(|cid| (*cid).clone())
-            .collect();
-        let extra: Vec<Cid> = visible
-            .difference(&required)
-            .map(|cid| (*cid).clone())
-            .collect();
-
-        if missing.is_empty() && extra.is_empty() {
-            Ok(())
-        } else {
-            Err(ObjectError::LinkMismatch { missing, extra })
-        }
+        verify_required_links(&self.links, required_cids)
     }
 
     /// Cross-checks that `self.links()` matches the bare CIDs of all required
@@ -342,6 +326,29 @@ impl ObjectEnvelope {
         required_refs: impl IntoIterator<Item = &'a ObjectRef>,
     ) -> Result<(), ObjectError> {
         self.verify_required_links(required_refs.into_iter().map(ObjectRef::cid))
+    }
+}
+
+pub(crate) fn verify_required_links<'a>(
+    links: &[Cid],
+    required_cids: impl IntoIterator<Item = &'a Cid>,
+) -> Result<(), ObjectError> {
+    let required: BTreeSet<&Cid> = required_cids.into_iter().collect();
+    let visible: BTreeSet<&Cid> = links.iter().collect();
+
+    let missing: Vec<Cid> = required
+        .difference(&visible)
+        .map(|cid| (*cid).clone())
+        .collect();
+    let extra: Vec<Cid> = visible
+        .difference(&required)
+        .map(|cid| (*cid).clone())
+        .collect();
+
+    if missing.is_empty() && extra.is_empty() {
+        Ok(())
+    } else {
+        Err(ObjectError::LinkMismatch { missing, extra })
     }
 }
 

@@ -19,6 +19,13 @@ and produce identical bytes
 
 ## Status
 
+The [public object candidate](./formats/candidate-public-object-v1.md)
+and its [isolated examples](./vectors/candidate-public-object-v1/README.md)
+exercise the common public bytes selected in
+[ADR 0027](../docs/adrs/0027-durable-public-object-profile.md). Its
+test table assigns no identifiers. Neither the simulator nor the
+disposable preview uses it.
+
 Unstable Stage 1–2 simulation draft formats
 [`draft-object-v0`](./formats/draft-object-v0.md),
 [`draft-entity-v0`](./formats/draft-entity-v0.md),

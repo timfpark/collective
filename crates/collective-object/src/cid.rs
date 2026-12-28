@@ -328,6 +328,10 @@ impl Cid {
     /// Returns [`ObjectError::MalformedEncoding`] if `text` is not canonical
     /// lowercase hexadecimal or fails binary CID validation.
     pub fn from_text(text: &str) -> Result<Self, ObjectError> {
+        Self::from_canonical_bytes(&Self::decode_text_bytes(text)?)
+    }
+
+    pub(crate) fn decode_text_bytes(text: &str) -> Result<Vec<u8>, ObjectError> {
         let max_text_len = (CID_HEADER_LEN + MAX_DIGEST_LEN) * 2;
         if text.len() < MIN_CID_WIRE_LEN * 2
             || text.len() > max_text_len
@@ -346,7 +350,7 @@ impl Cid {
             bytes.push((hi << 4) | lo);
             i += 2;
         }
-        Self::from_canonical_bytes(&bytes)
+        Ok(bytes)
     }
 
     /// Returns the CID format version.

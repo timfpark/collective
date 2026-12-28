@@ -129,6 +129,21 @@ fn a_root_must_be_a_single_canonical_verifiable_draft_cid() {
 }
 
 #[test]
+fn candidate_cids_cannot_be_published_or_opened_as_preview_links() {
+    let text =
+        include_str!("../../../../spec/vectors/candidate-public-object-v1/valid/leaf-cid-text.bin");
+    let root = Cid::from_text(text).unwrap();
+    assert_eq!(
+        PublicLink::new(root, "town", PEER.parse().unwrap()),
+        Err(LinkError::UnsupportedCid)
+    );
+    assert_eq!(
+        link_text(text, "town", PEER).parse::<PublicLink>(),
+        Err(LinkError::UnsupportedCid)
+    );
+}
+
+#[test]
 fn only_exact_numeric_loopback_sockets_with_a_usable_port_are_hints() {
     let root = Cid::from_draft_sha256(b"town");
     for peer in [

@@ -3,9 +3,11 @@
 Start at the [crate root](../../src/lib.rs) for re-exports. Follow the Rust
 `//!` and `///` comments for API contracts and the
 [format specifications](../../../../spec/formats/README.md) for exact bytes.
-All current formats are non-durable drafts. Use
+The public API supports only non-durable drafts. Use
 [`FormatPolicy::AllowDraft`](../../src/id.rs) only for simulation, tests or
 the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md#a-narrow-draft-exception).
+The [public object candidate](../../../../spec/formats/candidate-public-object-v1.md)
+is compiled only into offline tests. Neither format policy enables it.
 
 ## Stored objects and access
 
