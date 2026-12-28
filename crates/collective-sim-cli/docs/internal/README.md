@@ -214,6 +214,20 @@ the paired controls against the unchanged default run.
   durable index blocks and new retention markers as well as objects for
   experimental edit convergence.
 
+For [filesystem edit costs](../external/filesystem-shards.md), the
+[input adapter](../../src/filesystem/corpus/shards/inputs.rs) keeps the
+complete graphs from the sizing, tree and directory editors. Check alternate
+histories before timing. Only bare roots and verified bytes cross into the
+[full-copy driver](../../src/experiment/copies.rs). It uses `Trial::place`
+and `Placement::prepare` with no synthetic DAG or scorecard edit.
+
+Step to the first event meeting the copy target and audit the catalog
+against the actual stores. Wait out the reserved window even on success.
+Keep late repair out of both the deadline result and the [citation
+reads](../../src/filesystem/corpus/shards/reads.rs). The [fault tests](../../src/filesystem/corpus/shards/tests.rs)
+and [process tests](../../tests/sim_cli_e2e/filesystem_read.rs) check
+failed windows, copy evidence, pins and sender totals.
+
 ## Follow a shard transfer
 
 [`transfer`](../../src/transfer/mod.rs) runs the [public fixture](../../src/transfer/fixture.rs)

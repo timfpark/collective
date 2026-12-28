@@ -32,6 +32,14 @@ pub(crate) struct Placement {
     wake_delay: Vec<DurationNs>,
 }
 
+pub(super) struct Initial<'a> {
+    pub schedule: &'a ReplicationScheduleSpec,
+    pub end_ns: u64,
+    pub publisher: usize,
+    pub holders: BTreeSet<usize>,
+    pub roots: &'a [Cid],
+}
+
 struct Job {
     edition: usize,
     cut: Arc<PartitionCut>,
@@ -57,6 +65,36 @@ impl Trial {
             .as_ref()
             .filter(|r| r.enabled)
             .ok_or_else(|| RunError::new("shard trials require a replication schedule"))?;
+        self.place(
+            Initial {
+                schedule,
+                end_ns: manifest.windows.t_end_ns(),
+                publisher: manifest.dataset.publisher_hosts()[0],
+                holders: manifest.dataset.initial_holder_hosts(),
+                roots,
+            },
+            hosts,
+            observer,
+            fatal,
+            sim,
+        )
+    }
+
+    pub(super) fn place(
+        &self,
+        setup: Initial<'_>,
+        hosts: &[Arc<Host>],
+        observer: &Stage2Observer,
+        fatal: &Arc<Mutex<Option<RunError>>>,
+        sim: &mut Simulator,
+    ) -> Result<Arc<Placement>, RunError> {
+        let Initial {
+            schedule,
+            end_ns,
+            publisher,
+            holders,
+            roots,
+        } = setup;
         let mut nodes = Vec::new();
         for (i, h) in hosts.iter().enumerate() {
             nodes.push(Node {
@@ -84,18 +122,15 @@ impl Trial {
             wake_delay: delays(schedule.wake_jitter_max),
         });
         let initial = Arc::clone(&placement);
-        let holders = manifest.dataset.initial_holder_hosts();
-        let publisher = manifest.dataset.publisher_hosts()[0];
         let index = placement.prepare(publisher, roots, None)?;
         sim.block_on(async move { initial.publish(index, &holders, publisher).await })??;
         placement.reconcile(schedule.k_target, true)?;
 
         let periodic = Arc::clone(&placement);
         let clock = sim.clock();
-        let end = manifest.windows.t_end_ns();
         let interval = schedule.reconcile_interval;
         sim.spawn_scenario(async move {
-            while clock.now().saturating_add(interval).as_nanos() < end {
+            while clock.now().saturating_add(interval).as_nanos() < end_ns {
                 clock.sleep(interval).await;
                 if let Err(err) = periodic.reconcile(periodic.schedule.k_target, false) {
                     record_fatal(&periodic.fatal, err);

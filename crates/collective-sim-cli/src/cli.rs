@@ -14,6 +14,7 @@ use collective_fs::draft::catalog::Layout;
 use crate::bootstrap::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::Case;
+use crate::filesystem::corpus::shards::Factor;
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
@@ -41,6 +42,11 @@ pub enum CliCommand {
     },
     FilesystemExperiment {
         case: Case,
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
+    FilesystemShardExperiment {
+        factor: Factor,
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
@@ -200,6 +206,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered|prefix|all>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment full --output <json> [--raw-dir <dir>]\n  \
@@ -233,6 +240,7 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        filesystem-read            List, open and reread a verified file\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads of a public archive case\n  \
+       filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
        directory-experiment       Compare directory proofs, listings and edits\n  \
        --layout <name>            Run flat, ordered, prefix or all layouts (default: flat and ordered)\n  \
        bootstrap-experiment       Compare explicit hints and bounded peer exchange after publisher loss\n  \
@@ -312,6 +320,7 @@ where
         cmd @ ("filesystem-read"
         | "filesystem-corpus"
         | "filesystem-experiment"
+        | "filesystem-shard-experiment"
         | "directory-experiment"
         | "bootstrap-experiment"
         | "reconnect-experiment"
@@ -321,7 +330,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'filesystem-read', 'filesystem-corpus', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -330,6 +339,7 @@ where
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
     let mut case = None;
+    let mut factor = None;
     let mut layouts: Option<&[Layout]> = None;
     let mut output = None;
     let mut pipeline = false;
@@ -341,6 +351,16 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--vary" if command == "filesystem-shard-experiment" => {
+                if factor.is_some() {
+                    return Err(CliError::new("duplicate --vary"));
+                }
+                let name = take_flag_value(items, &mut idx, inline, flag)?;
+                factor =
+                    Some(Factor::parse(&name).ok_or_else(|| {
+                        CliError::new(format!("unknown filesystem factor '{name}'"))
+                    })?);
+            }
             "--case"
                 if matches!(
                     command,
@@ -441,6 +461,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
         "filesystem-experiment" => CliCommand::FilesystemExperiment {
             case: case.unwrap_or(Case::Quick),
+            seeds,
+            output,
+        },
+        "filesystem-shard-experiment" => CliCommand::FilesystemShardExperiment {
+            factor: factor.ok_or_else(|| CliError::new("missing --vary factor"))?,
             seeds,
             output,
         },

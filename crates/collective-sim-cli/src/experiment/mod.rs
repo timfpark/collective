@@ -2,6 +2,7 @@
 //! schedule and observers. Never pass experimental shard counts to `compare`.
 
 mod args;
+pub(crate) mod copies;
 mod placement;
 mod report;
 #[cfg(test)]

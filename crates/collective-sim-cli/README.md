@@ -35,7 +35,9 @@ those reads before and after browsing and with the data retained. The
 cutoffs and chunk targets. The [file index comparison](./docs/external/filesystem-trees.md)
 keeps the data leaves fixed across layouts. The
 [directory experiment](./docs/external/directory-experiment.md) compares
-flat, ordered and hash-prefix catalogs without opening any files.
+flat, ordered and hash-prefix catalogs without opening any files. The
+[filesystem shard experiment](./docs/external/filesystem-shards.md) measures
+how many bytes and how much time it takes to preserve those edits.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)

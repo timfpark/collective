@@ -11,6 +11,7 @@ mod hybrid;
 mod identity;
 mod logical;
 pub(crate) mod reads;
+pub(crate) mod shards;
 mod sizes;
 mod trees;
 

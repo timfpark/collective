@@ -941,7 +941,7 @@ fn seed_initial_hosts(
     Ok(())
 }
 
-fn verify_safety_invariants(
+pub(crate) fn verify_safety_invariants(
     sim: &mut Simulator,
     honest_ids: &[HostId],
     observer: &Stage2Observer,
