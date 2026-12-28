@@ -323,7 +323,7 @@ fn screening(machines: &mut [Machine]) -> (BTreeSet<Candidate>, usize) {
         for s in &mut machine.safety {
             s.screen();
             count += s.failures.len();
-            if !s.failures.is_empty() {
+            if s.failures.iter().any(Failure::vetoes) {
                 eligible.remove(&s.candidate);
             }
         }

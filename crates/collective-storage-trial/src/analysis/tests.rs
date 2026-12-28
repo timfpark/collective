@@ -231,6 +231,74 @@ fn nested_scanner_failure_overrides_a_clean_aggregate_before_speed_comparison() 
 }
 
 #[test]
+fn non_vetoing_safety_failures_yield_missing_evidence_without_vetoing() {
+    use crate::report::safety::{Check, Exercise, Trials};
+
+    for failure in [
+        Failure::Interrupted,
+        Failure::CountersUnavailable,
+        Failure::UnverifiedCache,
+        Failure::Io,
+    ] {
+        // One candidate interrupted/incomplete keeps every candidate in `not_vetoed`.
+        let mut linux = machine(1, Platform::LinuxExt4, [30, 45, 60]);
+        let mac = machine(2, Platform::MacosApfs, [30, 45, 60]);
+        linux.safety[0].failures.push(failure);
+        let mut single = evidence(vec![linux, mac]);
+        let single_result = analyze(&mut single);
+        assert_eq!(single_result.verdict, abstain(Reason::MissingEvidence));
+        assert_eq!(single_result.not_vetoed, BTreeSet::from(Candidate::ALL));
+        assert_eq!(single_result.failure_count, 1);
+
+        // All three candidates interrupted still report MissingEvidence, not NoEligibleCandidate.
+        let mut linux = machine(1, Platform::LinuxExt4, [30, 45, 60]);
+        let mac = machine(2, Platform::MacosApfs, [30, 45, 60]);
+        for safety in &mut linux.safety {
+            safety.trials = Some(Trials {
+                boundary: safety.candidate.into(),
+                input_sha256: [1; 32],
+                hardware_power_loss_tested: false,
+                checks: BTreeMap::from([(
+                    Exercise::FlushCuts,
+                    Check {
+                        cases: 1,
+                        failures: vec![failure],
+                    },
+                )]),
+                flush_order: vec![],
+            });
+        }
+        let mut all = evidence(vec![linux, mac]);
+        let all_result = analyze(&mut all);
+        assert_eq!(all_result.verdict, abstain(Reason::MissingEvidence));
+        assert_eq!(all_result.not_vetoed, BTreeSet::from(Candidate::ALL));
+        assert_eq!(all_result.failure_count, 3);
+    }
+
+    // By contrast, database corruption during crash recovery vetoes that candidate
+    // and lets the remaining rivals be compared.
+    let mut linux = machine(1, Platform::LinuxExt4, [30, 45, 60]);
+    linux.safety[0].trials = Some(Trials {
+        boundary: Sqlite.into(),
+        input_sha256: [1; 32],
+        hardware_power_loss_tested: false,
+        checks: BTreeMap::from([(
+            Exercise::FlushCuts,
+            Check {
+                cases: 1,
+                failures: vec![Failure::CorruptLocalData],
+            },
+        )]),
+        flush_order: vec![],
+    });
+    let mac = machine(2, Platform::MacosApfs, [30, 45, 60]);
+    let mut corrupted = evidence(vec![linux, mac]);
+    let result = analyze(&mut corrupted);
+    assert_eq!(result.verdict, Verdict::Speed { candidate: Redb });
+    assert_eq!(result.not_vetoed, BTreeSet::from([Redb, Files]));
+}
+
+#[test]
 fn absent_assessments_and_unknown_device_writes_cannot_select_a_faster_rival() {
     let mut linux = machine(1, Platform::LinuxExt4, [45, 50, 60]);
     let mac = machine(2, Platform::MacosApfs, [45, 50, 60]);

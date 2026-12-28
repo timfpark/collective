@@ -170,6 +170,23 @@ fn redb_rejects_an_observed_single_phase_commit() {
 }
 
 #[test]
+fn a_corrupted_database_header_fails_with_vetoing_corrupt_local_data() {
+    for candidate in Candidate::ALL {
+        fixture(|path| {
+            let mut engine = Disk::create(path, candidate, protected()).unwrap();
+            engine.finish_phase().unwrap();
+            let db_path = path.join("data");
+            let mut bytes = fs::read(&db_path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(&db_path, bytes).unwrap();
+            let error = engine.begin_phase().unwrap_err();
+            assert_eq!(error, Failure::CorruptLocalData, "{candidate:?}");
+            assert!(error.vetoes());
+        });
+    }
+}
+
+#[test]
 fn a_damaged_root_checkpoint_prevents_even_an_empty_reopen() {
     for candidate in Candidate::ALL {
         fixture(|path| {

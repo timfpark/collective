@@ -233,7 +233,10 @@ pub(super) fn exercise(rig: &Rig<'_>, results: &mut Results<'_>, images: &[Image
         .0
         .get_mut("data")
         .ok_or(Failure::IncorrectInventory)?[0] ^= 1;
-    results.case(Exercise::CorruptRecords, reject(rig, &header, Failure::Io));
+    results.case(
+        Exercise::CorruptRecords,
+        reject(rig, &header, Failure::CorruptLocalData),
+    );
     let mut page = image.clone();
     let data = page.0.get_mut("data").ok_or(Failure::IncorrectInventory)?;
     let bytes = &current[&proof].bytes;

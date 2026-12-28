@@ -7,10 +7,10 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use redb::{
-    Database, Durability, ReadableTable, StorageBackend, TableDefinition, WriteTransaction,
-    backends::FileBackend,
+    Database, DatabaseError, Durability, ReadableTable, StorageBackend, StorageError,
+    TableDefinition, TableError, TransactionError, WriteTransaction, backends::FileBackend,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::directory::Directory;
 use super::probe::{Fault, Probe};
@@ -33,22 +33,59 @@ pub(super) enum Batch<'a> {
     Redb(redb::Table<'a, &'static [u8], &'static [u8]>, &'a Probe),
 }
 
-fn io_error<E>(_: E) -> Failure {
-    Failure::Io
+fn sqlite_error(error: rusqlite::Error) -> Failure {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Failure::CorruptLocalData,
+        _ => Failure::Io,
+    }
+}
+
+fn redb_storage_error(error: StorageError) -> Failure {
+    match error {
+        StorageError::Corrupted(_) => Failure::CorruptLocalData,
+        StorageError::Io(io) if io.kind() == io::ErrorKind::InvalidData => {
+            Failure::CorruptLocalData
+        }
+        _ => Failure::Io,
+    }
+}
+
+fn redb_database_error(error: DatabaseError) -> Failure {
+    match error {
+        DatabaseError::Storage(storage) => redb_storage_error(storage),
+        DatabaseError::UpgradeRequired(_) | DatabaseError::RepairAborted => {
+            Failure::CorruptLocalData
+        }
+        _ => Failure::Io,
+    }
+}
+
+fn redb_transaction_error(error: TransactionError) -> Failure {
+    match error {
+        TransactionError::Storage(storage) => redb_storage_error(storage),
+        _ => Failure::Io,
+    }
+}
+
+fn redb_table_error(error: TableError) -> Failure {
+    match error {
+        TableError::Storage(storage) => redb_storage_error(storage),
+        _ => Failure::Io,
+    }
 }
 
 fn sqlite(dir: &Directory, create: bool) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let conn = Connection::open_with_flags(dir.db_path(), flags).map_err(io_error)?;
+    let conn = Connection::open_with_flags(dir.db_path(), flags).map_err(sqlite_error)?;
     dir.check()?;
     #[cfg(target_os = "macos")]
     conn.execute_batch("PRAGMA fullfsync=ON;")
-        .map_err(io_error)?;
+        .map_err(sqlite_error)?;
     if create {
         // Incremental vacuum avoids an unobservable temporary copy of the
         // database. Drain the free list explicitly during the GC phase.
         conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")
-            .map_err(io_error)?;
+            .map_err(sqlite_error)?;
     }
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -57,13 +94,13 @@ fn sqlite(dir: &Directory, create: bool) -> Result<Connection> {
          PRAGMA temp_store=MEMORY;
          PRAGMA mmap_size=0;",
     )
-    .map_err(io_error)?;
+    .map_err(sqlite_error)?;
     conn.pragma_update(None, "cache_size", CACHE_KIB)
-        .map_err(io_error)?;
+        .map_err(sqlite_error)?;
     verify_sqlite(&conn)?;
     if create {
         conn.execute_batch("CREATE TABLE kv(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;")
-            .map_err(io_error)?;
+            .map_err(sqlite_error)?;
     }
     dir.check()?;
     Ok(conn)
@@ -186,7 +223,7 @@ impl Backend {
             Candidate::Sqlite | Candidate::Files => Ok(Self::Sqlite(sqlite(dir, create)?)),
             Candidate::Redb => {
                 let backend = CheckedFile {
-                    file: FileBackend::new(dir.db.try_clone()?).map_err(io_error)?,
+                    file: FileBackend::new(dir.db.try_clone()?).map_err(redb_database_error)?,
                     handle: dir.db.try_clone()?,
                     other_blocks: dir.fixed_blocks()?,
                     syncs: syncs.clone(),
@@ -195,7 +232,7 @@ impl Backend {
                 let db = Database::builder()
                     .set_cache_size(CACHE_BYTES)
                     .create_with_backend(backend)
-                    .map_err(io_error)?;
+                    .map_err(redb_database_error)?;
                 Ok(Self::Redb(db))
             }
         }
@@ -208,13 +245,13 @@ impl Backend {
                     Ok(Buffer::from(row.get_ref(0)?.as_blob()?))
                 })
                 .optional()
-                .map_err(io_error),
+                .map_err(sqlite_error),
             Self::Redb(db) => {
-                let tx = db.begin_read().map_err(io_error)?;
-                let table = tx.open_table(ROWS).map_err(io_error)?;
+                let tx = db.begin_read().map_err(redb_transaction_error)?;
+                let table = tx.open_table(ROWS).map_err(redb_table_error)?;
                 Ok(table
                     .get(key)
-                    .map_err(io_error)?
+                    .map_err(redb_storage_error)?
                     .map(|v| Buffer::from(v.value())))
             }
         }
@@ -224,18 +261,18 @@ impl Backend {
         match self {
             Self::Sqlite(conn) => conn
                 .prepare("SELECT k FROM kv")
-                .map_err(io_error)?
+                .map_err(sqlite_error)?
                 .query_map([], |r| r.get(0))
-                .map_err(io_error)?
+                .map_err(sqlite_error)?
                 .collect::<rusqlite::Result<_>>()
-                .map_err(io_error),
+                .map_err(sqlite_error),
             Self::Redb(db) => {
-                let tx = db.begin_read().map_err(io_error)?;
-                let table = tx.open_table(ROWS).map_err(io_error)?;
+                let tx = db.begin_read().map_err(redb_transaction_error)?;
+                let table = tx.open_table(ROWS).map_err(redb_table_error)?;
                 table
                     .iter()
-                    .map_err(io_error)?
-                    .map(|pair| Ok(pair.map_err(io_error)?.0.value().to_vec()))
+                    .map_err(redb_storage_error)?
+                    .map(|pair| Ok(pair.map_err(redb_storage_error)?.0.value().to_vec()))
                     .collect()
             }
         }
@@ -252,10 +289,10 @@ impl Backend {
                 verify_sqlite(conn)?;
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(io_error)?;
+                    .map_err(sqlite_error)?;
                 update(&mut Batch::Sqlite(&tx, probe))?;
                 if probe.inject(Fault::Rollback) {
-                    probe.around(Event::Rollback, || tx.rollback().map_err(io_error))?;
+                    probe.around(Event::Rollback, || tx.rollback().map_err(sqlite_error))?;
                     return Err(Failure::Interrupted);
                 }
                 probe.around(Event::Commit, || {
@@ -265,15 +302,15 @@ impl Backend {
                 })
             }
             Self::Redb(db) => {
-                let mut tx = db.begin_write().map_err(io_error)?;
+                let mut tx = db.begin_write().map_err(redb_transaction_error)?;
                 tx.set_durability(Durability::Immediate);
                 tx.set_two_phase_commit(true);
                 update(&mut Batch::Redb(
-                    tx.open_table(ROWS).map_err(io_error)?,
+                    tx.open_table(ROWS).map_err(redb_table_error)?,
                     probe,
                 ))?;
                 if probe.inject(Fault::Rollback) {
-                    probe.around(Event::Rollback, || tx.abort().map_err(io_error))?;
+                    probe.around(Event::Rollback, || tx.abort().map_err(redb_storage_error))?;
                     return Err(Failure::Interrupted);
                 }
                 probe.around(Event::Commit, || commit_redb(tx, syncs))
@@ -303,23 +340,21 @@ impl Backend {
     pub fn compact(&mut self, syncs: &Syncs, probe: &Probe) -> Result<()> {
         match self {
             Self::Sqlite(conn) => {
-                syncs
-                    .time(|| {
-                        // SQLite yields once per reclaimed page. A single step
-                        // would leave most of the free list in the database.
-                        let mut stmt = conn
-                            .prepare("PRAGMA incremental_vacuum")
-                            .map_err(io_error)?;
-                        let mut pages = stmt.query([]).map_err(io_error)?;
-                        while probe.around(Event::VacuumPage, || {
-                            pages.next().map(|r| r.is_some()).map_err(io_error)
-                        })? {}
-                        Ok::<_, Failure>(())
-                    })
-                    .map_err(io_error)?;
+                syncs.time(|| {
+                    // SQLite yields once per reclaimed page. A single step
+                    // would leave most of the free list in the database.
+                    let mut stmt = conn
+                        .prepare("PRAGMA incremental_vacuum")
+                        .map_err(sqlite_error)?;
+                    let mut pages = stmt.query([]).map_err(sqlite_error)?;
+                    while probe.around(Event::VacuumPage, || {
+                        pages.next().map(|r| r.is_some()).map_err(sqlite_error)
+                    })? {}
+                    Ok::<_, Failure>(())
+                })?;
                 let unused: i64 = conn
                     .pragma_query_value(None, "freelist_count", |r| r.get(0))
-                    .map_err(io_error)?;
+                    .map_err(sqlite_error)?;
                 if unused != 0 {
                     return Err(Failure::Durability);
                 }
@@ -346,10 +381,10 @@ impl Batch<'_> {
         probe.around(Event::SqliteWrite, || {
             let count = conn
                 .execute(sql, rusqlite::params_from_iter(args))
-                .map_err(io_error)?;
+                .map_err(sqlite_error)?;
             // Materialize uncommitted frames for rollback and crash images.
             if probe.active() {
-                conn.cache_flush().map_err(io_error)?;
+                conn.cache_flush().map_err(sqlite_error)?;
             }
             Ok(count)
         })
@@ -368,7 +403,12 @@ impl Batch<'_> {
             }
             Self::Redb(table, probe) => {
                 probe.ciphertext(bytes);
-                if table.insert(key, bytes).map_err(io_error)?.is_some() && !replace {
+                if table
+                    .insert(key, bytes)
+                    .map_err(redb_storage_error)?
+                    .is_some()
+                    && !replace
+                {
                     return Err(Failure::IncorrectInventory);
                 }
             }
@@ -381,7 +421,7 @@ impl Batch<'_> {
             Self::Sqlite(conn, probe) => {
                 Self::sqlite_write(conn, probe, "DELETE FROM kv WHERE k=?1", &[key])? == 1
             }
-            Self::Redb(table, _) => table.remove(key).map_err(io_error)?.is_some(),
+            Self::Redb(table, _) => table.remove(key).map_err(redb_storage_error)?.is_some(),
         };
         if !removed {
             return Err(Failure::IncorrectInventory);
