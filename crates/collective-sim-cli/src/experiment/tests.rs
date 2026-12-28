@@ -1,12 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use collective_host::{
-    DagNode, Host, HostCapabilities, HostConfig, OP_GET_OBJECT, PeerOrder, encode_dag_node_object,
-};
-use collective_object::{
-    Cid, CompressionCodec, FormatPolicy, ObjectBounds, ObjectRef, WriteEncryption,
-};
+use collective_host::{DagNode, Host, HostCapabilities, OP_GET_OBJECT, PeerOrder};
+use collective_object::{Cid, ObjectRef, WriteEncryption};
 use collective_runtime::Semaphore;
 use collective_sim::{HostConfig as SimHostConfig, HostId, NetworkProfile, SimConfig, Simulator};
 use collective_storage::shard_index::ShardIndex;
@@ -15,19 +11,15 @@ use collective_storage::{LocalStore, PartitionConfig, partition_dag};
 use super::transfer::Node;
 use super::wire::{GET_INDEX, peer};
 use super::{Arm, Trial};
+use crate::dag_workload::encode_fixture_node;
+use crate::runner::workload_host_config;
 
 #[test]
 fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
     fn encode(node: DagNode) -> (Cid, Vec<u8>) {
-        encode_dag_node_object(
-            &node,
-            CompressionCodec::NONE,
-            WriteEncryption::None,
-            &ObjectBounds::DRAFT_DEFAULT,
-            FormatPolicy::AllowDraft,
-        )
-        .unwrap()
-        .into_parts()
+        encode_fixture_node(&node, WriteEncryption::None)
+            .unwrap()
+            .into_parts()
     }
     let payload = vec![71; 4096];
     let (leaf, leaf_bytes) = encode(DagNode::leaf(payload.clone()));
@@ -66,7 +58,7 @@ fn a_cold_read_hands_off_at_the_boundary_without_copying_ancestors() {
             .add_host_with_id(HostId::new(i), SimHostConfig::new(1 << 20))
             .unwrap();
         let host = Host::new(
-            HostConfig::new(ctx.peer_id().clone())
+            workload_host_config(ctx.peer_id().clone())
                 .with_known_peers([peer(0), peer(1)])
                 .with_peer_order(PeerOrder::Configured),
             HostCapabilities::new(

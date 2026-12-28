@@ -22,30 +22,40 @@ verified in [`./tools/check`](../../tools/check):
 | [`0002-stage2-baseline.json`](./0002-stage2-baseline.json) | `pr_smoke` | Stage 2 | Untouched Stage 2 pre-sharding PR smoke baseline (`direct`, `tor`; Dimensions 1–4, preserving Stage 1 Opening Speed continuity and `objects_pre_sharding` on `shards_changed_per_edit_*`). |
 | [`0003-stage2-full-baseline.json`](./0003-stage2-full-baseline.json) | `full_adr` | Stage 2 | Untouched Stage 2 pre-sharding Full ADR baseline (`n = 20`, `direct`, `tor`, `dual`). |
 | [`0004-stage2-holdout-baseline.json`](./0004-stage2-holdout-baseline.json) | `holdout` | Stage 2 | Untouched Stage 2 pre-sharding Holdout baseline (`n = 20`, disjoint seeds `90000..=90019`, `direct`, `tor`, `dual`). |
+| [`0005-stage2-namespaced-smoke.json`](./0005-stage2-namespaced-smoke.json) | `pr_smoke` | Stage 2 | Namespaced library and DAG fixtures (`0x82`), following 0002. |
+| [`0006-stage2-namespaced-full.json`](./0006-stage2-namespaced-full.json) | `full_adr` | Stage 2 | Namespaced DAG fixtures on all three profiles, following 0003. |
+| [`0007-stage2-namespaced-holdout.json`](./0007-stage2-namespaced-holdout.json) | `holdout` | Stage 2 | Same fixture change on the protected seeds, following 0004. |
+
+See the [namespaced fixture re-baseline](../baselines/README.md#namespaced-fixture-re-baseline)
+for the measured costs and how the neutral-refactor floors were recalibrated.
 
 ## Milestone-recording workflow (Stage 3 & Step 2 ADRs)
 
 1. **Choose the next ordered milestone ID:** Prefix every simulated milestone
    file with the next four-digit sequence number (`NNNN-<slug>.json`, for
-   example `0005-adr-0015-sharding-full.json`). Keep `--id` equal to the
+   example `0006-stage2-namespaced-full.json`). Keep `--id` equal to the
    filename stem so chronological order stays unambiguous.
 2. **Record the canonical JSON snapshot:** Run `collective-sim-cli record`
    against the updated authoritative baseline and
    [`scorecard/thresholds.json`](../thresholds.json), passing `--previous` to
    link the immediately preceding milestone in the same suite (or the prior
-   raw baseline JSON to include paired 95% bootstrap CIs):
+   raw baseline JSON to include paired 95% bootstrap CIs when both series
+   use provenance-derived IDs). Use the milestone for an explicit
+   `rebaseline_id`: raw baselines do not carry that identity.
 
    ```sh
    cargo run --locked -p collective-sim-cli -- record \
-     --id 0005-adr-0015-sharding-full \
-     --title "ADR 0015 shard partitioning (Full ADR)" \
+     --id 0006-stage2-namespaced-full \
+     --title "Stage 2 namespaced Full ADR baseline" \
      --suite full \
      --baseline scorecard/baselines/full.json \
      --previous scorecard/records/0003-stage2-full-baseline.json \
      --thresholds scorecard/thresholds.json \
-     --adr "ADR 0015" \
-     --pr "#123" \
-     --out scorecard/records/0005-adr-0015-sharding-full.json
+     --rebaseline-id draft-namespaced-v1-0x82 \
+     --adr "ADR 0008" \
+     --notes "Issue #418: namespaced (0x82) DAG fixtures. Same manifests, \
+   profiles, seeds and pre-sharding units; no protocol change." \
+     --out scorecard/records/0006-stage2-namespaced-full.json
    ```
 
 3. **Mark unit, formula, or re-baseline boundaries explicitly:**

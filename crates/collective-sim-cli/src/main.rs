@@ -34,7 +34,7 @@
 //!   (`workload`), Stage 2 synthetic DAG and opt-in bounded `dag.sharing`
 //!   (`dag`), Stage 2 lifecycle (`stage2`), and network link profile
 //!   (`profile`) loaders with SHA-256 provenance hashing.
-//! - `dag_workload`: generic Stage 2 synthetic `DagNode` (`0x85`) Merkle DAG
+//! - `dag_workload`: generic Stage 2 namespaced `DagNode` Merkle DAG
 //!   generator supporting unshared trees and acyclic intra-edition shared-leaf
 //!   / shared-subtree DAG diamonds across `public`, `keyed`, and
 //!   `keyed_envelope` modes.
@@ -44,8 +44,8 @@
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
 //! - `fixture`: internal Stage 1 library workload fixture
-//!   (`Collection` -> `Book` -> `Page`) in the unstable draft namespace
-//!   (`0x80..=0xFE`) layered over `collective-host`'s schema-agnostic Merkle
+//!   (`Collection` -> `Book` -> `Page`) in the namespaced draft
+//!   (`0x82`) layered over `collective-host`'s schema-agnostic Merkle
 //!   DAG APIs.
 //! - `library_replay`: opt-in reads across original and namespaced fixture layouts.
 //! - `read_sim`: host and profile setup shared by supplemental read fixtures.

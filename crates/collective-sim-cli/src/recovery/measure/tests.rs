@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use collective_host::{Host, HostCapabilities, HostConfig, ShardIntakeCaps};
+use collective_host::{DagNode, Host, HostCapabilities, ShardIntakeCaps};
 use collective_object::{
-    CompressionCodec, ObjectBounds, ObjectRef, WriteEncryption, encode_object,
+    ObjectBounds, ObjectRef, SerializationCodec, WriteEncryption, decode_payload_codec_header,
+    verify_and_decode_envelope,
 };
 use collective_runtime::Semaphore;
 use collective_sim::{HostConfig as SimHostConfig, HostId, SimConfig, Simulator};
@@ -11,7 +12,9 @@ use collective_storage::{PartitionConfig, partition_dag};
 
 use super::*;
 use crate::config::LoadedLinkProfile;
+use crate::dag_workload::encode_fixture_node;
 use crate::recovery::Boundary;
+use crate::runner::workload_host_config;
 use crate::stage2::ActiveEdition;
 
 fn nodes(sim: &mut Simulator, profile: &LoadedLinkProfile) -> Vec<Node> {
@@ -30,7 +33,7 @@ fn nodes(sim: &mut Simulator, profile: &LoadedLinkProfile) -> Vec<Node> {
                 )
                 .unwrap();
             let host = Host::new(
-                HostConfig::new(ctx.peer_id().clone()),
+                workload_host_config(ctx.peer_id().clone()),
                 HostCapabilities::new(
                     ctx.clock_arc(),
                     ctx.rng_source_arc(),
@@ -51,16 +54,9 @@ fn nodes(sim: &mut Simulator, profile: &LoadedLinkProfile) -> Vec<Node> {
 }
 
 async fn seed_boundaries(nodes: &[Node]) -> State {
-    let (root, bytes) = encode_object(
-        &[],
-        b"edition",
-        CompressionCodec::NONE,
-        WriteEncryption::None,
-        &ObjectBounds::DRAFT_DEFAULT,
-        FormatPolicy::AllowDraft,
-    )
-    .unwrap()
-    .into_parts();
+    let (root, bytes) = encode_fixture_node(&DagNode::leaf(b"edition"), WriteEncryption::None)
+        .unwrap()
+        .into_parts();
     let cuts = PartitionConfig::new(1024, 32768, 4194304);
     let index = ShardIndex::new(
         partition_dag(&root, &BTreeMap::from([(root.clone(), bytes)]), cuts).unwrap(),
@@ -84,6 +80,21 @@ async fn seed_boundaries(nodes: &[Node]) -> State {
     let mut state = State::default();
     let full = BTreeSet::from([0]);
     for cut in &boundary.cuts {
+        for cid in &cut.owned {
+            let raw = nodes[0].store.get_durable_object(cid).unwrap();
+            let env = verify_and_decode_envelope(
+                cid,
+                &raw,
+                &ObjectBounds::DRAFT_DEFAULT,
+                FormatPolicy::AllowDraft,
+            )
+            .unwrap();
+            let (header, _) = decode_payload_codec_header(env.payload_section()).unwrap();
+            assert_eq!(
+                header.serialization(),
+                SerializationCodec::DRAFT_NAMESPACED_V1
+            );
+        }
         nodes[0].copy_cut(cut, false, None).await.unwrap();
         let id = cut.shard.shard_id();
         let (cid, record) = publisher.archive_shard(&root, id, 3, 2).await.unwrap();
