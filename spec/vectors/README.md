@@ -34,6 +34,10 @@ crates and independent decoders verify against these vectors
 
 ## Status
 
+Run `./tools/check-spec-conformance` from the repository root to check both
+public candidates with Node.js 24. [Run the Rust suite](../README.md#check-the-public-candidates)
+against the same examples whenever the bytes or bindings change.
+
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,
