@@ -527,6 +527,7 @@ dependencies = [
  "hmac",
  "nix",
  "region",
+ "rusqlite",
  "rustix",
  "serde",
  "sha2 0.10.9",

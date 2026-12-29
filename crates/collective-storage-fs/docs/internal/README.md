@@ -1,4 +1,27 @@
-# Account protection internals
+# Account storage internals
+
+## Immutable objects
+
+- [Object store](../../src/objects/mod.rs): Lock the trusted account
+  directory. Only confirmed creation provisions a key. Reopen the empty
+  database with the persisted item before installing `head`. Authenticate
+  its version and selectors before opening `data`. Failed access or
+  integrity checks close the session.
+- [SQLite](../../src/objects/database.rs): Open the checked file without
+  following links or creating a missing database. Verify the
+  [WAL settings](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
+  on each connection. Keep temporary storage and the WAL index in memory.
+  Refuse leftover sidecars pending interrupted-write recovery.
+- [Checkpoint](../../src/objects/index.rs): Each blinded row is one
+  authenticated page. Commit its proof in the sealed directory with the
+  row. Check membership on reopen and before extending the directory,
+  and check the exact sealed page, name, CID and envelope on lookup.
+  The flat directory has a 4 MiB limit, not an account space budget.
+- [Disk tests](../../src/objects/tests.rs) use generated public objects,
+  disposable private directories and provider doubles. No metadata, pins,
+  `LocalStore::flush`, crash-recovery guarantee or CLI integration yet.
+
+## Protection primitives
 
 - [Linux provider](../../src/secret_service/mod.rs): [Check](../../src/secret_service/login.rs)
   the local socket and owner process (strict `/proc/<pid>/exe` inode check

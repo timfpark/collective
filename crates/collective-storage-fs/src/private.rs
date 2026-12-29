@@ -46,6 +46,11 @@ impl PrivateDirectory {
 
     /// Revalidate ancestor identities and access before relying on a handle.
     pub fn recheck(&self) -> io::Result<()> {
+        self.reopen().map(drop)
+    }
+
+    /// An independent open file description, including for an owner's lock.
+    pub(crate) fn reopen(&self) -> io::Result<File> {
         let current = match &self.0.location {
             Location::Anchor(path) => open_anchor(path)?,
             Location::Child(parent, name) => {
@@ -55,7 +60,20 @@ impl PrivateDirectory {
         };
         same_directory(&self.0.file, &current)?;
         validate(&self.0.file, FileType::Directory)?;
-        Ok(())
+        Ok(current)
+    }
+
+    /// SQLite's native VFS needs a pathname. Use only the original checked
+    /// chain, with NOFOLLOW and a retained descriptor checked across the open.
+    pub(crate) fn sqlite_path(&self, name: &str, file: &File) -> io::Result<PathBuf> {
+        fn original(dir: &PrivateDirectory) -> PathBuf {
+            match &dir.0.location {
+                Location::Anchor(path) => path.clone(),
+                Location::Child(parent, name) => original(parent).join(name),
+            }
+        }
+        self.recheck_file(name, file)?;
+        Ok(original(self).join(name))
     }
 
     /// Create exactly one new `0700` directory. Existing entries are errors.

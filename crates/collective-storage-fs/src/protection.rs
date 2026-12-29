@@ -16,6 +16,8 @@ use crate::keys::{Keys, OVERHEAD, corrupt};
 use crate::record::{self, Opened};
 use crate::{Result, SodiumProtection};
 
+pub(crate) const PROOF_LEN: usize = OVERHEAD + 32;
+
 // Bound work between provider reads, including scans of tiny or empty rows.
 struct ScanBudget {
     bytes_left: usize,
@@ -148,7 +150,7 @@ impl StoreProtection for SodiumProtection {
         self.with_keys(|keys| {
             let ad = self.checkpoint_ad(id)?;
             let digest = self.digest(keys, inventory)?;
-            let mut proof = [0; OVERHEAD + 32];
+            let mut proof = [0; PROOF_LEN];
             keys.encrypt(RecordPurpose::Control, &ad, &*digest, &mut proof)?;
             Ok(proof.into())
         })
@@ -162,7 +164,7 @@ impl StoreProtection for SodiumProtection {
     ) -> Result<()> {
         self.with_keys(|keys| {
             let ad = self.checkpoint_ad(expected)?;
-            if proof.len() != OVERHEAD + 32 {
+            if proof.len() != PROOF_LEN {
                 return Err(ProtectionError::CannotVerifyStore.into());
             }
             let committed = keys
