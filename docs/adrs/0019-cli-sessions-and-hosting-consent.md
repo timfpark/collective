@@ -2,7 +2,7 @@
 title: CLI sessions and explicit hosting consent
 description: How to read or share directly, or keep a visible foreground host for repeated commands.
 author: Collective contributors
-ms.date: 2026-12-26
+ms.date: 2026-12-28
 ms.topic: reference
 keywords:
   - adr
@@ -46,7 +46,12 @@ stored format and does not activate Stage 4.
 
 Status: Accepted; amends
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)
+amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md);
+amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md)
+
+*ADR 0028 replaces the one-reader limit and the corresponding prompt,
+cache and `leave` rules below. One owner can keep several joined snapshots.
+The single-share limit, explicit consent and draft exception stand.*
 
 ## Two different requests
 
