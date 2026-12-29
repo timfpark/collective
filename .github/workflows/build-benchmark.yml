@@ -53,17 +53,8 @@ jobs:
           cp .github/cargo-proxy.toml "$CARGO_HOME/config.toml"
           node tools/dx/benchmark --revision "$DX_REVISION"
 
-      - name: Save compact build measurements
-        if: always() && steps.plan.outputs.measure == 'true'
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dx-build-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dx-build/records/*.json
-          retention-days: 90
-          if-no-files-found: error
-
       - name: Save Cargo timing reports
+        id: timings
         if: always() && steps.plan.outputs.measure == 'true'
         timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -71,6 +62,29 @@ jobs:
           name: dx-build-timings-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dx-build/timings/*.html
           retention-days: 14
+
+      - name: Compare build measurements with main
+        if: always() && steps.plan.outputs.measure == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_JOB: ${{ job.check_run_id }}
+          DX_REVISION: ${{ steps.plan.outputs.revision }}
+          DX_DIAGNOSTICS: ${{ steps.timings.outputs.artifact-id }}
+        run: node tools/dx/history.js build
+
+      - name: Save compact build measurements
+        if: always() && steps.plan.outputs.measure == 'true'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dx-build/records/*.json
+            ${{ runner.temp }}/dx-build/records/comparison.dx
+          retention-days: 90
+          if-no-files-found: error
 
       - name: Report cost through artifact uploads
         if: always() && steps.plan.outputs.started

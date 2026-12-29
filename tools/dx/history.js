@@ -1,0 +1,223 @@
+"use strict";
+
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { MAX_BYTES, MAX_SAMPLES, read, revision, validate, validateSample } = require("./index");
+const { WINDOW, BLOCK, advance, table } = require("./trends");
+
+const LIMIT = 2 ** 21;
+const snapshotName = "comparison.dx";
+const positive = (n) => Number.isSafeInteger(n) && n > 0;
+const actionsId = (s) => typeof s === "string" && /^[1-9]\d{0,19}$/.test(s);
+const recordName = (s) => /^(check|build\.[\w.-]+)\.json$/.test(s);
+
+function requireData(valid) {
+  if (!valid) throw new Error("invalid comparison data or provenance");
+}
+
+function checkRow(id, { count, recent, initial, first }) {
+  const [metric, scope, unit, kind] = id.split(" ");
+  requireData(positive(count) && Array.isArray(recent) && recent.length === Math.min(count, WINDOW) &&
+    new Set(recent.map((p) => p[0])).size === recent.length);
+  for (const [sha, value, total] of recent) {
+    requireData(revision(sha) && (kind === "value" ? total === null : kind === "ratio" && positive(total)));
+    validateSample({ metric, scope, status: "ok", unit, value, ...(total === null ? {} : { total }) });
+  }
+  if (count >= WINDOW && unit === "ms" && !metric.endsWith(".cost")) {
+    requireData(Number.isFinite(initial) && initial >= 0 && initial <= Number.MAX_SAFE_INTEGER);
+  } else requireData(initial === null);
+  if (first !== null) {
+    requireData(initial !== null && Array.isArray(first) && positive(first[0]) &&
+      first[0] > WINDOW && first[0] <= count && (first[0] - WINDOW) % BLOCK === 0 &&
+      revision(first[1]) && revision(first[2]));
+  }
+}
+
+function checkSnapshot(data, record) {
+  requireData(data.version === 1 && data.repo === record.repo && data.run === record.run &&
+    data.job === record.job && data.attempt === record.attempt && data.revision === record.revision &&
+    typeof data.onMain === "boolean" && typeof data.unavailable === "boolean" &&
+    (data.diagnostics === null || actionsId(data.diagnostics)) &&
+    (data.through === null || (positive(data.through) && data.through < Number(data.run))) &&
+    typeof data.skipped === "string" && /^[a-z0-9 ,]{0,192}$/.test(data.skipped) &&
+    Array.isArray(data.groups) && data.groups.length <= 64);
+  for (const { last, rows, breaks } of data.groups) {
+    validate(last, { repo: data.repo, source: "actions", attempt: 1, retry_of: null, pr: null, head: null });
+    requireData(last.outcome.status === "ok" && last.revision && last.job &&
+      Number(last.run) <= data.through && Array.isArray(breaks) &&
+      breaks.every((s) => /^(recipe|environment)\.[a-z_]+$/.test(s)) &&
+      Object.keys(rows).length <= MAX_SAMPLES);
+    for (const [id, row] of Object.entries(rows)) checkRow(id, row);
+  }
+  return data;
+}
+
+function localRecords(dir) {
+  const records = fs.readdirSync(dir).filter(recordName).sort().map((name) => {
+    const file = path.join(dir, name);
+    requireData(fs.lstatSync(file).isFile());
+    return read(file, { source: "actions", invocation: name.slice(0, -5) });
+  });
+  requireData(records.length && records.length <= 64);
+  return records;
+}
+
+function render(records, data) {
+  const lines = ["", "### Advisory trends", ""];
+  if (!data.diagnostics) lines.push("Diagnostic upload unavailable. See the run log.", "");
+  for (const record of records) {
+    validate(record, { repo: data.repo, revision: data.revision, run: data.run, job: data.job, attempt: data.attempt });
+    lines.push(table(record, data.groups, data), "");
+  }
+  return lines.join("\n");
+}
+
+function replay(dir) {
+  const records = localRecords(dir);
+  const file = path.join(dir, snapshotName);
+  const stat = fs.lstatSync(file);
+  requireData(stat.isFile() && stat.size <= LIMIT);
+  return render(records, checkSnapshot(JSON.parse(fs.readFileSync(file, "utf8")), records[0]));
+}
+
+// Never extract an artifact into the checkout. Read only named, size-bounded
+// data members on stdout, without forwarding the Actions token to unzip.
+function unpack(bytes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dx-main-"));
+  const file = path.join(dir, "main.zip");
+  function unzip(args, maxBuffer) {
+    return execFileSync("unzip", args, {
+      env: { PATH: process.env.PATH }, encoding: "utf8", maxBuffer, timeout: 2000, stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+  try {
+    fs.writeFileSync(file, bytes, { flag: "wx" });
+    const names = unzip(["-Z1", file], 8192).trim().split("\n");
+    requireData(names.length <= 65 && names.every((s) => recordName(s) || s === snapshotName));
+    const entries = new Map();
+    for (const name of names) {
+      requireData(!entries.has(name));
+      entries.set(name, JSON.parse(unzip(["-p", file, name], name === snapshotName ? LIMIT : MAX_BYTES)));
+    }
+    return entries;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function trustedRun(run, repo, kind) {
+  if (!positive(run.id) || run.head_branch !== "main" || !revision(run.head_sha) ||
+      run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
+      run.conclusion !== "success" || run.run_attempt !== 1) return false;
+  return kind === "check" ? run.event === "push" && run.path === ".github/workflows/ci.yml" :
+    run.path === ".github/workflows/build-benchmark.yml" && (run.event === "schedule" ||
+      (run.event === "workflow_dispatch" && run.display_title === `Build benchmark ${run.head_sha}`));
+}
+
+async function download(run, kind, get, unzip) {
+  const prefix = `runs/${run.id}`;
+  const name = `dx-${kind}-${run.id}-1`;
+  const { artifacts } = await get(`${prefix}/artifacts?name=${name}`);
+  const artifact = artifacts.find((item) => item.name === name && !item.expired);
+  if (!artifact) return null;
+  const origin = artifact.workflow_run;
+  requireData(origin.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha &&
+    positive(artifact.id) && positive(artifact.size_in_bytes) && artifact.size_in_bytes <= LIMIT);
+  const [{ jobs }, bytes] = await Promise.all([get(`${prefix}/jobs`), get(`artifacts/${artifact.id}/zip`, true)]);
+  const job = jobs.find((j) => j.name === (kind === "check" ? "Repository checks" : "benchmark"));
+  requireData(positive(job?.id) && job.run_id === run.id && job.run_attempt === 1 &&
+    job.conclusion === "success" && job.head_sha === run.head_sha);
+  const entries = unzip(bytes);
+  const snapshot = entries.get(snapshotName);
+  entries.delete(snapshotName);
+  requireData(entries.has(kind === "check" ? "check.json" : "build.batch.json"));
+  const records = [];
+  for (const [file, document] of entries) {
+    const record = validate(document, {
+      repo: run.repository.full_name, source: "actions", revision: run.head_sha, run: String(run.id),
+      job: String(job.id), attempt: 1, retry_of: null, pr: null, head: null, invocation: file.slice(0, -5),
+    });
+    requireData(record.recipe.name === kind && record.outcome.status === "ok");
+    records.push(record);
+  }
+  if (snapshot) requireData(checkSnapshot(snapshot, records[0]).onMain);
+  return { records, snapshot };
+}
+
+async function history(record, kind, get, unzip = unpack) {
+  const workflow = kind === "check" ? "ci" : "build-benchmark";
+  const result = await get(`workflows/${workflow}.yml/runs?branch=main&status=success&per_page=100`);
+  const runs = result.workflow_runs.filter((run) => run.id < Number(record.run) && trustedRun(run, record.repo, kind))
+    .sort((a, b) => b.id - a.id).slice(0, WINDOW);
+  const records = [];
+  let groups;
+  let through = null;
+  let missing = 0;
+  for (const run of runs) {
+    // The last summary carries its input window. Fill any intervening runs
+    // that were still in progress then, rather than downloading it all again.
+    if (through && run.id <= through) break;
+    const prior = await download(run, kind, get, unzip);
+    if (!prior) {
+      missing++;
+      continue;
+    }
+    records.push(...prior.records);
+    if (!groups && prior.snapshot && !prior.snapshot.unavailable) {
+      groups = prior.snapshot.groups;
+      through = prior.snapshot.through;
+    }
+  }
+  groups ??= [];
+  const excluded = advance(groups, records);
+  const skipped = [missing && `${missing} missing or skipped artifacts`, excluded].filter(Boolean).join(", ");
+  return { groups, skipped, through: runs[0]?.id ?? null, unavailable: false };
+}
+
+function actions(env) {
+  const signal = AbortSignal.timeout(env.GITHUB_REF === "refs/heads/main" ? 10000 : 2000);
+  return async (endpoint, archive) => {
+    const url = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/actions/${endpoint}`;
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${env.GH_TOKEN}` }, signal });
+    if (!response.ok) throw new Error(`Actions history HTTP ${response.status}`);
+    if (!archive) return response.json();
+    const bytes = Buffer.from(await response.arrayBuffer());
+    requireData(bytes.length <= LIMIT);
+    return bytes;
+  };
+}
+
+async function publish(kind, env, get = actions(env), unzip = unpack) {
+  requireData(kind === "check" || kind === "build");
+  const dir = path.join(env.RUNNER_TEMP, kind === "check" ? "dx-ci" : "dx-build/records");
+  const records = localRecords(dir);
+  const record = validate(records[0], { repo: env.GITHUB_REPOSITORY, job: env.DX_JOB, run: env.GITHUB_RUN_ID,
+    attempt: Number(env.GITHUB_RUN_ATTEMPT), revision: kind === "check" ? env.GITHUB_SHA : env.DX_REVISION });
+  const { repo, revision, run, job, attempt } = record;
+  const onMain = env.GITHUB_REF === "refs/heads/main" && revision === env.GITHUB_SHA &&
+    (kind === "check" ? env.GITHUB_EVENT_NAME === "push" : ["schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME));
+  let prior;
+  try {
+    prior = await history(record, kind, get, unzip);
+  } catch (error) {
+    console.error(`::warning::collective.dx: main history unavailable (${error.code ?? error.name})`);
+    prior = { groups: [], skipped: "", through: null, unavailable: true };
+  }
+  const data = checkSnapshot({ version: 1, repo, revision, run, job, attempt, onMain,
+    diagnostics: env.DX_DIAGNOSTICS || null, ...prior }, record);
+  const text = render(records, data);
+  const json = JSON.stringify(data);
+  requireData(Buffer.byteLength(json) <= LIMIT);
+  fs.writeFileSync(path.join(dir, snapshotName), json, { flag: "wx", mode: 0o600 });
+  fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
+}
+
+if (require.main === module) {
+  publish(process.argv[2], process.env).catch((error) => {
+    console.error(`::warning::collective.dx: advisory comparison unavailable (${error.code ?? error.name})`);
+  });
+}
+
+module.exports = { history, publish, replay };
