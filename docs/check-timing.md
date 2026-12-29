@@ -106,6 +106,64 @@ changed lines by repository path and line number. Keep both local.
   process. Observed counts for incomplete runs are diagnostic only, not
   comparison samples.
 
+## Benchmark a revision
+
+To measure compilation without changing a working folder or warming its
+build cache, run the [build benchmark](../tools/dx/benchmark/index.js)
+from the repository root. It uses Git, Node.js and the pinned Rust
+toolchain. The first fetch needs registry access unless already cached.
+
+```sh
+node tools/dx/benchmark
+node tools/dx/benchmark --revision "$(git rev-parse HEAD~1)"
+```
+
+The default is the committed `HEAD`, not uncommitted edits. The runner
+unpacks that commit into temporary storage. It times `cargo fetch --locked`
+separately and reports observed downloads and registry packages already
+cached. All builds then run offline with four jobs, compiler wrappers
+disabled and Cargo timing reports enabled.
+
+- Clean releases use separate empty output and intermediate directories
+  for the shipping CLI and the default workspace. The CLI measurement
+  also reports unpackaged bytes and distinct direct and transitive
+  dependencies, excluding the CLI itself and development edges. Additional
+  CLI features, if present, get separate shipping builds.
+- Each warm edit starts with an independent incremental development build
+  and a no-change rebuild. The second must be fresh. The runner appends a
+  period to one compiled string in the CLI, filesystem or object library
+  and times only the next build. A stale edit or failure to recompile the
+  intended target invalidates the sample.
+
+The command prints a `target/dx/build-<run>` directory. From the repository
+root, substitute the run ID in `node tools/dx target/dx/build-<run>/records/*.json`
+to replay the summary.
+The `timings/` directory includes Cargo HTML reports for the primes and
+freshness checks as well as the measured builds. Treat these files as
+local diagnostics. The temporary sources and binaries are discarded.
+
+The [scheduled workflow](../.github/workflows/build-benchmark.yml) uses
+Ubuntu 24.04, a pinned Linux x86-64 Rust image and an empty Cargo home
+configured for the [Microsoft crates.io proxy](../.github/cargo-proxy.toml).
+Local results describe the local machine, not that reference environment.
+The workflow skips
+unchanged `main` after a successful measurement. To request a fresh run
+even at the same revision, select **Build benchmark** in Actions and
+enter a full commit SHA, or run:
+
+```sh
+gh workflow run build-benchmark.yml --ref main -f revision="$(git rev-parse HEAD)"
+```
+
+Choose a commit already on GitHub. The job has a 20-minute ceiling,
+including setup and reporting. It stops builds at 17 minutes 30 seconds
+from job start, leaving time to publish results. `build.cost` includes
+setup, primes and collection; the Actions summary also reports elapsed
+time through uploads. A timeout records incomplete and skipped work,
+not faster builds. Locally, `--max-seconds 60` exercises a shorter budget.
+Actions retains compact records for 90 days and timing reports for 14.
+Neither this workflow nor coverage runs as part of pull request checks.
+
 ## Verify collection cost outside review
 
 From the repository root:

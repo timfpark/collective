@@ -192,3 +192,6 @@ reopen the local record with `node tools/dx <record.json>`. See
 [check timings](./docs/check-timing.md) for the phase boundaries, opt-out
 and overhead check. [Local coverage](./docs/check-timing.md#measure-coverage-separately)
 is a separate, optional run, not part of `./tools/check`.
+The [build benchmark](./docs/check-timing.md#benchmark-a-revision)
+measures clean releases and warm edits separately, nightly on changed
+`main` or on request.
