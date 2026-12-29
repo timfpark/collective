@@ -7,6 +7,8 @@ cargo run --locked -p collective-storage-trial -- schedule
 cargo run --locked -p collective-storage-trial -- self-test blog 1
 cargo run --locked -p collective-storage-trial -- safety 1 --self-test
 cargo run --locked -p collective-storage-trial -- analyze < measurements.json
+cargo run --locked -p collective-storage-trial -- analyze \
+  --provisional-macos < measurements.json
 ```
 
 - `schedule` lists the 30 seed and engine orders to use for each dataset
@@ -19,6 +21,13 @@ cargo run --locked -p collective-storage-trial -- analyze < measurements.json
   not a simulated scorecard or a release decision. Only supply the
   declared public metadata, synthetic input hashes and failure codes.
   Invalid input is an error. A valid comparison can find **no winner**.
+  Pass `--provisional-macos` for an explicit single-platform macOS/APFS
+  provisional analysis (`scope: "provisional_macos_apfs"`,
+  [ADR 0030](../../../../docs/adrs/0030-provisional-macos-storage-trial-and-no-winner-stop.md)),
+  which still requires complete safety trials, all 30 matched seeds
+  across warm and cold states and `device_write_bytes`, while deferring
+  Linux/ext4 and physical power-loss hardware checks to pre-release
+  validation.
 
 ## Check safety before comparing speeds
 
@@ -104,11 +113,12 @@ disk allocation and `null` for unavailable device counters.
 
 `peak_disk_blocks` splits the peak total by use. The independent maxima
 in `peak_auxiliary_bytes` need not coincide. Cache usage charges the full
-configured 32 MiB. Linux reports process storage bytes; macOS reports
-`null`. Sync totals time explicit file and directory calls and redb
-barriers. SQLite commit, checkpoint and vacuum calls are **proxies**, not
-counts of internal `fsync` calls. Actual device barriers require a separate
-OS trace for [#340](https://github.com/timfpark/collective/issues/340).
+configured 32 MiB. Linux reports process storage bytes from `/proc/self/io`;
+macOS reports them from `proc_pid_rusage` (`RUSAGE_INFO_V2`). Sync totals time
+explicit file and directory calls and redb barriers. SQLite commit, checkpoint
+and vacuum calls are **proxies**, not counts of internal `fsync` calls. Actual
+device barriers require a separate OS trace for
+[#340](https://github.com/timfpark/collective/issues/340).
 
 `analysis.summaries` reports the middle half, median, p95 and worst seed
 for complete series only. Overhead is protected minus control. Within

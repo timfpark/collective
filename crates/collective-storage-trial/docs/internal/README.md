@@ -36,8 +36,10 @@
   A synthetic digest is not a draft CID. Recheck the exact row on access.
 - [Disk counters](../../src/telemetry/disk.rs) sample allocated blocks
   around publication, checkpoint, compaction and close. Use `rustix` for
-  filesystem calls and the existing safe `nix` binding for `getrusage`,
-  not exposed by `rustix` 1.1. [Build and host](../../src/trial/environment.rs)
+  filesystem calls, the existing safe `nix` binding for `getrusage`, not
+  exposed by `rustix` 1.1, and the [macOS I/O bridge](../../src/telemetry/macos_io.rs)
+  (`proc_pid_rusage` via `swift-bridge`) for per-process APFS read/write bytes.
+  [Build and host](../../src/trial/environment.rs)
   metadata exclude hostnames, paths and unrestricted command text.
 - [Analysis](../../src/analysis.rs) checks eligibility before comparing
   protected runs. [Safety screening](../../src/report/safety.rs) checks

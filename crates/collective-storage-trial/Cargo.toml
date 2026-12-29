@@ -35,5 +35,11 @@ signal-hook.workspace = true
 tempfile.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+swift-bridge.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build.workspace = true
+
 [lints]
 workspace = true

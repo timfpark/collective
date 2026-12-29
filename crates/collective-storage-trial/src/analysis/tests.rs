@@ -431,3 +431,232 @@ fn companion_is_canonical_redacted_and_never_synthesizes_device_counts() {
     input.build.commands[0].push("/private/example".into());
     assert!(companion(input).is_err());
 }
+
+#[test]
+fn provisional_macos_scope_allows_macos_only_without_hardware_power_loss() {
+    use crate::report::companion_with_scope;
+    use crate::report::safety::{Check, Event, Exercise, Point, Trials};
+
+    fn bracket(event: Event) -> [Point; 2] {
+        [
+            Point {
+                event,
+                after: false,
+            },
+            Point { event, after: true },
+        ]
+    }
+
+    fn flush_order(candidate: Candidate, revision: u64) -> Vec<Point> {
+        let mut points = Vec::new();
+        if candidate == Files {
+            if revision <= 3 {
+                points.extend(bracket(Event::Create));
+                points.extend(bracket(Event::FileWrite));
+                points.extend(bracket(Event::FileSync));
+            }
+            points.extend(bracket(Event::DirectorySync));
+        }
+        match candidate {
+            Redb => {
+                points.extend(bracket(Event::RedbWrite));
+                points.extend(bracket(Event::RedbSync));
+                points.extend(bracket(Event::RedbWrite));
+                points.extend(bracket(Event::RedbSync));
+            }
+            Sqlite | Files => {
+                points.extend(bracket(Event::SqliteWrite));
+                points.extend(bracket(Event::SqliteSyncProxy));
+            }
+        }
+        if revision == 5 {
+            points.extend(bracket(Event::Delete));
+        }
+        points.extend(bracket(Event::Commit));
+        if candidate == Files && revision == 5 {
+            points.extend(bracket(Event::Unlink));
+        }
+        points.extend(bracket(Event::DirectorySync));
+        points.extend(bracket(Event::Reply));
+        points
+    }
+
+    fn synthetic_trials(candidate: Candidate) -> Trials {
+        use Exercise::*;
+        let order: Vec<_> = (1..=5).map(|rev| flush_order(candidate, rev)).collect();
+        let flush_cases = order.iter().map(Vec::len).sum::<usize>() as u32;
+        let mut checks = BTreeMap::from([
+            (
+                FlushCuts,
+                Check {
+                    cases: flush_cases,
+                    failures: vec![],
+                },
+            ),
+            (
+                RecoveryCuts,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                SyncError,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                DirectorySyncError,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                ProcessKill,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                Rollback,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                CorruptRecords,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                KeyAccess,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                Reservations,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                Contention,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                ColdImages,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+            (
+                IndependentStores,
+                Check {
+                    cases: 1,
+                    failures: vec![],
+                },
+            ),
+        ]);
+        if candidate != Sqlite {
+            for ex in [ShortWrite, TornWrite, LostWrite, ReorderedWrites, FullDisk] {
+                checks.insert(
+                    ex,
+                    Check {
+                        cases: 1,
+                        failures: vec![],
+                    },
+                );
+            }
+        }
+        if candidate != Redb {
+            for ex in [WalFrames, CheckpointPages, FileSizeLimit] {
+                checks.insert(
+                    ex,
+                    Check {
+                        cases: 1,
+                        failures: vec![],
+                    },
+                );
+            }
+        }
+        Trials {
+            boundary: candidate.into(),
+            input_sha256: [7; 32],
+            hardware_power_loss_tested: false,
+            checks,
+            flush_order: order,
+        }
+    }
+
+    let mut mac = machine(1, Platform::MacosApfs, [45, 50, 60]);
+    for safety in &mut mac.safety {
+        safety.trials = Some(synthetic_trials(safety.candidate));
+    }
+    let mut linux = machine(2, Platform::LinuxExt4, [45, 50, 60]);
+    for safety in &mut linux.safety {
+        safety.trials = Some(synthetic_trials(safety.candidate));
+    }
+    // Even with both platforms, full scope rejects hardware_power_loss_tested: false.
+    let mut dual_without_hw = evidence(vec![linux, machine(1, Platform::MacosApfs, [45, 50, 60])]);
+    for safety in &mut dual_without_hw.machines[1].safety {
+        safety.trials = Some(synthetic_trials(safety.candidate));
+    }
+    assert_eq!(
+        analyze(&mut dual_without_hw).verdict,
+        abstain(Reason::MissingEvidence)
+    );
+
+    let mut full_input = evidence(vec![mac]);
+    full_input.build.commands.push(vec![
+        "collective-storage-trial".into(),
+        "analyze".into(),
+        "--provisional-macos".into(),
+    ]);
+    assert_eq!(
+        analyze(&mut full_input).verdict,
+        abstain(Reason::MissingEvidence)
+    );
+
+    let report = companion_with_scope(full_input, Scope::ProvisionalMacosApfs).unwrap();
+    assert_eq!(report.analysis.scope, Scope::ProvisionalMacosApfs);
+    assert_eq!(
+        report.analysis.verdict,
+        Verdict::Speed { candidate: Sqlite }
+    );
+    let parsed: serde_json::Value = serde_json::to_value(&report).unwrap();
+    assert_eq!(parsed["analysis"]["scope"], "provisional_macos_apfs");
+
+    // Provisional macOS scope still rejects missing DeviceWriteBytes and non-macOS platforms.
+    let mut missing_writes = report.evidence;
+    missing_writes.machines[0].series[0].pairs[0]
+        .protected
+        .measurement
+        .as_mut()
+        .unwrap()
+        .engine
+        .device_write_bytes = None;
+    assert_eq!(
+        analyze_with_scope(&mut missing_writes, Scope::ProvisionalMacosApfs).verdict,
+        abstain(Reason::MissingEvidence)
+    );
+
+    let mut linux_only = evidence(vec![machine(1, Platform::LinuxExt4, [45, 50, 60])]);
+    assert_eq!(
+        analyze_with_scope(&mut linux_only, Scope::ProvisionalMacosApfs).verdict,
+        abstain(Reason::MissingEvidence)
+    );
+}

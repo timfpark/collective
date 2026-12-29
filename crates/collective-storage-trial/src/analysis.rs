@@ -226,8 +226,24 @@ struct MachineDecision {
     verdict: Verdict,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Full,
+    ProvisionalMacosApfs,
+}
+
+impl Scope {
+    fn is_full(&self) -> bool {
+        *self == Self::Full
+    }
+}
+
 #[derive(Serialize)]
 pub struct Analysis {
+    #[serde(skip_serializing_if = "Scope::is_full")]
+    pub scope: Scope,
     pub verdict: Verdict,
     not_vetoed: BTreeSet<Candidate>,
     failure_count: usize,
@@ -344,9 +360,15 @@ fn screening(machines: &mut [Machine]) -> (BTreeSet<Candidate>, usize) {
     (eligible, count)
 }
 
+#[cfg(test)]
 pub fn analyze(evidence: &mut Evidence) -> Analysis {
+    analyze_with_scope(evidence, Scope::Full)
+}
+
+pub fn analyze_with_scope(evidence: &mut Evidence, scope: Scope) -> Analysis {
     let (eligible, failure_count) = screening(&mut evidence.machines);
     let mut complete = evidence.build.release && !evidence.build.commands.is_empty();
+    let require_hardware_power_loss = scope == Scope::Full;
     let mut platforms = BTreeSet::new();
     let mut machines = BTreeMap::new();
     let mut inputs = BTreeMap::new();
@@ -360,13 +382,15 @@ pub fn analyze(evidence: &mut Evidence) -> Analysis {
             .map(|s| s.candidate)
             .eq(Candidate::ALL)
             && machine.safety.iter().all(|s| {
-                // The synthetic suite can disqualify a candidate on its
-                // own, but cannot certify a device's power-loss behavior.
+                // The synthetic suite can disqualify a candidate on its own,
+                // and satisfies provisional macOS/APFS selection (ADR 0030),
+                // but full acceptance still requires hardware power-loss evidence.
                 (s.complete
                     && s.failures.is_empty()
-                    && s.trials
-                        .as_ref()
-                        .is_none_or(|t| t.hardware_power_loss_tested))
+                    && (!require_hardware_power_loss
+                        || s.trials
+                            .as_ref()
+                            .is_none_or(|t| t.hardware_power_loss_tested)))
                     || s.failures.iter().any(Failure::vetoes)
             });
         let expected = Condition::all().flat_map(|c| Candidate::ALL.map(|a| (c, a)));
@@ -422,7 +446,11 @@ pub fn analyze(evidence: &mut Evidence) -> Analysis {
         }
         complete &= machines.insert(id, data).is_none();
     }
-    complete &= platforms == BTreeSet::from([Platform::LinuxExt4, Platform::MacosApfs]);
+    let required_platforms = match scope {
+        Scope::Full => BTreeSet::from([Platform::LinuxExt4, Platform::MacosApfs]),
+        Scope::ProvisionalMacosApfs => BTreeSet::from([Platform::MacosApfs]),
+    };
+    complete &= platforms == required_platforms;
     let mut decisions = Vec::new();
     let verdict = if eligible.is_empty() {
         Verdict::NoWinner {
@@ -455,6 +483,7 @@ pub fn analyze(evidence: &mut Evidence) -> Analysis {
         }
     };
     Analysis {
+        scope,
         verdict,
         not_vetoed: eligible,
         failure_count,

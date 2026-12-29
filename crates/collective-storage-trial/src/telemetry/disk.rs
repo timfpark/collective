@@ -86,7 +86,7 @@ fn device_bytes() -> Result<Option<(u64, u64)>> {
 
 #[cfg(target_os = "macos")]
 fn device_bytes() -> Result<Option<(u64, u64)>> {
-    Ok(None)
+    super::macos_io::disk_io_bytes().map(Some)
 }
 
 #[derive(Default)]
@@ -163,8 +163,10 @@ impl Meter {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
+    use std::io::Write;
+
     use collective_storage_fs::SodiumProtection;
 
     use super::{device_bytes, prime_device_counters};
@@ -174,8 +176,13 @@ mod tests {
         prime_device_counters();
         let protection = SodiumProtection::provision(None, |_, _| Ok(()), || Ok(())).unwrap();
         let first = device_bytes().unwrap().unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&vec![0x5a; 256 * 1024]).unwrap();
+        file.sync_all().unwrap();
         let second = device_bytes().unwrap().unwrap();
         assert!(second.0 >= first.0 && second.1 >= first.1);
+        #[cfg(target_os = "macos")]
+        assert!(second.1 > first.1);
         drop(protection);
     }
 }

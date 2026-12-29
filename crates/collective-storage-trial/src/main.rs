@@ -18,7 +18,7 @@ use schedule::{Case, Condition, repetitions};
 use serde::Serialize;
 use serde_json::json;
 
-const USAGE: &str = "collective-storage-trial schedule | self-test <blog|small|media> <1..30> | analyze < measurements.json
+const USAGE: &str = "collective-storage-trial schedule | self-test <blog|small|media> <1..30> | analyze [--provisional-macos] < measurements.json
 collective-storage-trial safety <machine> [--self-test]
 collective-storage-trial run <machine> <blog|small|media> <1..30> <import|read|edit|release_gc> (warm | cold --cold-cache-cmd <linux-drop-caches|macos-purge|executable>)";
 
@@ -71,6 +71,15 @@ fn run() -> Result<(), &'static str> {
                 |_| "invalid trial evidence; expected the version 1 measurements schema",
             )?;
             emit(&report::companion(input)?)
+        }
+        ["analyze", "--provisional-macos"] => {
+            let input = serde_json::from_reader(io::stdin().lock()).map_err(
+                |_| "invalid trial evidence; expected the version 1 measurements schema",
+            )?;
+            emit(&report::companion_with_scope(
+                input,
+                analysis::Scope::ProvisionalMacosApfs,
+            )?)
         }
         ["--help"] => {
             println!("{USAGE}");

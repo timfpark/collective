@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod disk;
+#[cfg(target_os = "macos")]
+mod macos_io;
 
 #[derive(Serialize)]
 pub struct Limits {

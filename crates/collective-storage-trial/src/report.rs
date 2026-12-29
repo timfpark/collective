@@ -5,7 +5,7 @@ pub mod safety;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{self, Analysis};
+use crate::analysis::{self, Analysis, Scope};
 use crate::schedule::{Candidate, Condition, Repetition, Run, repetitions};
 use crate::stats::{ANALYSIS_SEED, RESAMPLES};
 use crate::telemetry::{LIMITS, Limits, Observation};
@@ -116,6 +116,12 @@ fn public_command(argv: &[String]) -> bool {
     {
         return Run::parse(&argv[1..].iter().map(String::as_str).collect::<Vec<_>>()).is_some();
     }
+    if let [bin, command, extra @ ..] = argv
+        && bin == "collective-storage-trial"
+        && command == "analyze"
+    {
+        return extra.is_empty() || extra == ["--provisional-macos"];
+    }
     matches!(
         argv.first().map(String::as_str),
         Some("cargo" | "collective-storage-trial")
@@ -132,15 +138,21 @@ fn public_command(argv: &[String]) -> bool {
                 | "collective-storage-trial"
                 | "schedule"
                 | "analyze"
+                | "--provisional-macos"
         )
-    })
+    }) && (!argv.iter().any(|word| word == "--provisional-macos")
+        || argv.iter().any(|word| word == "analyze"))
 }
 
-pub fn companion(mut evidence: Evidence) -> Result<Report, &'static str> {
+pub fn companion(evidence: Evidence) -> Result<Report, &'static str> {
+    companion_with_scope(evidence, Scope::Full)
+}
+
+pub fn companion_with_scope(mut evidence: Evidence, scope: Scope) -> Result<Report, &'static str> {
     if evidence.schema_version != 1 || !evidence.build.commands.iter().all(|a| public_command(a)) {
         return Err("unsupported schema or non-public command in trial evidence");
     }
-    let analysis = analysis::analyze(&mut evidence);
+    let analysis = analysis::analyze_with_scope(&mut evidence, scope);
     Ok(Report {
         schema_version: 1,
         record_kind: "non_simulated_report",
