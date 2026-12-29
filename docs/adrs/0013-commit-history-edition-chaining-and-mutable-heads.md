@@ -2,7 +2,7 @@
 title: Commit history, edition chaining, and mutable collection heads
 description: How Collective chains immutable schema-agnostic editions into commit history and advances living collection heads without a central server or unbounded history retention.
 author: Collective contributors
-ms.date: 2026-12-26
+ms.date: 2026-12-28
 ms.topic: reference
 keywords:
   - adr
@@ -109,21 +109,22 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
      **governance quorum** (`governance_keys`) authorized to rotate
      compromised keys and prevent single-key loss from stranding an archive,
      delegated day-to-day **publisher keys** (`publisher_threshold`,
-     `publisher_keys`), an **epoch-local** `min_head_seq` floor (`>= 1`,
-     default `1`), and an authenticated **`PolicyFormatSpec`** pinning the
-     exact CID version, hash algorithm, envelope version, payload codec
-     version, serialization codec, and `policy_version` required for each
-     policy position (`genesis_cid_format` at `policy_seq = 0`, matching
-     `CollectionId`'s hash algorithm; `next_policy_format` on every
-     `PolicyRecord(k)` governing `PolicyRecord(k + 1)`). Combining zero
-     signatures with an authenticated per-position `PolicyFormatSpec` makes
-     **`policy_cid = Cid(PolicyRecord)`** uniquely determined by the
-     governance decision itself — independent of both interchangeable
-     signature subsets (`A+B` vs. `A+C`) and host-local
+     `publisher_keys`), and an **epoch-local** `min_head_seq` floor (`>= 1`,
+     default `1`). Each `PolicyRecord(k)` authenticates the format of
+     `PolicyRecord(k + 1)` in `next_policy_format`. This **`PolicyFormatSpec`**
+     encodes five one-byte identifiers `(cid_version, hash_algorithm,
+     envelope_version, payload_codec_version, serialization_codec)` followed
+     by the full schema prefix `(namespace_uuid, entity_type, policy_version)`,
+     even for a future codec. `policy_version` is a positive variable-length
+     unsigned integer (`uvarint`). At genesis, `genesis_cid_format` pins
+     only `(cid_version, hash_algorithm)` for the first policy's CID. Its
+     hash algorithm must match `CollectionId.hash_algorithm`. With the format
+     fixed and signatures detached, the governance decision uniquely determines
+     **`policy_cid = Cid(PolicyRecord)`** regardless of the signature
+     subset (`A+B` vs. `A+C`) or host-local
      [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)
-     hash/codec writer defaults during migrations (with hash or format
-     migrations executing cleanly across two authenticated governance epochs
-     and non-canonical identifiers rejected before fork classification). For
+     writer defaults. Hash or format changes take two authenticated
+     governance epochs: one to schedule the change and the next to use it. For
      `policy_seq > 0`, governance signatures travel in a detached
      **`PolicyEndorsement`** certificate in `collection.policies` metadata and
      peer wire messages signing `(collection_id, policy_seq, policy_cid)`.
@@ -148,14 +149,13 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
      persist `(accepted_policy_seq, accepted_policy_cid)` alongside the
      verified immutable `PolicyRecord` chain and accumulated
      `PolicyEndorsement`s back to `GenesisPolicy` (never only a numeric
-     `policy_seq` floor). Before any fork comparison, validators enforce the
-     exact authenticated `PolicyFormatSpec` mandated for each position
-     (`P_0.genesis_cid_format` at `0`; `P_{d-1}.next_policy_format` at
-     `d >= 1`), hard-rejecting non-canonical encodings or CID hash algorithms
-     as malformed (and reporting unsupported formats as unverifiable on
-     un-upgraded hosts per
-     [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). Every
-     incoming policy chain must pass through the canonical
+     `policy_seq` floor). A well-formed but unfamiliar schedule does not
+     invalidate the current epoch. Check support for the entire pin before
+     inspecting a successor or its certificate. An unsupported identifier
+     (`UnsupportedFormat`) or unknown scheduled or genesis schema
+     (`UnsupportedSchema`) is a `PolicyGap`. Reject violations of a supported
+     format or schema pin as `Protocol` errors before comparing branches
+     for a fork. Every incoming policy chain must pass through the canonical
      `accepted_policy_cid` at `accepted_policy_seq`. Equivalent
      `PolicyEndorsement`s for the same `policy_cid` never freeze the
      collection; instead, hosts **retain (union) newly verified governance
@@ -263,9 +263,10 @@ anti-rollback, soft freshness warnings, and cryptographic equivocation defense:
 **Entity identity (amended by [ADR 0016](./0016-application-entity-schemas.md)).**
 `Commit`, `HistoryIndex` and `PolicyRecord` each carry a namespace UUID,
 a local type name and a schema version like any other stored entity. The
-one-byte type and version tags belong only to the existing simulation
-drafts. The names below illustrate the new layout, not durable assignments.
-Detached endorsements and heads are not stored entities.
+simulation draft uses [namespaced serialization `0x82`](../../spec/formats/draft-entity-v0.md).
+Serialization `0x81`, its one-byte type and version tags and the six-byte
+policy pin are retired. Detached endorsements and heads are not stored
+entities. This record assigns no durable identifiers.
 
 **Scope and exceptions.** This record governs immutable commit objects,
 edition chaining, visible-link vs. parent-mention garbage-collection rules,
@@ -719,19 +720,17 @@ Tier 1a: PolicyRecord (immutable, signature-free object;
 ├── ObjectEnvelope.links: [] at seq 0; [prev_policy_cid] for seq > 0
 ├── namespace_uuid
 ├── entity_type: policy-record
-├── policy_version                    // The entity's schema_version
+├── policy_version: uvarint           // Positive schema version
 ├── collection_id: CollectionId       // Implicit H_col(GenesisPolicy) at 0
 ├── policy_seq: u64                   // 0 (GenesisPolicy), then prev + 1
 ├── genesis_salt: [u8; 32]            // Present at policy_seq == 0 only
-├── genesis_cid_format: (CidVer, Hash)// Present at seq == 0 only; pins Cid(P_0)
-│                                     //   (hash == CollectionId.hash_algorithm)
+├── genesis_cid_format: (cid_version, hash_algorithm) // Only at seq == 0
+│                                     // Pins Cid(P_0) using CollectionId's hash
 ├── prev_policy_cid: Option<Cid>      // None at 0; canonical Cid(P_{k-1}) > 0
-├── next_policy_format: PolicyFormatSpec
-│                                     // Authenticated exact format for P_{k+1}:
-│                                     //   (cid_version, hash_algorithm,
-│                                     //    envelope_version, payload_codec_ver,
-│                                     //    serialization_codec, policy_version);
-│                                     //   compression=none, encryption=none
+├── next_policy_format: PolicyFormatSpec  // Authenticated format for P_{k+1}
+│   ├── (cid_version, hash_algorithm, envelope_version,
+│   │    payload_codec_version, serialization_codec)  // One byte each
+│   └── (namespace_uuid, entity_type, policy_version) // Full schema prefix
 ├── governance_threshold: u16         // 1 <= t <= governance_keys.len()
 ├── governance_keys: Vec<PublicKey>   // Canonically sorted distinct stewards
 ├── publisher_threshold: u16          // 1 <= p_t <= publisher_keys.len()
@@ -776,24 +775,28 @@ Tier 2: SignedHead (mutable protocol record in LocalStore metadata)
   stored bytes can still carry different CIDs under `H1` and `H2` (or
   different writer format defaults) during a migration. Collective closes
   that gap with an explicit, authenticated format-selection rule per policy
-  position. The namespaced policy format fixes the namespace UUID and
-  type name; validators must check both. `policy_version` in the record
-  and in `PolicyFormatSpec` is the full variable-length schema version,
-  not a separate one-byte tag:
+  position. Each [draft policy](../../spec/formats/draft-namespaced-policy-record-v0.md#stored-bytes)
+  carries two schema prefixes. The first selects the current decoder.
+  The second, in `next_policy_format`, pins the successor's schema and
+  can differ from the first. Both encode the 16-byte namespace UUID, the
+  length-prefixed type name and the full positive `policy_version`. Compare
+  this last field as a minimal unsigned LEB128 integer (`uvarint`), not a
+  one-byte format identifier.
   - *Genesis (`policy_seq = 0`):* `CollectionId = H_col(raw_bytes(P_0))`
     uniquely commits to `GenesisPolicy`'s exact raw bytes (fixing its own
-    envelope, payload codec, and `policy_version`), and
+    envelope, payload codec and complete schema), and
     `P_0.genesis_cid_format` (requiring `hash_algorithm ==
     CollectionId.hash_algorithm`) pins the unique canonical `(cid_version,
     hash_algorithm)` for `Cid(P_0)`. `GenesisPolicy` requires no
     `PolicyEndorsement` because `CollectionId` self-certifies it.
   - *Successors (`policy_seq = k >= 1`):* `P_{k-1}.next_policy_format`
-    deterministically pins the exact `(cid_version, hash_algorithm,
-    envelope_version, payload_codec_version, serialization_codec,
-    policy_version)` (always with `compression = none`, `encryption = none`)
-    used to encode `P_k` and compute `policy_cid = Cid(P_k)`, overriding
-    every steward host's local writer defaults. Consequently, two steward
-    groups endorsing the same logical governance decision at `policy_seq = k`
+    encodes `(cid_version, hash_algorithm, envelope_version,
+    payload_codec_version, serialization_codec)` followed by the complete
+    `(namespace_uuid, entity_type, policy_version)` prefix, even when the
+    scheduled codec is unknown. Compression and encryption are always
+    `none`, not fields in the pin. This fixes how to encode `P_k` and
+    compute `policy_cid = Cid(P_k)` regardless of local writer defaults.
+    Two steward groups endorsing the same decision at `policy_seq = k`
     — whether via different quorum subsets (`A+B` vs. `A+C`) or on hosts with
     different default writer hashes (`H1` vs. `H2`) — produce byte-for-byte
     identical raw objects and the **exact same `policy_cid`**, keeping
@@ -813,16 +816,11 @@ Tier 2: SignedHead (mutable protocol record in LocalStore metadata)
     rather than proactively retired, moving off `GenesisPolicy`'s broken
     hash requires migrating to a fresh `GenesisPolicy` / new `CollectionId`
     under `H2`, matching ADR 0009's broken-hash rule.)*
-  - *Pre-classification canonical rejection & epoch-pinned `head_hash`:*
-    Validators check every `PolicyRecord`, `PolicyEndorsement`, and
-    `SignedHead` against the mandated `PolicyFormatSpec` **before** any
-    divergence or fork classification, hard-rejecting non-canonical
-    identifiers or encodings (`PolicyRejection::NonCanonicalFormat` /
-    `MalformedResponse`), while un-upgraded hosts that do not recognize a
-    scheduled `next_policy_format` report `PolicyRejection::UnsupportedFormat`
-    (unverifiable per
-    [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)) rather
-    than misclassifying it as a fork. `SignedHead`'s canonical body hash
+  - *Canonical policy identity and epoch-pinned `head_hash`:* Compare only
+    fully verified policies for a fork. Each `PolicyEndorsement` and
+    `SignedHead` must name the canonical `policy_cid` for its epoch. A
+    host can still verify heads for `P_k` even if it cannot decode the
+    format scheduled for `P_{k+1}`. `SignedHead`'s canonical body hash
     (`head_hash` and `prev_head_hash`) likewise uses the active epoch's
     canonical `hash_algorithm` (`P_0.genesis_cid_format.hash_algorithm` at
     `policy_seq = 0`; `P_{k-1}.next_policy_format.hash_algorithm` at
@@ -880,30 +878,52 @@ Implementations must apply the following pure, deterministic validation order
 
 1. **`PolicyRecord` + `PolicyEndorsement` chain validation (always runs before
    head evaluation):**
-   - Verify every `PolicyRecord` `P'_i` (`i = 0..=m`) for syntactic/size
-     bounds, canonical uncompressed unencrypted encoding (`encryption = none`,
-     `compression = none`), sorted distinct `governance_keys` and
-     `publisher_keys`, valid thresholds, `min_head_seq >= 1`, and strict `+1`
-     `policy_seq` progression (`0..=m`):
-     - At `i == 0`: verify `H_col(raw_bytes(P'_0)) == collection_id`,
-       `links == []`, `prev_policy_cid == None`, and
-       `P'_0.genesis_cid_format.hash_algorithm == collection_id.hash_algorithm`;
-       compute canonical `Cid(P'_0)` strictly using `P'_0.genesis_cid_format`.
-     - At every `i >= 1`: verify `P'_{i-1}.next_policy_format` is supported
-       (if unrecognized by an un-upgraded host, stop and return
-       `PolicyRejection::UnsupportedFormat` per
-       [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md) —
-       never classify as a fork). Verify that `P'_i`'s actual outer
-       `envelope_version`, `payload_codec_version`, `serialization_codec`,
-       `compression == none`, `encryption == none`, and `policy_version`
-       match `P'_{i-1}.next_policy_format` **and** that
-       `PolicyEndorsement.policy_cid` (and `Cid(P'_i)`) uses the exact
-       `(cid_version, hash_algorithm)` from `P'_{i-1}.next_policy_format` over
-       `raw_bytes(P'_i)`. **Hard-reject any non-canonical encoding or policy
-       CID (`PolicyRejection::NonCanonicalFormat` / `MalformedResponse`)
-       before fork classification.** Verify `P'_i.prev_policy_cid ==
-       Some(Cid(P'_{i-1}))` with `links == [Cid(P'_{i-1})]` plus an
-       accompanying `PolicyEndorsement` carrying
+   - Follow the [draft policy verification order](../../spec/formats/draft-namespaced-policy-record-v0.md#verification-order)
+     for `P'_0` through `P'_m`, including across pages. Stop on any failure
+     **before fork classification**. The following rules apply at every step:
+     - Raw size or digest failures are `Peer` faults.
+     - Only serialization `0x82` is supported for draft policies. At the
+       codec check, an unsupported serialization is `UnsupportedFormat`
+       (`PolicyGap`), even under a supported pin. For retired `0x81` the
+       field is `SerializationCodec` and the reason is `Unknown`. Never
+       guess the layout or fall back to another decoder.
+     - In either schema prefix, truncation, an invalid name or length, a
+       zero version, a non-minimal integer or overflow is `MalformedEncoding`
+       (`Protocol`). Report the full triple for `UnsupportedSchema`.
+     - When decoding the fields, enforce bounds, canonical uncompressed
+       and unencrypted encoding, sorted distinct `governance_keys` and
+       `publisher_keys`, valid thresholds and `min_head_seq >= 1`. Check
+       `next_policy_format` syntax and draft restrictions, rejecting `0x00`
+       and `0xFF` in the five identifiers. A well-formed unknown schedule
+       does not prevent acceptance of the current policy.
+   - *Genesis (`i == 0`):* Verify `H_col(raw_bytes(P'_0)) == collection_id`
+     **before parsing**. Check the envelope and codec, then the schema.
+     The draft supports `policy-record` v1 in the core draft namespace.
+     For an unknown well-formed triple, return `UnsupportedSchema`
+     (`PolicyGap`) without reading the fields. Require `policy_seq == 0`,
+     `links == []`, `prev_policy_cid == None`, a supported CID version and
+     `P'_0.genesis_cid_format.hash_algorithm == collection_id.hash_algorithm`.
+     Compute `Cid(P'_0)` over the original bytes using `genesis_cid_format`.
+   - *Each successor (`i >= 1`):*
+     - **Before inspecting the successor, its certificate or any competing
+       candidate**, check support for all five identifiers and the full
+       schema in `P'_{i-1}.next_policy_format`. An unsupported identifier
+       gives `UnsupportedFormat`; an unknown scheduled triple gives
+       `UnsupportedSchema`. Both are `PolicyGap`, never a peer penalty or
+       a fork.
+     - Check the `PolicyEndorsement` version, `collection_id`, `policy_seq`
+       (exactly the previous sequence plus one) and `policy_cid`'s pinned
+       `(cid_version, hash_algorithm)` (`NonCanonicalFormat` on mismatch).
+       Verify the exact raw bytes of `P'_i` against that CID **before parsing**.
+     - Require the pinned `envelope_version`, `payload_codec_version` and
+       `serialization_codec`, with no compression or encryption. A violation
+       of the supported outer pin is `NonCanonicalFormat`. Compare the full
+       `(namespace_uuid, entity_type, policy_version)` **before reading the
+       fields**. A well-formed mismatch is `NonCanonicalSchema` with both
+       triples, even if the actual version is unknown. Both violations are
+       `Protocol` errors.
+     - Verify `policy_seq == i`, `collection_id`, `P'_i.prev_policy_cid ==
+       Some(Cid(P'_{i-1}))` and `links == [Cid(P'_{i-1})]`. Require
        `>= P'_{i-1}.governance_threshold` distinct valid signatures from
        `P'_{i-1}.governance_keys` over `("collective.policy.v1",
        collection_id, i, Cid(P'_i))`.
@@ -975,9 +995,9 @@ Implementations must apply the following pure, deterministic validation order
      `PolicyEquivocationProof` or `GovernanceForkConflict`.
    - Verify syntactic/size bounds, `head.collection_id`, `head.policy_seq >=
      local.accepted_policy_seq`, `head.policy_cid ==
-     local.accepted_policy_cid` (the canonical `Cid(PolicyRecord)` computed
-     under the epoch's mandated `PolicyFormatSpec` — rejecting non-canonical
-     policy CIDs as `MalformedResponse`), `head.seq >= policy.min_head_seq`
+     local.accepted_policy_cid` (the canonical `Cid(PolicyRecord)` verified
+     above; reject non-canonical policy CIDs as `MalformedResponse`),
+     `head.seq >= policy.min_head_seq`
      (with `min_head_seq >= 1`), and `>= policy.publisher_threshold` distinct
      valid publisher signatures from `policy.publisher_keys` over the
      canonical head body.
@@ -1055,10 +1075,10 @@ Implementations must apply the following pure, deterministic validation order
    ensuring late-arriving proof still quarantines offending keys and freezes
    compromised epochs or forked governance chains. For
    `PolicyEquivocationProof` and `GovernanceForkConflict`, direct verification
-   must first confirm that both competing `PolicyRecord` objects and their
-   endorsed `policy_cid` values conform strictly to
-   `P_{d-1}.next_policy_format` (rejecting non-canonical hash or codec
-   variants before accepting any governance conflict proof).
+   must check support for `P_{d-1}.next_policy_format` before inspecting
+   either candidate or certificate. Verify both competing `PolicyRecord`
+   objects and their endorsed `policy_cid` values against that entire pin,
+   including the schema, before accepting any governance conflict proof.
 4. **Safe resolution of `ConcurrentHeadConflict` over the complete retained
    candidate set `H = {h_1, ..., h_k}` (`k >= 2`, never duplicate parents,
    never silent tip, membership, or metadata loss):**
@@ -1171,7 +1191,7 @@ Implementations must apply the following pure, deterministic validation order
 | **Publisher disjoint-quorum concurrent conflict** (disjoint authorized publisher quorums sign different heads at the same `(policy_seq, seq)` while partitioned) | Two or more validly signed `SignedHead`s for `(collection_id, policy_seq, seq)` with distinct `head_hash`es and **pairwise-disjoint** accumulated authorized publisher signer sets (`S_a ∩ S_b == ∅`; possible for any `2 * publisher_threshold <= publisher_keys.len()`, including `1-of-N` and `2-of-4`) | **Fork alert (`ConcurrentHeadConflict`), never silent overwrite.** Retain the complete verified candidate set `H = {h_1, ..., h_k}` (full canonical head bodies plus accumulated signatures) in `LocalStore` metadata — preserving every candidate's full verified canonical body (`target_cid`, `prev_head_hash`, `history_index`, `issued_at`, `valid_until`) across `Superseded` until auditing completes (escalating immediately to `EquivocationProof` if any later distinct or duplicate body introduces an overlapping signer), keep `active_readable_head` readable, and surface all candidates. | Authorized publisher quorum resolves the **complete retained set `H`** at `(policy_seq, seq + 1)`: (a) reconcile head metadata (`valid_until`, `issued_at`, `history_index`) over unchanged `target_cid` when `\|T\| == 1`; (b) reconcile **every** envelope roster in `E_set` and all metadata variants (writing a fresh single-parent `Bare(C_1)` commit if revoking or withholding history) when `\|U\| == 1, \|T\| >= 2`; or (c) cover **every** distinct commit tip `C ∈ U` (direct distinct-parent merge or bounded offline staged merges when `\|M\| > max_commit_parents`) + reconcile **every** roster and metadata variant when `\|U\| >= 2`. Readers raise `CONFLICT RESOLUTION WARNING` whenever any tip, roster, or metadata reconciliation is omitted or cannot be verified (including metadata-only and mixed envelope-and-metadata conflicts). |
 | **Governance equivocation or fork** (stewards endorse two genuinely distinct canonical `PolicyRecord` bodies at the same `policy_seq = d` from shared parent `P_{d-1}`) | Two validly endorsed `PolicyRecord` chains rooted at `collection_id` — both strictly satisfying `P_{d-1}.next_policy_format` (non-canonical hash/codec variants are rejected before fork classification) — diverge at first index `d >= 1` (`Cid(P'_d) != Cid(P_d)` with shared `P_{d-1}`; equivalent `PolicyEndorsement`s for the same `policy_cid` merge signatures and never diverge): overlapping accumulated governance signers (`G_a ∩ G_b != ∅`) -> `PolicyEquivocationProof` (guaranteed for `2 * governance_threshold > governance_keys.len()`); pairwise-disjoint (`G_a ∩ G_b == ∅`) -> `GovernanceForkConflict` (covering default `1-of-2` and `2-of-4`) | **Critical security alert (`GovernanceEquivocationDetected` / `GovernanceForkDetected`).** Persist bounded conflict record in `LocalStore`; **hard-freeze all automatic policy AND head advancement** (competing policy branches can never silently take over even at higher `policy_seq`); quarantine overlapping governance keys if any; keep `active_readable_head` readable; gossip strictly inside collection scope. | Strictly **trusted out-of-band recovery**: operator either explicitly pins the steward-confirmed genuine `PolicyRecord` branch (`collective collection trust-policy <CollectionId> --policy-cid <Cid>`) to unfreeze along that chain and permanently reject rival branches, or migrates to a fresh `GenesisPolicy` (new `CollectionId`) starting from the last verified immutable edition (`C_i`/`R_i`). |
 | **Unavailable, malformed, or sequence-exhausting `target_cid` DoS** (validly signed head points to missing/faulty object, or compromised publisher jumps to `seq = u64::MAX`) | `SignedHead` signature passes, but fetching/verifying `target_cid` fails (`UnavailableFromPeers`, `InvalidEnvelope`, `DowngradeBlocked`, etc.), or `seq == u64::MAX` blocks further advancement in `policy_seq` | **Two-stage head separation:** update `latest_verified_head` (keeping rollback protection intact) while holding `active_readable_head` at the last verified readable edition so offline reads never break. Post-CID writer faults never penalize honest serving peers ([ADR 0009](./0009-self-describing-cids-and-composable-codecs.md)). | Wait for objects to propagate, publisher emits corrected `SignedHead(policy_seq, seq + 1)`, or — if a compromised publisher jumped to `seq = u64::MAX` — stewards endorse `PolicyRecord(policy_seq + 1, min_head_seq = 1)` and publish `SignedHead(policy_seq + 1, seq = 1)`. |
-| **Forged or malformed `SignedHead` / `PolicyRecord` / `PolicyEndorsement` frame** | Invalid signature, unauthorized key, non-canonical encoding or `PolicyFormatSpec` violation (compressed `PolicyRecord`, unsorted keys, or wrong policy CID hash algorithm / codec version for the epoch), skipped `policy_seq`, or oversized frame | **Hard-reject immediately** as `MalformedResponse` (provable peer violation incurring local penalty per [ADR 0012](./0012-threat-model-and-privacy-goals.md); unrecognized scheduled `next_policy_format` on un-upgraded hosts is reported as `UnsupportedFormat`, never penalized as malformed or classified as a fork). | Try next diverse peer. |
+| **Forged or malformed `SignedHead` / `PolicyRecord` / `PolicyEndorsement` frame** | Invalid signature, unauthorized key, non-canonical encoding, violation of a supported format or schema pin, skipped `policy_seq`, or oversized frame | **Hard-reject immediately** as `MalformedResponse` (provable peer violation incurring local penalty per [ADR 0012](./0012-threat-model-and-privacy-goals.md)). `UnsupportedFormat` and `UnsupportedSchema` instead indicate a `PolicyGap`, never a malformed response, peer penalty or fork. | Try next diverse peer. |
 
 ### Offline lifecycle: staged drafts, local commits, and published heads
 
@@ -1500,9 +1520,12 @@ formats ([ADR 0002](./0002-immutable-content-addressed-merkle-dags.md),
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md)).
 `Commit`, `HistoryIndex`, and `PolicyRecord` are ordinary stored objects.
 [ADR 0016](./0016-application-entity-schemas.md) replaces the planned
-registered one-byte entity types with namespace-qualified names. New
-serializations need new CIDs and matching signing transcripts; existing
-draft bytes and signatures keep their original interpretation.
+registered one-byte entity types with namespace-qualified names. Rebuild
+draft data written with retired serialization `0x81` from the original
+inputs. Never convert it on read.
+Changing the stored bytes changes their CIDs and, for genesis, the
+`CollectionId`. Sign the new identifiers rather than reusing signatures.
+Other identifier registries and detached record formats are unchanged.
 `PolicyEndorsement` and `SignedHead` are bounded protocol records stored in
 `LocalStore` metadata (`collection.policies` and `collection.heads`). The
 amendment to [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md)
