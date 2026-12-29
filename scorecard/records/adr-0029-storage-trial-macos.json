@@ -1,0 +1,2314 @@
+{
+  "adr": "0029",
+  "amends": "ADR 0025",
+  "analysis_seed": 334,
+  "bootstrap_resamples": 10000,
+  "build": {
+    "cargo_lock_sha256": "ddcd35127a434302e9899fcb99bb8b5bd38a94c94132a0a642cd3431b44906e3",
+    "commands_summary": [
+      "collective-storage-trial safety 1",
+      "collective-storage-trial run 1 <blog|small|media> <1..=30> <import|read|edit|release_gc> warm (360 blocks)",
+      "collective-storage-trial analyze --provisional-macos"
+    ],
+    "git_commit": "7581695239753b807a83f9d3ea39fd25ea6824d1",
+    "libsodium_version": [1, 0, 23],
+    "redb_version": [2, 6, 4],
+    "release": true,
+    "rusqlite_version": [0, 44, 0],
+    "rustc_version": [1, 100, 0],
+    "sqlite_version": [3, 55, 0]
+  },
+  "cold_blocks_completed": 0,
+  "default_scorecard": {
+    "full_adr": {
+      "all_invariants_passed": true,
+      "compare_sha256": "a51505c85f4a69471b7fc53ea1166b5dff2b3f25a4e230a9faa73f901302bc6c",
+      "invariant_checks": 18,
+      "metric_rows": 219,
+      "passed": true,
+      "seed_set_id": "full-adr-v1",
+      "seeds": [
+        10000,
+        10001,
+        10002,
+        10003,
+        10004,
+        10005,
+        10006,
+        10007,
+        10008,
+        10009,
+        10010,
+        10011,
+        10012,
+        10013,
+        10014,
+        10015,
+        10016,
+        10017,
+        10018,
+        10019
+      ]
+    },
+    "holdout": {
+      "all_invariants_passed": true,
+      "compare_sha256": "5578504fdae38734eca4225def31e23a2bc2920a2af1add3fe234d9481b34de5",
+      "invariant_checks": 15,
+      "metric_rows": 132,
+      "passed": true,
+      "seed_set_id": "holdout-v1",
+      "seeds": [
+        90000,
+        90001,
+        90002,
+        90003,
+        90004,
+        90005,
+        90006,
+        90007,
+        90008,
+        90009,
+        90010,
+        90011,
+        90012,
+        90013,
+        90014,
+        90015,
+        90016,
+        90017,
+        90018,
+        90019
+      ]
+    },
+    "holdout_unseen": {
+      "all_invariants_passed": true,
+      "output_sha256": "81436c5570f020d7f22b301eb71cc0439eaaad91aed23bbfd5a97dbe55e99279",
+      "scenario_profile_pairs": 15,
+      "scenarios": 5,
+      "seed_set_id": "holdout-unseen-issue-340",
+      "seeds": [
+        91000,
+        91001,
+        91002,
+        91003,
+        91004,
+        91005,
+        91006,
+        91007,
+        91008,
+        91009,
+        91010,
+        91011,
+        91012,
+        91013,
+        91014,
+        91015,
+        91016,
+        91017,
+        91018,
+        91019
+      ]
+    },
+    "pr_smoke": {
+      "all_invariants_passed": true,
+      "compare_sha256": "c2179d5d23756a5f7a9c25feb342b74005f2cb81a0c5a46eabee4dc4800969be",
+      "invariant_checks": 4,
+      "metric_rows": 38,
+      "passed": true,
+      "seed_set_id": "pr-smoke-v1",
+      "seeds": [1000, 1001, 1002, 1003, 1004]
+    }
+  },
+  "host": {
+    "architecture": "aarch64",
+    "cores": 18,
+    "filesystem_block_bytes": 4096,
+    "machine": 1,
+    "mount_flags": 76583040,
+    "os_version": [25, 6, 0],
+    "platform": "macos_apfs",
+    "ram_bytes": 137438953472,
+    "ssd_bytes": 3996276899840,
+    "starting_free_bytes": 1446927339520
+  },
+  "issue": "#340",
+  "limitations": [
+    "Cold-cache eviction on macOS (/usr/sbin/purge) and kernel-level fs_usage F_FULLFSYNC tracing require elevated privileges not granted in this unprivileged session (cold_blocks_completed = 0).",
+    "Linux/ext4 matched trials were not run on this macOS-only host and are deferred to a follow-up cross-platform validation gate.",
+    "hardware_power_loss_tested is false for all three candidates; synthetic VFS/file fault injection and process kills test restart and lock release, not physical drive power loss.",
+    "Windows/NTFS is outside ADR 0025/0026 and collective-storage-trial today and is deferred to a future platform milestone."
+  ],
+  "limits": {"cache_bytes": 67108864, "disk_bytes": 1073741824, "logical_bytes": 536870912, "phase_ns": 120000000000, "rss_bytes": 536870912},
+  "official_analysis": {
+    "failure_count": 0,
+    "not_vetoed": ["sqlite", "redb", "files"],
+    "raw_companion_report_sha256": "1ab93aea9b58641b35fdd416af2464015322b42a574e0834378cf078a1cef674",
+    "scope": "provisional_macos_apfs",
+    "verdict": {"outcome": "no_winner", "reason": "missing_evidence"}
+  },
+  "record_kind": "non_simulated_report",
+  "repetitions_count": 30,
+  "safety": [
+    {
+      "boundary": "sqlite_wal_frame_and_page_image_vfs_proxy",
+      "candidate": "sqlite",
+      "checks": {
+        "checkpoint_pages": {
+          "cases": 79,
+          "failures": []
+        },
+        "cold_images": {
+          "cases": 117,
+          "failures": []
+        },
+        "contention": {
+          "cases": 1,
+          "failures": []
+        },
+        "corrupt_records": {
+          "cases": 22,
+          "failures": []
+        },
+        "directory_sync_error": {
+          "cases": 1,
+          "failures": []
+        },
+        "file_size_limit": {
+          "cases": 1,
+          "failures": []
+        },
+        "flush_cuts": {
+          "cases": 116,
+          "failures": []
+        },
+        "independent_stores": {
+          "cases": 1,
+          "failures": []
+        },
+        "key_access": {
+          "cases": 4,
+          "failures": []
+        },
+        "process_kill": {
+          "cases": 10,
+          "failures": []
+        },
+        "recovery_cuts": {
+          "cases": 62,
+          "failures": []
+        },
+        "reservations": {
+          "cases": 7,
+          "failures": []
+        },
+        "rollback": {
+          "cases": 1,
+          "failures": []
+        },
+        "sync_error": {
+          "cases": 2,
+          "failures": []
+        },
+        "wal_frames": {
+          "cases": 168,
+          "failures": []
+        }
+      },
+      "complete": true,
+      "failures": [],
+      "flush_order_revisions": 5,
+      "hardware_power_loss_tested": false,
+      "input_sha256": "dcd59bdb6e4a900ead8b266bf95c8d85c2c2d0bd9cb8ca9b548725f2bd0e7097"
+    },
+    {
+      "boundary": "redb_storage_backend",
+      "candidate": "redb",
+      "checks": {
+        "cold_images": {
+          "cases": 215,
+          "failures": []
+        },
+        "contention": {
+          "cases": 1,
+          "failures": []
+        },
+        "corrupt_records": {
+          "cases": 22,
+          "failures": []
+        },
+        "directory_sync_error": {
+          "cases": 1,
+          "failures": []
+        },
+        "flush_cuts": {
+          "cases": 280,
+          "failures": []
+        },
+        "full_disk": {
+          "cases": 1,
+          "failures": []
+        },
+        "independent_stores": {
+          "cases": 1,
+          "failures": []
+        },
+        "key_access": {
+          "cases": 4,
+          "failures": []
+        },
+        "lost_write": {
+          "cases": 1,
+          "failures": []
+        },
+        "process_kill": {
+          "cases": 9,
+          "failures": []
+        },
+        "recovery_cuts": {
+          "cases": 88,
+          "failures": []
+        },
+        "reordered_writes": {
+          "cases": 1,
+          "failures": []
+        },
+        "reservations": {
+          "cases": 7,
+          "failures": []
+        },
+        "rollback": {
+          "cases": 1,
+          "failures": []
+        },
+        "short_write": {
+          "cases": 1,
+          "failures": []
+        },
+        "sync_error": {
+          "cases": 2,
+          "failures": []
+        },
+        "torn_write": {
+          "cases": 1,
+          "failures": []
+        }
+      },
+      "complete": true,
+      "failures": [],
+      "flush_order_revisions": 5,
+      "hardware_power_loss_tested": false,
+      "input_sha256": "dcd59bdb6e4a900ead8b266bf95c8d85c2c2d0bd9cb8ca9b548725f2bd0e7097"
+    },
+    {
+      "boundary": "file_io_and_sqlite_wal_frame_and_page_image_vfs_proxy",
+      "candidate": "files",
+      "checks": {
+        "checkpoint_pages": {
+          "cases": 47,
+          "failures": []
+        },
+        "cold_images": {
+          "cases": 176,
+          "failures": []
+        },
+        "contention": {
+          "cases": 1,
+          "failures": []
+        },
+        "corrupt_records": {
+          "cases": 22,
+          "failures": []
+        },
+        "directory_sync_error": {
+          "cases": 1,
+          "failures": []
+        },
+        "file_size_limit": {
+          "cases": 1,
+          "failures": []
+        },
+        "flush_cuts": {
+          "cases": 162,
+          "failures": []
+        },
+        "full_disk": {
+          "cases": 1,
+          "failures": []
+        },
+        "independent_stores": {
+          "cases": 1,
+          "failures": []
+        },
+        "key_access": {
+          "cases": 4,
+          "failures": []
+        },
+        "lost_write": {
+          "cases": 1,
+          "failures": []
+        },
+        "process_kill": {
+          "cases": 12,
+          "failures": []
+        },
+        "recovery_cuts": {
+          "cases": 102,
+          "failures": []
+        },
+        "reordered_writes": {
+          "cases": 1,
+          "failures": []
+        },
+        "reservations": {
+          "cases": 7,
+          "failures": []
+        },
+        "rollback": {
+          "cases": 1,
+          "failures": []
+        },
+        "short_write": {
+          "cases": 1,
+          "failures": []
+        },
+        "sync_error": {
+          "cases": 3,
+          "failures": []
+        },
+        "torn_write": {
+          "cases": 1,
+          "failures": []
+        },
+        "wal_frames": {
+          "cases": 104,
+          "failures": []
+        }
+      },
+      "complete": true,
+      "failures": [],
+      "flush_order_revisions": 5,
+      "hardware_power_loss_tested": false,
+      "input_sha256": "dcd59bdb6e4a900ead8b266bf95c8d85c2c2d0bd9cb8ca9b548725f2bd0e7097"
+    }
+  ],
+  "schema_version": 1,
+  "scope": "Provisional macOS/APFS storage trial (ADR 0029 amending ADR 0025). Covers complete synthetic safety veto suite (3 candidates, 0 failures), 30 matched warm repetitions across all 3 workloads and 4 phases (360 blocks, 2,160 runs, 0 failures) with per-process APFS device I/O counters, and ADR 0008 Smoke/Full/Holdout/unseen-Holdout scorecard checks. Cold-cache eviction (/usr/sbin/purge), kernel fs_usage barrier trace, Linux/ext4 matched trials, physical power-loss hardware tests, and Windows/NTFS support remain unexecuted/deferred.",
+  "warm_blocks_completed": 360,
+  "warm_paired_diagnostic": {
+    "comparisons": [
+      {
+        "candidate": "sqlite",
+        "rival": "redb",
+        "warm_blog_p95_save": {
+          "ci95_ns": [1380875, 2891416],
+          "median_reduction_ns": 2230125,
+          "median_reduction_percent": 15.912070162189256,
+          "qualifies": false,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.0609626770019531e-05, "w_minus": 37.0, "w_plus": 428.0}
+        },
+        "warm_guarded_regression_count": 20,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 13.010522700306002, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 11.362532892656864, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 13.873573535068598, "metric": "cpu_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 100.0, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 10.046625222024867, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 17.61926611193095, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "small", "median_percent": 13.493383869873878, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "small", "median_percent": 14.465951920806624, "metric": "cpu_ns", "phase": "read"},
+          {"case": "small", "median_percent": 100.0, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 86.84210526315789, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 19.537527715242728, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "media", "median_percent": 22.98793488566225, "metric": "cpu_ns", "phase": "import"},
+          {"case": "media", "median_percent": 56.63101742186499, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "media", "median_percent": 46.40728098464303, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "media", "median_percent": 46.50361690571705, "metric": "cpu_ns", "phase": "read"},
+          {"case": "media", "median_percent": 31.398774082755683, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 42.99107825392207, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 16.862003979747758, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "media", "median_percent": 18.50674063084564, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "media", "median_percent": 71.65032679738562, "metric": "device_write_bytes", "phase": "release_gc"}
+        ]
+      },
+      {
+        "candidate": "sqlite",
+        "rival": "files",
+        "warm_blog_p95_save": {
+          "ci95_ns": [17457875, 18748125],
+          "median_reduction_ns": 17764375,
+          "median_reduction_percent": 62.47056360103083,
+          "qualifies": true,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.862645149230957e-09, "w_minus": 0.0, "w_plus": 465.0}
+        },
+        "warm_guarded_regression_count": 31,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 10.650887573964496, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 10.918544194107453, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 13.380281690140846, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 10.409356725146198, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 20.776699029126213, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 58.643892339544514, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 20.53231939163498, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 319.7452229299363, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 51.33960897900072, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 14.106402579456471, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 14.376370139610016, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 50.974729241877256, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 41.888779203685424, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 28.23332925984765, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 39.935379644588046, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 160.32504780114724, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 24.252264335807297, "metric": "cpu_ns", "phase": "import"},
+          {"case": "media", "median_percent": 10.779750381019072, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 109.05294805411725, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 108.692746932329, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 51.081570195213, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "media", "median_percent": 44.12894537082872, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "media", "median_percent": 44.156274710945766, "metric": "cpu_ns", "phase": "read"},
+          {"case": "media", "median_percent": 10.616772306192102, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "media", "median_percent": 23.89650918140183, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 10.603901127987946, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 132.42130338608135, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 21.991765682661338, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "media", "median_percent": 24.72206786945253, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "media", "median_percent": 10.548694067625025, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 18078.980891719744, "metric": "device_write_bytes", "phase": "release_gc"}
+        ]
+      },
+      {
+        "candidate": "redb",
+        "rival": "sqlite",
+        "warm_blog_p95_save": {
+          "ci95_ns": [-3029833, -1514708],
+          "median_reduction_ns": -2263041,
+          "median_reduction_percent": -22.80382608515665,
+          "qualifies": false,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.0609626770019531e-05, "w_minus": 428.0, "w_plus": 37.0}
+        },
+        "warm_guarded_regression_count": 26,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 29.961975434138076, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "blog", "median_percent": 52.744886975242196, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 81.71875, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 107.29813664596273, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 52.18783351120597, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 262.30529595015577, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 18.923132241310427, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 58.57820808282469, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 40.08032128514056, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 16.445623342175065, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 75.73553184610411, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 68.31531544213881, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 37.66536964980545, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 114.49487554904832, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 31.05263157894737, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 32.81585860998328, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 84.0113337381097, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 26.366740203692206, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 33.765632237146825, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 42.7540333993773, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 36.30499884819166, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 48.22653627207707, "metric": "peak_disk_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 89.28304812220053, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "media", "median_percent": null, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "media", "median_percent": 91.53483903977279, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 91.72007097380232, "metric": "peak_disk_bytes", "phase": "release_gc"}
+        ]
+      },
+      {
+        "candidate": "redb",
+        "rival": "files",
+        "warm_blog_p95_save": {
+          "ci95_ns": [14471084, 16276917],
+          "median_reduction_ns": 15816709,
+          "median_reduction_percent": 53.63883459524365,
+          "qualifies": true,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.862645149230957e-09, "w_minus": 0.0, "w_plus": 465.0}
+        },
+        "warm_guarded_regression_count": 27,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 68.6087990487515, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 101.55979202772964, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 135.03521126760563, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "blog", "median_percent": 68.27830188679245, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 113.78676470588235, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 69.98087954110899, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 178.95962732919256, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 67.36441484300666, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 804.9689440993789, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 100.58651026392963, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "small", "median_percent": 100.54151624548736, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 94.83766233766234, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 39.936453623365516, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 91.06506960181288, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 37.57225433526011, "metric": "device_write_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 12.847021995222011, "metric": "peak_rss_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 100.20195271573257, "metric": "peak_disk_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 100.34473332523388, "metric": "device_write_bytes", "phase": "import"},
+          {"case": "media", "median_percent": 12.398175301401109, "metric": "peak_rss_bytes", "phase": "read"},
+          {"case": "media", "median_percent": 100.30232134175985, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "media", "median_percent": null, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "media", "median_percent": 13.059564952226062, "metric": "peak_rss_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 96.48549637945071, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 114.17730134422324, "metric": "device_write_bytes", "phase": "edit"},
+          {"case": "media", "median_percent": 13.835128350473722, "metric": "peak_rss_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 96.9961042724219, "metric": "peak_disk_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 10584.563758389262, "metric": "device_write_bytes", "phase": "release_gc"}
+        ]
+      },
+      {
+        "candidate": "files",
+        "rival": "sqlite",
+        "warm_blog_p95_save": {
+          "ci95_ns": [-19220792, -17463875],
+          "median_reduction_ns": -17911458,
+          "median_reduction_percent": -170.66943454822135,
+          "qualifies": false,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.862645149230957e-09, "w_minus": 465.0, "w_plus": 0.0}
+        },
+        "warm_guarded_regression_count": 29,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 2596.326624859929, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "blog", "median_percent": 548.935364097901, "metric": "cpu_ns", "phase": "import"},
+          {"case": "blog", "median_percent": 63.50685464268352, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 64.7572659661611, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 66.24202712258811, "metric": "cpu_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 69.47040498442368, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 166.4575053483796, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 275.6860255282584, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 155.77123349606546, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 27.76294714361986, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 137.85641157938161, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 144.7117096701091, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 12.725546058879392, "metric": "peak_disk_bytes", "phase": "release_gc"},
+          {"case": "small", "median_percent": 5692.402396215716, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "small", "median_percent": 859.1080292499038, "metric": "cpu_ns", "phase": "import"},
+          {"case": "small", "median_percent": 98.67082791504117, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "small", "median_percent": 117.27559939671384, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "small", "median_percent": 87.35220669060696, "metric": "cpu_ns", "phase": "read"},
+          {"case": "small", "median_percent": 72.17162517708965, "metric": "peak_disk_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 135.34092793438734, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 199.62762595945514, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 80.8070372677413, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 53.06410618469359, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "small", "median_percent": 129.63280603847414, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "small", "median_percent": 97.47436020320139, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "small", "median_percent": 56.25, "metric": "peak_disk_bytes", "phase": "release_gc"},
+          {"case": "media", "median_percent": 29.969040838513713, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "media", "median_percent": 34.87120261459098, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 58.46487100767406, "metric": "elapsed_ns", "phase": "edit"}
+        ]
+      },
+      {
+        "candidate": "files",
+        "rival": "redb",
+        "warm_blog_p95_save": {
+          "ci95_ns": [-16351084, -14776083],
+          "median_reduction_ns": -15891209,
+          "median_reduction_percent": -121.11820653178107,
+          "qualifies": false,
+          "wilcoxon": {"method": "exact", "nonzero_pairs": 30, "p_two_sided": 1.862645149230957e-09, "w_minus": 465.0, "w_plus": 0.0}
+        },
+        "warm_guarded_regression_count": 27,
+        "warm_guarded_regressions": [
+          {"case": "blog", "median_percent": 1971.8674393247172, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "blog", "median_percent": 576.822191272052, "metric": "cpu_ns", "phase": "import"},
+          {"case": "blog", "median_percent": 85.53286742514055, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 84.92615930708487, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 89.87923181829878, "metric": "cpu_ns", "phase": "read"},
+          {"case": "blog", "median_percent": 100.0, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "blog", "median_percent": 115.69777016377735, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 135.5866872203059, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 133.08093445970292, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "blog", "median_percent": 10.523917995444192, "metric": "peak_disk_bytes", "phase": "edit"},
+          {"case": "blog", "median_percent": 41.70836451881086, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "blog", "median_percent": 157.65486344447316, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "small", "median_percent": 5339.736280189382, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "small", "median_percent": 838.1578014070067, "metric": "cpu_ns", "phase": "import"},
+          {"case": "small", "median_percent": 132.61670737664875, "metric": "read_p95_ns", "phase": "read"},
+          {"case": "small", "median_percent": 141.46315505052948, "metric": "elapsed_ns", "phase": "read"},
+          {"case": "small", "median_percent": 110.96372571219723, "metric": "cpu_ns", "phase": "read"},
+          {"case": "small", "median_percent": 100.0, "metric": "device_write_bytes", "phase": "read"},
+          {"case": "small", "median_percent": 133.68955649832373, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 134.95862071931634, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 89.51806715240674, "metric": "cpu_ns", "phase": "edit"},
+          {"case": "small", "median_percent": 122.15344816279483, "metric": "elapsed_ns", "phase": "release_gc"},
+          {"case": "small", "median_percent": 110.94457121906106, "metric": "cpu_ns", "phase": "release_gc"},
+          {"case": "media", "median_percent": 54.75557877070068, "metric": "elapsed_ns", "phase": "import"},
+          {"case": "media", "median_percent": 74.8229349029197, "metric": "save_p95_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 70.0420035217085, "metric": "elapsed_ns", "phase": "edit"},
+          {"case": "media", "median_percent": 14.224259780484507, "metric": "cpu_ns", "phase": "edit"}
+        ]
+      }
+    ],
+    "note": "Computed by the frozen collective-storage-trial binary's stats::primary (ChaCha20Rng seed 334, 10,000 resamples, exact two-sided Wilcoxon) and stats::change over the 12 complete 30-seed warm conditions only. Adding cold-cache runs can only add guarded regressions and cannot convert this result into a speed winner under ADR 0025.",
+    "verdict": {"outcome": "no_winner", "reason": "inconclusive_gain"}
+  },
+  "warm_summaries": [
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 9575000, "p25": 9159000, "p75": 9825000, "p95": 10751000, "worst": 11636000, "worst_seed": 10},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 2605056, "p25": 2596864, "p75": 2613248, "p95": 2621440, "worst": 2621440, "worst_seed": 16},
+        "elapsed_ns": {"median": 25274291, "p25": 24594042, "p75": 27084583, "p95": 33527542, "worst": 37721292, "worst_seed": 10},
+        "peak_disk_bytes": {"median": 2588672, "p25": 2580480, "p75": 2596864, "p95": 2605056, "worst": 2605056, "worst_seed": 16},
+        "peak_rss_bytes": {"median": 14712832, "p25": 14696448, "p75": 14745600, "p95": 14827520, "worst": 14876672, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 11288375, "p25": 10756834, "p75": 12703084, "p95": 16610459, "worst": 19175042, "worst_seed": 10},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 18149666, "p25": 17360584, "p75": 19572750, "p95": 27167542, "worst": 30097000, "worst_seed": 10}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 26335000, "p25": 23308000, "p75": 27823000, "p95": 29334000, "worst": 32702000, "worst_seed": 6},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 12288, "worst": 40960, "worst_seed": 15},
+        "device_write_bytes": {"median": 2637824, "p25": 2629632, "p75": 2646016, "p95": 2654208, "worst": 2654208, "worst_seed": 1},
+        "elapsed_ns": {"median": 43366875, "p25": 42321834, "p75": 45455333, "p95": 52554542, "worst": 61362041, "worst_seed": 6},
+        "peak_disk_bytes": {"median": 2621440, "p25": 2613248, "p75": 2629632, "p95": 2637824, "worst": 2637824, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 15237120, "p25": 15204352, "p75": 15269888, "p95": 15319040, "worst": 15368192, "worst_seed": 21},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 11666041, "p25": 11119292, "p75": 12172042, "p95": 16486917, "worst": 19439875, "worst_seed": 6},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 18713167, "p25": 18125793, "p75": 19820916, "p95": 30199084, "worst": 32560042, "worst_seed": 6}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 16603000, "median_percent": 174.09416581371545},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 32768, "median_percent": 1.2578616352201257},
+        "elapsed_ns": {"median_delta": 17949458, "median_percent": 70.11050491360582},
+        "peak_disk_bytes": {"median_delta": 32768, "median_percent": 1.2658227848101267},
+        "peak_rss_bytes": {"median_delta": 507904, "median_percent": 3.4444444444444446},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 286333, "median_percent": 2.567387279115611},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 891580, "median_percent": 4.951474672932553}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 8900000, "p25": 8430000, "p75": 9287000, "p95": 10332000, "worst": 11128000, "worst_seed": 5},
+        "device_read_bytes": {"median": 507904, "p25": 507904, "p75": 524288, "p95": 524288, "worst": 524288, "worst_seed": 4},
+        "device_write_bytes": {"median": 5468160, "p25": 5468160, "p75": 5468160, "p95": 5468160, "worst": 5468160, "worst_seed": 1},
+        "elapsed_ns": {"median": 39730000, "p25": 38204458, "p75": 41898958, "p95": 57628875, "worst": 61709583, "worst_seed": 6},
+        "peak_disk_bytes": {"median": 4763648, "p25": 4763648, "p75": 4763648, "p95": 4763648, "worst": 4763648, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 23052288, "p25": 23003136, "p75": 23183360, "p95": 23543808, "worst": 26542080, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 17647750, "p25": 16738084, "p75": 17933166, "p95": 24741792, "worst": 26276458, "worst_seed": 6},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 28411832, "p25": 27571625, "p75": 29726416, "p95": 45806624, "worst": 49424959, "worst_seed": 6}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 25014000, "p25": 22925000, "p75": 26061000, "p95": 28046000, "worst": 28165000, "worst_seed": 12},
+        "device_read_bytes": {"median": 507904, "p25": 507904, "p75": 524288, "p95": 524288, "worst": 524288, "worst_seed": 3},
+        "device_write_bytes": {"median": 5468160, "p25": 5468160, "p75": 5468160, "p95": 5468160, "worst": 5468160, "worst_seed": 1},
+        "elapsed_ns": {"median": 56667375, "p25": 54547459, "p75": 59053375, "p95": 63964625, "worst": 73348667, "worst_seed": 6},
+        "peak_disk_bytes": {"median": 4763648, "p25": 4763648, "p75": 4763648, "p95": 4763648, "worst": 4763648, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 23265280, "p25": 23199744, "p75": 23363584, "p95": 23511040, "worst": 25149440, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 17920042, "p25": 17039750, "p75": 18170375, "p95": 23749334, "worst": 26049833, "worst_seed": 6},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 28580834, "p25": 27647333, "p75": 31711334, "p95": 39369126, "worst": 44623043, "worst_seed": 6}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 16035000, "median_percent": 178.42032423882958},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 16630333, "median_percent": 41.44183353848799},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 196608, "median_percent": 0.8547008547008547},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 103750, "median_percent": 0.5798667362842095},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 256290, "median_percent": 0.9295426004089349}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 130476000, "p25": 126365000, "p75": 135092000, "p95": 141902000, "worst": 142000000, "worst_seed": 3},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 24576, "worst": 53248, "worst_seed": 9},
+        "device_write_bytes": {"median": 1216512, "p25": 1216512, "p75": 1216512, "p95": 1216512, "worst": 1216512, "worst_seed": 1},
+        "elapsed_ns": {"median": 1113671583, "p25": 1104942459, "p75": 1128877792, "p95": 1184537917, "worst": 1192160083, "worst_seed": 1},
+        "peak_disk_bytes": {"median": 1200128, "p25": 1200128, "p75": 1200128, "p95": 1200128, "worst": 1200128, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 13287424, "p25": 13271040, "p75": 13336576, "p95": 13402112, "worst": 13418496, "worst_seed": 7},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 14096083, "p25": 13326625, "p75": 15278792, "p95": 21867959, "worst": 21966792, "worst_seed": 7},
+        "sync_count": {"median": 269, "p25": 269, "p75": 269, "p95": 269, "worst": 269, "worst_seed": 1},
+        "sync_ns": {"median": 987807952, "p25": 980438253, "p75": 997397241, "p95": 1033398456, "worst": 1044838835, "worst_seed": 1}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 171280000, "p25": 157935000, "p75": 180503000, "p95": 188233000, "worst": 205004000, "worst_seed": 1},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 36864, "worst": 40960, "worst_seed": 15},
+        "device_write_bytes": {"median": 2326528, "p25": 2326528, "p75": 2326528, "p95": 2326528, "worst": 2326528, "worst_seed": 1},
+        "elapsed_ns": {"median": 1177615083, "p25": 1139481458, "p75": 1200291125, "p95": 1257171041, "worst": 1276321542, "worst_seed": 1},
+        "peak_disk_bytes": {"median": 2363392, "p25": 2363392, "p75": 2363392, "p95": 2363392, "worst": 2363392, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 13762560, "p25": 13680640, "p75": 13795328, "p95": 13893632, "worst": 13959168, "worst_seed": 8},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 14310959, "p25": 13688708, "p75": 15003625, "p95": 18374792, "worst": 20702500, "worst_seed": 20},
+        "sync_count": {"median": 269, "p25": 269, "p75": 269, "p95": 269, "worst": 269, "worst_seed": 1},
+        "sync_ns": {"median": 982366746, "p25": 967718079, "p75": 998119668, "p95": 1030570000, "worst": 1044653052, "worst_seed": 7}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 43449000, "median_percent": 33.04206972075196},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 1110016, "median_percent": 91.24579124579125},
+        "elapsed_ns": {"median_delta": 60884791, "median_percent": 5.496273068689362},
+        "peak_disk_bytes": {"median_delta": 1163264, "median_percent": 96.9283276450512},
+        "peak_rss_bytes": {"median_delta": 475136, "median_percent": 3.5714285714285716},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 113208, "median_percent": 0.8339140363154212},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": -9660048, "median_percent": -0.9767357818997612}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 80636000, "p25": 79868000, "p75": 83769000, "p95": 96208000, "worst": 104111000, "worst_seed": 20},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 85771208, "p25": 84651334, "p75": 88993625, "p95": 100997959, "worst": 108462833, "worst_seed": 20},
+        "first_open_ns": {"median": 83834, "p25": 82291, "p75": 94708, "p95": 100875, "worst": 126792, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 1298432, "p25": 1294336, "p75": 1302528, "p95": 1306624, "worst": 1306624, "worst_seed": 16},
+        "peak_rss_bytes": {"median": 14811136, "p25": 14778368, "p75": 14843904, "p95": 14942208, "worst": 15155200, "worst_seed": 20},
+        "read_median_ns": {"median": 72167, "p25": 70875, "p75": 74792, "p95": 80625, "worst": 90875, "worst_seed": 20},
+        "read_p95_ns": {"median": 78667, "p25": 76833, "p75": 79792, "p95": 104250, "worst": 108250, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4572958, "p25": 4434625, "p75": 4745042, "p95": 4892959, "worst": 4969375, "worst_seed": 17}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 273122000, "p25": 266465000, "p75": 287067000, "p95": 336685000, "worst": 343792000, "worst_seed": 19},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 279782958, "p25": 271759542, "p75": 297275416, "p95": 344027666, "worst": 350843000, "worst_seed": 19},
+        "first_open_ns": {"median": 262792, "p25": 249250, "p75": 283125, "p95": 323625, "worst": 340958, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 1314816, "p25": 1310720, "p75": 1318912, "p95": 1318912, "worst": 1323008, "worst_seed": 20},
+        "peak_rss_bytes": {"median": 15368192, "p25": 15319040, "p75": 15417344, "p95": 15482880, "worst": 15826944, "worst_seed": 20},
+        "read_median_ns": {"median": 244250, "p25": 237958, "p75": 254083, "p95": 288791, "worst": 298292, "worst_seed": 20},
+        "read_p95_ns": {"median": 285000, "p25": 276084, "p75": 295334, "p95": 366375, "worst": 415500, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4690834, "p25": 4521500, "p75": 4825166, "p95": 5938875, "worst": 7476708, "worst_seed": 21}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 191949000, "median_percent": 237.69034552059983},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 191909875, "median_percent": 223.7952390040401},
+        "first_open_ns": {"median_delta": 173167, "median_percent": 206.0930513595166},
+        "peak_disk_bytes": {"median_delta": 16384, "median_percent": 1.2578616352201257},
+        "peak_rss_bytes": {"median_delta": 557056, "median_percent": 3.7610619469026547},
+        "read_median_ns": {"median_delta": 170250, "median_percent": 239.81496251395757},
+        "read_p95_ns": {"median_delta": 206208, "median_percent": 260.84031496062994},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 218375, "median_percent": 4.841085385741877}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 53488000, "p25": 53079000, "p75": 54011000, "p95": 57639000, "worst": 65302000, "worst_seed": 20},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 61149417, "p25": 58460000, "p75": 63197333, "p95": 66839625, "worst": 74338292, "worst_seed": 20},
+        "first_open_ns": {"median": 58667, "p25": 57541, "p75": 63416, "p95": 72625, "worst": 74625, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 4763648, "p25": 4763648, "p75": 4763648, "p95": 4763648, "worst": 4763648, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 23134208, "p25": 23101440, "p75": 23216128, "p95": 23281664, "worst": 25509888, "worst_seed": 20},
+        "read_median_ns": {"median": 48500, "p25": 46875, "p75": 48792, "p95": 50417, "worst": 53417, "worst_seed": 20},
+        "read_p95_ns": {"median": 51417, "p25": 50458, "p75": 52167, "p95": 55833, "worst": 67333, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 7793250, "p25": 5072166, "p75": 9028668, "p95": 9882375, "worst": 10605833, "worst_seed": 22}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 238845000, "p25": 235379000, "p75": 243357000, "p95": 291874000, "worst": 292600000, "worst_seed": 20},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 249490833, "p25": 245008542, "p75": 255369791, "p95": 302795541, "worst": 303275000, "worst_seed": 19},
+        "first_open_ns": {"median": 237292, "p25": 225708, "p75": 270000, "p95": 307666, "worst": 312792, "worst_seed": 1},
+        "peak_disk_bytes": {"median": 4763648, "p25": 4763648, "p75": 4763648, "p95": 4763648, "worst": 4763648, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 23379968, "p25": 23347200, "p75": 23478272, "p95": 23511040, "worst": 25051136, "worst_seed": 19},
+        "read_median_ns": {"median": 213250, "p25": 209792, "p75": 216917, "p95": 254667, "worst": 255209, "worst_seed": 15},
+        "read_p95_ns": {"median": 252542, "p25": 245875, "p75": 257959, "p95": 322583, "worst": 350167, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 9275166, "p25": 9019917, "p75": 9667417, "p95": 13154083, "worst": 13156583, "worst_seed": 21}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 186020000, "median_percent": 345.1114987152797},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 190242000, "median_percent": 315.92184233089154},
+        "first_open_ns": {"median_delta": 179125, "median_percent": 295.44151127022474},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 229376, "median_percent": 0.9915014164305949},
+        "read_median_ns": {"median_delta": 165791, "median_percent": 345.73763387606016},
+        "read_p95_ns": {"median_delta": 200999, "median_percent": 386.80477282443934},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 1600874, "median_percent": 20.937517452029237}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 255478000, "p25": 250644000, "p75": 261675000, "p95": 293051000, "worst": 331840000, "worst_seed": 20},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 261050792, "p25": 256006791, "p75": 268248542, "p95": 300694334, "worst": 336924000, "worst_seed": 20},
+        "first_open_ns": {"median": 254125, "p25": 240667, "p75": 281875, "p95": 316083, "worst": 323458, "worst_seed": 20},
+        "peak_disk_bytes": {"median": 1142784, "p25": 1142784, "p75": 1142784, "p95": 1142784, "worst": 1142784, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 13484032, "p25": 13418496, "p75": 13500416, "p95": 13549568, "worst": 13565952, "worst_seed": 15},
+        "read_median_ns": {"median": 229833, "p25": 225250, "p75": 233083, "p95": 256958, "worst": 294500, "worst_seed": 20},
+        "read_p95_ns": {"median": 248541, "p25": 246583, "p75": 264208, "p95": 336750, "worst": 349042, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4702625, "p25": 4448333, "p75": 4919666, "p95": 6036792, "worst": 6618876, "worst_seed": 1}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 452471000, "p25": 447958000, "p75": 477256000, "p95": 535790000, "worst": 634387000, "worst_seed": 20},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 459435375, "p25": 454229666, "p75": 488877334, "p95": 545913792, "worst": 644092292, "worst_seed": 20},
+        "first_open_ns": {"median": 436083, "p25": 419833, "p75": 473375, "p95": 547542, "worst": 647417, "worst_seed": 20},
+        "peak_disk_bytes": {"median": 2228224, "p25": 2228224, "p75": 2228224, "p95": 2228224, "worst": 2228224, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 13893632, "p25": 13860864, "p75": 13959168, "p95": 14041088, "worst": 14188544, "worst_seed": 20},
+        "read_median_ns": {"median": 406250, "p25": 400541, "p75": 420875, "p95": 462417, "worst": 565375, "worst_seed": 20},
+        "read_p95_ns": {"median": 463000, "p25": 446333, "p75": 513625, "p95": 677500, "worst": 689084, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4754333, "p25": 4490541, "p75": 5124209, "p95": 6976625, "worst": 14898333, "worst_seed": 21}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 197210000, "median_percent": 77.10551847938378},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 198558876, "median_percent": 75.62996611663348},
+        "first_open_ns": {"median_delta": 177792, "median_percent": 71.5660496424064},
+        "peak_disk_bytes": {"median_delta": 1085440, "median_percent": 94.9820788530466},
+        "peak_rss_bytes": {"median_delta": 425984, "median_percent": 3.1630170316301705},
+        "read_median_ns": {"median_delta": 175625, "median_percent": 76.94414019715225},
+        "read_p95_ns": {"median_delta": 203916, "median_percent": 81.94503120209544},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 55666, "median_percent": 1.1695048859277883}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 99660000, "p25": 94594000, "p75": 108384000, "p95": 115347000, "worst": 121047000, "worst_seed": 23},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 32768, "worst": 110592, "worst_seed": 20},
+        "device_write_bytes": {"median": 20144128, "p25": 20033536, "p75": 20312064, "p95": 20668416, "worst": 20705280, "worst_seed": 1},
+        "elapsed_ns": {"median": 552546709, "p25": 542376209, "p75": 584527333, "p95": 682877000, "worst": 702468667, "worst_seed": 21},
+        "peak_disk_bytes": {"median": 7540736, "p25": 7507968, "p75": 7553024, "p95": 7581696, "worst": 7606272, "worst_seed": 7},
+        "peak_rss_bytes": {"median": 19480576, "p25": 19431424, "p75": 19496960, "p95": 19709952, "worst": 19742720, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 4996584, "p25": 4884375, "p75": 5049791, "p95": 5155417, "worst": 5200958, "worst_seed": 22},
+        "save_p95_ns": {"median": 9201750, "p25": 8947833, "p75": 9742875, "p95": 11196541, "worst": 12280208, "worst_seed": 22},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 475788077, "p25": 463235005, "p75": 497215005, "p95": 604171208, "worst": 605050289, "worst_seed": 22}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 185535000, "p25": 174273000, "p75": 191497000, "p95": 203183000, "worst": 233408000, "worst_seed": 23},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 4096, "p95": 200704, "worst": 249856, "worst_seed": 20},
+        "device_write_bytes": {"median": 25108480, "p25": 24903680, "p75": 25362432, "p95": 25563136, "worst": 25579520, "worst_seed": 2},
+        "elapsed_ns": {"median": 648872666, "p25": 627937583, "p75": 683830250, "p95": 793979000, "worst": 920911542, "worst_seed": 23},
+        "peak_disk_bytes": {"median": 7720960, "p25": 7680000, "p75": 8282112, "p95": 8704000, "worst": 8708096, "worst_seed": 28},
+        "peak_rss_bytes": {"median": 20430848, "p25": 20381696, "p75": 20742144, "p95": 21004288, "worst": 21053440, "worst_seed": 23},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 5853291, "p25": 5730875, "p75": 5992875, "p95": 8108625, "worst": 9558584, "worst_seed": 23},
+        "save_p95_ns": {"median": 10694333, "p25": 10144209, "p75": 11928125, "p95": 13785417, "worst": 14204750, "worst_seed": 23},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 481787005, "p25": 467638415, "p75": 510091964, "p95": 612329040, "worst": 720850954, "worst_seed": 23}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 79685000, "median_percent": 84.35223750962317},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 4890624, "median_percent": 24.205378973105134},
+        "elapsed_ns": {"median_delta": 99509666, "median_percent": 17.597865576023935},
+        "peak_disk_bytes": {"median_delta": 200704, "median_percent": 2.6659412404787814},
+        "peak_rss_bytes": {"median_delta": 950272, "median_percent": 4.873949579831932},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 917708, "median_percent": 18.839901891986127},
+        "save_p95_ns": {"median_delta": 1205083, "median_percent": 13.953776233897814},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 7278751, "median_percent": 1.2029993427538053}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 97938000, "p25": 91385000, "p75": 103531000, "p95": 111584000, "worst": 113191000, "worst_seed": 17},
+        "device_read_bytes": {"median": 897024, "p25": 831488, "p75": 950272, "p95": 1015808, "worst": 1093632, "worst_seed": 4},
+        "device_write_bytes": {"median": 39165952, "p25": 38944768, "p75": 39563264, "p95": 42278912, "worst": 42311680, "worst_seed": 6},
+        "elapsed_ns": {"median": 909234000, "p25": 875227167, "p75": 952315209, "p95": 1022613375, "worst": 1079737708, "worst_seed": 1},
+        "peak_disk_bytes": {"median": 8990720, "p25": 8990720, "p75": 8990720, "p95": 13217792, "worst": 13217792, "worst_seed": 6},
+        "peak_rss_bytes": {"median": 30294016, "p25": 28852224, "p75": 30457856, "p95": 30605312, "worst": 30654464, "worst_seed": 15},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 8773041, "p25": 8320292, "p75": 8893583, "p95": 9244834, "worst": 9261125, "worst_seed": 17},
+        "save_p95_ns": {"median": 12026875, "p25": 10906959, "p75": 12914333, "p95": 14249375, "worst": 14888584, "worst_seed": 1},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 824062629, "p25": 798584581, "p75": 858700626, "p95": 938747208, "worst": 1007408255, "worst_seed": 1}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 199816000, "p25": 188385000, "p75": 213814000, "p95": 229917000, "worst": 231967000, "worst_seed": 23},
+        "device_read_bytes": {"median": 782336, "p25": 524288, "p75": 1015808, "p95": 1159168, "worst": 1257472, "worst_seed": 8},
+        "device_write_bytes": {"median": 44163072, "p25": 43794432, "p75": 44527616, "p95": 49704960, "worst": 49840128, "worst_seed": 4},
+        "elapsed_ns": {"median": 1038568125, "p25": 1005639083, "p75": 1085920417, "p95": 1190446750, "worst": 1321921041, "worst_seed": 18},
+        "peak_disk_bytes": {"median": 8990720, "p25": 8990720, "p75": 8990720, "p95": 13217792, "worst": 13217792, "worst_seed": 4},
+        "peak_rss_bytes": {"median": 28803072, "p25": 28049408, "p75": 29671424, "p95": 31014912, "worst": 31768576, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 9967334, "p25": 9806500, "p75": 10231667, "p95": 11836375, "worst": 13092666, "worst_seed": 18},
+        "save_p95_ns": {"median": 13797541, "p25": 11906584, "p75": 14847125, "p95": 15798125, "worst": 16123875, "worst_seed": 18},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 843522672, "p25": 818924086, "p75": 887763291, "p95": 987935460, "worst": 1125600456, "worst_seed": 18}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 106860000, "median_percent": 104.71067644661777},
+        "device_read_bytes": {"median_delta": -110592, "median_percent": -12.32876712328767},
+        "device_write_bytes": {"median_delta": 5103616, "median_percent": 12.899886116575216},
+        "elapsed_ns": {"median_delta": 118161001, "median_percent": 13.153906695086194},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": -1540096, "median_percent": -5.067385444743936},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 1169667, "median_percent": 13.519755343671214},
+        "save_p95_ns": {"median_delta": 1366876, "median_percent": 13.35936194275652},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 6151183, "median_percent": 0.8351879028959948}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 315575000, "p25": 301716000, "p75": 320995000, "p95": 335052000, "worst": 353363000, "worst_seed": 9},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 8192, "p95": 131072, "worst": 389120, "worst_seed": 15},
+        "device_write_bytes": {"median": 10694656, "p25": 10686464, "p75": 10698752, "p95": 10715136, "worst": 10727424, "worst_seed": 22},
+        "elapsed_ns": {"median": 2255701000, "p25": 2225688583, "p75": 2354662958, "p95": 2551431750, "worst": 2778874291, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 7675904, "p25": 7614464, "p75": 7737344, "p95": 7798784, "worst": 7798784, "worst_seed": 18},
+        "peak_rss_bytes": {"median": 15482880, "p25": 15433728, "p75": 15515648, "p95": 15532032, "worst": 15712256, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 21822458, "p25": 21127833, "p75": 22042542, "p95": 24826750, "worst": 24873125, "worst_seed": 9},
+        "save_p95_ns": {"median": 26990417, "p25": 25976125, "p75": 29218542, "p95": 33028041, "worst": 49652833, "worst_seed": 19},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 1940198631, "p25": 1921022917, "p75": 2022566322, "p95": 2236938169, "worst": 2486334459, "worst_seed": 19}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 471624000, "p25": 452994000, "p75": 501072000, "p95": 516139000, "worst": 519478000, "worst_seed": 25},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 12288, "p95": 143360, "worst": 180224, "worst_seed": 15},
+        "device_write_bytes": {"median": 15826944, "p25": 15826944, "p75": 15835136, "p95": 15847424, "worst": 15855616, "worst_seed": 20},
+        "elapsed_ns": {"median": 2447864750, "p25": 2415463042, "p75": 2482734959, "p95": 2650306541, "worst": 2669013834, "worst_seed": 9},
+        "peak_disk_bytes": {"median": 9936896, "p25": 9801728, "p75": 9936896, "p95": 10018816, "worst": 10100736, "worst_seed": 15},
+        "peak_rss_bytes": {"median": 16875520, "p25": 16777216, "p75": 17006592, "p95": 17399808, "worst": 17416192, "worst_seed": 1},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 23811459, "p25": 23718875, "p75": 24237583, "p95": 26178250, "worst": 26220416, "worst_seed": 9},
+        "save_p95_ns": {"median": 28888750, "p25": 27765500, "p75": 30065333, "p95": 32949334, "worst": 33132709, "worst_seed": 5},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 1958374409, "p25": 1935036813, "p75": 2022607458, "p95": 2168312095, "worst": 2183225115, "worst_seed": 9}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 160707000, "median_percent": 52.42539251816676},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 5132288, "median_percent": 47.98927613941019},
+        "elapsed_ns": {"median_delta": 176781291, "median_percent": 7.857708317696261},
+        "peak_disk_bytes": {"median_delta": 2199552, "median_percent": 28.72512103281334},
+        "peak_rss_bytes": {"median_delta": 1441792, "median_percent": 9.30232558139535},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 2087958, "median_percent": 9.472401141392858},
+        "save_p95_ns": {"median_delta": 1920917, "median_percent": 6.248139834035362},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 3446808, "median_percent": 0.17771488986425488}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 22162000, "p25": 21768000, "p75": 22737000, "p95": 23801000, "worst": 24803000, "worst_seed": 13},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 2191360, "p25": 2138112, "p75": 2285568, "p95": 2347008, "worst": 2404352, "worst_seed": 8},
+        "elapsed_ns": {"median": 56510458, "p25": 55485708, "p75": 60502042, "p95": 66423916, "worst": 235102500, "worst_seed": 13},
+        "peak_disk_bytes": {"median": 7540736, "p25": 7507968, "p75": 7553024, "p95": 7581696, "worst": 7606272, "worst_seed": 7},
+        "peak_rss_bytes": {"median": 19562496, "p25": 19529728, "p75": 19628032, "p95": 19677184, "worst": 19726336, "worst_seed": 23},
+        "reclaimed_bytes": {"median": 6107136, "p25": 6070272, "p75": 6144000, "p95": 6172672, "worst": 5996544, "worst_seed": 10},
+        "restart_ns": {"median": 10492750, "p25": 10150750, "p75": 11020834, "p95": 16715291, "worst": 16892667, "worst_seed": 6},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 35507877, "p25": 34468959, "p75": 37650417, "p95": 44117750, "worst": 211536751, "worst_seed": 13}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 61688000, "p25": 60383000, "p75": 64419000, "p95": 71145000, "worst": 77364000, "worst_seed": 7},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 2727936, "p25": 2686976, "p75": 2797568, "p95": 2838528, "worst": 2871296, "worst_seed": 20},
+        "elapsed_ns": {"median": 97349792, "p25": 96506250, "p75": 102277583, "p95": 109496667, "worst": 120333792, "worst_seed": 7},
+        "peak_disk_bytes": {"median": 8667136, "p25": 8634368, "p75": 8695808, "p95": 8724480, "worst": 8728576, "worst_seed": 13},
+        "peak_rss_bytes": {"median": 20774912, "p25": 20529152, "p75": 21020672, "p95": 21184512, "worst": 21315584, "worst_seed": 30},
+        "reclaimed_bytes": {"median": 6254592, "p25": 6221824, "p75": 6275072, "p95": 6340608, "worst": 6180864, "worst_seed": 20},
+        "restart_ns": {"median": 10935375, "p25": 10614250, "p75": 11166333, "p95": 17788375, "worst": 19185417, "worst_seed": 21},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 36091667, "p25": 35414169, "p75": 38247168, "p95": 43058625, "worst": 43715418, "worst_seed": 7}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 39450000, "median_percent": 179.29083364768013},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 520192, "median_percent": 24.56140350877193},
+        "elapsed_ns": {"median_delta": 40300334, "median_percent": 70.95060401340115},
+        "peak_disk_bytes": {"median_delta": 1146880, "median_percent": 15.197404002163331},
+        "peak_rss_bytes": {"median_delta": 1179648, "median_percent": 6.0},
+        "reclaimed_bytes": {"median_delta": 147456, "median_percent": 2.4128686327077746},
+        "restart_ns": {"median_delta": 345583, "median_percent": 3.468985730072551},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 578998, "median_percent": 1.6870119849358343}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 19227000, "p25": 18361000, "p75": 19663000, "p95": 20222000, "worst": 21203000, "worst_seed": 17},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 16384, "worst": 32768, "worst_seed": 27},
+        "device_write_bytes": {"median": 5246976, "p25": 5148672, "p75": 5877760, "p95": 6156288, "worst": 6221824, "worst_seed": 16},
+        "elapsed_ns": {"median": 121963583, "p25": 105207500, "p75": 125246083, "p95": 143300875, "worst": 146866333, "worst_seed": 22},
+        "peak_disk_bytes": {"median": 8990720, "p25": 8990720, "p75": 8990720, "p95": 8990720, "worst": 8990720, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 28327936, "p25": 27475968, "p75": 28409856, "p95": 28459008, "worst": 28508160, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 729088, "p25": 548864, "p75": 835584, "p95": 2039808, "worst": 0, "worst_seed": 14},
+        "restart_ns": {"median": 18269041, "p25": 17724500, "p75": 19665959, "p95": 23455375, "worst": 23768792, "worst_seed": 1},
+        "sync_count": {"median": 33, "p25": 28, "p75": 33, "p95": 38, "worst": 38, "worst_seed": 17},
+        "sync_ns": {"median": 103518372, "p25": 88090794, "p75": 107005166, "p95": 123689292, "worst": 128350129, "worst_seed": 22}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 58642000, "p25": 57835000, "p75": 61169000, "p95": 65126000, "worst": 65419000, "worst_seed": 23},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 16384, "p95": 32768, "worst": 49152, "worst_seed": 29},
+        "device_write_bytes": {"median": 5951488, "p25": 5459968, "p75": 6025216, "p95": 6516736, "worst": 6533120, "worst_seed": 25},
+        "elapsed_ns": {"median": 166528958, "p25": 160610542, "p75": 169720917, "p95": 182996542, "worst": 185914083, "worst_seed": 5},
+        "peak_disk_bytes": {"median": 8990720, "p25": 8990720, "p75": 8990720, "p95": 8990720, "worst": 8990720, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 28819456, "p25": 28147712, "p75": 28966912, "p95": 29016064, "worst": 30031872, "worst_seed": 25},
+        "reclaimed_bytes": {"median": 688128, "p25": 540672, "p75": 778240, "p95": 2023424, "worst": 245760, "worst_seed": 13},
+        "restart_ns": {"median": 19139083, "p25": 18710208, "p75": 20195000, "p95": 27686208, "worst": 27853375, "worst_seed": 15},
+        "sync_count": {"median": 33, "p25": 33, "p75": 33, "p95": 38, "worst": 38, "worst_seed": 25},
+        "sync_ns": {"median": 107617126, "p25": 102728083, "p75": 111822123, "p95": 125704336, "worst": 126112170, "worst_seed": 25}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 39648000, "median_percent": 208.26822272772228},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 294912, "median_percent": 5.709754163362411},
+        "elapsed_ns": {"median_delta": 45084417, "median_percent": 36.917812247294776},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 573440, "median_percent": 2.0184544405997693},
+        "reclaimed_bytes": {"median_delta": -57344, "median_percent": -9.090909090909092},
+        "restart_ns": {"median_delta": 987376, "median_percent": 5.248208169597466},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 3017250, "median_percent": 2.8744014856471476}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "blog", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 109808000, "p25": 108504000, "p75": 111994000, "p95": 118266000, "worst": 119441000, "worst_seed": 16},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 4096, "worst": 12288, "worst_seed": 15},
+        "device_write_bytes": {"median": 397312, "p25": 397312, "p75": 397312, "p95": 397312, "worst": 397312, "worst_seed": 1},
+        "elapsed_ns": {"median": 195267167, "p25": 188545625, "p75": 201512500, "p95": 209911166, "worst": 212374667, "worst_seed": 17},
+        "peak_disk_bytes": {"median": 7405568, "p25": 7274496, "p75": 7475200, "p95": 7766016, "worst": 7917568, "worst_seed": 22},
+        "peak_rss_bytes": {"median": 15597568, "p25": 15564800, "p75": 15630336, "p95": 15794176, "worst": 15876096, "worst_seed": 25},
+        "reclaimed_bytes": {"median": 6279168, "p25": 6148096, "p75": 6348800, "p95": 6639616, "worst": 5947392, "worst_seed": 17},
+        "restart_ns": {"median": 14213875, "p25": 13307250, "p75": 15063833, "p95": 15350292, "worst": 15856875, "worst_seed": 17},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 50652540, "p25": 46760253, "p75": 52924292, "p95": 58179960, "worst": 60386919, "worst_seed": 30}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 151537000, "p25": 150164000, "p75": 153986000, "p95": 164591000, "worst": 172810000, "worst_seed": 15},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 4096, "worst_seed": 3},
+        "device_write_bytes": {"median": 659456, "p25": 643072, "p75": 659456, "p95": 659456, "worst": 659456, "worst_seed": 2},
+        "elapsed_ns": {"median": 236648791, "p25": 231740125, "p75": 242409625, "p95": 249506833, "worst": 265302625, "worst_seed": 16},
+        "peak_disk_bytes": {"median": 9723904, "p25": 9625600, "p75": 9928704, "p95": 10514432, "worst": 10534912, "worst_seed": 21},
+        "peak_rss_bytes": {"median": 17104896, "p25": 17039360, "p75": 17219584, "p95": 17498112, "worst": 17514496, "worst_seed": 2},
+        "reclaimed_bytes": {"median": 7499776, "p25": 7401472, "p75": 7704576, "p95": 8290304, "worst": 7303168, "worst_seed": 12},
+        "restart_ns": {"median": 14222875, "p25": 13619958, "p75": 14487250, "p95": 15610416, "worst": 26036875, "worst_seed": 6},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 52004375, "p25": 49153624, "p75": 54407626, "p95": 58358874, "worst": 59611834, "worst_seed": 29}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 42309000, "median_percent": 39.03044280442804},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 262144, "median_percent": 65.97938144329896},
+        "elapsed_ns": {"median_delta": 41566000, "median_percent": 21.28673275625492},
+        "peak_disk_bytes": {"median_delta": 2306048, "median_percent": 31.138392857142858},
+        "peak_rss_bytes": {"median_delta": 1507328, "median_percent": 9.674027339642482},
+        "reclaimed_bytes": {"median_delta": 1208320, "median_percent": 19.116677653263018},
+        "restart_ns": {"median_delta": -158291, "median_percent": -1.116783300607535},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 1651918, "median_percent": 3.203308243126255}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 97212000, "p25": 95878000, "p75": 99683000, "p95": 103508000, "worst": 113347000, "worst_seed": 9},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 16384, "worst_seed": 15},
+        "device_write_bytes": {"median": 40005632, "p25": 39989248, "p75": 40046592, "p95": 40079360, "worst": 40087552, "worst_seed": 12},
+        "elapsed_ns": {"median": 119588500, "p25": 118941709, "p75": 122365209, "p95": 135286875, "worst": 153789667, "worst_seed": 15},
+        "peak_disk_bytes": {"median": 39989248, "p25": 39972864, "p75": 40030208, "p95": 40062976, "worst": 40071168, "worst_seed": 12},
+        "peak_rss_bytes": {"median": 64995328, "p25": 64962560, "p75": 65028096, "p95": 65077248, "worst": 65093632, "worst_seed": 8},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 8278208, "p25": 7988125, "p75": 8768250, "p95": 9375250, "worst": 17870709, "worst_seed": 8},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 56849332, "p25": 56392248, "p75": 58360082, "p95": 70121209, "worst": 88500791, "worst_seed": 15}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 307540000, "p25": 300758000, "p75": 319201000, "p95": 343109000, "worst": 344685000, "worst_seed": 9},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 49152, "worst": 49152, "worst_seed": 15},
+        "device_write_bytes": {"median": 40603648, "p25": 40595456, "p75": 40628224, "p95": 40677376, "worst": 40685568, "worst_seed": 19},
+        "elapsed_ns": {"median": 332149833, "p25": 324287208, "p75": 344888875, "p95": 382464667, "worst": 386357792, "worst_seed": 22},
+        "peak_disk_bytes": {"median": 40587264, "p25": 40579072, "p75": 40611840, "p95": 40660992, "worst": 40669184, "worst_seed": 19},
+        "peak_rss_bytes": {"median": 68468736, "p25": 68435968, "p75": 68485120, "p95": 68517888, "worst": 69271552, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 10801500, "p25": 10471959, "p75": 11690875, "p95": 14838500, "worst": 16394125, "worst_seed": 12},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 58690332, "p25": 57769333, "p75": 63553334, "p95": 71828041, "worst": 103204918, "worst_seed": 22}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 209325000, "median_percent": 214.63682780637865},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 606208, "median_percent": 1.5146863166513151},
+        "elapsed_ns": {"median_delta": 212177875, "median_percent": 175.97535339499424},
+        "peak_disk_bytes": {"median_delta": 606208, "median_percent": 1.5153066448244088},
+        "peak_rss_bytes": {"median_delta": 3457024, "median_percent": 5.318880766322158},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 2528459, "median_percent": 30.768245365311387},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 2099625, "median_percent": 3.6968075675405005}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 96801000, "p25": 94573000, "p75": 98848000, "p95": 112019000, "worst": 113348000, "worst_seed": 20},
+        "device_read_bytes": {"median": 491520, "p25": 491520, "p75": 507904, "p95": 516096, "worst": 516096, "worst_seed": 9},
+        "device_write_bytes": {"median": 36286464, "p25": 36270080, "p75": 36286464, "p95": 36302848, "worst": 36302848, "worst_seed": 9},
+        "elapsed_ns": {"median": 135683042, "p25": 131704000, "p75": 140838875, "p95": 150972625, "worst": 159753000, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 36646912, "p25": 36630528, "p75": 36646912, "p95": 36663296, "worst": 36663296, "worst_seed": 2},
+        "peak_rss_bytes": {"median": 87457792, "p25": 87392256, "p75": 87506944, "p95": 91947008, "worst": 92127232, "worst_seed": 1},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 25141041, "p25": 24812458, "p75": 25492834, "p95": 33195917, "worst": 33839500, "worst_seed": 17},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 35521417, "p25": 33960667, "p75": 39316416, "p95": 47700121, "worst": 49762581, "worst_seed": 17}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 309655000, "p25": 305013000, "p75": 323049000, "p95": 360695000, "worst": 383870000, "worst_seed": 14},
+        "device_read_bytes": {"median": 499712, "p25": 491520, "p75": 507904, "p95": 528384, "worst": 544768, "worst_seed": 15},
+        "device_write_bytes": {"median": 36896768, "p25": 36896768, "p75": 36896768, "p95": 36896768, "worst": 36896768, "worst_seed": 1},
+        "elapsed_ns": {"median": 351160666, "p25": 343223042, "p75": 373055042, "p95": 410715458, "worst": 434641917, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 37240832, "p25": 37240832, "p75": 37240832, "p95": 37240832, "worst": 37240832, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 89751552, "p25": 89702400, "p75": 90587136, "p95": 94306304, "worst": 94453760, "worst_seed": 7},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 27674750, "p25": 27304875, "p75": 31367416, "p95": 35823583, "worst": 37909750, "worst_seed": 17},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 36102249, "p25": 35108876, "p75": 41284250, "p95": 50276625, "worst": 55657210, "worst_seed": 17}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 213555000, "median_percent": 222.58149789051845},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 610304, "median_percent": 1.6819054069308048},
+        "elapsed_ns": {"median_delta": 216269666, "median_percent": 159.92683726031424},
+        "peak_disk_bytes": {"median_delta": 593920, "median_percent": 1.6206549681457472},
+        "peak_rss_bytes": {"median_delta": 2277376, "median_percent": 2.603483798464132},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 2618083, "median_percent": 10.95818188276293},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 688414, "median_percent": 1.6888275388886091}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 2147161000, "p25": 2081598000, "p75": 2189918000, "p95": 2242489000, "worst": 2422783000, "worst_seed": 16},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 8192, "p95": 110592, "worst": 1085440, "worst_seed": 30},
+        "device_write_bytes": {"median": 17866752, "p25": 17866752, "p75": 17866752, "p95": 17866752, "worst": 17866752, "worst_seed": 1},
+        "elapsed_ns": {"median": 18176679250, "p25": 17815837125, "p75": 18411321625, "p95": 18927049417, "worst": 19065818000, "worst_seed": 20},
+        "peak_disk_bytes": {"median": 17870848, "p25": 17870848, "p75": 17870848, "p95": 17870848, "worst": 17870848, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 40321024, "p25": 40173568, "p75": 40419328, "p95": 40468480, "worst": 40468480, "worst_seed": 2},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 36161375, "p25": 32995625, "p75": 36701042, "p95": 44660625, "worst": 45116917, "worst_seed": 18},
+        "sync_count": {"median": 4169, "p25": 4169, "p75": 4169, "p95": 4169, "worst": 4169, "worst_seed": 1},
+        "sync_ns": {"median": 15762992587, "p25": 15597898897, "p75": 16004870524, "p95": 16594461200, "worst": 16806696188, "worst_seed": 20}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 2913385000, "p25": 2887033000, "p75": 2960116000, "p95": 3015139000, "worst": 3019919000, "worst_seed": 17},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 12288, "p95": 61440, "worst": 65536, "worst_seed": 15},
+        "device_write_bytes": {"median": 35500032, "p25": 35500032, "p75": 35500032, "p95": 35500032, "worst": 35500032, "worst_seed": 1},
+        "elapsed_ns": {"median": 19340369542, "p25": 19082965625, "p75": 19476359834, "p95": 19686399334, "worst": 19703841625, "worst_seed": 23},
+        "peak_disk_bytes": {"median": 35569664, "p25": 35569664, "p75": 35569664, "p95": 35569664, "worst": 35569664, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 45236224, "p25": 44580864, "p75": 45334528, "p95": 45711360, "worst": 45809664, "worst_seed": 12},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 39467458, "p25": 36547750, "p75": 40622083, "p95": 41424334, "worst": 42461792, "worst_seed": 10},
+        "sync_count": {"median": 4169, "p25": 4169, "p75": 4169, "p95": 4169, "worst": 4169, "worst_seed": 1},
+        "sync_ns": {"median": 15962789067, "p25": 15777174147, "p75": 16087397673, "p95": 16306069931, "worst": 16307728787, "worst_seed": 26}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 774715000, "median_percent": 35.83576154043456},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 17633280, "median_percent": 98.69325997248968},
+        "elapsed_ns": {"median_delta": 1099810333, "median_percent": 6.005815945627711},
+        "peak_disk_bytes": {"median_delta": 17698816, "median_percent": 99.03735961494385},
+        "peak_rss_bytes": {"median_delta": 4849664, "median_percent": 12.119983785974869},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 3990709, "median_percent": 10.997307752854525},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 133537041, "median_percent": 0.8343525228758045}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 177502000, "p25": 174805000, "p75": 180578000, "p95": 195402000, "worst": 205295000, "worst_seed": 10},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 183269875, "p25": 179489000, "p75": 187863584, "p95": 199850667, "worst": 211497666, "worst_seed": 10},
+        "first_open_ns": {"median": 118959, "p25": 108792, "p75": 126250, "p95": 140167, "worst": 144167, "worst_seed": 25},
+        "peak_disk_bytes": {"median": 19927040, "p25": 19918848, "p75": 19947520, "p95": 19963904, "worst": 19968000, "worst_seed": 12},
+        "peak_rss_bytes": {"median": 65093632, "p25": 65060864, "p75": 65142784, "p95": 65175552, "worst": 65273856, "worst_seed": 10},
+        "read_median_ns": {"median": 80167, "p25": 79125, "p75": 81625, "p95": 88583, "worst": 89583, "worst_seed": 10},
+        "read_p95_ns": {"median": 90792, "p25": 87834, "p75": 93208, "p95": 96625, "worst": 124375, "worst_seed": 10},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4563125, "p25": 4246166, "p75": 4906833, "p95": 6098084, "worst": 6245542, "worst_seed": 28}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 531874000, "p25": 523553000, "p75": 546199000, "p95": 586699000, "worst": 610995000, "worst_seed": 12},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 538509292, "p25": 529057334, "p75": 552666292, "p95": 592985291, "worst": 618227000, "worst_seed": 12},
+        "first_open_ns": {"median": 290292, "p25": 281750, "p75": 303083, "p95": 338333, "worst": 351417, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 20234240, "p25": 20226048, "p75": 20250624, "p95": 20262912, "worst": 20267008, "worst_seed": 15},
+        "peak_rss_bytes": {"median": 68550656, "p25": 68517888, "p75": 68583424, "p95": 68665344, "worst": 69222400, "worst_seed": 1},
+        "read_median_ns": {"median": 249541, "p25": 246791, "p75": 254792, "p95": 282333, "worst": 293167, "worst_seed": 12},
+        "read_p95_ns": {"median": 299416, "p25": 292042, "p75": 307917, "p95": 342958, "worst": 372083, "worst_seed": 12},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4601584, "p25": 4436458, "p75": 5296417, "p95": 7095249, "worst": 7857125, "worst_seed": 28}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 351848000, "median_percent": 197.58294471900717},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 352782250, "median_percent": 191.47883707065745},
+        "first_open_ns": {"median_delta": 173458, "median_percent": 150.71307797127713},
+        "peak_disk_bytes": {"median_delta": 307200, "median_percent": 1.5416238437821173},
+        "peak_rss_bytes": {"median_delta": 3457024, "median_percent": 5.309511826874686},
+        "read_median_ns": {"median_delta": 168793, "median_percent": 211.84308681672024},
+        "read_p95_ns": {"median_delta": 205959, "median_percent": 227.98472234142992},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 64832, "median_percent": 1.4151593091057442}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 118761000, "p25": 117205000, "p75": 119722000, "p95": 127976000, "worst": 134332000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 127353583, "p25": 124672042, "p75": 131475750, "p95": 140177500, "worst": 141048208, "worst_seed": 14},
+        "first_open_ns": {"median": 81417, "p25": 79000, "p75": 84500, "p95": 88000, "worst": 89375, "worst_seed": 12},
+        "peak_disk_bytes": {"median": 36646912, "p25": 36630528, "p75": 36646912, "p95": 36663296, "worst": 36663296, "worst_seed": 2},
+        "peak_rss_bytes": {"median": 88162304, "p25": 88031232, "p75": 88244224, "p95": 92766208, "worst": 92913664, "worst_seed": 8},
+        "read_median_ns": {"median": 47458, "p25": 47209, "p75": 47625, "p95": 51500, "worst": 51584, "worst_seed": 14},
+        "read_p95_ns": {"median": 53333, "p25": 51833, "p75": 54000, "p95": 54958, "worst": 55542, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 8608041, "p25": 7456291, "p75": 9186666, "p95": 12134834, "worst": 12910292, "worst_seed": 6}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 463871000, "p25": 457412000, "p75": 468490000, "p95": 612904000, "worst": 619695000, "worst_seed": 18},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 473375333, "p25": 467144333, "p75": 483213584, "p95": 621091042, "worst": 628895625, "worst_seed": 18},
+        "first_open_ns": {"median": 252042, "p25": 246209, "p75": 271209, "p95": 325250, "worst": 333917, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 37240832, "p25": 37240832, "p75": 37240832, "p95": 37240832, "worst": 37240832, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 91078656, "p25": 90619904, "p75": 91160576, "p95": 95780864, "worst": 95813632, "worst_seed": 15},
+        "read_median_ns": {"median": 211167, "p25": 209000, "p75": 217042, "p95": 289875, "worst": 296625, "worst_seed": 18},
+        "read_p95_ns": {"median": 253917, "p25": 249167, "p75": 263875, "p95": 359750, "worst": 384625, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 9404001, "p25": 9095125, "p75": 9782000, "p95": 14428708, "worst": 17164709, "worst_seed": 1}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 342479000, "median_percent": 290.3132493109539},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 344429999, "median_percent": 271.5893562694236},
+        "first_open_ns": {"median_delta": 172083, "median_percent": 224.0862394734537},
+        "peak_disk_bytes": {"median_delta": 593920, "median_percent": 1.6206549681457472},
+        "peak_rss_bytes": {"median_delta": 2867200, "median_percent": 3.250975292587776},
+        "read_median_ns": {"median_delta": 163709, "median_percent": 344.28383146975045},
+        "read_p95_ns": {"median_delta": 200291, "median_percent": 375.3404990105157},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 480625, "median_percent": 5.896274879213007}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 616637000, "p25": 612371000, "p75": 624639000, "p95": 653036000, "worst": 669060000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 20480, "worst_seed": 16},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 765366750, "p25": 759360125, "p75": 775211750, "p95": 815880208, "worst": 820344708, "worst_seed": 20},
+        "first_open_ns": {"median": 522375, "p25": 508208, "p75": 536625, "p95": 563125, "worst": 662625, "worst_seed": 15},
+        "peak_disk_bytes": {"median": 17473536, "p25": 17473536, "p75": 17473536, "p95": 17473536, "worst": 17473536, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 40452096, "p25": 40337408, "p75": 40501248, "p95": 40550400, "worst": 40894464, "worst_seed": 24},
+        "read_median_ns": {"median": 292541, "p25": 291791, "p75": 296083, "p95": 310417, "worst": 321875, "worst_seed": 14},
+        "read_p95_ns": {"median": 353000, "p25": 350000, "p75": 357125, "p95": 381333, "worst": 480041, "worst_seed": 24},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4677959, "p25": 4605042, "p75": 4930334, "p95": 5822500, "worst": 24505000, "worst_seed": 29}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1009696000, "p25": 967317000, "p75": 1026264000, "p95": 1115004000, "worst": 1115117000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 1177154167, "p25": 1129346417, "p75": 1204119209, "p95": 1424973541, "worst": 1458193958, "worst_seed": 14},
+        "first_open_ns": {"median": 711167, "p25": 676333, "p75": 751250, "p95": 798625, "worst": 848792, "worst_seed": 9},
+        "peak_disk_bytes": {"median": 34844672, "p25": 34844672, "p75": 34844672, "p95": 34844672, "worst": 34844672, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 45367296, "p25": 44711936, "p75": 45465600, "p95": 45826048, "worst": 46088192, "worst_seed": 18},
+        "read_median_ns": {"median": 506667, "p25": 465459, "p75": 526000, "p95": 541708, "worst": 578709, "worst_seed": 2},
+        "read_p95_ns": {"median": 595208, "p25": 550583, "p75": 626958, "p95": 698125, "worst": 705541, "worst_seed": 20},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 4762875, "p25": 4300375, "p75": 5368667, "p95": 6266334, "worst": 7988542, "worst_seed": 10}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 385057000, "median_percent": 62.898042364795735},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 402996542, "median_percent": 52.28219917744491},
+        "first_open_ns": {"median_delta": 198626, "median_percent": 38.29729925529366},
+        "peak_disk_bytes": {"median_delta": 17371136, "median_percent": 99.41397093295828},
+        "peak_rss_bytes": {"median_delta": 4931584, "median_percent": 12.206001622060016},
+        "read_median_ns": {"median_delta": 204125, "median_percent": 70.5474691095457},
+        "read_p95_ns": {"median_delta": 245833, "median_percent": 70.00466132556446},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 82125, "median_percent": 1.7545265181861882}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 185012000, "p25": 176507000, "p75": 191577000, "p95": 209652000, "worst": 219166000, "worst_seed": 15},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 4096, "p95": 36864, "worst": 122880, "worst_seed": 14},
+        "device_write_bytes": {"median": 78340096, "p25": 77385728, "p75": 79159296, "p95": 79704064, "worst": 79925248, "worst_seed": 24},
+        "elapsed_ns": {"median": 730462291, "p25": 701964458, "p75": 756121875, "p95": 908293291, "worst": 950489584, "worst_seed": 11},
+        "peak_disk_bytes": {"median": 27701248, "p25": 27537408, "p75": 27766784, "p95": 27885568, "worst": 28327936, "worst_seed": 11},
+        "peak_rss_bytes": {"median": 67043328, "p25": 66994176, "p75": 68632576, "p95": 69632000, "worst": 70238208, "worst_seed": 16},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 5841125, "p25": 5243584, "p75": 5998083, "p95": 6126875, "worst": 9166291, "worst_seed": 11},
+        "save_p95_ns": {"median": 15238375, "p25": 14050667, "p75": 15867416, "p95": 16992708, "worst": 19003125, "worst_seed": 11},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 615590251, "p25": 600432752, "p75": 642092331, "p95": 768956332, "worst": 830131865, "worst_seed": 11}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 463884000, "p25": 460747000, "p75": 469604000, "p95": 477717000, "worst": 477834000, "worst_seed": 9},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 16384, "p95": 90112, "worst": 122880, "worst_seed": 14},
+        "device_write_bytes": {"median": 128942080, "p25": 128454656, "p75": 129667072, "p95": 130215936, "worst": 130633728, "worst_seed": 6},
+        "elapsed_ns": {"median": 1036751250, "p25": 1028231541, "p75": 1058723125, "p95": 1086765875, "worst": 1099266833, "worst_seed": 29},
+        "peak_disk_bytes": {"median": 29007872, "p25": 28954624, "p75": 29167616, "p95": 29257728, "worst": 29286400, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 70746112, "p25": 70696960, "p75": 70844416, "p95": 76201984, "worst": 76382208, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 8216833, "p25": 8165000, "p75": 8720208, "p95": 9005833, "worst": 9084625, "worst_seed": 15},
+        "save_p95_ns": {"median": 15888959, "p25": 15238875, "p75": 16151084, "p95": 17289792, "worst": 18960375, "worst_seed": 29},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 655903638, "p25": 642178456, "p75": 674651367, "p95": 690920001, "worst": 695565992, "worst_seed": 15}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 278872000, "median_percent": 150.2063086461126},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 50298880, "median_percent": 64.22080991648721},
+        "elapsed_ns": {"median_delta": 309265916, "median_percent": 41.67384940692122},
+        "peak_disk_bytes": {"median_delta": 1343488, "median_percent": 4.857100547904635},
+        "peak_rss_bytes": {"median_delta": 3670016, "median_percent": 5.474095796676441},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 2727083, "median_percent": 45.457253293186064},
+        "save_p95_ns": {"median_delta": 323168, "median_percent": 2.1190785029050128},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 30077873, "median_percent": 4.551543972918625}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 180163000, "p25": 174955000, "p75": 192833000, "p95": 205355000, "worst": 210875000, "worst_seed": 25},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 8192, "p95": 69632, "worst": 434176, "worst_seed": 16},
+        "device_write_bytes": {"median": 87527424, "p25": 87351296, "p75": 87793664, "p95": 88072192, "worst": 88178688, "worst_seed": 13},
+        "elapsed_ns": {"median": 1018312041, "p25": 997855042, "p75": 1034887667, "p95": 1065151042, "worst": 1084519541, "worst_seed": 5},
+        "peak_disk_bytes": {"median": 39710720, "p25": 39710720, "p75": 40775680, "p95": 40792064, "worst": 40923136, "worst_seed": 9},
+        "peak_rss_bytes": {"median": 92651520, "p25": 92471296, "p75": 94814208, "p95": 97222656, "worst": 98287616, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 9727292, "p25": 9665125, "p75": 9823250, "p95": 10071791, "worst": 10197250, "worst_seed": 5},
+        "save_p95_ns": {"median": 12985709, "p25": 11276500, "p75": 13395959, "p95": 13990625, "worst": 14015542, "worst_seed": 4},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 881176324, "p25": 857991546, "p75": 899417756, "p95": 928127912, "worst": 940399295, "worst_seed": 5}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 444721000, "p25": 436627000, "p75": 452594000, "p95": 466345000, "worst": 468805000, "worst_seed": 22},
+        "device_read_bytes": {"median": 552960, "p25": 487424, "p75": 573440, "p95": 1069056, "worst": 1126400, "worst_seed": 2},
+        "device_write_bytes": {"median": 140709888, "p25": 140611584, "p75": 140931072, "p95": 141119488, "worst": 141172736, "worst_seed": 29},
+        "elapsed_ns": {"median": 1315524708, "p25": 1286330166, "p75": 1342594542, "p95": 1394009917, "worst": 1405242250, "worst_seed": 22},
+        "peak_disk_bytes": {"median": 41316352, "p25": 41283584, "p75": 41971712, "p95": 41971712, "worst": 43020288, "worst_seed": 19},
+        "peak_rss_bytes": {"median": 94715904, "p25": 94552064, "p75": 98271232, "p95": 101416960, "worst": 103743488, "worst_seed": 16},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 12742250, "p25": 12276750, "p75": 12935000, "p95": 13296750, "worst": 13343125, "worst_seed": 27},
+        "save_p95_ns": {"median": 15910708, "p25": 14969917, "p75": 16918750, "p95": 17959833, "worst": 19975083, "worst_seed": 1},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 887275629, "p25": 865793661, "p75": 911735679, "p95": 961953335, "worst": 968868331, "worst_seed": 27}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 261031000, "median_percent": 145.0679757461641},
+        "device_read_bytes": {"median_delta": 552960, "median_percent": null},
+        "device_write_bytes": {"median_delta": 53202944, "median_percent": 60.634180461646075},
+        "elapsed_ns": {"median_delta": 318269500, "median_percent": 31.785762425400463},
+        "peak_disk_bytes": {"median_delta": 1572864, "median_percent": 3.960804538421867},
+        "peak_rss_bytes": {"median_delta": 1900544, "median_percent": 2.053460789520269},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 3012500, "median_percent": 30.506585523706175},
+        "save_p95_ns": {"median_delta": 3161500, "median_percent": 22.680356902658836},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 29284083, "median_percent": 3.4130969164584286}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 467244000, "p25": 445094000, "p75": 479125000, "p95": 492137000, "worst": 511940000, "worst_seed": 2},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 4096, "p95": 94208, "worst": 102400, "worst_seed": 14},
+        "device_write_bytes": {"median": 51412992, "p25": 51412992, "p75": 51412992, "p95": 51437568, "worst": 51445760, "worst_seed": 14},
+        "elapsed_ns": {"median": 2545347917, "p25": 2482106917, "p75": 2565775167, "p95": 2632257417, "worst": 2650095458, "worst_seed": 2},
+        "peak_disk_bytes": {"median": 24584192, "p25": 24584192, "p75": 24961024, "p95": 24961024, "worst": 24961024, "worst_seed": 5},
+        "peak_rss_bytes": {"median": 44253184, "p25": 44171264, "p75": 44335104, "p95": 45744128, "worst": 45907968, "worst_seed": 4},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 24121042, "p25": 23810583, "p75": 24745500, "p95": 25077708, "worst": 25930917, "worst_seed": 2},
+        "save_p95_ns": {"median": 30316083, "p25": 29519042, "p75": 31584416, "p95": 32998875, "worst": 33793333, "worst_seed": 3},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 2137221827, "p25": 2080505294, "p75": 2168390505, "p95": 2230778560, "worst": 2279499778, "worst_seed": 19}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 844153000, "p25": 797968000, "p75": 877208000, "p95": 932609000, "worst": 949382000, "worst_seed": 30},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 106496, "worst": 131072, "worst_seed": 16},
+        "device_write_bytes": {"median": 100552704, "p25": 100552704, "p75": 100552704, "p95": 100552704, "worst": 100552704, "worst_seed": 1},
+        "elapsed_ns": {"median": 3158084292, "p25": 3071652458, "p75": 3232801500, "p95": 3263138416, "worst": 3275940625, "worst_seed": 7},
+        "peak_disk_bytes": {"median": 44400640, "p25": 44400640, "p75": 44400640, "p95": 44400640, "worst": 44400640, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 50151424, "p25": 47120384, "p75": 50429952, "p95": 53723136, "worst": 53723136, "worst_seed": 12},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 30818583, "p25": 29999875, "p75": 31102917, "p95": 31705625, "worst": 31763833, "worst_seed": 25},
+        "save_p95_ns": {"median": 37232334, "p25": 35934250, "p75": 38260666, "p95": 39982084, "worst": 40992417, "worst_seed": 7},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 2333953679, "p25": 2286313255, "p75": 2386710678, "p95": 2437388962, "worst": 2446672035, "worst_seed": 7}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 390420000, "median_percent": 82.74137815387877},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 49139712, "median_percent": 95.57839388145315},
+        "elapsed_ns": {"median_delta": 622827167, "median_percent": 24.73361994917361},
+        "peak_disk_bytes": {"median_delta": 19738624, "median_percent": 80.0365387809334},
+        "peak_rss_bytes": {"median_delta": 5849088, "median_percent": 13.19290465631929},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 6242042, "median_percent": 25.376698071335394},
+        "save_p95_ns": {"median_delta": 6691292, "median_percent": 21.319890567556538},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 201473979, "median_percent": 9.683896483274221}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 204459000, "p25": 202138000, "p75": 209502000, "p95": 225510000, "worst": 230761000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 9224192, "p25": 8880128, "p75": 9482240, "p95": 9678848, "worst": 10006528, "worst_seed": 5},
+        "elapsed_ns": {"median": 248600667, "p25": 245898625, "p75": 256303458, "p95": 266603709, "worst": 275370584, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 27852800, "p25": 27787264, "p75": 27885568, "p95": 27963392, "worst": 27967488, "worst_seed": 23},
+        "peak_rss_bytes": {"median": 67371008, "p25": 67338240, "p75": 68960256, "p95": 69058560, "worst": 69222400, "worst_seed": 1},
+        "reclaimed_bytes": {"median": 6684672, "p25": 6639616, "p75": 6705152, "p95": 6766592, "worst": 6598656, "worst_seed": 14},
+        "restart_ns": {"median": 13406750, "p25": 13195875, "p75": 16208000, "p95": 18291209, "worst": 21467041, "worst_seed": 2},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 47697917, "p25": 45338832, "p75": 48862710, "p95": 54769876, "worst": 60921500, "worst_seed": 2}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 586519000, "p25": 574357000, "p75": 606166000, "p95": 661008000, "worst": 684425000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 20480, "worst_seed": 14},
+        "device_write_bytes": {"median": 11153408, "p25": 10883072, "p75": 11739136, "p95": 12054528, "worst": 12058624, "worst_seed": 14},
+        "elapsed_ns": {"median": 633760625, "p25": 621616792, "p75": 652258959, "p95": 711232583, "worst": 741032500, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 28078080, "p25": 27987968, "p75": 29126656, "p95": 30183424, "worst": 30212096, "worst_seed": 4},
+        "peak_rss_bytes": {"median": 71172096, "p25": 71041024, "p75": 71729152, "p95": 75022336, "worst": 78872576, "worst_seed": 11},
+        "reclaimed_bytes": {"median": 7602176, "p25": 7507968, "p75": 7663616, "p95": 7708672, "worst": 7462912, "worst_seed": 5},
+        "restart_ns": {"median": 15672417, "p25": 15481291, "p75": 16277834, "p95": 19616833, "worst": 19685167, "worst_seed": 14},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 50684042, "p25": 47500083, "p75": 56823583, "p95": 62574712, "worst": 69138540, "worst_seed": 9}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 379448000, "median_percent": 186.67394166679475},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 2052096, "median_percent": 22.366071428571427},
+        "elapsed_ns": {"median_delta": 386091209, "median_percent": 154.29264263449485},
+        "peak_disk_bytes": {"median_delta": 262144, "median_percent": 0.9435353088603863},
+        "peak_rss_bytes": {"median_delta": 3670016, "median_percent": 5.447470817120623},
+        "reclaimed_bytes": {"median_delta": 917504, "median_percent": 13.658536585365853},
+        "restart_ns": {"median_delta": 2418833, "median_percent": 17.42716568624665},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 2631668, "median_percent": 5.483489566050381}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 181416000, "p25": 174959000, "p75": 183648000, "p95": 190858000, "worst": 193668000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 16384, "worst": 16384, "worst_seed": 2},
+        "device_write_bytes": {"median": 5259264, "p25": 5210112, "p75": 5292032, "p95": 5373952, "worst": 5390336, "worst_seed": 13},
+        "elapsed_ns": {"median": 271256833, "p25": 266491542, "p75": 281247917, "p95": 292897333, "worst": 296020042, "worst_seed": 9},
+        "peak_disk_bytes": {"median": 40398848, "p25": 40398848, "p75": 40398848, "p95": 40398848, "worst": 40398848, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 96829440, "p25": 95272960, "p75": 97353728, "p95": 101515264, "worst": 101744640, "worst_seed": 28},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 23938583, "p25": 23408959, "p75": 27143792, "p95": 32471208, "worst": 33065583, "worst_seed": 9},
+        "sync_count": {"median": 28, "p25": 28, "p75": 28, "p95": 28, "worst": 28, "worst_seed": 1},
+        "sync_ns": {"median": 93131125, "p25": 89499376, "p75": 98656959, "p95": 107915293, "worst": 115605959, "worst_seed": 9}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 556431000, "p25": 536593000, "p75": 586273000, "p95": 610146000, "worst": 611511000, "worst_seed": 2},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 4096, "worst": 4096, "worst_seed": 14},
+        "device_write_bytes": {"median": 5849088, "p25": 5701632, "p75": 8044544, "p95": 8192000, "worst": 8224768, "worst_seed": 20},
+        "elapsed_ns": {"median": 665204250, "p25": 637169208, "p75": 683878250, "p95": 729222291, "worst": 785768542, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 41594880, "p25": 41578496, "p75": 41971712, "p95": 41971712, "worst": 41971712, "worst_seed": 2},
+        "peak_rss_bytes": {"median": 96911360, "p25": 96747520, "p75": 101253120, "p95": 104775680, "worst": 107216896, "worst_seed": 12},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 26565166, "p25": 25784125, "p75": 28228000, "p95": 32302208, "worst": 35301041, "worst_seed": 13},
+        "sync_count": {"median": 28, "p25": 28, "p75": 33, "p95": 33, "worst": 33, "worst_seed": 2},
+        "sync_ns": {"median": 96282875, "p25": 92123461, "p75": 118657372, "p95": 160796126, "worst": 178562623, "worst_seed": 19}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 374989000, "median_percent": 207.02458059643422},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 638976, "median_percent": 12.380952380952381},
+        "elapsed_ns": {"median_delta": 393776750, "median_percent": 141.49998554617835},
+        "peak_disk_bytes": {"median_delta": 1196032, "median_percent": 2.9605596674439827},
+        "peak_rss_bytes": {"median_delta": 1310720, "median_percent": 1.3736263736263736},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 2444958, "median_percent": 10.390441357545816},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 4124632, "median_percent": 4.804510609072937}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "small", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 757678000, "p25": 749292000, "p75": 767107000, "p95": 826090000, "worst": 830295000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 4096, "worst": 598016, "worst_seed": 14},
+        "device_write_bytes": {"median": 2002944, "p25": 2002944, "p75": 2002944, "p95": 2002944, "worst": 2002944, "worst_seed": 1},
+        "elapsed_ns": {"median": 1042515000, "p25": 1034038959, "p75": 1073472625, "p95": 1116832083, "worst": 1153515375, "worst_seed": 27},
+        "peak_disk_bytes": {"median": 24895488, "p25": 24895488, "p75": 24895488, "p95": 24895488, "worst": 24895488, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 44548096, "p25": 44515328, "p75": 44613632, "p95": 45514752, "worst": 45875200, "worst_seed": 8},
+        "reclaimed_bytes": {"median": 7467008, "p25": 7467008, "p75": 7467008, "p95": 7467008, "worst": 7389184, "worst_seed": 29},
+        "restart_ns": {"median": 23256375, "p25": 22582375, "p75": 23805250, "p95": 27002333, "worst": 29541375, "worst_seed": 14},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 55809208, "p25": 52003126, "p75": 58358291, "p95": 85400542, "worst": 104732248, "worst_seed": 3}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1161353000, "p25": 1154539000, "p75": 1191879000, "p95": 1315587000, "worst": 1416081000, "worst_seed": 19},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 32768, "worst": 200704, "worst_seed": 14},
+        "device_write_bytes": {"median": 4251648, "p25": 4251648, "p75": 4284416, "p95": 4284416, "worst": 4284416, "worst_seed": 1},
+        "elapsed_ns": {"median": 1460974667, "p25": 1440950834, "p75": 1505469958, "p95": 1641699250, "worst": 1760376750, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 43929600, "p25": 43929600, "p75": 43929600, "p95": 43929600, "worst": 43929600, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 50790400, "p25": 50511872, "p75": 52789248, "p95": 54509568, "worst": 54624256, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 9146368, "p25": 9146368, "p75": 9146368, "p95": 9146368, "worst": 9146368, "worst_seed": 1},
+        "restart_ns": {"median": 25092667, "p25": 24157333, "p75": 25884833, "p95": 27888750, "worst": 28232458, "worst_seed": 19},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 60569375, "p25": 53463290, "p75": 62568833, "p95": 81083502, "worst": 83578207, "worst_seed": 2}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 405596000, "median_percent": 53.771111072793325},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 2281472, "median_percent": 113.90593047034764},
+        "elapsed_ns": {"median_delta": 411146416, "median_percent": 40.02459337981349},
+        "peak_disk_bytes": {"median_delta": 19034112, "median_percent": 76.45607107601185},
+        "peak_rss_bytes": {"median_delta": 6275072, "median_percent": 14.122418879056047},
+        "reclaimed_bytes": {"median_delta": 1679360, "median_percent": 22.49040043883708},
+        "restart_ns": {"median_delta": 1775751, "median_percent": 7.8958651122541665},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 3670999, "median_percent": 6.451851982559221}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 1207545000, "p25": 1195880000, "p75": 1230005000, "p95": 1349505000, "worst": 1483989000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 57344, "worst": 258048, "worst_seed": 14},
+        "device_write_bytes": {"median": 564228096, "p25": 557645824, "p75": 572637184, "p95": 595378176, "worst": 600866816, "worst_seed": 16},
+        "elapsed_ns": {"median": 1262813542, "p25": 1249396458, "p75": 1292308500, "p95": 1408077917, "worst": 1553607708, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 558108672, "p25": 557465600, "p75": 563658752, "p95": 571117568, "worst": 571297792, "worst_seed": 21},
+        "peak_rss_bytes": {"median": 439320576, "p25": 439287808, "p75": 440336384, "p95": 442613760, "worst": 445693952, "worst_seed": 29},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 12048875, "p25": 11665584, "p75": 12972541, "p95": 15400541, "worst": 21407542, "worst_seed": 26},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 289091708, "p25": 280640417, "p75": 299270750, "p95": 317776666, "worst": 363255124, "worst_seed": 14}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1975331000, "p25": 1959684000, "p75": 2012354000, "p95": 2100871000, "worst": 2327071000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 53248, "p95": 290816, "worst": 499712, "worst_seed": 14},
+        "device_write_bytes": {"median": 562872320, "p25": 556564480, "p75": 570589184, "p95": 589578240, "worst": 608272384, "worst_seed": 20},
+        "elapsed_ns": {"median": 2030497500, "p25": 2019666916, "p75": 2076631084, "p95": 2165788625, "worst": 2408035792, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 563920896, "p25": 560754688, "p75": 566046720, "p95": 571199488, "worst": 571363328, "worst_seed": 14},
+        "peak_rss_bytes": {"median": 440647680, "p25": 440598528, "p75": 443203584, "p95": 447053824, "worst": 449167360, "worst_seed": 15},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 12497750, "p25": 11853750, "p75": 13146042, "p95": 15483791, "worst": 16127750, "worst_seed": 1},
+        "sync_count": {"median": 6, "p25": 6, "p75": 6, "p95": 6, "worst": 6, "worst_seed": 1},
+        "sync_ns": {"median": 281726291, "p25": 272722250, "p75": 293183583, "p95": 327996874, "worst": 364332833, "worst_seed": 14}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 767057000, "median_percent": 63.84371976299315},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": -3833856, "median_percent": -0.6901840490797546},
+        "elapsed_ns": {"median_delta": 768199583, "median_percent": 60.68068899438521},
+        "peak_disk_bytes": {"median_delta": 4337664, "median_percent": 0.7780986179381488},
+        "peak_rss_bytes": {"median_delta": 1294336, "median_percent": 0.2946441891690288},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 201792, "median_percent": 1.5084621127395124},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": -7219916, "median_percent": -2.4719319983179435}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 775156000, "p25": 737903000, "p75": 787423000, "p95": 867304000, "worst": 868959000, "worst_seed": 14},
+        "device_read_bytes": {"median": 81920, "p25": 65536, "p75": 81920, "p95": 81920, "worst": 81920, "worst_seed": 3},
+        "device_write_bytes": {"median": 540291072, "p25": 540291072, "p75": 540291072, "p95": 544485376, "worst": 544485376, "worst_seed": 1},
+        "elapsed_ns": {"median": 868366583, "p25": 827539541, "p75": 882852125, "p95": 960968458, "worst": 970555292, "worst_seed": 17},
+        "peak_disk_bytes": {"median": 540045312, "p25": 540045312, "p75": 540045312, "p95": 544239616, "worst": 544239616, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 450641920, "p25": 448544768, "p75": 452755456, "p95": 456949760, "worst": 461078528, "worst_seed": 24},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 53277875, "p25": 48116542, "p75": 55593542, "p95": 63304292, "worst": 63790750, "worst_seed": 8},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 106735456, "p25": 103519499, "p75": 113841876, "p95": 120230123, "worst": 120268668, "worst_seed": 8}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1614821000, "p25": 1576124000, "p75": 1628116000, "p95": 1800218000, "worst": 1821287000, "worst_seed": 17},
+        "device_read_bytes": {"median": 98304, "p25": 98304, "p75": 118784, "p95": 163840, "worst": 167936, "worst_seed": 14},
+        "device_write_bytes": {"median": 540356608, "p25": 540356608, "p75": 540356608, "p95": 544550912, "worst": 546631680, "worst_seed": 2},
+        "elapsed_ns": {"median": 1717097416, "p25": 1689651417, "p75": 1737068958, "p95": 1931689000, "worst": 1953015125, "worst_seed": 6},
+        "peak_disk_bytes": {"median": 540045312, "p25": 540045312, "p75": 540045312, "p95": 546336768, "worst": 546336768, "worst_seed": 2},
+        "peak_rss_bytes": {"median": 450805760, "p25": 446808064, "p75": 455081984, "p95": 459259904, "worst": 465469440, "worst_seed": 29},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 54046334, "p25": 51363792, "p75": 57693583, "p95": 65732875, "worst": 98292291, "worst_seed": 6},
+        "sync_count": {"median": 12, "p25": 12, "p75": 12, "p95": 12, "worst": 12, "worst_seed": 1},
+        "sync_ns": {"median": 112804790, "p25": 109445042, "p75": 119674331, "p95": 135596292, "worst": 331567711, "worst_seed": 6}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 835335000, "median_percent": 108.08542716622794},
+        "device_read_bytes": {"median_delta": 28672, "median_percent": 35.0},
+        "device_write_bytes": {"median_delta": 65536, "median_percent": 0.012129758087137149},
+        "elapsed_ns": {"median_delta": 848132583, "median_percent": 97.78916177496431},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 163840, "median_percent": 0.03635702599527359},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": 770000, "median_percent": 1.4452528371298592},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 4779750, "median_percent": 4.775585307564978}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "import"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 717104000, "p25": 707396000, "p75": 722484000, "p95": 734992000, "worst": 804270000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 8192, "p95": 278528, "worst": 282624, "worst_seed": 14},
+        "device_write_bytes": {"median": 268603392, "p25": 268603392, "p75": 268603392, "p95": 268603392, "worst": 268603392, "worst_seed": 1},
+        "elapsed_ns": {"median": 1744484792, "p25": 1720160875, "p75": 1774521334, "p95": 1837928333, "worst": 6496438459, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 268587008, "p25": 268587008, "p75": 268587008, "p95": 268587008, "worst": 268587008, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 394428416, "p25": 394395648, "p75": 394493952, "p95": 395460608, "worst": 396394496, "worst_seed": 10},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 14039791, "p25": 13226458, "p75": 14832459, "p95": 18248709, "worst": 173445041, "worst_seed": 19},
+        "sync_count": {"median": 269, "p25": 269, "p75": 269, "p95": 269, "worst": 269, "worst_seed": 1},
+        "sync_ns": {"median": 1030848461, "p25": 1011338993, "p75": 1058827375, "p95": 1089202710, "worst": 1115033966, "worst_seed": 19}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1595268000, "p25": 1588146000, "p75": 1602406000, "p95": 1615781000, "worst": 1651310000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 110592, "p95": 831488, "worst": 1179648, "worst_seed": 14},
+        "device_write_bytes": {"median": 269713408, "p25": 269713408, "p75": 269713408, "p95": 269713408, "worst": 269713408, "worst_seed": 1},
+        "elapsed_ns": {"median": 2645669625, "p25": 2633538166, "p75": 2656609041, "p95": 2690963625, "worst": 2695840625, "worst_seed": 16},
+        "peak_disk_bytes": {"median": 269750272, "p25": 269750272, "p75": 269750272, "p95": 269750272, "worst": 269750272, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 397770752, "p25": 397754368, "p75": 399917056, "p95": 402063360, "worst": 402145280, "worst_seed": 30},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 11133291, "p25": 10804959, "p75": 11834917, "p95": 14074625, "worst": 18275709, "worst_seed": 8},
+        "sync_count": {"median": 269, "p25": 269, "p75": 269, "p95": 269, "worst": 269, "worst_seed": 1},
+        "sync_ns": {"median": 1051199908, "p25": 1042051419, "p75": 1058770489, "p95": 1078918701, "worst": 1096261415, "worst_seed": 12}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 876720000, "median_percent": 122.20708143144566},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 1110016, "median_percent": 0.413254647208625},
+        "elapsed_ns": {"median_delta": 908537834, "median_percent": 52.0185823267878},
+        "peak_disk_bytes": {"median_delta": 1163264, "median_percent": 0.43310508898479555},
+        "peak_rss_bytes": {"median_delta": 3375104, "median_percent": 0.8558015869718749},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": -2663916, "median_percent": -18.385518380300702},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 20573792, "median_percent": 1.9905477785412653}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 8839521000, "p25": 8479433000, "p75": 8951516000, "p95": 9192520000, "worst": 10041455000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 16384, "worst_seed": 14},
+        "device_write_bytes": {"median": 0, "p25": 0, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "elapsed_ns": {"median": 8863769958, "p25": 8498596334, "p75": 8973886542, "p95": 9217798166, "worst": 10066154250, "worst_seed": 14},
+        "first_open_ns": {"median": 7468667, "p25": 7139833, "p75": 7744917, "p95": 7871833, "worst": 8512417, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 285310976, "p25": 285310976, "p75": 285310976, "p95": 285310976, "worst": 285310976, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 442875904, "p25": 442466304, "p75": 443564032, "p95": 443613184, "worst": 445710336, "worst_seed": 13},
+        "read_median_ns": {"median": 7343125, "p25": 7067125, "p75": 7479959, "p95": 7684042, "worst": 8411750, "worst_seed": 14},
+        "read_p95_ns": {"median": 7714417, "p25": 7497834, "p75": 7878625, "p95": 8761708, "worst": 9001167, "worst_seed": 27},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 5580125, "p25": 4674292, "p75": 5876707, "p95": 6550375, "worst": 6803583, "worst_seed": 15}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 13166716000, "p25": 12679025000, "p75": 13358030000, "p95": 14723821000, "worst": 14782415000, "worst_seed": 17},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 4096, "worst_seed": 14},
+        "device_write_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 32768, "worst": 32768, "worst_seed": 4},
+        "elapsed_ns": {"median": 13195013375, "p25": 12699775459, "p75": 13387546917, "p95": 14758984500, "worst": 14850754750, "worst_seed": 17},
+        "first_open_ns": {"median": 10897084, "p25": 10507250, "p75": 11214209, "p95": 12249417, "worst": 14229708, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 285310976, "p25": 285310976, "p75": 285310976, "p95": 285310976, "worst": 285310976, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 445054976, "p25": 443957248, "p75": 446988288, "p95": 448413696, "worst": 451985408, "worst_seed": 19},
+        "read_median_ns": {"median": 10766000, "p25": 10341834, "p75": 10919917, "p95": 12073917, "worst": 12257541, "worst_seed": 17},
+        "read_p95_ns": {"median": 11287958, "p25": 11042875, "p75": 11661084, "p95": 12850709, "worst": 13502333, "worst_seed": 17},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 5755209, "p25": 5395458, "p75": 6313957, "p95": 7347208, "worst": 7716917, "worst_seed": 27}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 4253157000, "median_percent": 48.74518290736875},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 4257854542, "median_percent": 48.61834622488783},
+        "first_open_ns": {"median_delta": 3344625, "median_percent": 46.96630632354348},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 2523136, "median_percent": 0.5701592002961866},
+        "read_median_ns": {"median_delta": 3337667, "median_percent": 45.81171525025972},
+        "read_p95_ns": {"median_delta": 3538374, "median_percent": 45.57357146474451},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 328291, "median_percent": 7.063627753179795}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 4640384000, "p25": 4580491000, "p75": 4723669000, "p95": 4935230000, "worst": 5071673000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 4656234916, "p25": 4596006958, "p75": 4745765042, "p95": 4953007000, "worst": 5078647333, "worst_seed": 14},
+        "first_open_ns": {"median": 3634333, "p25": 3567417, "p75": 3707583, "p95": 3850167, "worst": 3910208, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 540045312, "p25": 540045312, "p75": 540045312, "p95": 544239616, "worst": 544239616, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 452919296, "p25": 451772416, "p75": 455016448, "p95": 461209600, "worst": 461225984, "worst_seed": 13},
+        "read_median_ns": {"median": 3583250, "p25": 3535833, "p75": 3663167, "p95": 3816166, "worst": 3920333, "worst_seed": 14},
+        "read_p95_ns": {"median": 3752625, "p25": 3685667, "p75": 3838833, "p95": 3961959, "worst": 4076292, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 9848375, "p25": 9059042, "p75": 11492583, "p95": 14118667, "worst": 20423542, "worst_seed": 16}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 8934350000, "p25": 8848231000, "p75": 9002895000, "p95": 9405204000, "worst": 9830124000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "device_write_bytes": {"median": 16384, "p25": 16384, "p75": 16384, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "elapsed_ns": {"median": 8956612542, "p25": 8871855583, "p75": 9021945875, "p95": 9438689875, "worst": 9857506833, "worst_seed": 14},
+        "first_open_ns": {"median": 6990083, "p25": 6933667, "p75": 7046208, "p95": 7450875, "worst": 8195458, "worst_seed": 14},
+        "peak_disk_bytes": {"median": 540045312, "p25": 540045312, "p75": 540045312, "p95": 542142464, "worst": 544239616, "worst_seed": 13},
+        "peak_rss_bytes": {"median": 454148096, "p25": 451149824, "p75": 459472896, "p95": 464732160, "worst": 464896000, "worst_seed": 26},
+        "read_median_ns": {"median": 6935541, "p25": 6855750, "p75": 6998792, "p95": 7301667, "worst": 7646375, "worst_seed": 14},
+        "read_p95_ns": {"median": 7230292, "p25": 7148000, "p75": 7348250, "p95": 7577458, "worst": 8041958, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "sync_count": {"median": 3, "p25": 3, "p75": 3, "p95": 3, "worst": 3, "worst_seed": 1},
+        "sync_ns": {"median": 10331291, "p25": 9530083, "p75": 10956250, "p95": 12535375, "worst": 12954583, "worst_seed": 26}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 4281205000, "median_percent": 92.4525269279079},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "elapsed_ns": {"median_delta": 4283576626, "median_percent": 92.27940911488461},
+        "first_open_ns": {"median_delta": 3373418, "median_percent": 93.551113780713},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 360448, "median_percent": 0.07960631060935013},
+        "read_median_ns": {"median_delta": 3352208, "median_percent": 94.08069892376344},
+        "read_p95_ns": {"median_delta": 3503708, "median_percent": 94.43315622042972},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 19500, "median_percent": 0.21637216011539848}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "read"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 4721079000, "p25": 4630755000, "p75": 4804188000, "p95": 4960465000, "worst": 5242601000, "worst_seed": 14},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 32768, "worst_seed": 14},
+        "device_write_bytes": {"median": 32768, "p25": 0, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 3},
+        "elapsed_ns": {"median": 4730690584, "p25": 4641344791, "p75": 4814907750, "p95": 4975429833, "worst": 5263966125, "worst_seed": 14},
+        "first_open_ns": {"median": 3769209, "p25": 3706917, "p75": 3857916, "p95": 4132125, "worst": 4193458, "worst_seed": 10},
+        "peak_disk_bytes": {"median": 268529664, "p25": 268529664, "p75": 268529664, "p95": 268529664, "worst": 268529664, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 399851520, "p25": 397869056, "p75": 399949824, "p95": 400097280, "worst": 400818176, "worst_seed": 18},
+        "read_median_ns": {"median": 3691375, "p25": 3633834, "p75": 3770917, "p95": 3888625, "worst": 4142375, "worst_seed": 14},
+        "read_p95_ns": {"median": 3833791, "p25": 3793166, "p75": 3933667, "p95": 4018500, "worst": 4351375, "worst_seed": 14},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 5265833, "p25": 4573166, "p75": 5774416, "p95": 7042166, "worst": 12061958, "worst_seed": 6}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 9053483000, "p25": 8906092000, "p75": 9171487000, "p95": 9975059000, "worst": 10739889000, "worst_seed": 17},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 61440, "worst_seed": 14},
+        "device_write_bytes": {"median": 0, "p25": 0, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 2},
+        "elapsed_ns": {"median": 9080677417, "p25": 8920777333, "p75": 9195795291, "p95": 10007060750, "worst": 10802340333, "worst_seed": 17},
+        "first_open_ns": {"median": 7150000, "p25": 7066708, "p75": 7277416, "p95": 8120042, "worst": 8557708, "worst_seed": 17},
+        "peak_disk_bytes": {"median": 269615104, "p25": 269615104, "p75": 269615104, "p95": 269615104, "worst": 269615104, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 402259968, "p25": 401096704, "p75": 403357696, "p95": 405389312, "worst": 406863872, "worst_seed": 17},
+        "read_median_ns": {"median": 7074875, "p25": 6976875, "p75": 7202541, "p95": 7891667, "worst": 8393209, "worst_seed": 17},
+        "read_p95_ns": {"median": 7400583, "p25": 7333833, "p75": 7586416, "p95": 8267833, "worst": 9542083, "worst_seed": 17},
+        "reclaimed_bytes": {"median": 32768, "p25": 32768, "p75": 32768, "p95": 32768, "worst": 32768, "worst_seed": 1},
+        "sync_count": {"median": 2, "p25": 2, "p75": 2, "p95": 2, "worst": 2, "worst_seed": 1},
+        "sync_ns": {"median": 5541250, "p25": 5108041, "p75": 5903334, "p95": 8569250, "worst": 9609125, "worst_seed": 4}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 4317641000, "median_percent": 92.03915090744039},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": -32768, "median_percent": -100.0},
+        "elapsed_ns": {"median_delta": 4325314042, "median_percent": 91.99288715411697},
+        "first_open_ns": {"median_delta": 3377292, "median_percent": 89.8979129187632},
+        "peak_disk_bytes": {"median_delta": 1085440, "median_percent": 0.4042160496651871},
+        "peak_rss_bytes": {"median_delta": 3276800, "median_percent": 0.8214564422721485},
+        "read_median_ns": {"median_delta": 3385042, "median_percent": 91.7447306791569},
+        "read_p95_ns": {"median_delta": 3574209, "median_percent": 93.68756855269146},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 89500, "median_percent": 1.551092913931674}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 794948000, "p25": 777245000, "p75": 816783000, "p95": 853862000, "worst": 953913000, "worst_seed": 18},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 16384, "worst": 196608, "worst_seed": 14},
+        "device_write_bytes": {"median": 274255872, "p25": 273174528, "p75": 275042304, "p95": 277925888, "worst": 278712320, "worst_seed": 11},
+        "elapsed_ns": {"median": 1511185875, "p25": 1472300250, "p75": 1555470125, "p95": 1613128041, "worst": 1640415250, "worst_seed": 18},
+        "peak_disk_bytes": {"median": 392269824, "p25": 392269824, "p75": 392269824, "p95": 392269824, "worst": 392269824, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 444022784, "p25": 443957248, "p75": 445071360, "p95": 447102976, "worst": 447692800, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 13909084, "p25": 13676250, "p75": 14247959, "p95": 14857542, "worst": 15016500, "worst_seed": 11},
+        "save_p95_ns": {"median": 22946125, "p25": 22006541, "p75": 23879875, "p95": 24718041, "worst": 24896708, "worst_seed": 17},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 883589122, "p25": 865488786, "p75": 911961456, "p95": 930586992, "worst": 932263499, "worst_seed": 8}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 1149390000, "p25": 1137052000, "p75": 1175960000, "p95": 1291912000, "worst": 1519954000, "worst_seed": 18},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 45056, "p95": 73728, "worst": 208896, "worst_seed": 14},
+        "device_write_bytes": {"median": 279744512, "p25": 278368256, "p75": 280776704, "p95": 282791936, "worst": 283136000, "worst_seed": 3},
+        "elapsed_ns": {"median": 1881907500, "p25": 1856283333, "p75": 1915462750, "p95": 2123666666, "worst": 2273313000, "worst_seed": 18},
+        "peak_disk_bytes": {"median": 392269824, "p25": 392269824, "p75": 392269824, "p95": 392269824, "worst": 392269824, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 446218240, "p25": 444940288, "p75": 448086016, "p95": 451952640, "worst": 453509120, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 17745375, "p25": 17197166, "p75": 18064958, "p95": 20004042, "worst": 20923542, "worst_seed": 18},
+        "save_p95_ns": {"median": 26044208, "p25": 25349792, "p75": 27072834, "p95": 31100125, "worst": 31132167, "worst_seed": 18},
+        "sync_count": {"median": 202, "p25": 202, "p75": 202, "p95": 202, "worst": 202, "worst_seed": 1},
+        "sync_ns": {"median": 883313123, "p25": 875322967, "p75": 910898716, "p95": 1006910837, "worst": 1032915492, "worst_seed": 17}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 360094000, "median_percent": 45.89130119594602},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 5177344, "median_percent": 1.8835029578745026},
+        "elapsed_ns": {"median_delta": 373239875, "median_percent": 24.216885442809257},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 2932736, "median_percent": 0.6605409793719326},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 3667584, "median_percent": 26.744516789816373},
+        "save_p95_ns": {"median_delta": 3548292, "median_percent": 15.720535853515614},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 4202222, "median_percent": 0.48553165193754455}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 447979000, "p25": 428001000, "p75": 454192000, "p95": 463090000, "worst": 465091000, "worst_seed": 8},
+        "device_read_bytes": {"median": 294912, "p25": 278528, "p75": 327680, "p95": 376832, "worst": 1282048, "worst_seed": 14},
+        "device_write_bytes": {"median": 252489728, "p25": 252227584, "p75": 253849600, "p95": 258322432, "worst": 258404352, "worst_seed": 27},
+        "elapsed_ns": {"median": 1402830667, "p25": 1392308209, "p75": 1424744750, "p95": 1456901292, "worst": 1463298541, "worst_seed": 5},
+        "peak_disk_bytes": {"median": 751333376, "p25": 751333376, "p75": 751333376, "p95": 751333376, "worst": 751333376, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 455360512, "p25": 453443584, "p75": 457719808, "p95": 461914112, "worst": 464027648, "worst_seed": 24},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 13058625, "p25": 12892209, "p75": 13170625, "p95": 13286625, "worst": 13827375, "worst_seed": 24},
+        "save_p95_ns": {"median": 16059833, "p25": 15013125, "p75": 16977084, "p95": 17852084, "worst": 17967167, "worst_seed": 25},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 982130528, "p25": 971696284, "p75": 996343796, "p95": 1034737338, "worst": 1082054997, "worst_seed": 16}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 812038000, "p25": 805905000, "p75": 816976000, "p95": 873872000, "worst": 942977000, "worst_seed": 18},
+        "device_read_bytes": {"median": 409600, "p25": 262144, "p75": 442368, "p95": 540672, "worst": 942080, "worst_seed": 14},
+        "device_write_bytes": {"median": 257785856, "p25": 255504384, "p75": 260177920, "p95": 262160384, "worst": 262221824, "worst_seed": 3},
+        "elapsed_ns": {"median": 1759559667, "p25": 1747828417, "p75": 1783278084, "p95": 1843193208, "worst": 1855629667, "worst_seed": 3},
+        "peak_disk_bytes": {"median": 751333376, "p25": 751321088, "p75": 751333376, "p95": 751333376, "worst": 751333376, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 456097792, "p25": 453083136, "p75": 463273984, "p95": 469008384, "worst": 469090304, "worst_seed": 29},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 16875875, "p25": 16818583, "p75": 16927166, "p95": 17096292, "worst": 17245625, "worst_seed": 18},
+        "save_p95_ns": {"median": 20005417, "p25": 17998958, "p75": 20966542, "p95": 21834625, "worst": 22304750, "worst_seed": 3},
+        "sync_count": {"median": 305, "p25": 305, "p75": 305, "p95": 305, "worst": 305, "worst_seed": 1},
+        "sync_ns": {"median": 966046340, "p25": 951196202, "p75": 988503920, "p95": 1055199126, "worst": 1056468882, "worst_seed": 14}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 363348000, "median_percent": 80.9797410238695},
+        "device_read_bytes": {"median_delta": 98304, "median_percent": 33.333333333333336},
+        "device_write_bytes": {"median_delta": 5230592, "median_percent": 2.0710682949772132},
+        "elapsed_ns": {"median_delta": 351806209, "median_percent": 24.51035276421142},
+        "peak_disk_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "peak_rss_bytes": {"median_delta": 901120, "median_percent": 0.19818391467281637},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 3794667, "median_percent": 28.97298090814259},
+        "save_p95_ns": {"median_delta": 3923709, "median_percent": 23.891348332557694},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": -22270065, "median_percent": -2.2656968881517274}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "edit"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 570830000, "p25": 553418000, "p75": 599644000, "p95": 642706000, "worst": 706757000, "worst_seed": 28},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 4096, "p95": 196608, "worst": 487424, "worst_seed": 14},
+        "device_write_bytes": {"median": 115310592, "p25": 115310592, "p75": 115310592, "p95": 115310592, "worst": 115310592, "worst_seed": 1},
+        "elapsed_ns": {"median": 2622513417, "p25": 2573574625, "p75": 2669533291, "p95": 2746384167, "worst": 3037420584, "worst_seed": 28},
+        "peak_disk_bytes": {"median": 378974208, "p25": 378974208, "p75": 378974208, "p95": 378974208, "worst": 378974208, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 399409152, "p25": 398573568, "p75": 401522688, "p95": 401604608, "worst": 403161088, "worst_seed": 17},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 25785583, "p25": 25075958, "p75": 26065333, "p95": 26922459, "worst": 29920208, "worst_seed": 28},
+        "save_p95_ns": {"median": 30698625, "p25": 29135166, "p75": 31777709, "p95": 34313042, "worst": 35927250, "worst_seed": 8},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 2019709197, "p25": 1993391535, "p75": 2089869542, "p95": 2155107373, "worst": 2343211528, "worst_seed": 28}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 931242000, "p25": 916017000, "p75": 950231000, "p95": 962189000, "worst": 968905000, "worst_seed": 19},
+        "device_read_bytes": {"median": 4096, "p25": 0, "p75": 36864, "p95": 147456, "worst": 749568, "worst_seed": 14},
+        "device_write_bytes": {"median": 120360960, "p25": 120360960, "p75": 120360960, "p95": 120360960, "worst": 120360960, "worst_seed": 1},
+        "elapsed_ns": {"median": 2999953208, "p25": 2949813917, "p75": 3042729417, "p95": 3076174333, "worst": 3277535958, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 382386176, "p25": 382386176, "p75": 382386176, "p95": 382386176, "worst": 382386176, "worst_seed": 1},
+        "peak_rss_bytes": {"median": 403685376, "p25": 402620416, "p75": 405618688, "p95": 407994368, "worst": 408109056, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "save_median_ns": {"median": 29041041, "p25": 28727750, "p75": 29104916, "p95": 29748708, "worst": 29963875, "worst_seed": 27},
+        "save_p95_ns": {"median": 34699417, "p25": 33846667, "p75": 36295709, "p95": 40190958, "worst": 51342417, "worst_seed": 19},
+        "sync_count": {"median": 702, "p25": 702, "p75": 702, "p95": 702, "worst": 702, "worst_seed": 1},
+        "sync_ns": {"median": 2040008918, "p25": 1993140376, "p75": 2076305573, "p95": 2132809299, "worst": 2286805907, "worst_seed": 19}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 356819000, "median_percent": 59.97763871506049},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 5050368, "median_percent": 4.379795396419437},
+        "elapsed_ns": {"median_delta": 363949583, "median_percent": 13.889685224413302},
+        "peak_disk_bytes": {"median_delta": 3411968, "median_percent": 0.9003166780151962},
+        "peak_rss_bytes": {"median_delta": 4833280, "median_percent": 1.1988458568699965},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "save_median_ns": {"median_delta": 3041751, "median_percent": 11.948143294953056},
+        "save_p95_ns": {"median_delta": 4491625, "median_percent": 14.474245805164099},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 793240, "median_percent": 0.039780599871536704}
+      }
+    },
+    {
+      "candidate": "sqlite",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 2962249000, "p25": 2895318000, "p75": 3037064000, "p95": 3285418000, "worst": 3387192000, "worst_seed": 17},
+        "device_read_bytes": {"median": 4096, "p25": 0, "p75": 12288, "p95": 114688, "worst": 270336, "worst_seed": 14},
+        "device_write_bytes": {"median": 123158528, "p25": 111833088, "p75": 131735552, "p95": 145416192, "worst": 154562560, "worst_seed": 15},
+        "elapsed_ns": {"median": 3024860167, "p25": 2955104208, "p75": 3094280458, "p95": 3357163625, "worst": 3491638292, "worst_seed": 17},
+        "peak_disk_bytes": {"median": 392294400, "p25": 392249344, "p75": 392343552, "p95": 392429568, "worst": 392429568, "worst_seed": 12},
+        "peak_rss_bytes": {"median": 444268544, "p25": 443285504, "p75": 445267968, "p95": 447479808, "worst": 447987712, "worst_seed": 17},
+        "reclaimed_bytes": {"median": 121147392, "p25": 121114624, "p75": 121200640, "p95": 121274368, "worst": 120127488, "worst_seed": 25},
+        "restart_ns": {"median": 9851500, "p25": 9203209, "p75": 10255250, "p95": 11736375, "worst": 11774584, "worst_seed": 14},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 236446791, "p25": 230220789, "p75": 243119792, "p95": 277527585, "worst": 285421750, "worst_seed": 18}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 5174626000, "p25": 5064538000, "p75": 5281891000, "p95": 5770974000, "worst": 6052020000, "worst_seed": 19},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 4096, "p95": 147456, "worst": 253952, "worst_seed": 14},
+        "device_write_bytes": {"median": 117043200, "p25": 113946624, "p75": 125284352, "p95": 131497984, "worst": 131649536, "worst_seed": 21},
+        "elapsed_ns": {"median": 5244546292, "p25": 5128982500, "p75": 5361128792, "p95": 5853332709, "worst": 6136568917, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 392359936, "p25": 392327168, "p75": 392392704, "p95": 392454144, "worst": 392466432, "worst_seed": 12},
+        "peak_rss_bytes": {"median": 448233472, "p25": 446218240, "p75": 449331200, "p95": 452657152, "worst": 453656576, "worst_seed": 17},
+        "reclaimed_bytes": {"median": 121159680, "p25": 121126912, "p75": 121188352, "p95": 121257984, "worst": 120238080, "worst_seed": 25},
+        "restart_ns": {"median": 10331417, "p25": 9327875, "p75": 10679041, "p95": 11374875, "worst": 12021583, "worst_seed": 11},
+        "sync_count": {"median": 10, "p25": 10, "p75": 10, "p95": 10, "worst": 10, "worst_seed": 1},
+        "sync_ns": {"median": 235719583, "p25": 228399083, "p75": 247534418, "p95": 262800043, "worst": 269353127, "worst_seed": 19}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 2200478000, "median_percent": 73.96037525396387},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": -4243456, "median_percent": -3.3739653875094056},
+        "elapsed_ns": {"median_delta": 2210529916, "median_percent": 72.56687805766892},
+        "peak_disk_bytes": {"median_delta": 36864, "median_percent": 0.009397514879398558},
+        "peak_rss_bytes": {"median_delta": 3112960, "median_percent": 0.700848395426042},
+        "reclaimed_bytes": {"median_delta": -20480, "median_percent": -0.016896458502297918},
+        "restart_ns": {"median_delta": 367125, "median_percent": 4.152782582078892},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": -161041, "median_percent": -0.07014204887537653}
+      }
+    },
+    {
+      "candidate": "redb",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 2330716000, "p25": 2289730000, "p75": 2366244000, "p95": 2516246000, "worst": 2592776000, "worst_seed": 19},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 16384, "worst": 16384, "worst_seed": 1},
+        "device_write_bytes": {"median": 68759552, "p25": 67272704, "p75": 68808704, "p95": 70889472, "worst": 73019392, "worst_seed": 3},
+        "elapsed_ns": {"median": 2439714125, "p25": 2395182125, "p75": 2474147333, "p95": 2623049875, "worst": 2703419208, "worst_seed": 19},
+        "peak_disk_bytes": {"median": 751857664, "p25": 751857664, "p75": 751857664, "p95": 753418240, "worst": 753954816, "worst_seed": 3},
+        "peak_rss_bytes": {"median": 457048064, "p25": 455720960, "p75": 459030528, "p95": 461799424, "worst": 466272256, "worst_seed": 24},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 1060864, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 55415333, "p25": 54456875, "p75": 57530708, "p95": 61393000, "worst": 62428041, "worst_seed": 19},
+        "sync_count": {"median": 28, "p25": 28, "p75": 28, "p95": 28, "worst": 28, "worst_seed": 1},
+        "sync_ns": {"median": 107991622, "p25": 106096586, "p75": 111279374, "p95": 121859836, "worst": 132304037, "worst_seed": 16}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 4346012000, "p25": 4291806000, "p75": 4390935000, "p95": 4832896000, "worst": 4862067000, "worst_seed": 17},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 28672, "worst": 32768, "worst_seed": 17},
+        "device_write_bytes": {"median": 68890624, "p25": 67289088, "p75": 71069696, "p95": 75165696, "worst": 75182080, "worst_seed": 29},
+        "elapsed_ns": {"median": 4457168916, "p25": 4402493333, "p75": 4504156167, "p95": 4964476125, "worst": 4974691416, "worst_seed": 17},
+        "peak_disk_bytes": {"median": 752381952, "p25": 751857664, "p75": 753954816, "p95": 756051968, "worst": 756051968, "worst_seed": 11},
+        "peak_rss_bytes": {"median": 460603392, "p25": 456622080, "p75": 465977344, "p95": 476954624, "worst": 478150656, "worst_seed": 18},
+        "reclaimed_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 0, "worst": 0, "worst_seed": 1},
+        "restart_ns": {"median": 54896542, "p25": 52699083, "p75": 57105042, "p95": 61456584, "worst": 62334917, "worst_seed": 19},
+        "sync_count": {"median": 28, "p25": 28, "p75": 28, "p95": 28, "worst": 28, "worst_seed": 1},
+        "sync_ns": {"median": 108326958, "p25": 106076122, "p75": 111792791, "p95": 117467374, "worst": 128581372, "worst_seed": 8}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 2016734000, "median_percent": 86.96696832521263},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 163840, "median_percent": 0.2382796211354024},
+        "elapsed_ns": {"median_delta": 2015425751, "median_percent": 83.3700397428691},
+        "peak_disk_bytes": {"median_delta": 2097152, "median_percent": 0.27892939055017735},
+        "peak_rss_bytes": {"median_delta": 3883008, "median_percent": 0.8519357273805672},
+        "reclaimed_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "restart_ns": {"median_delta": -1198417, "median_percent": -2.09289644985668},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 779588, "median_percent": 0.7196462727195623}
+      }
+    },
+    {
+      "candidate": "files",
+      "condition": {"cache_state": "warm", "case": "media", "phase": "release_gc"},
+      "diagnostic_control": {
+        "cpu_ns": {"median": 2086003000, "p25": 2069050000, "p75": 2116698000, "p95": 2508110000, "worst": 2637180000, "worst_seed": 18},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 4096, "worst": 364544, "worst_seed": 14},
+        "device_write_bytes": {"median": 397312, "p25": 397312, "p75": 397312, "p95": 397312, "worst": 397312, "worst_seed": 2},
+        "elapsed_ns": {"median": 2211305833, "p25": 2192419959, "p75": 2257084292, "p95": 2648165875, "worst": 2767773333, "worst_seed": 18},
+        "peak_disk_bytes": {"median": 379826176, "p25": 379695104, "p75": 379826176, "p95": 379891712, "worst": 379891712, "worst_seed": 4},
+        "peak_rss_bytes": {"median": 400883712, "p25": 399589376, "p75": 402604032, "p95": 403668992, "worst": 403701760, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 110268416, "p25": 110137344, "p75": 110268416, "p95": 110333952, "worst": 109350912, "worst_seed": 13},
+        "restart_ns": {"median": 15005291, "p25": 14152583, "p75": 15320000, "p95": 18666959, "worst": 19747833, "worst_seed": 30},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 58254627, "p25": 55001542, "p75": 60235915, "p95": 65610250, "worst": 67057502, "worst_seed": 21}
+      },
+      "failed_controls": 0,
+      "failed_protected": 0,
+      "machine": 1,
+      "pairs": 30,
+      "protected": {
+        "cpu_ns": {"median": 4105459000, "p25": 4050123000, "p75": 4144582000, "p95": 4966883000, "worst": 5174193000, "worst_seed": 18},
+        "device_read_bytes": {"median": 0, "p25": 0, "p75": 0, "p95": 733184, "worst": 110473216, "worst_seed": 21},
+        "device_write_bytes": {"median": 643072, "p25": 643072, "p75": 659456, "p95": 659456, "worst": 659456, "worst_seed": 1},
+        "elapsed_ns": {"median": 4231454292, "p25": 4192810209, "p75": 4291567958, "p95": 5304610583, "worst": 5392887041, "worst_seed": 18},
+        "peak_disk_bytes": {"median": 381751296, "p25": 381751296, "p75": 381841408, "p95": 381935616, "worst": 382222336, "worst_seed": 17},
+        "peak_rss_bytes": {"median": 405618688, "p25": 404570112, "p75": 406732800, "p95": 408371200, "worst": 408895488, "worst_seed": 19},
+        "reclaimed_bytes": {"median": 111095808, "p25": 111095808, "p75": 111185920, "p95": 111280128, "worst": 110915584, "worst_seed": 2},
+        "restart_ns": {"median": 14362791, "p25": 13702750, "p75": 14659459, "p95": 17169667, "worst": 17172334, "worst_seed": 14},
+        "sync_count": {"median": 13, "p25": 13, "p75": 13, "p95": 13, "worst": 13, "worst_seed": 1},
+        "sync_ns": {"median": 58208582, "p25": 56783877, "p75": 60379834, "p95": 65466915, "worst": 72621875, "worst_seed": 21}
+      },
+      "protection_overhead": {
+        "cpu_ns": {"median_delta": 2010809000, "median_percent": 97.12955806290505},
+        "device_read_bytes": {"median_delta": 0, "median_percent": 0.0},
+        "device_write_bytes": {"median_delta": 245760, "median_percent": 61.855670103092784},
+        "elapsed_ns": {"median_delta": 2030604499, "median_percent": 91.64452469771057},
+        "peak_disk_bytes": {"median_delta": 2015232, "median_percent": 0.5305669085850471},
+        "peak_rss_bytes": {"median_delta": 4767744, "median_percent": 1.1924274709064089},
+        "reclaimed_bytes": {"median_delta": 917504, "median_percent": 0.8320641878087738},
+        "restart_ns": {"median_delta": -382124, "median_percent": -2.8171753298767044},
+        "sync_count": {"median_delta": 0, "median_percent": 0.0},
+        "sync_ns": {"median_delta": 418003, "median_percent": 0.7160707390585005}
+      }
+    }
+  ]
+}

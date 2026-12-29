@@ -36,7 +36,8 @@ It changes neither the user's ordinary files nor
 The preview stays public, in memory and on explicit same-machine
 loopback addresses only. Reject private and Tor-only inputs before dialing.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-29 by
+[ADR 0029](./0029-provisional-macos-storage-trial-and-no-winner-stop.md)
 
 ## What must survive?
 
