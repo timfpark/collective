@@ -6,31 +6,42 @@ use std::sync::Arc;
 use collective_fs::EntityError;
 use collective_fs::draft::catalog::Reader;
 use collective_fs::draft::directory::{DirectoryEntry, EntryKind};
-use collective_fs::draft::file_index::{Grouping, IndexNode, SCHEMA};
+use collective_fs::draft::file_index::{FANOUT, Grouping, IndexNode, SCHEMA};
 use collective_fs::draft::reader::{ReadError, Reader as FileReader};
 use collective_object::{Cid, ObjectError, ObjectRef};
 use collective_storage::LocalStoreError;
 
-use super::{CUTOFF, Error, FileRoot, FileSchema, Graph, Layout, Op};
+use super::{CUTOFF, Error, FileRoot, FileSchema, Graph, Layout, Manifest, Op};
 use crate::filesystem::DRAFT;
 use crate::filesystem::corpus::{Answer, ready};
 
 impl FileRoot {
-    pub fn decode_combined(reference: &ObjectRef, raw: &[u8]) -> Result<Self, EntityError> {
+    pub fn decode_ordered(
+        policy: Manifest,
+        reference: &ObjectRef,
+        raw: &[u8],
+    ) -> Result<Self, EntityError> {
         match FileSchema::Inline16KiB.decode(reference, raw, DRAFT) {
-            Ok(file) if file.inline_bytes().is_some() => return Ok(Self::File(file)),
+            Ok(file) if file.inline_bytes().is_some() || policy != Manifest::Indexed => {
+                return Ok(Self::File(file));
+            }
             Ok(_) => {}
             Err(EntityError::UnsupportedSchema {
                 namespace_uuid,
                 entity_type,
                 schema_version,
                 ..
-            }) if namespace_uuid == SCHEMA.namespace_uuid
+            }) if policy != Manifest::Flat
+                && namespace_uuid == SCHEMA.namespace_uuid
                 && entity_type == SCHEMA.entity_type
                 && schema_version == SCHEMA.schema_version =>
             {
                 let index = IndexNode::decode_root(reference, raw, Grouping::Anchored, DRAFT)?;
-                if index.byte_len() > CUTOFF as u64 {
+                // A seek cannot count unopened grandchildren. Reject a root
+                // that cannot exceed the flat limit even at full fanout;
+                // Graph::file_layout checks the exact count before timing.
+                let maximum = FANOUT.pow(u32::from(index.height()));
+                if index.byte_len() > CUTOFF as u64 && policy.indexed(index.byte_len(), maximum) {
                     return Ok(Self::Index(index));
                 }
             }
@@ -44,6 +55,7 @@ impl FileRoot {
 }
 
 pub(in crate::filesystem::corpus) async fn answer<F, E>(
+    policy: Manifest,
     root: ObjectRef,
     path: &str,
     op: &Op,
@@ -84,11 +96,12 @@ where
         cid: cid.clone(),
         source,
     })?;
-    let file =
-        FileRoot::decode_combined(&entry.child, &raw).map_err(|source| ReadError::<E>::Entity {
+    let file = FileRoot::decode_ordered(policy, &entry.child, &raw).map_err(|source| {
+        ReadError::<E>::Entity {
             cid: cid.clone(),
             source,
-        })?;
+        }
+    })?;
     let length = match &file {
         FileRoot::File(file) => file.byte_len(),
         FileRoot::Index(index) => index.byte_len(),
@@ -99,15 +112,11 @@ where
         Op::Read => 0..length,
         Op::List(_) => unreachable!(),
     };
+    let mut files = FileReader::new(root, DRAFT, fetch)?;
     Ok(Answer::Bytes(match file {
-        FileRoot::File(file) => file
-            .inline_bytes()
-            .ok_or("expected inline file")?
-            .get(range.start as usize..range.end as usize)
-            .ok_or(ReadError::<E>::InvalidRange { range, length })?
-            .to_vec(),
+        FileRoot::File(file) => files.read_file_root(&file, Some(range)).await?,
         FileRoot::Index(index) => {
-            FileReader::new(root, DRAFT, fetch)?
+            files
                 .read_indexed_root(&entry.child, index, Some(range))
                 .await?
         }

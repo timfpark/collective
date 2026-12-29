@@ -153,6 +153,49 @@ fn experimental_files_are_opt_in_and_verify_even_the_unsliced_bytes() {
 }
 
 #[test]
+fn a_verified_flat_root_needs_only_the_selected_leaves_and_never_returns_a_prefix() {
+    let mut source = Source::default();
+    let first = source.add(&Data::new(&vec![1; 16_384]).unwrap());
+    let last = source.add(&Data::new(b"end").unwrap());
+    let schema = FileSchema::Inline16KiB;
+    let entry = source.add(
+        &schema
+            .multipart(vec![
+                part(&first, 16_384),
+                part(&last, 3),
+                part(&first, 16_384),
+            ])
+            .unwrap(),
+    );
+    let root = source.add(&directory(&[("scan", Kind::File, &entry)]));
+    let Resolved::File(file) = ready(
+        source
+            .reader(&root)
+            .with_file_schema(schema)
+            .resolve("scan"),
+    )
+    .unwrap() else {
+        panic!("expected a file");
+    };
+    source.fetched(&[&root, &entry]);
+    assert_eq!(
+        ready(
+            source
+                .reader(&root)
+                .read_file_root(&file, Some(16_383..16_388))
+        ),
+        Ok(b"\x01end\x01".to_vec())
+    );
+    source.fetched(&[&first, &last]);
+    source.objects.remove(last.cid());
+    assert!(matches!(
+        ready(source.reader(&root).read_file_root(&file, None)),
+        Err(ReadError::Fetch { cid, source: FetchError::UnavailableLocally }) if &cid == last.cid()
+    ));
+    source.fetched(&[&first, &last]);
+}
+
+#[test]
 fn an_empty_index_is_a_file_but_not_a_data_leaf() {
     let mut source = Source::default();
     let empty = FileIndex::build(Grouping::Fixed, &[], DRAFT).unwrap();

@@ -6,13 +6,18 @@ use std::collections::BTreeSet;
 use collective_object::ObjectRef;
 
 use super::super::fill::measure::Delta;
-use super::super::identity::Nodes;
-use super::super::{Checkpoint, Origin};
+use super::super::identity::{Nodes, ordered_parts_sha256};
+use super::super::{Checkpoint, Edit, Origin};
 use super::{Edition, Error, Json, Node, Profile, REEL, object};
 use crate::filesystem::DRAFT;
 
 impl Edition {
-    pub fn measure(&self, c: &Checkpoint, prior: Option<&Self>) -> Result<Json, Error> {
+    pub fn measure(
+        &self,
+        c: &Checkpoint,
+        prior: Option<&Self>,
+        fresh_work: Option<Json>,
+    ) -> Result<Json, Error> {
         let graph = &self.graph;
         let nodes = Nodes::read(graph)?;
         if nodes.files.len() + nodes.directories.len() != c.inventory.entries {
@@ -65,14 +70,15 @@ impl Edition {
                         return Err("capacity witness has the wrong part count or tail".into());
                     }
                 }
-                if graph.profile == Profile::Combined {
+                if matches!(graph.profile, Profile::Ordered(policy) if policy.indexed(length as u64, parts.len()))
+                {
                     "file-index"
                 } else {
                     "flat"
                 }
             };
             if !path.starts_with("item-") {
-                files.push(object([
+                let mut file = object([
                     ("path", Json::string(&path)),
                     ("cid", Json::string(cid.to_text())),
                     ("representation", Json::string(representation)),
@@ -83,25 +89,47 @@ impl Edition {
                         "file_levels",
                         Json::uint(1 + nodes.indexes[&path].len() as u64),
                     ),
-                ]));
+                ]);
+                if fresh_work.is_some()
+                    && let Json::Object(fields) = &mut file
+                {
+                    let unique: BTreeSet<_> = parts.iter().map(|p| p.child.cid()).collect();
+                    fields.extend([
+                        ("ordered_parts_sha256".into(), ordered_parts_sha256(parts)),
+                        ("distinct_data_cids".into(), Json::uint(unique.len() as u64)),
+                    ]);
+                }
+                files.push(file);
             }
         }
 
-        let (build, delta, work) = if let Some(old) = prior {
-            (
-                "incremental",
-                self.delta(old, &nodes, inline)?,
-                self.edit_work(),
-            )
+        let (build, delta) = if let Some(old) = prior {
+            let previous = Nodes::read(&old.graph)?;
+            if let Origin::Change(_, Edit::Splice { path, .. }) = c.origin
+                && previous
+                    .files
+                    .iter()
+                    .any(|(name, cid)| name != path && nodes.files.get(name) != Some(cid))
+            {
+                return Err(format!("{}: splice changed an untouched sibling", c.id).into());
+            }
+            ("incremental", self.delta(old, &previous, &nodes, inline))
         } else {
             let source = if matches!(c.origin, Origin::Change(..)) {
                 "reimport_after_unsupported"
             } else {
                 "import"
             };
-            (source, Json::Null, Json::Null)
+            (source, Json::Null)
         };
-        Ok(object([
+        let work = if fresh_work.is_some() {
+            self.manifest_work()
+        } else if prior.is_some() {
+            self.edit_work()
+        } else {
+            Json::Null
+        };
+        let mut row = object([
             ("id", Json::string(c.id)),
             ("status", Json::string("verified")),
             ("build", Json::string(build)),
@@ -112,12 +140,21 @@ impl Edition {
             ("files", Json::Array(files)),
             ("delta", delta),
             ("work", work),
-        ]))
+        ]);
+        if let Some(fresh) = fresh_work
+            && let Json::Object(fields) = &mut row
+        {
+            let bytes = graph.objects.values().map(|b| b.len() as u64).sum();
+            fields.extend([
+                ("reachable_raw_bytes".into(), Json::uint(bytes)),
+                ("fresh_work".into(), fresh),
+            ]);
+        }
+        Ok(row)
     }
 
-    fn delta(&self, old: &Self, nodes: &Nodes, inline: u64) -> Result<Json, Error> {
+    fn delta(&self, old: &Self, previous: &Nodes, nodes: &Nodes, inline: u64) -> Json {
         let graph = &self.graph;
-        let previous = Nodes::read(&old.graph)?;
         let changes = Delta::from_parts(
             Some(&old.graph),
             graph,
@@ -161,7 +198,38 @@ impl Edition {
                 Json::uint(new_bytes(interior)),
             ),
         ]);
-        Ok(delta)
+        delta
+    }
+
+    pub(super) fn manifest_work(&self) -> Json {
+        let mut work = self.edit_work();
+        let Json::Object(fields) = &mut work else {
+            unreachable!()
+        };
+        fields.extend([
+            (
+                "objects_encoded".into(),
+                Json::uint(self.work.parts_encoded + self.work.ancestors_touched),
+            ),
+            (
+                "bytes_encoded".into(),
+                Json::uint(self.work.data_bytes_encoded + self.work.metadata_bytes_encoded),
+            ),
+            (
+                "index_bytes_encoded".into(),
+                Json::uint(self.groups.bytes_encoded),
+            ),
+            ("index_groups".into(), Json::uint(self.groups.groups)),
+            (
+                "peak_file_buffer_bytes".into(),
+                Json::uint(self.peak_buffer_bytes as u64),
+            ),
+            (
+                "peak_part_occurrences".into(),
+                Json::uint(self.peak_parts as u64),
+            ),
+        ]);
+        work
     }
 
     fn edit_work(&self) -> Json {

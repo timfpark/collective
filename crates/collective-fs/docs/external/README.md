@@ -91,7 +91,10 @@ preview still use `file` v1 with its 256-part limit. In the
 use inline `file` v3 through 16 KiB and an anchored index above it.
 After catalog lookup, pass the reference and its verified
 `IndexNode::decode_root` result to `Reader::read_indexed_root` to avoid
-fetching the root twice.
+fetching the root twice. The [manifest comparison](../../../collective-sim-cli/docs/external/filesystem-manifests.md)
+also uses flat v3 lists. Pass the file verified by `FileSchema::decode`
+to `Reader::read_file_root` for the same single-fetch behavior. Both
+methods take `None` for the whole file and fail without a partial result.
 
 ## Directory experiments
 
