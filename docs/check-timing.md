@@ -128,9 +128,9 @@ the named file. Check the suite rankings for a slow test or the Cargo
 timings for a slow build. Neither a warning nor missing history changes
 the check result. No extra build, test, retry or PR job runs.
 
-To reproduce the table exactly, unpack **one** `dx-check-<run>-<attempt>`
-or `dx-build-<run>-<attempt>` artifact into an empty directory. Keep
-`comparison.dx` next to the JSON records:
+To reproduce the table exactly, unpack **one** `dx-check-<run>-<attempt>`,
+`dx-build-<run>-<attempt>` or `dx-coverage-<run>-<attempt>` artifact into
+an empty directory. Keep `comparison.dx` next to the JSON records:
 
 ```sh
 node tools/dx --replay downloaded/
@@ -191,11 +191,16 @@ retry is not an independent observation.
 
 ## Measure coverage separately
 
-Use a clean checkout on Linux or macOS with `cargo-llvm-cov` and the
-pinned Rust compiler's `llvm-tools-preview` already installed. Neither
-is required for `./tools/check`. From the repository root:
+Use a clean checkout in a disposable Linux or macOS environment. The
+[coverage trial](../.github/workflows/coverage.yml) uses stable Rust
+1.100.0, its matching `llvm-tools-preview`, `cargo-llvm-cov` 0.9.4,
+Node.js 24 and `markdownlint-cli2` 0.24.2. The simulator's tests need
+the Markdown linter. Install the extra tools **only in that environment**,
+not in the everyday development container. From the repository root:
 
 ```sh
+rustup component add --toolchain 1.100.0 llvm-tools-preview
+cargo install --locked cargo-llvm-cov --version 0.9.4
 node tools/dx/coverage --base origin/main
 ```
 
@@ -206,7 +211,8 @@ It runs `cargo fetch --locked`, then `cargo llvm-cov --locked --offline
 --workspace --json` with default features, excluding isolated packages.
 It removes the private build, raw profiles and export on exit. Only
 `coverage.cost` measures the wait, including preparation. Don't compare
-it with ordinary build or test times.
+it with ordinary build or test times. On Linux, `--max-seconds 60`
+exercises the short-budget path with GNU `timeout`.
 
 Open `target/dx/<run>.json` with `node tools/dx`. The adjacent `<run>.txt`
 also lists inactive platforms and features, missing maps and missed
@@ -239,6 +245,46 @@ way and notes the omitted counters. One test can kill several processes.
 None can supply a required profile or entrypoint hit. All executable
 lines and regions still count, so code reached only by those children
 can appear uncovered even in an `ok` sample.
+
+### Run the coverage trial in Actions
+
+The trial runs separately from PR checks and uninstrumented benchmarks.
+At 05:17 UTC it checks the last complete measurement of `main` from
+this workflow. It skips an exact revision match. Otherwise that measured
+revision supplies the diff base. A skipped job, partial result, failure,
+timeout or run targeting another commit cannot advance the marker.
+With no usable history it still measures production coverage and reports
+changed lines as unavailable, not as a comparison against itself.
+
+To force a measurement, dispatch **Coverage trial** on `main` with a
+full commit SHA reachable from the repository. The optional `base` is
+also a full commit SHA. For example, this base precedes a change to the
+[CLI link parser](../crates/collective-cli/src/link.rs):
+
+```sh
+git fetch origin main
+gh workflow run coverage.yml --ref main \
+  -f revision="$(git rev-parse origin/main)" \
+  -f base=919543c84d8ba2f557fdf29f48faf9b1a3f0568a
+```
+
+Dispatch always measures the requested checkout, even if already measured.
+Omit `base` to report changed lines as unavailable. The job records the
+tested revision and actual merge base separately from the workflow SHA.
+It stops Cargo and its children at 17 minutes **from the job start**,
+including setup, to leave time for incomplete results and uploads within
+the 20-minute ceiling. The summary also reports elapsed runner time through
+the uploads. A timeout is a failed, diagnostic-only run.
+
+Download `dx-coverage-<run>-<attempt>` (90 days) for `coverage.json`
+and [advisory replay](#investigate-a-change). Download
+`dx-coverage-details-<run>-<attempt>` (14 days) for `<run>.txt`.
+Before treating a trial as complete, verify numeric line and region hits
+and totals for every production crate and the workspace, and check
+`coverage.changed_lines` for the CLI edits. The text evidence identifies
+excluded packages, mapped inline test lines omitted from the counts,
+child-only entrypoint hits, confirmed crash deaths and missed locations.
+Link the run, revisions, artifacts, counts and cost when reporting a trial.
 
 ## Benchmark a revision
 

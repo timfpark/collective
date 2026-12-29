@@ -5,10 +5,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
+const { parseArgs } = require("node:util");
+const { spawnUntil } = require("../budget");
 const { context } = require("../collector");
 const { render, validate } = require("..");
 const { productionScope } = require("./scope");
-const { measure } = require("./report");
+const { completeCoverage, measure } = require("./report");
 
 function capture(program, args, optional = false) {
   const result = spawnSync(program, args, {
@@ -27,6 +29,7 @@ function checkRevision(revision) {
 }
 
 function changes(ref, revision) {
+  if (!ref) return { base: null, patch: null };
   const base = capture("git", ["merge-base", "--", ref, revision], true)?.trim() ?? null;
   const patch = base && capture("git", [
     "diff", "--find-renames", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv",
@@ -99,22 +102,34 @@ function instrument(isolated, execute = spawnSync) {
     };
     delete env.CARGO_BUILD_TARGET;
     for (const folder of [target, build, env.COLLECTIVE_DX_CHILDREN]) fs.mkdirSync(folder, { mode: 0o700 });
+    // Both directories are private and empty. Cargo refuses to clean them
+    // before its first build has created CACHEDIR.TAG.
     const result = execute("cargo", [
-      "llvm-cov", "--locked", "--offline", "--workspace", "--json",
+      "llvm-cov", "--locked", "--offline", "--workspace", "--json", "--no-clean",
       ...isolated.flatMap((name) => ["--exclude", name]), "--output-path", output,
     ], { env, stdio: "inherit" });
     if (result.error) throw result.error;
     const exported = result.status === 0 && fs.existsSync(output) ? JSON.parse(fs.readFileSync(output)) : null;
-    return { exported, status: result.status, signal: result.signal, ...checkProfiles(env) };
+    return { exported, status: result.status, signal: result.signal, timedOut: result.timedOut, ...checkProfiles(env) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
+function timeoutReport(scope) {
+  const samples = [...(scope?.crates ?? []), "workspace"].flatMap((name) =>
+    ["lines", "regions", "changed_lines"].map((metric) => ({
+      metric: `coverage.${metric}`, scope: name, reason: "budget-exhausted",
+      status: metric === "changed_lines" ? "missing" : "partial",
+    })));
+  return { samples, details: ["Coverage incomplete: time budget exhausted."] };
+}
+
 function collect(metadata, scope, diff, run, cost) {
   const { exported, status, signal, childProblem } = run;
   const failed = status !== 0;
-  const { samples, details } = measure(scope, exported, diff.base ? diff.patch : null, childProblem);
+  const { samples, details } = run.timedOut ? timeoutReport(scope) :
+    measure(scope, exported, diff.base ? diff.patch : null, childProblem);
   const tool = exported?.cargo_llvm_cov?.version;
   const record = validate({
     ...metadata, base: diff.base, invocation: "coverage", evidence: `${metadata.run}.txt`,
@@ -127,7 +142,7 @@ function collect(metadata, scope, diff, run, cost) {
     },
     outcome: {
       status: failed ? "failed" : "ok", exit_code: status, signal, diagnostic_only: failed,
-      phase: failed ? "coverage" : null, failure_class: failed ? "unknown" : null,
+      phase: failed ? "coverage" : null, failure_class: run.timedOut ? "timeout" : failed ? "unknown" : null,
       failed_suites: [], failed_tests: [],
     },
     samples: [...samples, {
@@ -135,42 +150,85 @@ function collect(metadata, scope, diff, run, cost) {
     }],
   });
   const report = [render(record), ...details, ""].join("\n");
-  const evidence = `${report}Confirmed crash-recovery SIGKILLs: ${run.deliberateCrashes}. ` +
+  const evidence = `${report}Confirmed crash-recovery SIGKILLs: ${run.deliberateCrashes ?? "unavailable"}. ` +
     "Unflushed counters from those processes are omitted; no hits are inferred.\n";
   return { record, details, report, evidence };
 }
 
-function main(args) {
-  if (args.length && (args.length !== 2 || args[0] !== "--base" || !args[1])) {
-    throw new Error("usage: node tools/dx/coverage [--base <ref>]");
-  }
-  process.chdir(path.resolve(__dirname, "../../.."));
-  const start = performance.now();
-  const metadata = context();
-  checkRevision(metadata.revision);
-  const diff = changes(args[1] ?? "origin/main", metadata.revision);
+function trial(metadata, deadline) {
+  const execute = (program, args, options) => spawnUntil(deadline, program, args, options);
   const rust = capture("rustc", ["-vV"]);
   const host = /^host: (.+)$/m.exec(rust)[1];
   metadata.environment.target = host;
   metadata.environment.rustc = /^rustc (\d+\.\d+\.\d+)/.exec(rust)[1];
   metadata.environment.cargo = /^cargo (\d+\.\d+\.\d+)/.exec(capture("cargo", ["--version"]))[1];
-  if (spawnSync("cargo", ["fetch", "--locked"], { stdio: "inherit" }).status !== 0) {
-    throw new Error("cargo fetch failed");
+  if (metadata.source === "actions" && (metadata.environment.rustc !== process.env.RUSTUP_TOOLCHAIN ||
+      metadata.environment.cargo !== process.env.RUSTUP_TOOLCHAIN || host !== "x86_64-unknown-linux-gnu")) {
+    throw new Error("unexpected coverage toolchain or host");
   }
-  const workspace = JSON.parse(capture("cargo", [
+  const fetch = execute("cargo", ["fetch", "--locked"], { stdio: "inherit" });
+  if (fetch.timedOut) return { run: fetch };
+  if (fetch.status !== 0) throw new Error("cargo fetch failed");
+  const workspace = execute("cargo", [
     "metadata", "--locked", "--offline", "--format-version", "1", "--filter-platform", host,
-  ]));
-  const scope = productionScope(workspace, capture("rustc", ["--print", "cfg"]).trim().split("\n"));
-  const run = instrument(scope.isolated);
+  ], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] });
+  if (workspace.timedOut) return { run: workspace };
+  if (workspace.status !== 0) throw new Error("cargo metadata failed");
+  const scope = productionScope(JSON.parse(workspace.stdout), capture("rustc", ["--print", "cfg"]).trim().split("\n"));
+  return { scope, run: instrument(scope.isolated, execute) };
+}
+
+function actionsContext(metadata, env) {
+  const image = /@sha256:([a-f0-9]{64})$/.exec(env.DX_IMAGE)?.[1];
+  if (!image || !env.DX_JOB || metadata.revision !== env.DX_REVISION) {
+    throw new Error("unexpected coverage Actions provenance");
+  }
+  Object.assign(metadata, {
+    source: "actions", repo: env.GITHUB_REPOSITORY, run: env.GITHUB_RUN_ID,
+    attempt: Number(env.GITHUB_RUN_ATTEMPT), job: env.DX_JOB,
+  });
+  Object.assign(metadata.environment, { runner: "ubuntu-24.04", image });
+}
+
+function main(args) {
+  const { values } = parseArgs({ args, options: {
+    base: { type: "string" }, "max-seconds": { type: "string" }, actions: { type: "boolean" },
+  } });
+  const ci = values.actions;
+  const env = process.env;
+  const prior = ci ? Date.now() - Number(env.DX_STARTED) : 0;
+  const start = performance.now() - prior;
+  const seconds = Number(values["max-seconds"] ?? (ci ? 1020 : 0));
+  if (!Number.isFinite(start) || prior < 0 || values.base === "" || (ci && values.base) ||
+      ((ci || values["max-seconds"] !== undefined) && !(seconds > 0 && seconds <= (ci ? 1020 : 1200)))) {
+    throw new Error("invalid coverage base or budget");
+  }
+  const deadline = seconds ? start + seconds * 1000 : undefined;
+  process.chdir(ci ? path.join(env.RUNNER_TEMP, "coverage-src") : path.resolve(__dirname, "../../.."));
+  const metadata = context();
   checkRevision(metadata.revision);
-  const { record, report, evidence } = collect(metadata, scope, diff, run, performance.now() - start);
-  const file = `target/dx/${record.run}.json`;
+  if (ci) actionsContext(metadata, env);
+  const diff = changes(ci ? env.DX_BASE : values.base ?? "origin/main", metadata.revision);
+  const { scope, run } = trial(metadata, deadline);
+  checkRevision(metadata.revision);
+  const end = performance.now();
+  if (deadline !== undefined && end >= deadline && run.status === 0) {
+    Object.assign(run, { timedOut: true, status: 124, exported: null });
+  }
+  const { record, report, evidence } = collect(metadata, scope, diff, run, end - start);
+  const dir = ci ? path.join(env.RUNNER_TEMP, "dx-coverage") : "target/dx";
+  const file = path.join(dir, ci ? "records/coverage.json" : `${record.run}.json`);
   const options = { flag: "wx", mode: 0o600 };
-  fs.mkdirSync("target/dx", { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify(record), options);
-  fs.writeFileSync(`target/dx/${record.evidence}`, evidence, options);
+  fs.writeFileSync(path.join(dir, record.evidence), evidence, options);
   console.log(`${report}collective.dx: ${file}`);
   process.exitCode = run.status ?? (128 + os.constants.signals[run.signal]);
+  if (ci) {
+    const status = completeCoverage(record) ? "Complete" : "Incomplete; diagnostic only";
+    fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Coverage trial: ${record.revision}\n\n` +
+      `${status}. Diff base: ${record.base ?? "unavailable"}.\n\n\`\`\`text\n${render(record)}\n\`\`\`\n`);
+  }
 }
 
 if (require.main === module) {
@@ -183,4 +241,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changes, instrument, collect };
+module.exports = { actionsContext, changes, instrument, collect };

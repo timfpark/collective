@@ -1,10 +1,10 @@
 "use strict";
 
-const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { label } = require("..");
+const { spawnUntil } = require("../budget");
 
 const edits = [
   { crate: "collective-cli", target: "collective", file: "main.rs", text: "Show this help", end: "\n" },
@@ -23,19 +23,9 @@ class Failure extends Error {
 
 function run(program, args, { cwd, env, deadline }) {
   const start = performance.now();
-  const remaining = Math.floor(deadline - start);
-  if (remaining <= 0) throw new Failure("budget-exhausted", "timeout", 124);
-  // In CI, GNU timeout also stops Cargo's rustc, linker and build-script children.
-  const group = process.platform === "linux" && program === "cargo";
-  const result = spawnSync(group ? "timeout" : program,
-    group ? ["--kill-after=1s", `${remaining / 1000}s`, program, ...args] : args, {
-      cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
-      timeout: remaining + (group ? 1500 : 0), killSignal: "SIGKILL",
-    });
+  const result = spawnUntil(deadline, program, args, { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const end = performance.now();
-  if (result.error?.code === "ETIMEDOUT" || result.status === 124 || end > deadline) {
-    throw new Failure("budget-exhausted", "timeout", 124);
-  }
+  if (result.timedOut) throw new Failure("budget-exhausted", "timeout", 124);
   if (result.error) throw result.error;
   if (result.status !== 0) {
     console.error(result.stderr);
