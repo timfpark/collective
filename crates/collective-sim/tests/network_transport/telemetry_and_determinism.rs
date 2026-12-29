@@ -312,6 +312,112 @@ fn identical_seed_produces_bit_identical_network_trace_fingerprints_and_telemetr
 }
 
 #[test]
+fn traffic_meter_reports_partial_reply_without_changing_the_run() {
+    use collective_runtime::{DeterministicRng, DeterministicRngExt, Either, select_biased};
+
+    let run = |observe| {
+        let mut sim = Simulator::new(
+            SimConfig::new(92)
+                .with_trace_mode(TraceMode::Full)
+                .with_tie_breaking(TieBreakingMode::Chaos),
+        );
+        let link = LinkProfile::new(0, 8_000, DurationNs::from_millis(10));
+        let client = sim
+            .add_host(HostConfig::new(8192).with_link_profile(link))
+            .unwrap();
+        let server = sim
+            .add_host(HostConfig::new(8192).with_link_profile(link))
+            .unwrap();
+        server.register_handler(StaticResponseHandler::new(
+            Bytes::from(vec![7; 200]),
+            vec![],
+        ));
+        let mut rng = client.substream("request-fixture");
+        let clock = sim.clock();
+        let outcome = sim
+            .block_on(async move {
+                let t = client.transport();
+                let peer = server.peer_id();
+                let counter = OutboundWireCounter::new();
+                let body = Bytes::from(rng.fill_array::<10>().to_vec());
+                let opts = CallOptions::default();
+                let (meter, mut request) = if observe {
+                    let (meter, request) =
+                        t.measured_request(peer, OP_GET_OBJ, body, opts, Some(counter.clone()));
+                    (Some(meter), request)
+                } else {
+                    (
+                        None,
+                        t.request_with_wire_counter(peer, OP_GET_OBJ, body, opts, counter.clone()),
+                    )
+                };
+                let wait = clock.sleep(DurationNs::from_millis(35));
+                assert!(matches!(
+                    select_biased(wait, request.as_mut()).await,
+                    Either::First(())
+                ));
+                // One byte/ms: request delivered at 15ms, 20 reply bytes sent,
+                // 15 received. Sampling must not commit the pending reply.
+                let partial = meter.as_ref().map(|m| m.snapshot().unwrap());
+                assert_eq!((counter.tx_bytes(), counter.rx_bytes()), (10, 0));
+                drop(request);
+                if let Some(meter) = meter {
+                    let bill = meter.snapshot().unwrap();
+                    assert_eq!(Some(bill), partial);
+                    assert_eq!(
+                        (bill.caller_wire.tx_bytes, bill.caller_wire.rx_bytes),
+                        (10, 15)
+                    );
+                    assert_eq!(
+                        (bill.responder_wire.tx_bytes, bill.responder_wire.rx_bytes),
+                        (20, 10)
+                    );
+                }
+                assert_eq!((counter.tx_bytes(), counter.rx_bytes()), (10, 15));
+                assert!(t.unscoped_per_operation_telemetry().is_empty());
+                assert!(
+                    server
+                        .transport()
+                        .unscoped_per_operation_telemetry()
+                        .is_empty()
+                );
+
+                let payload = Bytes::from(rng.fill_array::<37>().to_vec());
+                let reply = if observe {
+                    let (meter, call) = t.measured_request(
+                        peer,
+                        OP_ECHO,
+                        payload.clone(),
+                        CallOptions::default(),
+                        None,
+                    );
+                    let bytes = call.await.unwrap();
+                    assert_eq!(meter.snapshot().unwrap().caller_wire.total_wire_bytes(), 74);
+                    bytes
+                } else {
+                    t.request(peer, OP_ECHO, payload.clone(), CallOptions::default())
+                        .await
+                        .unwrap()
+                };
+                assert_eq!(payload, reply);
+                assert_eq!(
+                    t.unscoped_per_operation_telemetry()[&OP_ECHO].total_wire_bytes(),
+                    74
+                );
+                (reply, rng.next_u64(), clock.now())
+            })
+            .unwrap();
+        (
+            outcome,
+            sim.trace_events(),
+            sim.trace_fingerprint(),
+            sim.network_telemetry(),
+        )
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
 fn outbound_wire_counter_tracks_exact_bytes_across_oversized_prefail_cancel_and_inbound_serving() {
     let mut sim = Simulator::with_seed(29);
     // 10 ms RTT (5 ms each leg), 15 Mbps uplink, 1 Gbps downlink, zero jitter.

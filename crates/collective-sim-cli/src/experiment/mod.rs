@@ -22,7 +22,7 @@ use crate::compare::ParsedScorecardReport;
 use crate::config::{LoadedLinkProfile, ScenarioManifest};
 use crate::json::JsonValue;
 use crate::recovery;
-use crate::runner::{RunError, run_single_seed_inner};
+use crate::runner::{Experiment, RunError, run_single_seed_inner};
 use crate::suite::{
     SuiteInputs, SuiteRunOptions, SuiteTier, load_suite_inputs, run_parallel_tasks,
 };
@@ -144,7 +144,7 @@ fn replay(
             &profile.config,
             seed,
             None,
-            Some(&trial),
+            Some(Experiment::Shards(&trial)),
             #[cfg(test)]
             false,
         )?;

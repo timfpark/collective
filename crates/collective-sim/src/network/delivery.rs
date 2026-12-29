@@ -18,6 +18,7 @@ use super::profile::{
 };
 use super::queue::{HostLinkQueues, RxProgress, WireDelivery, deliver_wire_frame};
 use super::scoped::Destination;
+use super::telemetry::CallAccounting;
 use super::tor::TorCircuit;
 use super::transfer::{
     ActiveRx, ActiveTransfer, PreparedCall, RxByteGuard, RxSlotGuard, TransferLease, TransferPhase,
@@ -43,7 +44,7 @@ impl SimNetwork {
         destination: Destination<'_>,
         op: OperationId,
         kind: Option<CallKind>,
-        wire_counter: Option<OutboundWireCounter>,
+        accounting: CallAccounting,
     ) -> Result<PreparedCall, TransportError> {
         let mut state = self.state.lock().expect("sim network lock poisoned");
 
@@ -162,6 +163,9 @@ impl SimNetwork {
             ResolvedPath::Direct => TransportKind::Sim,
             ResolvedPath::Tor => TransportKind::Tor,
         };
+        // Only the original caller's counter excludes a request from edit
+        // accounting. Neither session observations nor a meter change that.
+        let counter_scoped = accounting.counter.is_some();
         let (from_peer, to_peer, wire_counter, responder_counter) = if let Some(link) = connection {
             let (client, server) = link.peers();
             self.observe(
@@ -183,11 +187,21 @@ impl SimNetwork {
                     self, link.id, call_id, to_host,
                 )),
             )
+        } else if let Some(meter) = accounting.meter {
+            let (outbound, inbound) =
+                meter.bind(self, call_id, from_host, to_host, accounting.counter);
+            (from_peer, to_peer, Some(outbound), Some(inbound))
         } else {
-            (from_peer, to_peer, wire_counter, None)
+            (from_peer, to_peer, accounting.counter, None)
         };
         let disconnect = CancellationToken::new();
-        let lease = TransferLease::new(op, outbound_permit, wire_counter, responder_counter);
+        let lease = TransferLease::new(
+            op,
+            outbound_permit,
+            wire_counter,
+            responder_counter,
+            counter_scoped,
+        );
         state.active_transfers.insert(
             transfer_id,
             ActiveTransfer {
@@ -648,7 +662,7 @@ impl SimNetwork {
                     op,
                     progress,
                     lease.responder_wire_counter(),
-                    lease.has_wire_counter(),
+                    lease.counter_scoped(),
                 );
                 lease.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
@@ -661,7 +675,7 @@ impl SimNetwork {
             sender_uplink_bps: prepared.caller_profile.access_link().uplink_bps,
             sender_tx_counter: prepared.lease.outbound_wire_counter(),
             sender_op: Some(prepared.lease.op().clone()),
-            sender_counter_scoped: prepared.lease.has_wire_counter(),
+            sender_counter_scoped: prepared.lease.counter_scoped(),
             receiver_downlink: Arc::clone(&prepared.target_queues.downlink),
             receiver_downlink_bps: prepared.target_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.fwd_queue()),
@@ -734,7 +748,7 @@ impl SimNetwork {
                     op,
                     progress,
                     lease_clone.outbound_wire_counter(),
-                    lease_clone.has_wire_counter(),
+                    lease_clone.counter_scoped(),
                 );
                 lease_clone.store_rx_guard(slot, guard);
             }) as Box<dyn FnOnce(RxProgress) + Send + 'static>
@@ -747,7 +761,7 @@ impl SimNetwork {
             sender_uplink_bps: target_profile.access_link().uplink_bps,
             sender_tx_counter: lease.responder_wire_counter(),
             sender_op: Some(lease.op().clone()),
-            sender_counter_scoped: lease.has_wire_counter(),
+            sender_counter_scoped: lease.counter_scoped(),
             receiver_downlink: Arc::clone(&caller_queues.downlink),
             receiver_downlink_bps: caller_profile.access_link().downlink_bps,
             tor_circuit_queue: circuit.map(|c| c.rev_queue()),

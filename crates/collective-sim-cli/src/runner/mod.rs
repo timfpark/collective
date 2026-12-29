@@ -38,6 +38,7 @@ use crate::scorecard::{
 };
 use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer};
 use crate::suite::run_parallel_tasks;
+use crate::traffic::{Origin, Probe};
 
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
@@ -174,14 +175,24 @@ struct HostileHostInstance {
     include_in_known_peers: bool,
 }
 
+pub(crate) enum Experiment<'a> {
+    Shards(&'a Trial),
+    Traffic(&'a Probe),
+}
+
 pub(super) fn run_single_seed_inner(
     manifest: &ScenarioManifest,
     profile: &LinkProfileConfig,
     seed: u64,
     observer_weak_out: Option<&mut Option<WeakStage2Observer>>,
-    trial: Option<&Trial>,
+    experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
+    let (trial, traffic) = match experiment {
+        Some(Experiment::Shards(trial)) => (Some(trial), None),
+        Some(Experiment::Traffic(probe)) => (None, Some(probe)),
+        None => (None, None),
+    };
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
         .with_trace_mode(manifest.trace_mode);
@@ -313,6 +324,9 @@ pub(super) fn run_single_seed_inner(
         effective_k_target,
         warmup_convergence_deadline_ns,
     );
+    if let Some(probe) = traffic {
+        observer.watch_traffic(probe.clone());
+    }
     if let Some(slot) = observer_weak_out {
         *slot = Some(observer.downgrade());
     }
@@ -326,8 +340,14 @@ pub(super) fn run_single_seed_inner(
         .iter()
         .zip(honest_contexts.iter())
     {
-        let scoped_transport: Arc<dyn PeerTransport> =
-            Arc::new(AttemptScopedTransport::new(ctx.transport().clone()));
+        let mut transport = AttemptScopedTransport::new(ctx.transport().clone());
+        if let Some(probe) = traffic {
+            transport = transport.with_monitor(probe.monitor(
+                ctx.clock().clone(),
+                replication_participating.contains(&spec.index),
+            ));
+        }
+        let scoped_transport: Arc<dyn PeerTransport> = Arc::new(transport);
         let sampled_store: Arc<dyn LocalStore> = Arc::new(SamplingLocalStore::new(
             ctx.host_id(),
             ctx.store().clone(),
@@ -526,7 +546,7 @@ pub(super) fn run_single_seed_inner(
         let root_cid = advertised_initial_root;
         let fatal_init_announce = Arc::clone(&fatal_error);
         let _ = sim.spawn_scenario(async move {
-            match pub_host.announce_root(&root_cid).await {
+            match wire::during(Origin::Initial, pub_host.announce_root(&root_cid)).await {
                 Ok(_) | Err(ReplicationError::ShutDown | ReplicationError::Cancelled) => {}
                 Err(err) => {
                     record_fatal(
@@ -740,6 +760,9 @@ pub(super) fn run_single_seed_inner(
             plan.checkpoint(None)?;
         }
         trial.capture(&sim, &honest_ids)?;
+    }
+    if let Some(probe) = traffic {
+        probe.freeze(sim.network_telemetry());
     }
     let mut total_honest_tx_bytes = 0u64;
     let mut total_honest_rx_bytes = 0u64;

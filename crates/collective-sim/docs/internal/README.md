@@ -74,6 +74,12 @@ and pins together from `durable`.
   [scenario observations](../../src/network/scoped/observation.rs) from
   those same commit points, never from intended payload lengths. Keep
   physical topology and observer labels out of handlers and proof checks.
+- `CallAccounting` keeps the optional reader counter separate from the
+  request meter. Only the former sets `TransferLease::counter_scoped`.
+  Bind the meter at ordinary call ID allocation. Its two counters commit
+  at the existing queue and receive guards; snapshots include only their
+  own active serialization and receive progress without committing either.
+  See the [partial reply and replay test](../../tests/network_transport/telemetry_and_determinism.rs).
 - [Scoped capture](../../src/network/scoped/observation.rs) is a separate
   opt-in buffer. Record each offered frame with its actual channel and
   circuit after mutation but before delivery, including silent drops.

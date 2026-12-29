@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use collective_transport::{OperationId, TransportError};
 
@@ -85,6 +85,7 @@ struct OutboundWireCounterInner {
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
     observation: Option<WireObservation>,
+    aggregate: Option<OutboundWireCounter>,
 }
 
 #[derive(Debug)]
@@ -158,9 +159,16 @@ impl OutboundWireCounter {
         self.tx_bytes().saturating_add(self.rx_bytes())
     }
 
+    pub(super) fn same_counter(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub(crate) fn add_tx(&self, bytes: u64) {
         if bytes > 0 {
             self.inner.tx_bytes.fetch_add(bytes, Ordering::Relaxed);
+            if let Some(aggregate) = &self.inner.aggregate {
+                aggregate.add_tx(bytes);
+            }
             if let Some(observation) = &self.inner.observation {
                 observation.record(bytes, 0);
             }
@@ -170,10 +178,109 @@ impl OutboundWireCounter {
     pub(crate) fn add_rx(&self, bytes: u64) {
         if bytes > 0 {
             self.inner.rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+            if let Some(aggregate) = &self.inner.aggregate {
+                aggregate.add_rx(bytes);
+            }
             if let Some(observation) = &self.inner.observation {
                 observation.record(0, bytes);
             }
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CallAccounting {
+    pub(super) counter: Option<OutboundWireCounter>,
+    pub(super) meter: Option<RequestWireMeter>,
+}
+
+/// Read-only handle to one [`super::SimPeerTransport::measured_request`].
+/// Does not retain the simulator, peer identities or the request/response.
+#[derive(Clone, Default)]
+pub struct RequestWireMeter(Arc<OnceLock<MeasuredRequest>>);
+
+struct MeasuredRequest {
+    network: Weak<SimNetwork>,
+    call_id: u64,
+    caller: HostId,
+    responder: HostId,
+    outbound: OutboundWireCounter,
+    inbound: OutboundWireCounter,
+}
+
+/// Cumulative charges on the two physical interfaces of a single request.
+/// TX and RX are independent: an uplink may finish before a drop or timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestWireSnapshot {
+    pub call_id: u64,
+    pub caller: HostId,
+    pub responder: HostId,
+    pub caller_wire: OperationWireTelemetry,
+    pub responder_wire: OperationWireTelemetry,
+}
+
+impl RequestWireMeter {
+    pub(super) fn bind(
+        self,
+        network: &Arc<SimNetwork>,
+        call_id: u64,
+        caller: HostId,
+        responder: HostId,
+        aggregate: Option<OutboundWireCounter>,
+    ) -> (OutboundWireCounter, OutboundWireCounter) {
+        let outbound = OutboundWireCounter {
+            inner: Arc::new(OutboundWireCounterInner {
+                aggregate,
+                ..Default::default()
+            }),
+        };
+        let inbound = OutboundWireCounter::new();
+        let request = MeasuredRequest {
+            network: Arc::downgrade(network),
+            call_id,
+            caller,
+            responder,
+            outbound: outbound.clone(),
+            inbound: inbound.clone(),
+        };
+        assert!(self.0.set(request).is_ok(), "request meter reused");
+        (outbound, inbound)
+    }
+
+    /// Include live progress at this simulation instant without committing it.
+    /// `None` means no call ID was allocated (not polled or failed before
+    /// transmission). No such request can incur a wire charge.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<RequestWireSnapshot> {
+        let call = self.0.get()?;
+        let network = call.network.upgrade();
+        let state = network
+            .as_ref()
+            .map(|net| net.state.lock().expect("sim network lock poisoned"));
+        let wire = |host, counter: &OutboundWireCounter| {
+            let mut bytes = OperationWireTelemetry {
+                tx_bytes: counter.tx_bytes(),
+                rx_bytes: counter.rx_bytes(),
+            };
+            if let (Some(net), Some(state)) = (&network, &state) {
+                let entry = &state.hosts[&host];
+                let now = net.scheduler.now();
+                bytes.add_tx(entry.queues.uplink.active_bytes_for(counter, now));
+                for rx in entry.active_rx.values() {
+                    if rx.counter.as_ref().is_some_and(|c| c.same_counter(counter)) {
+                        bytes.add_rx(rx.progress.bytes_at(now));
+                    }
+                }
+            }
+            bytes
+        };
+        Some(RequestWireSnapshot {
+            call_id: call.call_id,
+            caller: call.caller,
+            responder: call.responder,
+            caller_wire: wire(call.caller, &call.outbound),
+            responder_wire: wire(call.responder, &call.inbound),
+        })
     }
 }
 

@@ -11,6 +11,8 @@ use collective_runtime::{BoxFuture, CancellationToken, Clock};
 use collective_sim::{HostId, HostNetworkTelemetry, SimLocalStore, SimPeerTransport};
 use collective_storage::{LocalStore, LocalStoreError, MetadataNamespace, StorageUsage};
 
+use crate::traffic::{Origin, Probe};
+
 use super::placement::{
     DepartureWaveError, HostDepartureCapacitySnapshot, MAX_PLACEMENT_SEARCH_NODES,
     PlacementSearchError, collect_durable_mandatory_cids,
@@ -184,6 +186,7 @@ struct ActiveEditTracker {
 }
 
 struct Stage2ObserverState {
+    traffic: Option<Probe>,
     honest_stores: BTreeMap<HostId, SimLocalStore>,
     honest_transports: BTreeMap<HostId, SimPeerTransport>,
     sleeping_hosts: BTreeSet<HostId>,
@@ -330,6 +333,9 @@ impl Stage2ObserverState {
         let counts = self.count_durable_replicas_locked(&self.initial_target_cids);
         if counts.values().all(|&c| c >= self.k_target) {
             self.t_initial_converged_ns = Some(at_ns);
+            if let Some(probe) = &self.traffic {
+                probe.close_goal(Origin::Initial);
+            }
         }
     }
 
@@ -372,6 +378,9 @@ impl Stage2ObserverState {
                 edit.t_propagated_ns = Some(at_ns);
                 edit.window_wire = Some(now_wire.saturating_sub(edit.wire_at_edit));
                 edit.finalized = true;
+                if let Some(probe) = &self.traffic {
+                    probe.close_goal(Origin::Edit(edit.edit_index));
+                }
                 if let Some(sig) = edit.converged_signal.take() {
                     signals.push(sig);
                 }
@@ -481,6 +490,7 @@ impl Stage2Observer {
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Stage2ObserverState {
+                traffic: None,
                 honest_stores,
                 honest_transports,
                 sleeping_hosts: BTreeSet::new(),
@@ -513,6 +523,13 @@ impl Stage2Observer {
         }
     }
 
+    pub(crate) fn watch_traffic(&self, probe: Probe) {
+        self.inner
+            .lock()
+            .expect("stage2 observer lock poisoned")
+            .traffic = Some(probe);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_placement_search_node_budget(&self, budget: usize) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
@@ -535,6 +552,13 @@ impl Stage2Observer {
     pub(crate) fn register_initial_edition(&self, edition: ActiveEdition, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.initial_target_cids = edition.all_object_cids();
+        if let Some(probe) = &state.traffic {
+            probe.publish(
+                Origin::Initial,
+                &state.initial_target_cids,
+                state.warmup_convergence_deadline_ns,
+            );
+        }
         state.editions.push(edition);
         state.record_storage_sample_locked(at_ns);
         state.check_warmup_convergence_locked(at_ns);
@@ -676,6 +700,9 @@ impl Stage2Observer {
             snap.insert(host_id, tel);
         }
         state.wire_at_warm = snap;
+        if let Some(probe) = &state.traffic {
+            probe.warm();
+        }
         // Split any repair segment straddling t_warm so pre-warm repair bytes
         // are never included in the [t_warm, t_end] repair wire breakdown.
         if let Some((seg_start_ns, seg_start_wire)) = state.active_repair_segment.take() {
@@ -849,6 +876,9 @@ impl Stage2Observer {
         .map_err(DepartureWaveError::PlacementSearch)?;
 
         let wire_at_depart = state.snapshot_community_wire_locked();
+        if let Some(probe) = &state.traffic {
+            probe.wave(departure_index, true);
+        }
         if state.open_repair_waves == 0 {
             state.active_repair_segment = Some((t_depart_ns, wire_at_depart));
         }
@@ -927,6 +957,9 @@ impl Stage2Observer {
 
         // Close this wave's wire tracking and close the deduplicated union
         // segment only when the last overlapping repair wave finishes.
+        if let Some(probe) = &state.traffic {
+            probe.wave(departure_index, false);
+        }
         state.open_repair_waves = state.open_repair_waves.saturating_sub(1);
         if state.open_repair_waves == 0
             && let Some((seg_start_ns, seg_start_wire)) = state.active_repair_segment.take()
@@ -1083,6 +1116,9 @@ impl Stage2Observer {
             if let Some(env_cid) = &new_envelope_cid {
                 target_cids.insert(env_cid.clone());
             }
+            if let Some(probe) = &state.traffic {
+                probe.publish(Origin::Edit(edit_index), &target_cids, deadline_ns);
+            }
 
             state.editions.push(new_edition);
             if let Some(edit) = state.edits.iter_mut().find(|e| e.edit_index == edit_index) {
@@ -1118,6 +1154,9 @@ impl Stage2Observer {
                 .any(|e| e.edit_index == edit_index && e.committed && !e.finalized);
             if needs_wire {
                 let now_wire = state.snapshot_community_edit_wire_locked();
+                if let Some(probe) = &state.traffic {
+                    probe.close_goal(Origin::Edit(edit_index));
+                }
                 if let Some(edit) = state
                     .edits
                     .iter_mut()

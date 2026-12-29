@@ -19,6 +19,7 @@ hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
 baselines, and records scorecard milestones. Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
+[traffic attribution](./docs/external/traffic-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),
 [verified reconnects and scoped traffic audits](./docs/external/reconnect-experiment.md),
 [filesystem reads](./docs/external/filesystem-read.md),

@@ -1,9 +1,9 @@
-//! Zero-perturbation per-read-attempt `PeerTransport` attribution backed by
-//! `collective-sim`'s exact transfer accounting (`OutboundWireCounter`).
+//! Poll-local work labels and per-read counters. Only actual reader scopes
+//! supply an `OutboundWireCounter` and thus opt out of edit-window charges.
 
 use std::cell::RefCell;
 use std::future::Future;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 
 use collective_runtime::BoxFuture;
@@ -13,43 +13,69 @@ use collective_transport::{
     TransportError,
 };
 
+use crate::traffic::{Monitor, Origin};
+
 thread_local! {
-    static ACTIVE_READ_WIRE_COUNTER: RefCell<Option<OutboundWireCounter>> =
-        const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<WireScope>> = const { RefCell::new(None) };
 }
 
-pub(super) struct ActiveWireCounterGuard {
-    previous: Option<OutboundWireCounter>,
+#[derive(Clone, Default)]
+pub(super) struct WireScope {
+    origin: Option<Origin>,
+    counter: Option<OutboundWireCounter>,
 }
 
-impl ActiveWireCounterGuard {
-    pub(super) fn enter(counter: OutboundWireCounter) -> Self {
-        let previous = ACTIVE_READ_WIRE_COUNTER.with(|slot| slot.borrow_mut().replace(counter));
-        Self { previous }
+impl WireScope {
+    pub(super) fn read(counter: &OutboundWireCounter, seq: u64, eligible: bool) -> Self {
+        Self {
+            origin: Some(Origin::Read { seq, eligible }),
+            counter: Some(counter.clone()),
+        }
+    }
+
+    pub(super) fn wrap<F>(&self, inner: F) -> WithWireCounter<F> {
+        WithWireCounter {
+            scope: self.clone(),
+            inner,
+        }
+    }
+
+    fn active() -> Option<Self> {
+        ACTIVE.with_borrow(Clone::clone)
     }
 }
 
-impl Drop for ActiveWireCounterGuard {
+pub(super) async fn during<F: Future>(origin: Origin, future: F) -> F::Output {
+    WireScope {
+        origin: Some(origin),
+        counter: None,
+    }
+    .wrap(pin!(future))
+    .await
+}
+
+struct Restore(Option<WireScope>);
+
+impl Drop for Restore {
     fn drop(&mut self) {
-        let previous = self.previous.take();
-        ACTIVE_READ_WIRE_COUNTER.with(|slot| {
-            *slot.borrow_mut() = previous;
-        });
+        ACTIVE.set(self.0.take());
     }
-}
-
-fn current_active_wire_counter() -> Option<OutboundWireCounter> {
-    ACTIVE_READ_WIRE_COUNTER.with(|slot| slot.borrow().clone())
 }
 
 pub(crate) struct WithWireCounter<F> {
-    counter: OutboundWireCounter,
+    scope: WireScope,
     inner: F,
 }
 
 impl<F> WithWireCounter<F> {
     pub(crate) fn new(counter: OutboundWireCounter, inner: F) -> Self {
-        Self { counter, inner }
+        Self {
+            scope: WireScope {
+                counter: Some(counter),
+                origin: None,
+            },
+            inner,
+        }
     }
 }
 
@@ -58,18 +84,27 @@ impl<F: Future + Unpin> Future for WithWireCounter<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let _guard = ActiveWireCounterGuard::enter(this.counter.clone());
+        let _guard = Restore(ACTIVE.replace(Some(this.scope.clone())));
         Pin::new(&mut this.inner).poll(cx)
     }
 }
 
 pub(crate) struct AttemptScopedTransport {
     inner: SimPeerTransport,
+    monitor: Option<Monitor>,
 }
 
 impl AttemptScopedTransport {
     pub(crate) fn new(inner: SimPeerTransport) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            monitor: None,
+        }
+    }
+
+    pub(crate) fn with_monitor(mut self, monitor: Monitor) -> Self {
+        self.monitor = Some(monitor);
+        self
     }
 }
 
@@ -81,9 +116,32 @@ impl PeerTransport for AttemptScopedTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        let eager_counter = current_active_wire_counter();
+        let eager = WireScope::active();
         Box::pin(async move {
-            match eager_counter.or_else(current_active_wire_counter) {
+            let scope = eager.or_else(WireScope::active).unwrap_or_default();
+            if let Some(monitor) = &self.monitor {
+                let (meter, request) = self.inner.measured_request(
+                    peer,
+                    op.clone(),
+                    payload.clone(),
+                    opts,
+                    scope.counter,
+                );
+                let pending = monitor.begin(
+                    self.inner.host_id(),
+                    peer,
+                    op,
+                    &payload,
+                    scope.origin,
+                    meter,
+                );
+                let result = request.await;
+                if let Some(pending) = pending {
+                    pending.complete(&result);
+                }
+                return result;
+            }
+            match scope.counter {
                 Some(counter) => {
                     self.inner
                         .request_with_wire_counter(peer, op, payload, opts, counter)
@@ -101,9 +159,9 @@ impl PeerTransport for AttemptScopedTransport {
         payload: Bytes,
         opts: StreamOptions,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
-        let eager_counter = current_active_wire_counter();
+        let eager = WireScope::active();
         Box::pin(async move {
-            match eager_counter.or_else(current_active_wire_counter) {
+            match eager.or_else(WireScope::active).and_then(|s| s.counter) {
                 Some(counter) => {
                     self.inner
                         .open_stream_with_wire_counter(peer, op, payload, opts, counter)
