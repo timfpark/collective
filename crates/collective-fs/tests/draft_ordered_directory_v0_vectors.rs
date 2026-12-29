@@ -8,7 +8,7 @@ use collective_fs::EntityError;
 use collective_fs::draft::catalog::{Edit, Layout, PAGE_SIZE, Reader};
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
 use collective_fs::draft::reader::ReadError;
-use collective_object::{Cid, FormatPolicy, ObjectError, ObjectKey, ObjectRef};
+use collective_object::{Cid, EncodedObject, FormatPolicy, ObjectError, ObjectKey, ObjectRef};
 use support::{DRAFT, assert_step_six_error, read_vector, ready, vectors};
 
 type Store = BTreeMap<Cid, Vec<u8>>;
@@ -103,6 +103,122 @@ fn rows(n: usize) -> Vec<DirectoryEntry> {
             child: ObjectRef::public(Cid::from_draft_sha256(&[(i % 3) as u8])),
         })
         .collect()
+}
+
+#[test]
+fn adaptive_uses_the_existing_bytes_and_rechecks_the_boundary_on_every_edit() {
+    let entries = rows(257);
+    for count in [0, 32, 33, 255, 256, 257] {
+        let input = &entries[..count];
+        let fixed = if count <= 256 {
+            Layout::Flat
+        } else {
+            Layout::Ordered
+        };
+        assert_eq!(
+            Layout::Adaptive
+                .encode(input.iter().rev().cloned().collect(), DRAFT)
+                .unwrap(),
+            fixed.encode(input.to_vec(), DRAFT).unwrap()
+        );
+    }
+
+    let mut store = Store::new();
+    let mut save = |batch: Vec<EncodedObject>| {
+        let root = batch.last().unwrap().public_ref();
+        store.extend(batch.into_iter().map(|p| p.into_parts()));
+        root
+    };
+    let full = save(
+        Layout::Adaptive
+            .encode(entries[..256].to_vec(), DRAFT)
+            .unwrap(),
+    );
+    let wide = save(Layout::Adaptive.encode(entries.clone(), DRAFT).unwrap());
+    let ordered = save(
+        Layout::Ordered
+            .encode(entries[..256].to_vec(), DRAFT)
+            .unwrap(),
+    );
+    let open = |root| {
+        Reader::new(Layout::Adaptive, root, DRAFT, async |cid| {
+            store.get(cid).cloned().ok_or("unavailable")
+        })
+        .unwrap()
+    };
+    let mut small = open(full.clone());
+    assert_eq!(ready(small.lookup("N0031a")), Ok(None));
+    assert_eq!(small.work().pages_read, 1);
+    let grown = ready(small.edit("", Edit::Insert(entries[256].clone()))).unwrap();
+    assert_eq!(grown.last().unwrap().public_ref(), wide);
+    let mut large = open(wide);
+    assert_eq!(ready(large.lookup("N0255a")), Ok(None));
+    assert_eq!(large.work().pages_read, 5);
+    let shrunk = ready(large.edit("", Edit::Remove("N0256".into()))).unwrap();
+    assert_eq!(shrunk.len(), 1);
+    assert_eq!(shrunk[0].public_ref(), full);
+    assert_eq!(
+        ready(large.lookup("N0256")).unwrap(),
+        Some(entries[256].clone())
+    );
+    assert!(ready(open(ordered.clone()).lookup("N0031a")).is_err());
+    assert_eq!(ready(reader(&store, &ordered).lookup("N0031a")), Ok(None));
+}
+
+#[test]
+fn adaptive_rejects_invalid_entries_and_never_reinterprets_a_bad_proof() {
+    for count in [256, 257] {
+        for name in ["aux.txt", "../a", "N0000", "n0000", &"x".repeat(256)] {
+            let mut entries = rows(count);
+            entries.last_mut().unwrap().name = name.into();
+            assert!(Layout::Adaptive.encode(entries, DRAFT).is_err());
+        }
+        let mut entries = rows(count);
+        entries.last_mut().unwrap().kind = EntryKind::Directory;
+        assert!(Layout::Adaptive.encode(entries, DRAFT).is_err());
+        let mut entries = rows(count);
+        entries.last_mut().unwrap().child = ObjectRef::keyed(
+            Cid::from_draft_sha256(b"private"),
+            ObjectKey::from_array([0; 32]),
+        );
+        assert_eq!(
+            Layout::Adaptive.encode(entries, DRAFT),
+            Err(ObjectError::KeyInPlaintext)
+        );
+    }
+
+    for (format, ids) in [
+        (
+            "draft-directory-v0",
+            &["entry-overflow", "out-of-order", "link-mismatch"][..],
+        ),
+        (
+            "draft-ordered-directory-v0",
+            &["height-overflow", "fanout-overflow"][..],
+        ),
+    ] {
+        let (dir, manifest) = vectors(format);
+        let key = ObjectKey::from_array([0; 32]);
+        for &id in ids {
+            let row = manifest["malformed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap();
+            let (root, raw, _) = read_vector(&dir, row, &key);
+            let mut read = Reader::new(Layout::Adaptive, root.clone(), DRAFT, async |cid| {
+                assert_eq!(cid, root.cid());
+                Ok::<_, Missing>(raw.as_slice())
+            })
+            .unwrap();
+            let ReadError::Entity { source, .. } = ready(read.lookup("missing")).expect_err(id)
+            else {
+                panic!("{id}: expected a writer error");
+            };
+            assert_step_six_error(row, source);
+        }
+    }
 }
 
 #[test]

@@ -36,6 +36,66 @@ fn group<'a>(report: &'a Json, phase: &str, kind: &str) -> &'a BTreeMap<String, 
 }
 
 #[test]
+fn catalog_gap_proofs_are_charged_and_one_over_limit_read_fails_the_arm() {
+    use crate::filesystem::corpus::{catalogs, combined::GAP};
+    use collective_fs::draft::catalog::Layout;
+
+    let mut w = Workload::default();
+    w.add("names-256", Origin::Catalog(256)).unwrap();
+    w.add("names-257", Origin::Catalog(257)).unwrap();
+    w.schedule(Case::Catalogs).unwrap();
+    let mut checks = audit::ColdChecks::default();
+    for control in ready(catalogs::check(&w)).unwrap() {
+        let layout = control.graphs[0]
+            .as_ref()
+            .unwrap()
+            .profile
+            .catalog_layout()
+            .unwrap();
+        let plan = Arc::new(Plan::new(Case::Catalogs, w.requests.clone(), control.graphs).unwrap());
+        let mut run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+        let result = checks.record("direct", 1000, &plan, &run).unwrap();
+        let ordered = layout == Layout::Ordered;
+        let fields = result.as_object().unwrap();
+        assert_eq!(
+            fields["max_extra_requests"],
+            Json::uint(if ordered { 8 } else { 0 })
+        );
+        let gap = |fault| {
+            w.requests
+                .iter()
+                .position(|r| r.path == GAP && r.fault == fault)
+                .unwrap()
+        };
+        let cold = |fault| run.visits[gap(fault)].one_shot.as_ref().unwrap();
+        let good = cold(None);
+        assert_eq!(good.requests.len(), if ordered { 3 } else { 1 });
+        assert!(cold(Some(Fault::Missing)).failure.is_some());
+        let corrupt = cold(Some(Fault::Corrupt));
+        assert_eq!(corrupt.corrupt_rejections, 1);
+        assert_eq!(corrupt.metadata_objects + 1, good.metadata_objects);
+        assert_eq!(corrupt.reply_bytes, good.reply_bytes);
+        let retry = cold(Some(Fault::DropOnce));
+        assert_eq!(retry.lookups, good.lookups);
+        assert_eq!(retry.requests.len(), good.requests.len() + 1);
+        assert!(retry.request_bytes > good.request_bytes);
+        assert_eq!(retry.reply_bytes, good.reply_bytes);
+
+        if layout == Layout::Adaptive {
+            let observed = run.visits[gap(None)].one_shot.as_mut().unwrap();
+            observed.directory_calls[0] += 2;
+            observed.directory_requests += 2;
+            let error = checks.record("direct", 1000, &plan, &run).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("3 serial metadata calls vs 1 flat")
+            );
+        }
+    }
+}
+
+#[test]
 fn manifests_charge_retries_reject_bad_tails_and_gate_each_cold_read() {
     use crate::filesystem::corpus::{combined::SCAN, manifests};
 
@@ -47,7 +107,7 @@ fn manifests_charge_retries_reject_bad_tails_and_gate_each_cold_read() {
     .unwrap();
     w.schedule(Case::Manifests).unwrap();
     let controls = ready(manifests::check(&w)).unwrap();
-    let mut checks = audit::ManifestChecks::default();
+    let mut checks = audit::ColdChecks::default();
     for control in controls {
         let policy = control.graphs[0].as_ref().unwrap().profile;
         let plan =

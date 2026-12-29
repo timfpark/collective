@@ -213,7 +213,7 @@ pub(super) fn decode_name(bytes: &[u8]) -> Result<(&str, &[u8]), ObjectError> {
     Ok((name, tail))
 }
 
-fn decode_fields(bytes: &[u8]) -> Result<(Directory, &[u8]), ObjectError> {
+pub(super) fn decode_fields(bytes: &[u8]) -> Result<(Directory, &[u8]), ObjectError> {
     let (count, rest) = decode_uvarint(bytes)?;
     if count > MAX_ENTRIES as u64 {
         return Err(TOO_MANY_ENTRIES);

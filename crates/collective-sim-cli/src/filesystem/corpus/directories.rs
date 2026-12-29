@@ -25,9 +25,18 @@ use super::{
 use crate::filesystem::{COHORT, DRAFT, Links};
 use crate::scorecard::SIMULATOR_VERSION;
 
-const DEEP: &str = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p";
+pub(super) const DEEP: &str = "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p";
 const SKEWED: &str = "library/county/titles";
 pub(crate) const ALL_LAYOUTS: &[Layout] = &[Layout::Flat, Layout::Ordered, Layout::Prefix];
+
+pub(super) fn layout_name(layout: Layout) -> &'static str {
+    match layout {
+        Layout::Flat => "flat",
+        Layout::Ordered => "ordered",
+        Layout::Prefix => "prefix",
+        Layout::Adaptive => "adaptive",
+    }
+}
 
 fn skewed() -> Result<Image, Error> {
     let mut rows = vec![(format!("{SKEWED}/A"), Source::Directory)];
@@ -236,11 +245,7 @@ impl<'a> Catalog<'a> {
         let inventory = self.image.inventory();
         let mut layouts = BTreeMap::new();
         for &layout in selected {
-            let name = match layout {
-                Layout::Flat => "flat",
-                Layout::Ordered => "ordered",
-                Layout::Prefix => "prefix",
-            };
+            let name = layout_name(layout);
             writeln!(text, "{} {name}", self.id)?;
             if layout == Layout::Flat
                 && let Some(limit) = flat::unsupported(Profile::Flat, &inventory)
@@ -281,7 +286,7 @@ struct Publication {
     probes: Vec<Probe>,
 }
 
-fn work_json(layout: Layout, w: Work) -> Json {
+pub(super) fn work_json(layout: Layout, w: Work) -> Json {
     let mut counts = vec![
         ("metadata_objects", w.pages_read as u64),
         ("metadata_bytes", w.metadata_bytes as u64),

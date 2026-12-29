@@ -1,4 +1,4 @@
-//! Public paths, file bytes and answers, without any filesystem codec or CID.
+//! Public paths, file bytes and logical answers, independent of the writer.
 //! The root is implicit. Every other directory, even an empty one, is a row.
 
 use std::borrow::Cow;
@@ -366,6 +366,12 @@ pub(super) enum Answer {
     Absent,
     Directory,
     File(u64),
+    /// A directory-only hit. The catalog fixture fixes the public file
+    /// encoding before it hands the logical rows to any directory writer.
+    FileReference {
+        name: String,
+        cid: String,
+    },
     Listing(usize, String),
     Bytes(Vec<u8>),
 }
@@ -389,6 +395,11 @@ impl Answer {
             Self::Absent => Json::string("absent"),
             Self::Directory => Json::string("directory"),
             Self::File(length) => object([("file_bytes", Json::uint(*length))]),
+            Self::FileReference { name, cid } => object([
+                ("name", Json::string(name)),
+                ("kind", Json::string("file")),
+                ("child_cid", Json::string(cid)),
+            ]),
             Self::Listing(count, digest) => object([
                 ("names", Json::uint(*count as u64)),
                 ("sha256", Json::string(digest)),

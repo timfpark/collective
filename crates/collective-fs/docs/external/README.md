@@ -98,12 +98,18 @@ methods take `None` for the whole file and fail without a partial result.
 
 ## Directory experiments
 
-For the [simulator comparison](../../../collective-sim-cli/docs/external/directory-experiment.md)
-only, choose `Flat`, `Ordered` or `Prefix` explicitly in
+For the [fixed simulator comparison](../../../collective-sim-cli/docs/external/directory-experiment.md),
+choose `Flat`, `Ordered` or `Prefix` explicitly in
 [`draft::catalog`](../../src/draft/catalog.rs). `Layout::encode` accepts
 one directory's entries and returns the encoded pages, root last. The
 public reader takes an immutable root and the same bare-CID fetch
 boundary as the path reader above.
+
+The separate [adaptive trial](../../../collective-sim-cli/docs/external/filesystem-catalogs.md)
+uses `Layout::Adaptive` for both writing and reading. Each directory
+uses flat v1 through 256 names and ordered pages above that, up to
+1,048,576 names. Removing name 257 restores the flat form. An invalid
+entry or proof is an error, never a reason to try another layout.
 
 - `lookup` verifies a path to a named reference, **not** its target.
   A final-name miss requires a checked proof, never a failed fetch.

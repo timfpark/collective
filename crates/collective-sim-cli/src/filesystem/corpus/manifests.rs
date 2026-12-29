@@ -2,8 +2,6 @@
 //! Compare ordered leaf occurrences across arms, but compare snapshot
 //! identity only within one versioned policy.
 
-use std::collections::BTreeSet;
-
 use collective_fs::draft::file::{MAX_FILE_BYTES, MAX_FILE_PARTS};
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
@@ -274,34 +272,16 @@ fn check_leaves(w: &Workload, controls: &[Control]) -> Result<(), Error> {
 /// Reusable gated input for a later composition. A failed identity check
 /// supplies diagnostics but no graphs. Replays never add another sample.
 pub(super) async fn evaluate(policy: Manifest, w: &Workload) -> Result<Control, Error> {
-    let run = || combined::evaluate(Case::Manifests, Profile::Ordered(policy), w);
-    let mut first = run().await?;
-    let replay = run().await?;
-    if first.graphs != replay.graphs || first.report.json != replay.report.json {
-        return Err(format!("{}: manifest writer replay mismatch", policy.id()).into());
-    }
+    let mut first = combined::replayed(Case::Manifests, Profile::Ordered(policy), w).await?;
     let Json::Object(fields) = &mut first.report.json else {
         return Err("missing manifest report".into());
     };
-    let mut retained = BTreeSet::new();
-    let bytes = first
-        .graphs
-        .iter()
-        .flatten()
-        .flat_map(|g| &g.objects)
-        .filter_map(|(cid, raw)| retained.insert(cid).then_some(raw.len() as u64))
-        .sum();
     fields.extend([
         ("manifest".into(), Json::string(policy.name())),
-        ("replay_passed".into(), Json::Bool(true)),
         ("min_part_bytes".into(), Json::uint(GEAR.min as u64)),
         ("max_part_bytes".into(), Json::uint(GEAR.max as u64)),
         ("max_flat_parts".into(), Json::uint(MAX_FILE_PARTS as u64)),
         ("max_flat_bytes".into(), Json::uint(MAX_FILE_BYTES)),
-        (
-            "retained_history_bytes".into(),
-            Json::opt_uint(first.report.passed.then_some(bytes)),
-        ),
     ]);
     Ok(first)
 }

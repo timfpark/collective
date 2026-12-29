@@ -20,6 +20,7 @@ use collective_storage::LocalStore;
 use collective_transport::{TransportError, TransportKind};
 
 use super::graph::{Graph, Objects};
+use super::identity::Nodes;
 use super::{Answer, Case, Error, Fault, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
@@ -39,6 +40,8 @@ struct Target {
 impl Request {
     pub(super) fn kind(&self) -> &'static str {
         match (&self.op, &self.expected) {
+            (Op::Lookup, Answer::Absent) if self.fault == Some(Fault::Corrupt) => "corrupt_proof",
+            (Op::Lookup, Answer::Absent) if self.fault == Some(Fault::DropOnce) => "retry_proof",
             (Op::Lookup, Answer::Absent) if self.fault.is_some() => "missing_proof",
             (Op::Lookup, _) if self.fault.is_some() => "missing_file",
             (Op::Lookup, Answer::Absent) => "lookup_miss",
@@ -84,11 +87,19 @@ impl Plan {
                 access,
             });
         }
-        let objects = graphs
-            .into_iter()
-            .flatten()
-            .flat_map(|g| g.objects)
-            .collect();
+        let mut objects = Objects::new();
+        for graph in graphs.into_iter().flatten() {
+            if case == Case::Catalogs {
+                // The publisher has every catalog page but no file objects.
+                for cid in Nodes::read(&graph)?.pages {
+                    objects
+                        .entry(cid.clone())
+                        .or_insert_with(|| Arc::clone(&graph.objects[&cid]));
+                }
+            } else {
+                objects.extend(graph.objects);
+            }
+        }
         Ok(Self { targets, objects })
     }
 }
@@ -109,6 +120,7 @@ struct Sample {
     metadata_bytes: u64,
     metadata_requests: u64,
     directory_requests: u64,
+    directory_calls: Vec<u64>,
     metadata_request_bytes: u64,
     metadata_reply_bytes: u64,
     inline_payload_bytes: u64,

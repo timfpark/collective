@@ -314,7 +314,12 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
             "{flag}"
         );
     }
-    for flag in ["--case=parts", "--case=sizes", "--layout=unknown"] {
+    for flag in [
+        "--case=parts",
+        "--case=sizes",
+        "--case=catalogs",
+        "--layout=unknown",
+    ] {
         assert_eq!(
             run_cli(&["directory-experiment", flag]).status.code(),
             Some(2)
@@ -990,6 +995,129 @@ fn filesystem_sizes_pair_only_eligible_reads_and_distinguish_payload_from_wire()
             targets[method],
             BTreeSet::from([65536, 262144, 524288, 1048576])
         );
+    }
+}
+
+#[test]
+#[ignore = "opt-in FSX-14 five-seed catalog comparison"]
+fn filesystem_catalogs_pair_mixed_paths_transitions_and_faults_without_file_fetches() {
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=catalogs"],
+    ));
+    let result = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-experiment",
+        &["--case=catalogs", "--seeds=1000..=1004"],
+    ));
+    let report = result.obj();
+    assert_eq!(report["fixture_sha256"], local.obj()["fixture_sha256"]);
+    let targets = report["workload"].obj()["requests"].arr();
+    let controls = local.obj()["directory_layouts"].obj()["layouts"].arr();
+    assert_eq!(report["layouts"].arr().len(), 3);
+    for (i, layout) in report["layouts"]
+        .arr()
+        .iter()
+        .map(TestJson::obj)
+        .enumerate()
+    {
+        assert_eq!(layout["control"], controls[i]);
+        let control = controls[i].obj();
+        let arm = control["catalog"].as_str();
+        assert_eq!(arm, ["flat", "ordered", "adaptive"][i]);
+        assert!(control["replay_passed"].as_bool() && control["history_independent"].as_bool());
+        let rows: BTreeMap<_, _> = control["checkpoints"]
+            .arr()
+            .iter()
+            .map(|c| (c.obj()["id"].as_str(), c.obj()))
+            .collect();
+        if arm == "adaptive" {
+            for (a, b) in [
+                ("album-255", "undo-all"),
+                ("album-256", "collapse"),
+                ("album-257", "regrow"),
+                ("album-257", "renamed"),
+                ("staged", "undo-rename"),
+            ] {
+                assert_eq!(rows[a]["root_cid"], rows[b]["root_cid"]);
+                assert_eq!(rows[a]["reachable_sha256"], rows[b]["reachable_sha256"]);
+            }
+            for (id, pages) in [("album-257", 12), ("collapse", 1), ("regrow", 12)] {
+                let row = rows[id];
+                for dir in row["directories"].arr().iter().map(TestJson::obj) {
+                    let album = dir["path"].as_str() == "web/album";
+                    assert_eq!(dir["pages"].as_u64(), if album { pages } else { 1 });
+                    assert_eq!(
+                        dir["representation"].as_str() == "ordered",
+                        album && pages > 1
+                    );
+                }
+                let delta = row["delta"].obj();
+                assert_eq!(delta["ancestors_changed"].as_u64(), 2);
+                assert_eq!(delta["new_directory_pages"].as_u64(), pages + 2);
+                assert!(delta["reused_directory_bytes"].as_u64() > 0);
+                let work = row["work"].obj();
+                assert_eq!(work["metadata_bytes_encoded"], delta["new_directory_bytes"]);
+                assert!(work["peak_edit_entries"].as_u64() >= 257);
+            }
+        }
+        for name in ["direct", "tor"] {
+            let profile = layout["profiles"].obj()[name].obj();
+            let checks = profile["cold_directory_metadata"].arr();
+            let runs = profile["runs"].arr();
+            assert_eq!(checks.len(), 5);
+            assert_eq!(checks.len(), runs.len());
+            for (check, run) in checks.iter().zip(runs) {
+                let check = check.obj();
+                assert_eq!(check["seed"], run.obj()["seed"]);
+                assert_eq!(check["verified_257_listings"].as_u64() > 0, arm != "flat");
+                assert_eq!(check["over_limit"].as_u64() > 0, arm == "ordered");
+                let worst = check["worst_by_operation"].obj();
+                for (kind, extra) in [
+                    ("path_hit", 1),
+                    ("lookup_miss", 2),
+                    ("first_listing", 1),
+                    ("complete_listing", 8),
+                ] {
+                    assert_eq!(
+                        worst[kind].obj()["extra_requests"].as_u64(),
+                        if arm == "ordered" { extra } else { 0 }
+                    );
+                }
+                let operations = run.obj()["operations"].arr();
+                assert_eq!(operations.len(), 4 * targets.len());
+                for (target, phases) in targets.iter().zip(operations.as_chunks::<4>().0) {
+                    let id = target.obj()["checkpoint"].as_str();
+                    if arm == "flat" && rows[id]["status"].as_str() == "unsupported" {
+                        assert!(
+                            phases.iter().all(|p| p.obj()["observation"].is_null()
+                                && !p.obj()["eligible"].as_bool())
+                        );
+                        continue;
+                    }
+                    let first = phases[0].obj();
+                    let cold = first["observation"].obj();
+                    let costs = cold["costs"].obj();
+                    assert_eq!(costs["object_requests"], costs["directory_requests"]);
+                    assert_eq!(
+                        costs["logical_lookups"].as_u64(),
+                        cold["lookup_cids"].arr().len() as u64
+                    );
+                    assert!(phases[1..].iter().all(|p| p.obj()["verified"].as_bool()));
+                    assert_eq!(
+                        phases[3].obj()["observation"].obj()["costs"].obj()["wire_bytes"].as_u64(),
+                        0
+                    );
+                    match first["operation"].as_str() {
+                        "missing_proof" => assert_eq!(first["outcome"].as_str(), "unavailable"),
+                        "corrupt_proof" => {
+                            assert_eq!(first["outcome"].as_str(), "corrupt_rejected")
+                        }
+                        "retry_proof" => assert_eq!(costs["retries"].as_u64(), 1),
+                        _ => assert!(first["verified"].as_bool()),
+                    }
+                }
+            }
+        }
     }
 }
 

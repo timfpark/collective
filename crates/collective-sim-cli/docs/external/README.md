@@ -83,6 +83,8 @@ These commands produce separate reports, never inputs to `compare`:
   `filesystem-corpus` to compare file indexes over identical data leaves.
   Use [`--case combined`](./filesystem-experiment.md#combined-public-tree)
   to check one mixed public tree against the flat control.
+  Use [`--case catalogs`](./filesystem-catalogs.md) here or in
+  `filesystem-corpus` to page only directories above 256 names.
   Use [`--case manifests`](./filesystem-manifests.md) here or in
   `filesystem-corpus` to switch between inline bytes, a flat list and
   an index on the same ordered data leaves.

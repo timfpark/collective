@@ -33,6 +33,11 @@
   and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)
   aligned with the [byte rules](../../../../spec/formats/draft-ordered-directory-v0.md).
   Verify each child range and repack ordered entries from the left.
+  `Adaptive` chooses from the final validated entries of each directory.
+  At each new root dispatch on the verified `directory` or `ordered-index`
+  schema. Inside an index allow only ordered pages matching their spans.
+  Keep the [boundary and rejection tests](../../tests/draft_ordered_directory_v0_vectors.rs)
+  independent of the simulation.
   `ReplaceFile` changes only an existing file reference and its ancestor
   pages. It never opens file contents or turns a directory into a file.
   The [prefix codec](../../src/draft/catalog/prefix.rs) checks slots,
@@ -40,7 +45,7 @@
   [routing rules](../../../../spec/formats/draft-prefix-directory-v0.md)
   and [collision and cursor tests](../../tests/draft_prefix_directory_v0_vectors.rs).
   Share cross-leaf alias checks, never sort a malformed leaf and keep
-  both experiments out of the preview decoders.
+  all catalog experiments out of the preview decoders.
 - The [path reader](../../src/draft/reader.rs) validates the entire request
   before fetching. Use the shared `path_components` rules for nonempty
   paths. Check each parent before choosing a child and its declared kind

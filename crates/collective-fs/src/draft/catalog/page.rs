@@ -11,7 +11,8 @@ use collective_object::{
 
 use super::{FANOUT, Layout, MAX_HEIGHT, PAGE_SIZE};
 use crate::draft::directory::{
-    self, Directory, DirectoryEntry, check_collision, decode_name, encode_name, validate_name,
+    self, Directory, DirectoryEntry, MAX_ENTRIES, check_collision, decode_name, encode_name,
+    validate_name,
 };
 use crate::draft::{Decoder, EncodeEntity, FS_NAMESPACE_UUID, decode_entity, encode_entity};
 use crate::{EntityError, RequiredRefs, Schema};
@@ -176,14 +177,27 @@ impl Page {
         if layout == Layout::Flat {
             return Directory::decode(reference, raw, policy).map(Self::Leaf);
         }
+        // A directory root starts a new choice. An authenticated span, on
+        // the other hand, can only point to another ordered page.
+        let terminal = if layout == Layout::Adaptive && expected.is_none() {
+            Decoder {
+                schema: directory::SCHEMA,
+                decode_fields: |bytes| {
+                    let (dir, rest) = directory::decode_fields(bytes)?;
+                    Ok((Self::Leaf(dir), rest))
+                },
+            }
+        } else {
+            Decoder {
+                schema: LEAF,
+                decode_fields: leaf,
+            }
+        };
         let page = decode_entity(
             reference,
             raw,
             &[
-                Decoder {
-                    schema: LEAF,
-                    decode_fields: leaf,
-                },
+                terminal,
                 Decoder {
                     schema: INDEX,
                     decode_fields: index,
@@ -202,7 +216,10 @@ impl Page {
             {
                 return Err(BAD_RANGE.into());
             }
-        } else if matches!(&page, Self::Index { children, .. } if children.len() == 1) {
+        } else if let Self::Index { children, .. } = &page
+            && (children.len() == 1
+                || (layout == Layout::Adaptive && page.extent().1 <= MAX_ENTRIES))
+        {
             return Err(BAD_RANGE.into());
         }
         Ok(page)
@@ -243,11 +260,21 @@ pub(super) fn select(mut children: Vec<Child>, name: &str) -> Vec<Child> {
 }
 
 pub(super) fn pack(
+    layout: Layout,
     mut entries: Vec<DirectoryEntry>,
     policy: FormatPolicy,
 ) -> Result<Vec<EncodedObject>, ObjectError> {
     directory::validate_entries(&entries)?;
+    if layout == Layout::Adaptive && entries.iter().any(|entry| entry.child.is_keyed()) {
+        return Err(ObjectError::KeyInPlaintext);
+    }
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    // Even 256 maximum-length names with a 258-byte public CID twice
+    // (field and link) fit below 200 KiB with at most 256 links. The codec still
+    // enforces the object bounds; an encoding error never triggers paging.
+    if layout == Layout::Adaptive && entries.len() <= MAX_ENTRIES {
+        return Layout::Flat.encode(entries, policy);
+    }
     let mut batch = Vec::new();
     if entries.is_empty() {
         Page::Leaf(Directory::new(entries)?).write(&mut batch, policy)?;

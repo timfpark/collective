@@ -39,6 +39,8 @@ cutoffs and chunk targets. The [file index comparison](./docs/external/filesyste
 keeps the data leaves fixed across layouts. The
 [directory experiment](./docs/external/directory-experiment.md) compares
 flat, ordered and hash-prefix catalogs without opening any files. The
+[adaptive comparison](./docs/external/filesystem-catalogs.md) pages
+only directories that outgrow the flat format. The
 [combined case](./docs/external/filesystem-experiment.md#combined-public-tree)
 checks ordered directories with both inline and indexed files. The
 [manifest comparison](./docs/external/filesystem-manifests.md) keeps

@@ -24,6 +24,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `sizes` | [Compare chunk targets and inline cutoffs](./filesystem-sizes.md) across the same edits, page sizes and 64 KiB ranges. |
 | `trees` | [Compare flat, fixed and anchored indexes](./filesystem-trees.md) on identical leaves, growing through 256 parts and seeking into a generated 257 MiB file. |
 | `combined` | [Check one composition](./filesystem-experiment.md#combined-public-tree) across nested edits, inline transitions, 256/257 names and parts, and retained citations. |
+| `catalogs` | [Page only large directories](./filesystem-catalogs.md) over fixed files, growing and shrinking a nested album across 256 names. |
 | `manifests` | [Choose a file manifest](./filesystem-manifests.md) from final bytes, crossing the inline and flat limits in both directions with fixed Gear cuts and ordered directories. |
 
 Use `cargo run --release` for larger cases. Names stream in order and
@@ -36,13 +37,13 @@ time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from
 `control`, `history_independence` for `history`, `fill_factors` for `fill`,
 `chunking` for `chunks`, `rechunking` for `hybrid`, `file_sizes` for `sizes`,
-`file_trees` for `trees`, `combined` for `combined` or `file_manifests`
-for `manifests`.
+`file_trees` for `trees`, `combined` for `combined`, `directory_layouts`
+for `catalogs` or `file_manifests` for `manifests`.
 `fixture_sha256` hashes just `workload` as compact sorted-key
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. The default `public-archive-v1` fixes data and request seeds,
 paired seeds 1000 through 1004, publisher and reader budgets (1 GiB and
-64 MiB). `combined` and `manifests` schedule faults.
+64 MiB). `combined`, `catalogs` and `manifests` schedule faults.
 Only the [explicit evidence gate](./filesystem-experiment.md#full-and-protected-runs)
 changes the paired seeds or draws new file data and ranges.
 The [paired read experiment](./filesystem-experiment.md)
@@ -66,8 +67,9 @@ The [directory experiment](./directory-experiment.md) reuses `quick` and
    including empty directories. There is no other metadata. `null` means no
    earlier match.
 3. Run `requests` in order at their named checkpoints. `""` means root.
-   `lookup` expects a kind and file length or proven absence. `list`
-   takes a name count or `null` for all. `read` returns the whole file;
+   `lookup` expects a kind and file length or proven absence. In `catalogs`
+   a file hit returns its name, kind and child CID without opening it.
+   `list` takes a name count or `null` for all. `read` returns the whole file;
    `start` and `end` select a half-open byte range. Check lengths or counts
    and SHA-256 against `expected`.
 

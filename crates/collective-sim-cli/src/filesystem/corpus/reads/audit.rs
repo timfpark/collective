@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use collective_fs::draft::catalog::{FANOUT, PAGE_SIZE};
+use collective_fs::draft::catalog::{FANOUT, Layout, PAGE_SIZE};
 use collective_fs::draft::directory::{Directory, EntryKind};
 use collective_fs::draft::reader::{ReadError as FsError, Reader};
 use collective_host::{PeerClientError, ReadError};
@@ -18,13 +18,14 @@ use super::{
 use crate::filesystem::corpus::combined;
 use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
 use crate::filesystem::corpus::manifests::Manifest;
-use crate::filesystem::corpus::{Json, object};
+use crate::filesystem::corpus::{Case, Json, object};
 use crate::filesystem::{DRAFT, Lookup};
 
 pub(super) struct Access {
     profile: Profile,
     pub(super) cids: Vec<Cid>,
     directory_count: usize,
+    directory_ends: Vec<usize>,
     metadata_count: usize,
     inline_bytes: usize,
     leaf_lengths: Vec<u64>,
@@ -43,6 +44,10 @@ impl combined::Directory {
     /// Select the pages covering these ranks from a full traversal in
     /// preorder. This depends on left packing, not the reader's fence search.
     fn proof(&self, ranks: Range<usize>, output: &mut Vec<Cid>) -> Result<(), Error> {
+        if let [root] = self.pages.as_slice() {
+            output.push(root.clone());
+            return Ok(());
+        }
         let mut capacity = PAGE_SIZE;
         while capacity < self.entries.len() {
             capacity *= FANOUT;
@@ -71,9 +76,10 @@ impl combined::Directory {
 }
 
 impl Access {
-    fn ordered_path(
+    fn catalog_path(
         graph: &Graph,
         request: &Request,
+        directory_ends: &mut Vec<usize>,
     ) -> Result<(Vec<Cid>, Option<FileLayout>), Error> {
         let mut child = graph.root.clone();
         let mut cids = Vec::new();
@@ -87,9 +93,17 @@ impl Access {
                 }
                 // In a gap both neighbors are required, even across leaves.
                 dir.proof(rank.saturating_sub(1)..rank + 1, &mut cids)?;
+                directory_ends.push(cids.len());
                 return Ok((cids, None));
             };
             dir.proof(rank..rank + 1, &mut cids)?;
+            directory_ends.push(cids.len());
+            if matches!(graph.profile, Profile::Catalog(_))
+                && matches!(request.op, Op::Lookup)
+                && components.peek().is_none()
+            {
+                return Ok((cids, None));
+            }
             child = entry.child.clone();
             if entry.kind == EntryKind::File {
                 if components.peek().is_some() {
@@ -104,6 +118,7 @@ impl Access {
             return Err("expected a directory listing".into());
         };
         dir.proof(0..limit.unwrap_or(dir.entries.len()).max(1), &mut cids)?;
+        directory_ends.push(cids.len());
         Ok((cids, None))
     }
 
@@ -133,8 +148,9 @@ impl Access {
     }
 
     pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
-        let (mut cids, file) = if matches!(graph.profile, Profile::Ordered(_)) {
-            Self::ordered_path(graph, request)?
+        let mut directory_ends = Vec::new();
+        let (mut cids, file) = if graph.profile.catalog_layout().is_some() {
+            Self::catalog_path(graph, request, &mut directory_ends)?
         } else {
             Self::flat_path(graph, request)?
         };
@@ -190,6 +206,7 @@ impl Access {
             profile: graph.profile,
             cids,
             directory_count,
+            directory_ends,
             metadata_count,
             inline_bytes,
             leaf_lengths,
@@ -218,10 +235,14 @@ impl Session {
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
-        let result = if let Profile::Ordered(policy) = access.profile {
-            combined::answer(policy, root, &request.path, &request.op, async move |cid| {
-                source.fetch(cid).await
-            })
+        let result = if access.profile.catalog_layout().is_some() {
+            combined::answer(
+                access.profile,
+                root,
+                &request.path,
+                &request.op,
+                async move |cid| source.fetch(cid).await,
+            )
             .await
         } else {
             let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
@@ -291,6 +312,7 @@ impl Session {
             metadata_bytes: 0,
             metadata_requests: 0,
             directory_requests: 0,
+            directory_calls: Vec::new(),
             metadata_request_bytes: 0,
             metadata_reply_bytes: 0,
             inline_payload_bytes: 0,
@@ -325,14 +347,14 @@ impl Session {
     }
 }
 
-/// Keep the actual flat one-shot calls by network, seed and target. Neither
-/// height nor an average over requests can establish the per-read limit.
+/// Keep actual flat one-shot calls by network, seed and target. For catalogs
+/// also pair each directory on the path, not a mean or a tree-height estimate.
 #[derive(Default)]
-pub(super) struct ManifestChecks {
-    flat: BTreeMap<(&'static str, u64), BTreeMap<usize, u64>>,
+pub(super) struct ColdChecks {
+    flat: BTreeMap<(&'static str, u64), BTreeMap<usize, Vec<u64>>>,
 }
 
-impl ManifestChecks {
+impl ColdChecks {
     pub(super) fn record(
         &mut self,
         network: &'static str,
@@ -340,65 +362,150 @@ impl ManifestChecks {
         plan: &Plan,
         run: &Run,
     ) -> Result<Json, Error> {
-        const LIMIT: u64 = 2;
+        let case = plan.targets.first().ok_or("empty paired archive")?.case;
+        let limit = match case {
+            Case::Catalogs => 1,
+            Case::Manifests => 2,
+            _ => return Err("unexpected cold metadata trial".into()),
+        };
         let flat = self.flat.entry((network, seed)).or_default();
         let mut matched = 0;
+        let mut capacity = 0;
+        let mut directories = 0;
+        let mut worst = BTreeMap::new();
         let mut maximum = 0;
         let mut excess = 0;
+        if plan.targets.len() != run.visits.len() {
+            return Err("incomplete paired archive run".into());
+        }
         for (i, (target, visit)) in plan.targets.iter().zip(&run.visits).enumerate() {
             let Some(access) = &target.access else {
                 continue;
             };
-            let Profile::Ordered(policy) = access.profile else {
-                return Err("unexpected manifest directory layout".into());
-            };
-            let cold = visit
-                .one_shot
-                .as_ref()
-                .ok_or("missing cold manifest read")?;
+            let cold = visit.one_shot.as_ref().ok_or("missing cold archive read")?;
             let rejected = matches!(target.request.fault, Some(Fault::Missing | Fault::Corrupt));
             if cold.failure.is_some() != rejected
                 || [&visit.cold_list, &visit.after_listing, &visit.repeat]
                     .iter()
                     .any(|s| s.as_ref().is_none_or(|s| s.failure.is_some()))
+                || visit
+                    .repeat
+                    .as_ref()
+                    .is_some_and(|s| !s.requests.is_empty())
             {
                 return Err(format!(
-                    "{network} seed {seed} target {i}: unexpected manifest outcome"
+                    "{network} seed {seed} target {i}: unexpected archive outcome"
                 )
                 .into());
             }
-            if matches!(target.request.op, Op::List(_)) {
-                continue;
+            let (control, adaptive, requests) = match (case, access.profile) {
+                (Case::Manifests, Profile::Ordered(policy)) => {
+                    if matches!(target.request.op, Op::List(_)) {
+                        continue;
+                    }
+                    (
+                        policy == Manifest::Flat,
+                        policy == Manifest::Adaptive,
+                        vec![cold.metadata_requests - cold.directory_requests],
+                    )
+                }
+                (Case::Catalogs, Profile::Catalog(layout)) => {
+                    let list = &run.visits[target.parent_listing].one_shot;
+                    if visit.cold_list.as_ref().map(|s| &s.directory_calls)
+                        != list.as_ref().map(|s| &s.directory_calls)
+                    {
+                        return Err("priming and standalone directory calls disagree".into());
+                    }
+                    if rejected {
+                        continue; // Neither unavailable nor corrupt is a proven miss.
+                    }
+                    if matches!(target.request.expected, Answer::Listing(257, _))
+                        && matches!(target.request.op, Op::List(None))
+                    {
+                        capacity += 1;
+                    }
+                    if cold.directory_calls.is_empty()
+                        || cold.directory_calls.iter().sum::<u64>() != cold.directory_requests
+                    {
+                        return Err("missing cold directory request accounting".into());
+                    }
+                    (
+                        layout == Layout::Flat,
+                        layout == Layout::Adaptive,
+                        cold.directory_calls.clone(),
+                    )
+                }
+                _ => return Err("unexpected archive policy for cold comparison".into()),
+            };
+            if control {
+                flat.insert(i, requests.clone());
             }
-            let requests = cold.metadata_requests - cold.directory_requests;
-            if policy == Manifest::Flat {
-                flat.insert(i, requests);
-            }
-            let Some(&baseline) = flat.get(&i) else {
+            let Some(baseline) = flat.get(&i) else {
                 continue; // Capacity only, not a zero-cost flat read.
             };
+            if requests.len() != baseline.len() {
+                return Err("unmatched directory path".into());
+            }
             matched += 1;
-            let extra = requests.saturating_sub(baseline);
-            maximum = maximum.max(extra);
-            if extra > LIMIT {
-                excess += 1;
-                if policy == Manifest::Adaptive {
-                    return Err(format!(
-                        "{network} seed {seed} target {i}: {requests} serial file metadata calls vs {baseline} flat"
-                    ).into());
+            for (depth, (&calls, &base)) in requests.iter().zip(baseline).enumerate() {
+                let extra = calls.saturating_sub(base);
+                maximum = maximum.max(extra);
+                if case == Case::Catalogs {
+                    directories += 1;
+                    let kind = if depth + 1 == requests.len() {
+                        target.request.kind()
+                    } else {
+                        "path_hit"
+                    };
+                    if worst.get(kind).is_none_or(|&(prior, _)| extra > prior) {
+                        worst.insert(
+                            kind,
+                            (
+                                extra,
+                                object([
+                                    ("target_index", Json::uint(i as u64)),
+                                    ("depth", Json::uint(depth as u64)),
+                                    ("flat_requests", Json::uint(base)),
+                                    ("requests", Json::uint(calls)),
+                                    ("extra_requests", Json::uint(extra)),
+                                ]),
+                            ),
+                        );
+                    }
+                }
+                if extra > limit {
+                    excess += 1;
+                    if adaptive {
+                        return Err(format!(
+                            "{network} seed {seed} target {i} depth {depth}: {calls} serial metadata calls vs {base} flat"
+                        ).into());
+                    }
                 }
             }
         }
         if matched == 0 || matched != flat.len() {
-            return Err("incomplete matched cold manifest reads".into());
+            return Err("incomplete matched cold metadata reads".into());
         }
-        Ok(object([
+        let mut result = object([
             ("seed", Json::uint(seed)),
             ("matched_reads", Json::uint(matched as u64)),
-            ("allowed_extra_requests", Json::uint(LIMIT)),
+            ("allowed_extra_requests", Json::uint(limit)),
             ("max_extra_requests", Json::uint(maximum)),
             ("over_limit", Json::uint(excess)),
-        ]))
+        ]);
+        if case == Case::Catalogs
+            && let Json::Object(fields) = &mut result
+        {
+            fields.extend([
+                ("matched_directories".into(), Json::uint(directories)),
+                ("verified_257_listings".into(), Json::uint(capacity)),
+                (
+                    "worst_by_operation".into(),
+                    Json::Object(worst.into_iter().map(|(k, (_, v))| (k.into(), v)).collect()),
+                ),
+            ]);
+        }
+        Ok(result)
     }
 }
 
@@ -476,6 +583,20 @@ impl Sample {
         }
         if calls.next().is_some() {
             return Err("unrelated GetObject request".into());
+        }
+        if self.case == Case::Catalogs {
+            let mut start = 0;
+            for &end in &access.directory_ends {
+                let proof = lookups
+                    .get(start..end)
+                    .ok_or("incomplete directory proof")?;
+                self.directory_calls
+                    .push(proof.iter().map(|l| l.attempts).sum());
+                start = end;
+            }
+            if start != lookups.len() || self.directory_requests != self.requests.len() as u64 {
+                return Err("non-directory access in catalog trial".into());
+            }
         }
         Ok(())
     }

@@ -2,6 +2,7 @@
 //! The flat control, history checks and edit measurements are local, not scorecards.
 
 pub(crate) mod benchmark;
+mod catalogs;
 mod chunks;
 mod combined;
 pub(crate) mod directories;
@@ -72,6 +73,7 @@ pub(crate) enum Case {
     Sizes,
     Trees,
     Combined,
+    Catalogs,
     Manifests,
 }
 
@@ -89,6 +91,7 @@ impl Case {
             Self::Sizes => "sizes",
             Self::Trees => "trees",
             Self::Combined => "combined",
+            Self::Catalogs => "catalogs",
             Self::Manifests => "manifests",
         }
     }
@@ -258,6 +261,7 @@ impl Workload {
             Case::Sizes => sizes::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
             Case::Combined => combined::populate(&mut w)?,
+            Case::Catalogs => catalogs::populate(&mut w)?,
             Case::Manifests => manifests::populate(&mut w)?,
         }
         w.schedule(case)?;
@@ -268,6 +272,9 @@ impl Workload {
         let mut rng = ChaCha20Rng::from_seed_u64(self.draw.request);
         if case == Case::Combined {
             return combined::schedule(self, &mut rng);
+        }
+        if case == Case::Catalogs {
+            return catalogs::schedule(self, &mut rng);
         }
         if case == Case::Manifests {
             return manifests::schedule(self, &mut rng);
@@ -490,6 +497,7 @@ impl Corpus {
         let fingerprint = hash(&inputs)?;
         let controls = match case {
             Case::Combined => ready(combined::check(&workload))?,
+            Case::Catalogs => ready(catalogs::check(&workload))?,
             Case::Manifests => ready(manifests::check(&workload))?,
             Case::Trees => ready(trees::check(&workload))?,
             Case::Sizes => ready(sizes::check(&workload))?,
@@ -529,6 +537,10 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::Combined => (
             "combined",
             layout_report(ready(combined::check(&workload))?),
+        ),
+        Case::Catalogs => (
+            "directory_layouts",
+            layout_report(ready(catalogs::check(&workload))?),
         ),
         Case::Manifests => (
             "file_manifests",

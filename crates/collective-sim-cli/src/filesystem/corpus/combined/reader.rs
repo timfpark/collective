@@ -11,7 +11,7 @@ use collective_fs::draft::reader::{ReadError, Reader as FileReader};
 use collective_object::{Cid, ObjectError, ObjectRef};
 use collective_storage::LocalStoreError;
 
-use super::{CUTOFF, Error, FileRoot, FileSchema, Graph, Layout, Manifest, Op};
+use super::{CUTOFF, Error, FileRoot, FileSchema, Graph, Manifest, Op, Profile};
 use crate::filesystem::DRAFT;
 use crate::filesystem::corpus::{Answer, ready};
 
@@ -55,7 +55,7 @@ impl FileRoot {
 }
 
 pub(in crate::filesystem::corpus) async fn answer<F, E>(
-    policy: Manifest,
+    profile: Profile,
     root: ObjectRef,
     path: &str,
     op: &Op,
@@ -65,7 +65,8 @@ where
     F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E> + Clone,
     E: std::error::Error + Send + Sync + 'static,
 {
-    let mut reader = Reader::new(Layout::Ordered, root.clone(), DRAFT, fetch.clone())?;
+    let layout = profile.catalog_layout().ok_or("missing catalog layout")?;
+    let mut reader = Reader::new(layout, root.clone(), DRAFT, fetch.clone())?;
     if let Op::List(limit) = op {
         let mut cursor = reader.list(path).await?;
         let mut names = Vec::new();
@@ -88,6 +89,15 @@ where
             Err(format!("missing combined file {path}").into())
         };
     };
+    if matches!(profile, Profile::Catalog(_)) && matches!(op, Op::Lookup) {
+        return Ok(match entry.kind {
+            EntryKind::Directory => Answer::Directory,
+            EntryKind::File => Answer::FileReference {
+                name: entry.name,
+                cid: entry.child.cid().to_text(),
+            },
+        });
+    }
     if entry.kind != EntryKind::File {
         return Err(format!("expected a combined file at {path}").into());
     }
@@ -96,11 +106,16 @@ where
         cid: cid.clone(),
         source,
     })?;
-    let file = FileRoot::decode_ordered(policy, &entry.child, &raw).map_err(|source| {
-        ReadError::<E>::Entity {
-            cid: cid.clone(),
-            source,
-        }
+    let file = match profile {
+        Profile::Ordered(policy) => FileRoot::decode_ordered(policy, &entry.child, &raw),
+        _ => profile
+            .file_schema()
+            .decode(&entry.child, &raw, DRAFT)
+            .map(FileRoot::File),
+    }
+    .map_err(|source| ReadError::<E>::Entity {
+        cid: cid.clone(),
+        source,
     })?;
     let length = match &file {
         FileRoot::File(file) => file.byte_len(),
@@ -132,10 +147,14 @@ pub(in crate::filesystem::corpus) struct Directory {
 
 impl Directory {
     pub fn load(graph: &Graph, root: &ObjectRef) -> Result<Self, Error> {
+        let layout = graph
+            .profile
+            .catalog_layout()
+            .ok_or("missing catalog layout")?;
         let mut pages = Vec::new();
         let mut entries = Vec::new();
         ready(async {
-            let mut reader = Reader::new(Layout::Ordered, root.clone(), DRAFT, async |cid| {
+            let mut reader = Reader::new(layout, root.clone(), DRAFT, async |cid| {
                 pages.push(cid.clone());
                 graph
                     .objects
