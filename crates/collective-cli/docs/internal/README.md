@@ -14,7 +14,11 @@ cover aliases and input boundaries. Reject Tor-only policy in either
 process before direct access, including connection reuse.
 
 The [process tests](../../tests/cli.rs) exercise the executable and check
-exit codes and the two output streams separately. Follow
+exit codes and the two output streams separately. They and the walkthrough
+use the [isolated command builder](../../tests/support/profile.rs).
+During [local coverage](../../../../docs/check-timing.md#measure-coverage-separately)
+only the absolute `LLVM_PROFILE_FILE` destination passes through environment
+clearing. Record child IDs in the parent and wait for exits. Follow
 [ADR 0019](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 when adding commands.
 

@@ -242,7 +242,14 @@ impl Drop for Running {
     fn drop(&mut self) {
         if let Some(child) = &mut self.0 {
             let _ = child.kill();
-            child.wait().unwrap();
+            let status = child.wait().unwrap();
+            // Crash-recovery cases can pass even though this process never
+            // got to flush the counters for its session.
+            if status.code().is_none()
+                && let Some(dir) = env::var_os("COLLECTIVE_DX_CHILDREN")
+            {
+                fs::write(Path::new(&dir).join("killed-child"), []).unwrap();
+            }
         }
     }
 }

@@ -151,6 +151,10 @@ function read(file, expected) {
   return validate(data, expected);
 }
 
+function coverageRatio({ value, total }) {
+  return `${value}/${total} count (${(100 * value / total).toFixed(2)}%, ${total - value} missed)`;
+}
+
 function render(document) {
   const { source, run, job, attempt, invocation, outcome, samples } = validate(document);
   const status = outcome.diagnostic_only
@@ -164,9 +168,16 @@ function render(document) {
   for (const s of samples) {
     const name = s.scope === "workspace" ? s.metric : `${s.metric}[${s.scope}]`;
     if (s.status !== "ok") {
-      gaps.push(`${name} ${s.status} (${s.reason})`);
+      if (s.metric === "coverage.changed_lines" && s.reason === "not-applicable") {
+        gaps.push(`${name} not applicable`);
+      } else {
+        const status = s.metric === "coverage.changed_lines" && s.status === "missing" ? "unavailable" : s.status;
+        gaps.push(`${name} ${status} (${s.reason})`);
+      }
     } else if (Object.hasOwn(ranked, s.metric)) {
       ranked[s.metric].push(s);
+    } else if (s.metric.startsWith("coverage.") && s.unit === "count" && s.total > 0) {
+      steps.push(`${name} ${coverageRatio(s)}`);
     } else {
       const value = s.total === undefined ? s.value : `${s.value}/${s.total}`;
       const nested = s.metric === "test.nested" ? " (CLI build inside execution)" : "";
@@ -200,4 +211,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { MAX_FAILURES, MAX_SAMPLES, label, validateSample, validate, deduplicate, read, render };
+module.exports = { MAX_FAILURES, MAX_SAMPLES, label, validateSample, validate, deduplicate, read, render, coverageRatio };

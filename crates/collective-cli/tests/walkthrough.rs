@@ -6,6 +6,8 @@
 mod lease;
 #[path = "walkthrough/peer.rs"]
 mod peer;
+#[path = "support/profile.rs"]
+mod profile;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -15,7 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, Stdio};
+use std::process::{self, Child};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -487,19 +489,18 @@ impl Account {
         let (stderr, err) = capture();
         self.actions.push(args[0].into());
         let _guard = SPAWN_LOCK.lock().unwrap();
-        let child = Command::new(self.home.join("collective"))
+        let child = profile::command(self.home.join("collective"))
             .args(args)
             .current_dir(&self.home)
-            .env_clear()
             .env("HOME", &self.home)
             .env("TMPDIR", &self.home)
             .env("COLLECTIVE_CONTROL_DIR", self.home.join("c"))
             .process_group(0)
-            .stdin(Stdio::piped())
             .stdout(out)
             .stderr(err)
             .spawn()
             .unwrap();
+        profile::expect_profile(child.id());
         Running {
             child,
             stdout,
@@ -667,7 +668,10 @@ impl Drop for Running {
     fn drop(&mut self) {
         if self.child.try_wait().unwrap().is_none() {
             let _ = self.child.kill();
-            self.child.wait().unwrap();
+            let status = self.child.wait().unwrap();
+            if status.code().is_none() {
+                profile::killed_child(self.child.id());
+            }
         }
     }
 }

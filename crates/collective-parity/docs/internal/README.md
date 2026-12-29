@@ -57,7 +57,11 @@
   the public link and the reader prompt, not sleeps. Reuse the joined
   reader across shell commands. Close stdin to leave, wait for `unserve`
   and the publisher's exit before offline reads. A deadline, kill-on-drop
-  children and scoped temporary directories bound cleanup.
+  children and scoped temporary directories bound cleanup. For
+  [local coverage](../../../../docs/check-timing.md#measure-coverage-separately)
+  use `COLLECTIVE_BIN` from the instrumented build and the CLI tests'
+  [isolated command builder](../../../collective-cli/tests/support/profile.rs).
+  A nested build can't establish that the same counters ran.
 - [Relay](../../tests/filesystem/relay.rs): Change only the link's loopback
   port. Forward uncached requests through the real HTTP adapters. Count
   the reader hop once: subtract the host request and raw reply lengths
